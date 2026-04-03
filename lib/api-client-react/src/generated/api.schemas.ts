@@ -535,6 +535,16 @@ export const AppointmentStatus = {
   no_show: "no_show",
 } as const;
 
+export type AppointmentPriority =
+  (typeof AppointmentPriority)[keyof typeof AppointmentPriority];
+
+export const AppointmentPriority = {
+  very_urgent: "very_urgent",
+  urgent: "urgent",
+  normal: "normal",
+  low: "low",
+} as const;
+
 export interface Appointment {
   id: number;
   patientId: number;
@@ -547,6 +557,7 @@ export interface Appointment {
   duration: number;
   type: AppointmentType;
   status: AppointmentStatus;
+  priority: AppointmentPriority;
   /** @nullable */
   notes?: string | null;
   createdAt: string;
@@ -562,12 +573,23 @@ export const CreateAppointmentBodyType = {
   virtual_consultation: "virtual_consultation",
 } as const;
 
+export type CreateAppointmentBodyPriority =
+  (typeof CreateAppointmentBodyPriority)[keyof typeof CreateAppointmentBodyPriority];
+
+export const CreateAppointmentBodyPriority = {
+  very_urgent: "very_urgent",
+  urgent: "urgent",
+  normal: "normal",
+  low: "low",
+} as const;
+
 export interface CreateAppointmentBody {
   patientId: number;
   doctorId: number;
   appointmentDate: string;
   duration: number;
   type: CreateAppointmentBodyType;
+  priority?: CreateAppointmentBodyPriority;
   /** @nullable */
   notes?: string | null;
 }
@@ -582,10 +604,21 @@ export const UpdateAppointmentBodyStatus = {
   no_show: "no_show",
 } as const;
 
+export type UpdateAppointmentBodyPriority =
+  (typeof UpdateAppointmentBodyPriority)[keyof typeof UpdateAppointmentBodyPriority];
+
+export const UpdateAppointmentBodyPriority = {
+  very_urgent: "very_urgent",
+  urgent: "urgent",
+  normal: "normal",
+  low: "low",
+} as const;
+
 export interface UpdateAppointmentBody {
   appointmentDate?: string;
   duration?: number;
   status?: UpdateAppointmentBodyStatus;
+  priority?: UpdateAppointmentBodyPriority;
   /** @nullable */
   notes?: string | null;
 }

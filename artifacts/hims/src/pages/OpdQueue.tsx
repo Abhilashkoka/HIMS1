@@ -4,6 +4,7 @@ import {
   useGetQueueStats,
   useListAppointments,
   useUpdateQueueEntry,
+  useUpdateAppointment,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
   getListAppointmentsQueryKey,
@@ -29,16 +30,41 @@ import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+
+const priorityOptions = [
+  { value: "very_urgent", label: "Very Urgent", color: "bg-red-100 text-red-700 border-red-200" },
+  { value: "urgent", label: "Urgent", color: "bg-orange-100 text-orange-700 border-orange-200" },
+  { value: "normal", label: "Normal", color: "bg-blue-100 text-blue-700 border-blue-200" },
+  { value: "low", label: "Low", color: "bg-gray-100 text-gray-600 border-gray-200" },
+];
 
 export default function OpdQueue() {
   const { data: queueEntries, isLoading: queueLoading } = useListOpdQueue();
   const { data: stats, isLoading: statsLoading } = useGetQueueStats();
   const { data: appointments, isLoading: appointmentsLoading } = useListAppointments();
   const updateQueueEntry = useUpdateQueueEntry();
+  const updateAppointment = useUpdateAppointment();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
+
+  const getPriorityStyle = (priority: string) => {
+    return priorityOptions.find((p) => p.value === priority)?.color || "bg-gray-100 text-gray-600";
+  };
+
+  const handleAppointmentPriorityChange = (appointmentId: number, newPriority: string) => {
+    updateAppointment.mutate(
+      { id: appointmentId, data: { priority: newPriority as "very_urgent" | "urgent" | "normal" | "low" } },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListAppointmentsQueryKey() });
+          toast({ title: "Priority updated" });
+        },
+      }
+    );
+  };
 
   const selected = queueEntries?.find((e) => e.id === selectedEntry);
 
@@ -255,9 +281,25 @@ export default function OpdQueue() {
                             {format(new Date(appt.appointmentDate), "h:mm a")}
                           </div>
                         </div>
-                        <div className="flex justify-between items-center text-xs text-muted-foreground mt-1">
-                          <span>{appt.doctorName}</span>
-                          <Badge variant="outline" className="text-[10px] capitalize h-5">{appt.type.replace(/_/g, " ")}</Badge>
+                        <div className="flex justify-between items-center mt-1.5">
+                          <span className="text-xs text-muted-foreground">{appt.doctorName}</span>
+                          <Select
+                            value={appt.priority}
+                            onValueChange={(v) => handleAppointmentPriorityChange(appt.id, v)}
+                          >
+                            <SelectTrigger
+                              className={`h-6 w-[100px] text-[10px] font-medium border ${getPriorityStyle(appt.priority)}`}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {priorityOptions.map((p) => (
+                                <SelectItem key={p.value} value={p.value}>
+                                  <span className="text-xs">{p.label}</span>
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         </div>
                         {appt.notes && (
                           <p className="text-xs text-muted-foreground mt-1 line-clamp-1 italic">{appt.notes}</p>

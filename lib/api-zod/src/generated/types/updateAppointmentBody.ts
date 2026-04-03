@@ -5,12 +5,14 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { UpdateAppointmentBodyPriority } from "./updateAppointmentBodyPriority";
 import type { UpdateAppointmentBodyStatus } from "./updateAppointmentBodyStatus";
 
 export interface UpdateAppointmentBody {
   appointmentDate?: Date;
   duration?: number;
   status?: UpdateAppointmentBodyStatus;
+  priority?: UpdateAppointmentBodyPriority;
   /** @nullable */
   notes?: string | null;
 }

@@ -27,8 +27,16 @@ const initialForm = {
   appointmentDate: "",
   duration: "30",
   type: "consultation",
+  priority: "normal",
   notes: "",
 };
+
+const priorityOptions = [
+  { value: "very_urgent", label: "Very Urgent", color: "bg-red-100 text-red-700 border-red-200" },
+  { value: "urgent", label: "Urgent", color: "bg-orange-100 text-orange-700 border-orange-200" },
+  { value: "normal", label: "Normal", color: "bg-blue-100 text-blue-700 border-blue-200" },
+  { value: "low", label: "Low", color: "bg-gray-100 text-gray-600 border-gray-200" },
+];
 
 const initialNewPatient = {
   firstName: "",
@@ -127,6 +135,7 @@ export default function Appointments() {
           appointmentDate: new Date(form.appointmentDate).toISOString(),
           duration: parseInt(form.duration),
           type: form.type as "consultation" | "follow_up" | "procedure" | "virtual_consultation",
+          priority: form.priority as "very_urgent" | "urgent" | "normal" | "low",
           notes: form.notes || null,
         },
       },
@@ -161,6 +170,24 @@ export default function Appointments() {
     completed: "bg-green-100 text-green-700",
     cancelled: "bg-red-100 text-red-700",
     no_show: "bg-yellow-100 text-yellow-700",
+  };
+
+  const getPriorityStyle = (priority: string) => {
+    return priorityOptions.find((p) => p.value === priority)?.color || "bg-gray-100 text-gray-600";
+  };
+
+  const getPriorityLabel = (priority: string) => {
+    return priorityOptions.find((p) => p.value === priority)?.label || priority;
+  };
+
+  const handlePriorityChange = (appointmentId: number, newPriority: string) => {
+    updateAppointment.mutate(
+      { id: appointmentId, data: { priority: newPriority as "very_urgent" | "urgent" | "normal" | "low" } },
+      { onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: getListAppointmentsQueryKey() });
+        toast({ title: "Priority updated" });
+      }}
+    );
   };
 
   return (
@@ -345,6 +372,17 @@ export default function Appointments() {
                 </div>
               </div>
               <div className="space-y-2">
+                <Label>Priority</Label>
+                <Select value={form.priority} onValueChange={(v) => setForm((prev) => ({ ...prev, priority: v }))}>
+                  <SelectTrigger data-testid="select-appointment-priority"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {priorityOptions.map((p) => (
+                      <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
                 <Label>Notes (optional)</Label>
                 <Input
                   data-testid="input-appointment-notes"
@@ -399,6 +437,24 @@ export default function Appointments() {
                     <Clock className="h-3.5 w-3.5" />
                     {appt.duration} min
                   </div>
+                  <Select
+                    value={appt.priority}
+                    onValueChange={(v) => handlePriorityChange(appt.id, v)}
+                  >
+                    <SelectTrigger
+                      className={`h-7 w-[120px] text-xs font-medium border ${getPriorityStyle(appt.priority)}`}
+                      data-testid={`select-priority-${appt.id}`}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {priorityOptions.map((p) => (
+                        <SelectItem key={p.value} value={p.value}>
+                          <span className={`text-xs font-medium`}>{p.label}</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <Badge variant="outline" className="capitalize">{appt.type.replace("_", " ")}</Badge>
                   <Badge className={statusColors[appt.status] || ""} variant="outline">
                     {appt.status.replace("_", " ")}

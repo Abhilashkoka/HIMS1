@@ -8,12 +8,14 @@
 
 export * from "./activityEntry";
 export * from "./appointment";
+export * from "./appointmentPriority";
 export * from "./appointmentStatus";
 export * from "./appointmentType";
 export * from "./appSettings";
 export * from "./bed";
 export * from "./bedStatus";
 export * from "./createAppointmentBody";
+export * from "./createAppointmentBodyPriority";
 export * from "./createAppointmentBodyType";
 export * from "./createBedBody";
 export * from "./createDepartmentBody";
@@ -66,6 +68,7 @@ export * from "./queueStats";
 export * from "./timelineEntry";
 export * from "./timelineEntryType";
 export * from "./updateAppointmentBody";
+export * from "./updateAppointmentBodyPriority";
 export * from "./updateAppointmentBodyStatus";
 export * from "./updateBedBody";
 export * from "./updateBedBodyStatus";

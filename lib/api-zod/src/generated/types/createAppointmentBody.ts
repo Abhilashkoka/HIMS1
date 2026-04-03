@@ -5,6 +5,7 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { CreateAppointmentBodyPriority } from "./createAppointmentBodyPriority";
 import type { CreateAppointmentBodyType } from "./createAppointmentBodyType";
 
 export interface CreateAppointmentBody {
@@ -13,6 +14,7 @@ export interface CreateAppointmentBody {
   appointmentDate: Date;
   duration: number;
   type: CreateAppointmentBodyType;
+  priority?: CreateAppointmentBodyPriority;
   /** @nullable */
   notes?: string | null;
 }

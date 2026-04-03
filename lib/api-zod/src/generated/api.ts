@@ -822,6 +822,7 @@ export const ListAppointmentsResponseItem = zod.object({
     "virtual_consultation",
   ]),
   status: zod.enum(["scheduled", "completed", "cancelled", "no_show"]),
+  priority: zod.enum(["very_urgent", "urgent", "normal", "low"]),
   notes: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
@@ -830,6 +831,8 @@ export const ListAppointmentsResponse = zod.array(ListAppointmentsResponseItem);
 /**
  * @summary Schedule appointment
  */
+export const createAppointmentBodyPriorityDefault = `normal`;
+
 export const CreateAppointmentBody = zod.object({
   patientId: zod.number(),
   doctorId: zod.number(),
@@ -841,6 +844,9 @@ export const CreateAppointmentBody = zod.object({
     "procedure",
     "virtual_consultation",
   ]),
+  priority: zod
+    .enum(["very_urgent", "urgent", "normal", "low"])
+    .default(createAppointmentBodyPriorityDefault),
   notes: zod.string().nullish(),
 });
 
@@ -857,6 +863,7 @@ export const UpdateAppointmentBody = zod.object({
   status: zod
     .enum(["scheduled", "completed", "cancelled", "no_show"])
     .optional(),
+  priority: zod.enum(["very_urgent", "urgent", "normal", "low"]).optional(),
   notes: zod.string().nullish(),
 });
 
@@ -875,6 +882,7 @@ export const UpdateAppointmentResponse = zod.object({
     "virtual_consultation",
   ]),
   status: zod.enum(["scheduled", "completed", "cancelled", "no_show"]),
+  priority: zod.enum(["very_urgent", "urgent", "normal", "low"]),
   notes: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });

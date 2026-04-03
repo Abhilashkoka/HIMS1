@@ -35,6 +35,7 @@ router.get("/appointments", async (req, res): Promise<void> => {
       duration: appointmentsTable.duration,
       type: appointmentsTable.type,
       status: appointmentsTable.status,
+      priority: appointmentsTable.priority,
       notes: appointmentsTable.notes,
       createdAt: appointmentsTable.createdAt,
     })
@@ -57,12 +58,15 @@ router.post("/appointments", async (req, res): Promise<void> => {
     return;
   }
 
+  const appointmentPriority = parsed.data.priority || "normal";
+
   const [appointment] = await db.insert(appointmentsTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     appointmentDate: new Date(parsed.data.appointmentDate),
     duration: parsed.data.duration,
     type: parsed.data.type,
+    priority: appointmentPriority,
     notes: parsed.data.notes,
   }).returning();
 
@@ -90,11 +94,18 @@ router.post("/appointments", async (req, res): Promise<void> => {
 
   const tokenNumber = (maxToken?.max ?? 0) + 1;
 
+  const queuePriorityMap: Record<string, string> = {
+    very_urgent: "emergency",
+    urgent: "urgent",
+    normal: "normal",
+    low: "normal",
+  };
+
   await db.insert(opdQueueTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     tokenNumber,
-    priority: "normal",
+    priority: queuePriorityMap[appointmentPriority] || "normal",
     chiefComplaint: parsed.data.notes,
   });
 

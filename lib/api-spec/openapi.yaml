@@ -1664,6 +1664,9 @@ components:
         status:
           type: string
           enum: [scheduled, completed, cancelled, no_show]
+        priority:
+          type: string
+          enum: [very_urgent, urgent, normal, low]
         notes:
           type: ["string", "null"]
         createdAt:
@@ -1677,6 +1680,7 @@ components:
         - duration
         - type
         - status
+        - priority
         - createdAt
 
     CreateAppointmentBody:
@@ -1694,6 +1698,10 @@ components:
         type:
           type: string
           enum: [consultation, follow_up, procedure, virtual_consultation]
+        priority:
+          type: string
+          enum: [very_urgent, urgent, normal, low]
+          default: normal
         notes:
           type: ["string", "null"]
       required:
@@ -1714,6 +1722,9 @@ components:
         status:
           type: string
           enum: [scheduled, completed, cancelled, no_show]
+        priority:
+          type: string
+          enum: [very_urgent, urgent, normal, low]
         notes:
           type: ["string", "null"]
 

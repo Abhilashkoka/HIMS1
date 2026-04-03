@@ -5,6 +5,7 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { AppointmentPriority } from "./appointmentPriority";
 import type { AppointmentStatus } from "./appointmentStatus";
 import type { AppointmentType } from "./appointmentType";
 
@@ -20,6 +21,7 @@ export interface Appointment {
   duration: number;
   type: AppointmentType;
   status: AppointmentStatus;
+  priority: AppointmentPriority;
   /** @nullable */
   notes?: string | null;
   createdAt: Date;

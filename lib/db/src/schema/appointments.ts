@@ -10,8 +10,9 @@ export const appointmentsTable = pgTable("appointments", {
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
   appointmentDate: timestamp("appointment_date", { withTimezone: true }).notNull(),
   duration: integer("duration").notNull().default(30),
-  type: varchar("type", { length: 20 }).notNull().default("consultation"),
+  type: varchar("type", { length: 30 }).notNull().default("consultation"),
   status: varchar("status", { length: 20 }).notNull().default("scheduled"),
+  priority: varchar("priority", { length: 20 }).notNull().default("normal"),
   notes: text("notes"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
