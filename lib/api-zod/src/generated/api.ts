@@ -318,6 +318,11 @@ export const ListOpdQueueResponseItem = zod.object({
   status: zod.enum(["waiting", "in_consultation", "completed", "cancelled"]),
   priority: zod.enum(["normal", "urgent", "emergency"]),
   chiefComplaint: zod.string().nullish(),
+  symptomsType: zod.string().nullish(),
+  symptomsTitle: zod.string().nullish(),
+  symptomsDescription: zod.string().nullish(),
+  consultationNotes: zod.string().nullish(),
+  knownAllergies: zod.string().nullish(),
   checkInTime: zod.coerce.date(),
   consultationStartTime: zod.coerce.date().nullish(),
   consultationEndTime: zod.coerce.date().nullish(),
@@ -346,6 +351,11 @@ export const UpdateQueueEntryBody = zod.object({
   status: zod
     .enum(["waiting", "in_consultation", "completed", "cancelled"])
     .optional(),
+  symptomsType: zod.string().nullish(),
+  symptomsTitle: zod.string().nullish(),
+  symptomsDescription: zod.string().nullish(),
+  consultationNotes: zod.string().nullish(),
+  knownAllergies: zod.string().nullish(),
 });
 
 export const UpdateQueueEntryResponse = zod.object({
@@ -359,6 +369,11 @@ export const UpdateQueueEntryResponse = zod.object({
   status: zod.enum(["waiting", "in_consultation", "completed", "cancelled"]),
   priority: zod.enum(["normal", "urgent", "emergency"]),
   chiefComplaint: zod.string().nullish(),
+  symptomsType: zod.string().nullish(),
+  symptomsTitle: zod.string().nullish(),
+  symptomsDescription: zod.string().nullish(),
+  consultationNotes: zod.string().nullish(),
+  knownAllergies: zod.string().nullish(),
   checkInTime: zod.coerce.date(),
   consultationStartTime: zod.coerce.date().nullish(),
   consultationEndTime: zod.coerce.date().nullish(),

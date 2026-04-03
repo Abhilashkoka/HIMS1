@@ -201,6 +201,16 @@ export interface QueueEntry {
   priority: QueueEntryPriority;
   /** @nullable */
   chiefComplaint?: string | null;
+  /** @nullable */
+  symptomsType?: string | null;
+  /** @nullable */
+  symptomsTitle?: string | null;
+  /** @nullable */
+  symptomsDescription?: string | null;
+  /** @nullable */
+  consultationNotes?: string | null;
+  /** @nullable */
+  knownAllergies?: string | null;
   checkInTime: string;
   /** @nullable */
   consultationStartTime?: string | null;
@@ -238,6 +248,16 @@ export const UpdateQueueEntryBodyStatus = {
 
 export interface UpdateQueueEntryBody {
   status?: UpdateQueueEntryBodyStatus;
+  /** @nullable */
+  symptomsType?: string | null;
+  /** @nullable */
+  symptomsTitle?: string | null;
+  /** @nullable */
+  symptomsDescription?: string | null;
+  /** @nullable */
+  consultationNotes?: string | null;
+  /** @nullable */
+  knownAllergies?: string | null;
 }
 
 export interface QueueStats {

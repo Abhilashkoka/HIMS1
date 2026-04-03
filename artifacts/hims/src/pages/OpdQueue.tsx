@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   useListOpdQueue,
   useGetQueueStats,
@@ -22,6 +22,9 @@ import {
   CheckCircle2,
   XCircle,
   Video,
+  Save,
+  FileText,
+  AlertTriangle,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -31,6 +34,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 
 const priorityOptions = [
@@ -50,6 +57,60 @@ export default function OpdQueue() {
   const { toast } = useToast();
   const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
 
+  const [consultForm, setConsultForm] = useState({
+    symptomsType: "" as string,
+    symptomsTitle: "",
+    symptomsDescription: "",
+    consultationNotes: "",
+    knownAllergies: "",
+  });
+
+  const selected = queueEntries?.find((e) => e.id === selectedEntry);
+
+  useEffect(() => {
+    if (selected) {
+      setConsultForm({
+        symptomsType: selected.symptomsType || "",
+        symptomsTitle: selected.symptomsTitle || "",
+        symptomsDescription: selected.symptomsDescription || "",
+        consultationNotes: selected.consultationNotes || "",
+        knownAllergies: selected.knownAllergies || "",
+      });
+    }
+  }, [selectedEntry, selected?.id]);
+
+  const handleSaveConsultation = useCallback(() => {
+    if (!selectedEntry) return;
+    updateQueueEntry.mutate(
+      {
+        id: selectedEntry,
+        data: {
+          symptomsType: consultForm.symptomsType || null,
+          symptomsTitle: consultForm.symptomsTitle || null,
+          symptomsDescription: consultForm.symptomsDescription || null,
+          consultationNotes: consultForm.consultationNotes || null,
+          knownAllergies: consultForm.knownAllergies || null,
+        },
+      },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+          toast({ title: "Consultation details saved" });
+        },
+      }
+    );
+  }, [selectedEntry, consultForm, updateQueueEntry, queryClient, toast]);
+
+  const symptomsTypeOptions = [
+    { value: "acute", label: "Acute" },
+    { value: "chronic", label: "Chronic" },
+    { value: "recurring", label: "Recurring" },
+    { value: "progressive", label: "Progressive" },
+    { value: "intermittent", label: "Intermittent" },
+    { value: "sudden_onset", label: "Sudden Onset" },
+    { value: "gradual_onset", label: "Gradual Onset" },
+  ];
+
   const getPriorityStyle = (priority: string) => {
     return priorityOptions.find((p) => p.value === priority)?.color || "bg-gray-100 text-gray-600";
   };
@@ -65,8 +126,6 @@ export default function OpdQueue() {
       }
     );
   };
-
-  const selected = queueEntries?.find((e) => e.id === selectedEntry);
 
   const getPriorityBadge = (priority: string) => {
     switch (priority) {
@@ -316,82 +375,168 @@ export default function OpdQueue() {
 
       <div className="flex-1 flex flex-col bg-background">
         {selected ? (
-          <div className="p-8 space-y-6">
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="text-2xl font-bold">Token #{selected.tokenNumber} - {selected.patientName}</h2>
-                <p className="text-muted-foreground">MRN: {selected.patientMrn} | Dr. {selected.doctorName}</p>
+          <ScrollArea className="flex-1">
+            <div className="p-6 space-y-5">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h2 className="text-xl font-bold">Token #{selected.tokenNumber} - {selected.patientName}</h2>
+                  <p className="text-sm text-muted-foreground">MRN: {selected.patientMrn} | Dr. {selected.doctorName}</p>
+                </div>
+                {getStatusBadge(selected.status)}
               </div>
-              {getStatusBadge(selected.status)}
-            </div>
 
-            <div className="grid grid-cols-3 gap-4">
-              <Card>
-                <CardContent className="pt-4 text-center">
-                  <Clock className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
-                  <p className="text-xs text-muted-foreground">Check-in</p>
-                  <p className="text-sm font-medium">{format(new Date(selected.checkInTime), "h:mm a")}</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="pt-4 text-center">
-                  <Users className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
-                  <p className="text-xs text-muted-foreground">Priority</p>
-                  <p className="text-sm font-medium capitalize">{selected.priority}</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="pt-4 text-center">
-                  <Activity className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
-                  <p className="text-xs text-muted-foreground">Status</p>
-                  <p className="text-sm font-medium capitalize">{selected.status.replace(/_/g, " ")}</p>
-                </CardContent>
-              </Card>
-            </div>
+              <div className="grid grid-cols-3 gap-3">
+                <Card>
+                  <CardContent className="pt-3 pb-3 text-center">
+                    <Clock className="h-4 w-4 mx-auto text-muted-foreground mb-1" />
+                    <p className="text-xs text-muted-foreground">Check-in</p>
+                    <p className="text-sm font-medium">{format(new Date(selected.checkInTime), "h:mm a")}</p>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-3 pb-3 text-center">
+                    <Users className="h-4 w-4 mx-auto text-muted-foreground mb-1" />
+                    <p className="text-xs text-muted-foreground">Priority</p>
+                    <p className="text-sm font-medium capitalize">{selected.priority}</p>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-3 pb-3 text-center">
+                    <Activity className="h-4 w-4 mx-auto text-muted-foreground mb-1" />
+                    <p className="text-xs text-muted-foreground">Status</p>
+                    <p className="text-sm font-medium capitalize">{selected.status.replace(/_/g, " ")}</p>
+                  </CardContent>
+                </Card>
+              </div>
 
-            {selected.chiefComplaint && (
-              <Card>
-                <CardContent className="pt-4">
-                  <p className="text-xs text-muted-foreground mb-1">Chief Complaint / Notes</p>
+              {selected.chiefComplaint && (
+                <div className="bg-muted/30 border rounded-lg p-3">
+                  <p className="text-xs text-muted-foreground mb-1">Chief Complaint</p>
                   <p className="text-sm">{selected.chiefComplaint}</p>
-                </CardContent>
-              </Card>
-            )}
+                </div>
+              )}
 
-            <div className="flex gap-3">
-              {selected.status === "waiting" && (
-                <Button
-                  className="flex-1"
-                  onClick={() => handleStatusChange(selected.id, "in_consultation")}
-                  disabled={updateQueueEntry.isPending}
-                  data-testid="button-start-consultation"
-                >
-                  <PlayCircle className="mr-2 h-4 w-4" /> Start Consultation
-                </Button>
-              )}
-              {selected.status === "in_consultation" && (
-                <Button
-                  className="flex-1 bg-green-600 hover:bg-green-700"
-                  onClick={() => handleStatusChange(selected.id, "completed")}
-                  disabled={updateQueueEntry.isPending}
-                  data-testid="button-complete-consultation"
-                >
-                  <CheckCircle2 className="mr-2 h-4 w-4" /> Complete Consultation
-                </Button>
-              )}
-              {(selected.status === "waiting" || selected.status === "in_consultation") && (
-                <Button
-                  variant="outline"
-                  className="text-destructive"
-                  onClick={() => handleStatusChange(selected.id, "cancelled")}
-                  disabled={updateQueueEntry.isPending}
-                  data-testid="button-cancel-entry"
-                >
-                  <XCircle className="mr-2 h-4 w-4" /> Cancel
-                </Button>
-              )}
+              <Separator />
+
+              <div>
+                <div className="flex items-center gap-2 mb-4">
+                  <FileText className="h-4 w-4 text-primary" />
+                  <h3 className="text-sm font-semibold">Consultation Details</h3>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">Symptoms Type</Label>
+                      <Select
+                        value={consultForm.symptomsType}
+                        onValueChange={(v) => setConsultForm((prev) => ({ ...prev, symptomsType: v }))}
+                      >
+                        <SelectTrigger data-testid="select-symptoms-type">
+                          <SelectValue placeholder="Select type" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {symptomsTypeOptions.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">Symptoms Title</Label>
+                      <Input
+                        data-testid="input-symptoms-title"
+                        placeholder="e.g. Persistent headache"
+                        value={consultForm.symptomsTitle}
+                        onChange={(e) => setConsultForm((prev) => ({ ...prev, symptomsTitle: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Symptoms Description</Label>
+                    <Textarea
+                      data-testid="input-symptoms-description"
+                      placeholder="Describe the symptoms in detail - onset, duration, severity, location, aggravating/relieving factors..."
+                      className="min-h-[80px] resize-none"
+                      value={consultForm.symptomsDescription}
+                      onChange={(e) => setConsultForm((prev) => ({ ...prev, symptomsDescription: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Note</Label>
+                    <Textarea
+                      data-testid="input-consultation-notes"
+                      placeholder="Clinical observations, examination findings, plan of care..."
+                      className="min-h-[80px] resize-none"
+                      value={consultForm.consultationNotes}
+                      onChange={(e) => setConsultForm((prev) => ({ ...prev, consultationNotes: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs flex items-center gap-1">
+                      <AlertTriangle className="h-3 w-3 text-orange-500" />
+                      Any Known Allergies
+                    </Label>
+                    <Input
+                      data-testid="input-known-allergies"
+                      placeholder="e.g. Penicillin, Sulfa drugs, Peanuts, Latex..."
+                      value={consultForm.knownAllergies}
+                      onChange={(e) => setConsultForm((prev) => ({ ...prev, knownAllergies: e.target.value }))}
+                    />
+                  </div>
+
+                  <Button
+                    onClick={handleSaveConsultation}
+                    disabled={updateQueueEntry.isPending}
+                    className="w-full"
+                    data-testid="button-save-consultation"
+                  >
+                    <Save className="mr-2 h-4 w-4" />
+                    {updateQueueEntry.isPending ? "Saving..." : "Save Consultation Details"}
+                  </Button>
+                </div>
+              </div>
+
+              <Separator />
+
+              <div className="flex gap-3">
+                {selected.status === "waiting" && (
+                  <Button
+                    className="flex-1"
+                    onClick={() => handleStatusChange(selected.id, "in_consultation")}
+                    disabled={updateQueueEntry.isPending}
+                    data-testid="button-start-consultation"
+                  >
+                    <PlayCircle className="mr-2 h-4 w-4" /> Start Consultation
+                  </Button>
+                )}
+                {selected.status === "in_consultation" && (
+                  <Button
+                    className="flex-1 bg-green-600 hover:bg-green-700"
+                    onClick={() => handleStatusChange(selected.id, "completed")}
+                    disabled={updateQueueEntry.isPending}
+                    data-testid="button-complete-consultation"
+                  >
+                    <CheckCircle2 className="mr-2 h-4 w-4" /> Complete Consultation
+                  </Button>
+                )}
+                {(selected.status === "waiting" || selected.status === "in_consultation") && (
+                  <Button
+                    variant="outline"
+                    className="text-destructive"
+                    onClick={() => handleStatusChange(selected.id, "cancelled")}
+                    disabled={updateQueueEntry.isPending}
+                    data-testid="button-cancel-entry"
+                  >
+                    <XCircle className="mr-2 h-4 w-4" /> Cancel
+                  </Button>
+                )}
+              </div>
             </div>
-          </div>
+          </ScrollArea>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto p-8">
             <div className="w-24 h-24 rounded-full bg-primary/10 flex items-center justify-center mb-6">

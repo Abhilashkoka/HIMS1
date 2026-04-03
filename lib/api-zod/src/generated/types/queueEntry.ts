@@ -23,6 +23,16 @@ export interface QueueEntry {
   priority: QueueEntryPriority;
   /** @nullable */
   chiefComplaint?: string | null;
+  /** @nullable */
+  symptomsType?: string | null;
+  /** @nullable */
+  symptomsTitle?: string | null;
+  /** @nullable */
+  symptomsDescription?: string | null;
+  /** @nullable */
+  consultationNotes?: string | null;
+  /** @nullable */
+  knownAllergies?: string | null;
   checkInTime: Date;
   /** @nullable */
   consultationStartTime?: Date | null;

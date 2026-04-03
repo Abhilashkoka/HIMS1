@@ -45,6 +45,11 @@ router.get("/opd/queue", async (req, res): Promise<void> => {
       status: opdQueueTable.status,
       priority: opdQueueTable.priority,
       chiefComplaint: opdQueueTable.chiefComplaint,
+      symptomsType: opdQueueTable.symptomsType,
+      symptomsTitle: opdQueueTable.symptomsTitle,
+      symptomsDescription: opdQueueTable.symptomsDescription,
+      consultationNotes: opdQueueTable.consultationNotes,
+      knownAllergies: opdQueueTable.knownAllergies,
       checkInTime: opdQueueTable.checkInTime,
       consultationStartTime: opdQueueTable.consultationStartTime,
       consultationEndTime: opdQueueTable.consultationEndTime,
@@ -124,6 +129,11 @@ router.patch("/opd/queue/:id", async (req, res): Promise<void> => {
       updates.consultationEndTime = new Date();
     }
   }
+  if (parsed.data.symptomsType !== undefined) updates.symptomsType = parsed.data.symptomsType;
+  if (parsed.data.symptomsTitle !== undefined) updates.symptomsTitle = parsed.data.symptomsTitle;
+  if (parsed.data.symptomsDescription !== undefined) updates.symptomsDescription = parsed.data.symptomsDescription;
+  if (parsed.data.consultationNotes !== undefined) updates.consultationNotes = parsed.data.consultationNotes;
+  if (parsed.data.knownAllergies !== undefined) updates.knownAllergies = parsed.data.knownAllergies;
 
   const [entry] = await db.update(opdQueueTable).set(updates).where(eq(opdQueueTable.id, params.data.id)).returning();
   if (!entry) {

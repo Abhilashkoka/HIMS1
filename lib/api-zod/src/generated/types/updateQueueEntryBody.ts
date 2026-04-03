@@ -9,4 +9,14 @@ import type { UpdateQueueEntryBodyStatus } from "./updateQueueEntryBodyStatus";
 
 export interface UpdateQueueEntryBody {
   status?: UpdateQueueEntryBodyStatus;
+  /** @nullable */
+  symptomsType?: string | null;
+  /** @nullable */
+  symptomsTitle?: string | null;
+  /** @nullable */
+  symptomsDescription?: string | null;
+  /** @nullable */
+  consultationNotes?: string | null;
+  /** @nullable */
+  knownAllergies?: string | null;
 }

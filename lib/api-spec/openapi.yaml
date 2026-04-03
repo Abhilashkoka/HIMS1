@@ -1225,6 +1225,16 @@ components:
           enum: [normal, urgent, emergency]
         chiefComplaint:
           type: ["string", "null"]
+        symptomsType:
+          type: ["string", "null"]
+        symptomsTitle:
+          type: ["string", "null"]
+        symptomsDescription:
+          type: ["string", "null"]
+        consultationNotes:
+          type: ["string", "null"]
+        knownAllergies:
+          type: ["string", "null"]
         checkInTime:
           type: string
           format: date-time
@@ -1269,6 +1279,16 @@ components:
         status:
           type: string
           enum: [waiting, in_consultation, completed, cancelled]
+        symptomsType:
+          type: ["string", "null"]
+        symptomsTitle:
+          type: ["string", "null"]
+        symptomsDescription:
+          type: ["string", "null"]
+        consultationNotes:
+          type: ["string", "null"]
+        knownAllergies:
+          type: ["string", "null"]
 
     QueueStats:
       type: object
