@@ -31,7 +31,7 @@ pnpm workspace monorepo using TypeScript. Hospital Information Management System
 - **Patients** (`/patients`) - Patient list with search, add patient dialog
 - **Patient Detail** (`/patients/:id`) - Patient overview with vitals, timeline, prescriptions, lab reports
 - **OPD Queue** (`/opd`) - Queue management with waiting/active/appointments tabs, consultation workspace
-- **Consultation** (`/opd/consultation/:queueId`) - Full consultation page with 10 tabs: Overview, Visits, Vitals, Medication, Procedures/Operations, Charges, Payments, Virtual Consultations, Treatment History, Timeline
+- **Consultation** (`/opd/consultation/:queueId`) - Full consultation page with 11 tabs: Overview, Visits, Vitals, Lab Investigation (Pathology/Radiology), Medication, Procedures/Operations, Charges, Payments, Virtual Consultations, Treatment History, Timeline
 - **Visit History** (`/opd/visits`) - All OPD visit records
 - **Prescriptions** (`/opd/prescriptions`) - Digital prescription management
 - **IPD Module** (`/ipd`) - Bed management grid, admissions list, admit/discharge

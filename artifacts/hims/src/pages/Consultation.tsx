@@ -35,6 +35,9 @@ import {
   Droplets,
   Save,
   Stethoscope,
+  Microscope,
+  FlaskConical,
+  ScanLine,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -208,6 +211,7 @@ export default function Consultation() {
             <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Overview</TabsTrigger>
             <TabsTrigger value="visits" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Visits</TabsTrigger>
             <TabsTrigger value="vitals" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Vitals</TabsTrigger>
+            <TabsTrigger value="lab-investigation" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Lab Investigation</TabsTrigger>
             <TabsTrigger value="medication" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Medication</TabsTrigger>
             <TabsTrigger value="procedures" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Procedures / Operations</TabsTrigger>
             <TabsTrigger value="charges" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Charges</TabsTrigger>
@@ -365,6 +369,10 @@ export default function Consultation() {
             )}
           </TabsContent>
 
+          <TabsContent value="lab-investigation" className="mt-0 p-6">
+            <LabInvestigationTab labReports={labReports || []} />
+          </TabsContent>
+
           <TabsContent value="medication" className="mt-0 p-6">
             <h3 className="text-lg font-semibold mb-4">Medication / Prescriptions</h3>
             {!prescriptions || prescriptions.length === 0 ? (
@@ -519,6 +527,138 @@ export default function Consultation() {
           </TabsContent>
         </ScrollArea>
       </Tabs>
+    </div>
+  );
+}
+
+const PATHOLOGY_CATEGORIES = [
+  "hematology", "biochemistry", "microbiology", "serology", "immunology",
+  "histopathology", "cytology", "urinalysis", "clinical_pathology", "pathology",
+];
+
+const RADIOLOGY_CATEGORIES = [
+  "radiology", "x-ray", "ultrasound", "ct_scan", "mri", "pet_scan",
+  "fluoroscopy", "mammography", "angiography", "nuclear_medicine",
+];
+
+function classifyReport(category: string): "pathology" | "radiology" | "other" {
+  const lower = category.toLowerCase().replace(/[\s-]/g, "_");
+  if (PATHOLOGY_CATEGORIES.some((c) => lower.includes(c))) return "pathology";
+  if (RADIOLOGY_CATEGORIES.some((c) => lower.includes(c))) return "radiology";
+  return "other";
+}
+
+function getStatusColor(status: string) {
+  if (status === "completed") return "bg-green-100 text-green-700 border-green-200";
+  if (status === "processing") return "bg-blue-100 text-blue-700 border-blue-200";
+  return "bg-amber-100 text-amber-700 border-amber-200";
+}
+
+function LabInvestigationTab({ labReports }: { labReports: Array<{ id: number; testName: string; testCategory: string; status: string; results?: string | null; normalRange?: string | null; remarks?: string | null; orderedAt: string; completedAt?: string | null; doctorName?: string | null }> }) {
+  const [activeSection, setActiveSection] = useState<"pathology" | "radiology">("pathology");
+
+  const pathologyReports = labReports.filter((r) => {
+    const cls = classifyReport(r.testCategory);
+    return cls === "pathology" || cls === "other";
+  });
+  const radiologyReports = labReports.filter((r) => classifyReport(r.testCategory) === "radiology");
+
+  const activeReports = activeSection === "pathology" ? pathologyReports : radiologyReports;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg font-semibold">Lab Investigation</h3>
+      </div>
+
+      <div className="flex gap-2">
+        <Button
+          variant={activeSection === "pathology" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setActiveSection("pathology")}
+          data-testid="tab-pathology"
+        >
+          <FlaskConical className="h-3.5 w-3.5 mr-1.5" />
+          Pathology ({pathologyReports.length})
+        </Button>
+        <Button
+          variant={activeSection === "radiology" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setActiveSection("radiology")}
+          data-testid="tab-radiology"
+        >
+          <ScanLine className="h-3.5 w-3.5 mr-1.5" />
+          Radiology ({radiologyReports.length})
+        </Button>
+      </div>
+
+      {activeReports.length === 0 ? (
+        <EmptyState
+          icon={activeSection === "pathology" ? <FlaskConical className="h-8 w-8" /> : <ScanLine className="h-8 w-8" />}
+          text={`No ${activeSection} reports on record`}
+        />
+      ) : (
+        <div className="space-y-3">
+          {activeReports.map((report) => (
+            <Card key={report.id}>
+              <CardContent className="py-4">
+                <div className="flex justify-between items-start mb-2">
+                  <div className="flex items-center gap-2">
+                    {classifyReport(report.testCategory) === "radiology" ? (
+                      <ScanLine className="h-4 w-4 text-purple-500" />
+                    ) : (
+                      <FlaskConical className="h-4 w-4 text-teal-500" />
+                    )}
+                    <div>
+                      <p className="font-medium text-sm">{report.testName}</p>
+                      <p className="text-xs text-muted-foreground">{report.testCategory}</p>
+                    </div>
+                  </div>
+                  <Badge variant="outline" className={`text-xs ${getStatusColor(report.status)}`}>
+                    {report.status}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 mt-3 text-sm">
+                  <div>
+                    <span className="text-muted-foreground text-xs block">Ordered</span>
+                    <span className="font-medium">{format(new Date(report.orderedAt), "MMM d, yyyy h:mm a")}</span>
+                  </div>
+                  {report.completedAt && (
+                    <div>
+                      <span className="text-muted-foreground text-xs block">Completed</span>
+                      <span className="font-medium">{format(new Date(report.completedAt), "MMM d, yyyy h:mm a")}</span>
+                    </div>
+                  )}
+                  {report.doctorName && (
+                    <div>
+                      <span className="text-muted-foreground text-xs block">Ordered By</span>
+                      <span className="font-medium">{report.doctorName}</span>
+                    </div>
+                  )}
+                  {report.normalRange && (
+                    <div>
+                      <span className="text-muted-foreground text-xs block">Normal Range</span>
+                      <span className="font-medium">{report.normalRange}</span>
+                    </div>
+                  )}
+                </div>
+                {report.results && (
+                  <div className="mt-3 bg-muted/30 rounded-md p-3">
+                    <span className="text-xs text-muted-foreground block mb-1">Results</span>
+                    <p className="text-sm whitespace-pre-wrap">{report.results}</p>
+                  </div>
+                )}
+                {report.remarks && (
+                  <div className="mt-2">
+                    <span className="text-xs text-muted-foreground block mb-0.5">Remarks</span>
+                    <p className="text-sm text-muted-foreground">{report.remarks}</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
