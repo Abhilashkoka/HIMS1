@@ -3,9 +3,11 @@ import {
   useListAppointments,
   useCreateAppointment,
   useUpdateAppointment,
+  useCreatePatient,
   useListPatients,
   useListDoctors,
   getListAppointmentsQueryKey,
+  getListPatientsQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,10 +15,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { Calendar, Plus, Clock } from "lucide-react";
+import { Calendar, Plus, Clock, UserPlus, ChevronDown, ChevronUp, Check } from "lucide-react";
 
 const initialForm = {
   patientId: "",
@@ -27,17 +30,29 @@ const initialForm = {
   notes: "",
 };
 
+const initialNewPatient = {
+  firstName: "",
+  lastName: "",
+  dateOfBirth: "",
+  gender: "male" as "male" | "female" | "other",
+  phone: "",
+};
+
 export default function Appointments() {
   const { data: appointments, isLoading } = useListAppointments();
   const { data: patients } = useListPatients();
   const { data: doctors } = useListDoctors();
   const createAppointment = useCreateAppointment();
   const updateAppointment = useUpdateAppointment();
+  const createPatient = useCreatePatient();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ ...initialForm });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [showNewPatient, setShowNewPatient] = useState(false);
+  const [newPatient, setNewPatient] = useState({ ...initialNewPatient });
+  const [newPatientErrors, setNewPatientErrors] = useState<Record<string, string>>({});
 
   const validate = () => {
     const errs: Record<string, string> = {};
@@ -46,6 +61,53 @@ export default function Appointments() {
     if (!form.appointmentDate) errs.appointmentDate = "Please select date and time";
     if (!form.duration || parseInt(form.duration) <= 0) errs.duration = "Enter a valid duration";
     return errs;
+  };
+
+  const handleRegisterPatient = () => {
+    const errs: Record<string, string> = {};
+    if (!newPatient.firstName.trim()) errs.firstName = "Required";
+    if (!newPatient.lastName.trim()) errs.lastName = "Required";
+    if (!newPatient.dateOfBirth) errs.dateOfBirth = "Required";
+    if (!newPatient.phone.trim()) errs.phone = "Required";
+    if (Object.keys(errs).length > 0) {
+      setNewPatientErrors(errs);
+      return;
+    }
+    setNewPatientErrors({});
+
+    createPatient.mutate(
+      {
+        data: {
+          firstName: newPatient.firstName.trim(),
+          lastName: newPatient.lastName.trim(),
+          dateOfBirth: newPatient.dateOfBirth,
+          gender: newPatient.gender,
+          phone: newPatient.phone.trim(),
+          email: null,
+          address: null,
+          bloodGroup: null,
+          allergies: null,
+          medicalHistory: null,
+          emergencyContact: null,
+          emergencyPhone: null,
+          insuranceProvider: null,
+          insuranceId: null,
+        },
+      },
+      {
+        onSuccess: (patient) => {
+          queryClient.invalidateQueries({ queryKey: getListPatientsQueryKey() });
+          setForm((prev) => ({ ...prev, patientId: String(patient.id) }));
+          setErrors((prev) => ({ ...prev, patientId: "" }));
+          setShowNewPatient(false);
+          setNewPatient({ ...initialNewPatient });
+          toast({ title: "Patient registered", description: `${patient.firstName} ${patient.lastName} has been added.` });
+        },
+        onError: (error) => {
+          toast({ title: "Failed to register patient", description: String(error), variant: "destructive" });
+        },
+      }
+    );
   };
 
   const handleCreate = () => {
@@ -75,6 +137,7 @@ export default function Appointments() {
           setOpen(false);
           setForm({ ...initialForm });
           setErrors({});
+          setShowNewPatient(false);
         },
         onError: (error) => {
           toast({ title: "Failed to schedule appointment", description: String(error), variant: "destructive" });
@@ -82,6 +145,16 @@ export default function Appointments() {
       }
     );
   };
+
+  const resetDialog = () => {
+    setForm({ ...initialForm });
+    setErrors({});
+    setShowNewPatient(false);
+    setNewPatient({ ...initialNewPatient });
+    setNewPatientErrors({});
+  };
+
+  const selectedPatientName = patients?.find((p) => String(p.id) === form.patientId);
 
   const statusColors: Record<string, string> = {
     scheduled: "bg-blue-100 text-blue-700",
@@ -97,11 +170,11 @@ export default function Appointments() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-appointments-title">Appointments</h1>
           <p className="text-muted-foreground">Schedule and manage patient appointments.</p>
         </div>
-        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setForm({ ...initialForm }); setErrors({}); } }}>
+        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) resetDialog(); }}>
           <DialogTrigger asChild>
             <Button data-testid="button-new-appointment"><Plus className="h-4 w-4 mr-2" /> New Appointment</Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Schedule Appointment</DialogTitle>
               <DialogDescription>Fill in all fields to schedule a new appointment.</DialogDescription>
@@ -123,7 +196,100 @@ export default function Appointments() {
                   </SelectContent>
                 </Select>
                 {errors.patientId && <p className="text-xs text-destructive">{errors.patientId}</p>}
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-primary px-0 h-auto font-normal"
+                  data-testid="button-toggle-new-patient"
+                  onClick={() => setShowNewPatient(!showNewPatient)}
+                >
+                  {showNewPatient ? (
+                    <><ChevronUp className="h-3.5 w-3.5 mr-1" /> Hide registration form</>
+                  ) : (
+                    <><UserPlus className="h-3.5 w-3.5 mr-1" /> Register new patient</>
+                  )}
+                </Button>
+
+                {showNewPatient && (
+                  <div className="border rounded-lg p-4 space-y-3 bg-muted/30" data-testid="new-patient-form">
+                    <p className="text-sm font-medium">Quick Patient Registration</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-xs">First Name <span className="text-destructive">*</span></Label>
+                        <Input
+                          data-testid="input-new-patient-first-name"
+                          className={newPatientErrors.firstName ? "border-destructive" : ""}
+                          value={newPatient.firstName}
+                          onChange={(e) => { setNewPatient((p) => ({ ...p, firstName: e.target.value })); setNewPatientErrors((p) => ({ ...p, firstName: "" })); }}
+                          placeholder="First name"
+                        />
+                        {newPatientErrors.firstName && <p className="text-xs text-destructive">{newPatientErrors.firstName}</p>}
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">Last Name <span className="text-destructive">*</span></Label>
+                        <Input
+                          data-testid="input-new-patient-last-name"
+                          className={newPatientErrors.lastName ? "border-destructive" : ""}
+                          value={newPatient.lastName}
+                          onChange={(e) => { setNewPatient((p) => ({ ...p, lastName: e.target.value })); setNewPatientErrors((p) => ({ ...p, lastName: "" })); }}
+                          placeholder="Last name"
+                        />
+                        {newPatientErrors.lastName && <p className="text-xs text-destructive">{newPatientErrors.lastName}</p>}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-xs">Date of Birth <span className="text-destructive">*</span></Label>
+                        <Input
+                          type="date"
+                          data-testid="input-new-patient-dob"
+                          className={newPatientErrors.dateOfBirth ? "border-destructive" : ""}
+                          value={newPatient.dateOfBirth}
+                          onChange={(e) => { setNewPatient((p) => ({ ...p, dateOfBirth: e.target.value })); setNewPatientErrors((p) => ({ ...p, dateOfBirth: "" })); }}
+                        />
+                        {newPatientErrors.dateOfBirth && <p className="text-xs text-destructive">{newPatientErrors.dateOfBirth}</p>}
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">Gender</Label>
+                        <Select value={newPatient.gender} onValueChange={(v) => setNewPatient((p) => ({ ...p, gender: v as "male" | "female" | "other" }))}>
+                          <SelectTrigger data-testid="select-new-patient-gender"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="male">Male</SelectItem>
+                            <SelectItem value="female">Female</SelectItem>
+                            <SelectItem value="other">Other</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Phone <span className="text-destructive">*</span></Label>
+                      <Input
+                        data-testid="input-new-patient-phone"
+                        className={newPatientErrors.phone ? "border-destructive" : ""}
+                        value={newPatient.phone}
+                        onChange={(e) => { setNewPatient((p) => ({ ...p, phone: e.target.value })); setNewPatientErrors((p) => ({ ...p, phone: "" })); }}
+                        placeholder="+91-XXXXXXXXXX"
+                      />
+                      {newPatientErrors.phone && <p className="text-xs text-destructive">{newPatientErrors.phone}</p>}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="w-full"
+                      onClick={handleRegisterPatient}
+                      disabled={createPatient.isPending}
+                      data-testid="button-register-new-patient"
+                    >
+                      {createPatient.isPending ? "Registering..." : <><Check className="h-3.5 w-3.5 mr-1" /> Register & Select Patient</>}
+                    </Button>
+                  </div>
+                )}
               </div>
+
+              <Separator />
+
               <div className="space-y-2">
                 <Label>Doctor <span className="text-destructive">*</span></Label>
                 <Select
