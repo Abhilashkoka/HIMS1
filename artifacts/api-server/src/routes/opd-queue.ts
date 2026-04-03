@@ -1,0 +1,184 @@
+import { Router, type IRouter } from "express";
+import { eq, and, sql, desc } from "drizzle-orm";
+import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import {
+  ListOpdQueueQueryParams,
+  ListOpdQueueResponse,
+  AddToOpdQueueBody,
+  UpdateQueueEntryParams,
+  UpdateQueueEntryBody,
+  UpdateQueueEntryResponse,
+  RemoveFromOpdQueueParams,
+  GetQueueStatsResponse,
+} from "@workspace/api-zod";
+
+const router: IRouter = Router();
+
+router.get("/opd/queue", async (req, res): Promise<void> => {
+  const params = ListOpdQueueQueryParams.safeParse(req.query);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  let conditions = [];
+  if (params.data.status) conditions.push(eq(opdQueueTable.status, params.data.status));
+  if (params.data.doctorId) conditions.push(eq(opdQueueTable.doctorId, params.data.doctorId));
+  if (params.data.date) {
+    const dateStart = new Date(params.data.date);
+    dateStart.setHours(0, 0, 0, 0);
+    const dateEnd = new Date(params.data.date);
+    dateEnd.setHours(23, 59, 59, 999);
+    conditions.push(sql`${opdQueueTable.checkInTime} >= ${dateStart}`);
+    conditions.push(sql`${opdQueueTable.checkInTime} <= ${dateEnd}`);
+  }
+
+  const query = db
+    .select({
+      id: opdQueueTable.id,
+      patientId: opdQueueTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientMrn: patientsTable.mrn,
+      doctorId: opdQueueTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      tokenNumber: opdQueueTable.tokenNumber,
+      status: opdQueueTable.status,
+      priority: opdQueueTable.priority,
+      chiefComplaint: opdQueueTable.chiefComplaint,
+      checkInTime: opdQueueTable.checkInTime,
+      consultationStartTime: opdQueueTable.consultationStartTime,
+      consultationEndTime: opdQueueTable.consultationEndTime,
+      createdAt: opdQueueTable.createdAt,
+    })
+    .from(opdQueueTable)
+    .leftJoin(patientsTable, eq(opdQueueTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(opdQueueTable.doctorId, doctorsTable.id))
+    .orderBy(opdQueueTable.tokenNumber);
+
+  const entries = conditions.length > 0
+    ? await query.where(and(...conditions))
+    : await query;
+
+  res.json(ListOpdQueueResponse.parse(entries));
+});
+
+router.post("/opd/queue", async (req, res): Promise<void> => {
+  const parsed = AddToOpdQueueBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayEnd = new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+
+  const [maxToken] = await db
+    .select({ max: sql<number>`COALESCE(MAX(${opdQueueTable.tokenNumber}), 0)` })
+    .from(opdQueueTable)
+    .where(and(
+      sql`${opdQueueTable.checkInTime} >= ${today}`,
+      sql`${opdQueueTable.checkInTime} <= ${todayEnd}`
+    ));
+
+  const tokenNumber = (maxToken?.max ?? 0) + 1;
+
+  const [entry] = await db.insert(opdQueueTable).values({
+    patientId: parsed.data.patientId,
+    doctorId: parsed.data.doctorId,
+    tokenNumber,
+    priority: parsed.data.priority || "normal",
+    chiefComplaint: parsed.data.chiefComplaint,
+  }).returning();
+
+  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+  await db.insert(activityLogTable).values({
+    type: "queue_add",
+    description: `Patient ${patient?.firstName} ${patient?.lastName} added to OPD queue (Token #${tokenNumber})`,
+    patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
+  });
+
+  res.status(201).json(entry);
+});
+
+router.patch("/opd/queue/:id", async (req, res): Promise<void> => {
+  const params = UpdateQueueEntryParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const parsed = UpdateQueueEntryBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const updates: Record<string, unknown> = {};
+  if (parsed.data.status) {
+    updates.status = parsed.data.status;
+    if (parsed.data.status === "in_consultation") {
+      updates.consultationStartTime = new Date();
+    } else if (parsed.data.status === "completed") {
+      updates.consultationEndTime = new Date();
+    }
+  }
+
+  const [entry] = await db.update(opdQueueTable).set(updates).where(eq(opdQueueTable.id, params.data.id)).returning();
+  if (!entry) {
+    res.status(404).json({ error: "Queue entry not found" });
+    return;
+  }
+
+  res.json(UpdateQueueEntryResponse.parse(entry));
+});
+
+router.delete("/opd/queue/:id", async (req, res): Promise<void> => {
+  const params = RemoveFromOpdQueueParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const [entry] = await db.delete(opdQueueTable).where(eq(opdQueueTable.id, params.data.id)).returning();
+  if (!entry) {
+    res.status(404).json({ error: "Queue entry not found" });
+    return;
+  }
+
+  res.sendStatus(204);
+});
+
+router.get("/opd/queue/stats", async (_req, res): Promise<void> => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayEnd = new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+
+  const todayCondition = and(
+    sql`${opdQueueTable.checkInTime} >= ${today}`,
+    sql`${opdQueueTable.checkInTime} <= ${todayEnd}`
+  );
+
+  const [stats] = await db
+    .select({
+      totalWaiting: sql<number>`COUNT(*) FILTER (WHERE ${opdQueueTable.status} = 'waiting')`,
+      totalInConsultation: sql<number>`COUNT(*) FILTER (WHERE ${opdQueueTable.status} = 'in_consultation')`,
+      totalCompleted: sql<number>`COUNT(*) FILTER (WHERE ${opdQueueTable.status} = 'completed')`,
+      totalToday: sql<number>`COUNT(*)`,
+      averageWaitTime: sql<number>`COALESCE(AVG(EXTRACT(EPOCH FROM (COALESCE(${opdQueueTable.consultationStartTime}, NOW()) - ${opdQueueTable.checkInTime})) / 60) FILTER (WHERE ${opdQueueTable.status} != 'cancelled'), 0)`,
+    })
+    .from(opdQueueTable)
+    .where(todayCondition!);
+
+  res.json(GetQueueStatsResponse.parse({
+    totalWaiting: Number(stats?.totalWaiting ?? 0),
+    totalInConsultation: Number(stats?.totalInConsultation ?? 0),
+    totalCompleted: Number(stats?.totalCompleted ?? 0),
+    totalToday: Number(stats?.totalToday ?? 0),
+    averageWaitTime: Math.round(Number(stats?.averageWaitTime ?? 0)),
+  }));
+});
+
+export default router;

@@ -1,0 +1,233 @@
+import { Router, type IRouter } from "express";
+import { eq, desc, sql } from "drizzle-orm";
+import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import {
+  ListIpdAdmissionsQueryParams,
+  ListIpdAdmissionsResponse,
+  CreateIpdAdmissionBody,
+  GetIpdAdmissionParams,
+  GetIpdAdmissionResponse,
+  UpdateIpdAdmissionParams,
+  UpdateIpdAdmissionBody,
+  UpdateIpdAdmissionResponse,
+  ListBedsQueryParams,
+  ListBedsResponse,
+  CreateBedBody,
+  UpdateBedParams,
+  UpdateBedBody,
+  UpdateBedResponse,
+} from "@workspace/api-zod";
+
+const router: IRouter = Router();
+
+router.get("/ipd/admissions", async (req, res): Promise<void> => {
+  const params = ListIpdAdmissionsQueryParams.safeParse(req.query);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  let conditions = [];
+  if (params.data.status) conditions.push(eq(ipdAdmissionsTable.status, params.data.status));
+
+  const baseQuery = db
+    .select({
+      id: ipdAdmissionsTable.id,
+      patientId: ipdAdmissionsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      doctorId: ipdAdmissionsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      bedId: ipdAdmissionsTable.bedId,
+      bedNumber: bedsTable.bedNumber,
+      wardName: wardsTable.name,
+      admissionDate: ipdAdmissionsTable.admissionDate,
+      dischargeDate: ipdAdmissionsTable.dischargeDate,
+      diagnosis: ipdAdmissionsTable.diagnosis,
+      status: ipdAdmissionsTable.status,
+      notes: ipdAdmissionsTable.notes,
+      createdAt: ipdAdmissionsTable.createdAt,
+      updatedAt: ipdAdmissionsTable.updatedAt,
+    })
+    .from(ipdAdmissionsTable)
+    .leftJoin(patientsTable, eq(ipdAdmissionsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id))
+    .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
+    .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .orderBy(desc(ipdAdmissionsTable.admissionDate));
+
+  const admissions = conditions.length > 0
+    ? await baseQuery.where(conditions[0])
+    : await baseQuery;
+
+  res.json(ListIpdAdmissionsResponse.parse(admissions));
+});
+
+router.post("/ipd/admissions", async (req, res): Promise<void> => {
+  const parsed = CreateIpdAdmissionBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const [admission] = await db.insert(ipdAdmissionsTable).values({
+    patientId: parsed.data.patientId,
+    doctorId: parsed.data.doctorId,
+    bedId: parsed.data.bedId,
+    diagnosis: parsed.data.diagnosis,
+    notes: parsed.data.notes,
+  }).returning();
+
+  if (parsed.data.bedId) {
+    await db.update(bedsTable).set({ status: "occupied", patientId: parsed.data.patientId }).where(eq(bedsTable.id, parsed.data.bedId));
+  }
+
+  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+  await db.insert(activityLogTable).values({
+    type: "admission",
+    description: `Patient ${patient?.firstName} ${patient?.lastName} admitted to IPD`,
+    patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
+  });
+
+  res.status(201).json(admission);
+});
+
+router.get("/ipd/admissions/:id", async (req, res): Promise<void> => {
+  const params = GetIpdAdmissionParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const [admission] = await db
+    .select({
+      id: ipdAdmissionsTable.id,
+      patientId: ipdAdmissionsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      doctorId: ipdAdmissionsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      bedId: ipdAdmissionsTable.bedId,
+      bedNumber: bedsTable.bedNumber,
+      wardName: wardsTable.name,
+      admissionDate: ipdAdmissionsTable.admissionDate,
+      dischargeDate: ipdAdmissionsTable.dischargeDate,
+      diagnosis: ipdAdmissionsTable.diagnosis,
+      status: ipdAdmissionsTable.status,
+      notes: ipdAdmissionsTable.notes,
+      createdAt: ipdAdmissionsTable.createdAt,
+      updatedAt: ipdAdmissionsTable.updatedAt,
+    })
+    .from(ipdAdmissionsTable)
+    .leftJoin(patientsTable, eq(ipdAdmissionsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id))
+    .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
+    .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .where(eq(ipdAdmissionsTable.id, params.data.id));
+
+  if (!admission) {
+    res.status(404).json({ error: "Admission not found" });
+    return;
+  }
+
+  res.json(GetIpdAdmissionResponse.parse(admission));
+});
+
+router.patch("/ipd/admissions/:id", async (req, res): Promise<void> => {
+  const params = UpdateIpdAdmissionParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const parsed = UpdateIpdAdmissionBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const updates: Record<string, unknown> = { ...parsed.data };
+  if (parsed.data.dischargeDate) {
+    updates.dischargeDate = new Date(parsed.data.dischargeDate);
+  }
+  if (parsed.data.status === "discharged") {
+    updates.dischargeDate = updates.dischargeDate || new Date();
+    const [existing] = await db.select().from(ipdAdmissionsTable).where(eq(ipdAdmissionsTable.id, params.data.id));
+    if (existing?.bedId) {
+      await db.update(bedsTable).set({ status: "available", patientId: null }).where(eq(bedsTable.id, existing.bedId));
+    }
+  }
+
+  const [admission] = await db.update(ipdAdmissionsTable).set(updates).where(eq(ipdAdmissionsTable.id, params.data.id)).returning();
+  if (!admission) {
+    res.status(404).json({ error: "Admission not found" });
+    return;
+  }
+
+  res.json(UpdateIpdAdmissionResponse.parse(admission));
+});
+
+router.get("/ipd/beds", async (req, res): Promise<void> => {
+  const params = ListBedsQueryParams.safeParse(req.query);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  let conditions = [];
+  if (params.data.wardId) conditions.push(eq(bedsTable.wardId, params.data.wardId));
+  if (params.data.status) conditions.push(eq(bedsTable.status, params.data.status));
+
+  const baseQuery = db
+    .select({
+      id: bedsTable.id,
+      bedNumber: bedsTable.bedNumber,
+      wardId: bedsTable.wardId,
+      wardName: wardsTable.name,
+      status: bedsTable.status,
+      patientId: bedsTable.patientId,
+      patientName: sql<string>`CASE WHEN ${patientsTable.id} IS NOT NULL THEN concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName}) ELSE NULL END`,
+    })
+    .from(bedsTable)
+    .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .leftJoin(patientsTable, eq(bedsTable.patientId, patientsTable.id));
+
+  const beds = conditions.length > 0
+    ? await baseQuery.where(conditions[0])
+    : await baseQuery;
+
+  res.json(ListBedsResponse.parse(beds));
+});
+
+router.post("/ipd/beds", async (req, res): Promise<void> => {
+  const parsed = CreateBedBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const [bed] = await db.insert(bedsTable).values(parsed.data).returning();
+  res.status(201).json(bed);
+});
+
+router.patch("/ipd/beds/:id", async (req, res): Promise<void> => {
+  const params = UpdateBedParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const parsed = UpdateBedBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const [bed] = await db.update(bedsTable).set(parsed.data).where(eq(bedsTable.id, params.data.id)).returning();
+  if (!bed) {
+    res.status(404).json({ error: "Bed not found" });
+    return;
+  }
+
+  res.json(UpdateBedResponse.parse(bed));
+});
+
+export default router;

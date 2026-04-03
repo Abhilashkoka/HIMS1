@@ -1,15 +1,39 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Hospital Information Management System API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: patients
+    description: Patient management
+  - name: departments
+    description: Department management
+  - name: doctors
+    description: Doctor management
+  - name: opd-queue
+    description: OPD queue management
+  - name: opd-visits
+    description: OPD visit records
+  - name: prescriptions
+    description: Digital prescriptions
+  - name: lab-reports
+    description: Lab reports and test results
+  - name: ipd-admissions
+    description: IPD admission management
+  - name: ipd-beds
+    description: IPD bed management
+  - name: appointments
+    description: Appointment scheduling
+  - name: settings
+    description: Application settings
+  - name: dashboard
+    description: Dashboard and analytics
+
 paths:
   /healthz:
     get:
@@ -24,6 +48,927 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  # ── Patients ──
+  /patients:
+    get:
+      operationId: listPatients
+      tags: [patients]
+      summary: List all patients
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Patient list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Patient"
+    post:
+      operationId: createPatient
+      tags: [patients]
+      summary: Register a new patient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePatientBody"
+      responses:
+        "201":
+          description: Patient created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Patient"
+
+  /patients/{id}:
+    get:
+      operationId: getPatient
+      tags: [patients]
+      summary: Get patient details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Patient details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Patient"
+        "404":
+          description: Not found
+    patch:
+      operationId: updatePatient
+      tags: [patients]
+      summary: Update patient information
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePatientBody"
+      responses:
+        "200":
+          description: Patient updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Patient"
+    delete:
+      operationId: deletePatient
+      tags: [patients]
+      summary: Delete patient record
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Patient deleted
+
+  /patients/{id}/timeline:
+    get:
+      operationId: getPatientTimeline
+      tags: [patients]
+      summary: Get patient medical timeline
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Patient timeline
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TimelineEntry"
+
+  /patients/{id}/vitals:
+    get:
+      operationId: getPatientVitals
+      tags: [patients]
+      summary: Get patient vitals history
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Patient vitals
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Vitals"
+    post:
+      operationId: recordVitals
+      tags: [patients]
+      summary: Record patient vitals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVitalsBody"
+      responses:
+        "201":
+          description: Vitals recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vitals"
+
+  # ── Departments ──
+  /departments:
+    get:
+      operationId: listDepartments
+      tags: [departments]
+      summary: List departments
+      responses:
+        "200":
+          description: Department list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Department"
+    post:
+      operationId: createDepartment
+      tags: [departments]
+      summary: Create department
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDepartmentBody"
+      responses:
+        "201":
+          description: Department created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Department"
+
+  # ── Doctors ──
+  /doctors:
+    get:
+      operationId: listDoctors
+      tags: [doctors]
+      summary: List doctors
+      parameters:
+        - name: departmentId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Doctor list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Doctor"
+    post:
+      operationId: createDoctor
+      tags: [doctors]
+      summary: Create doctor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDoctorBody"
+      responses:
+        "201":
+          description: Doctor created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Doctor"
+
+  /doctors/{id}:
+    get:
+      operationId: getDoctor
+      tags: [doctors]
+      summary: Get doctor details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Doctor details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Doctor"
+
+  # ── OPD Queue ──
+  /opd/queue:
+    get:
+      operationId: listOpdQueue
+      tags: [opd-queue]
+      summary: Get current OPD queue
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [waiting, in_consultation, completed, cancelled]
+        - name: doctorId
+          in: query
+          schema:
+            type: integer
+        - name: date
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Queue entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/QueueEntry"
+    post:
+      operationId: addToOpdQueue
+      tags: [opd-queue]
+      summary: Add patient to OPD queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateQueueEntryBody"
+      responses:
+        "201":
+          description: Queue entry created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueEntry"
+
+  /opd/queue/{id}:
+    patch:
+      operationId: updateQueueEntry
+      tags: [opd-queue]
+      summary: Update queue entry status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQueueEntryBody"
+      responses:
+        "200":
+          description: Queue entry updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueEntry"
+    delete:
+      operationId: removeFromOpdQueue
+      tags: [opd-queue]
+      summary: Remove from queue
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Removed
+
+  /opd/queue/stats:
+    get:
+      operationId: getQueueStats
+      tags: [opd-queue]
+      summary: Get queue statistics
+      responses:
+        "200":
+          description: Queue stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueStats"
+
+  # ── OPD Visits ──
+  /opd/visits:
+    get:
+      operationId: listOpdVisits
+      tags: [opd-visits]
+      summary: List OPD visits
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: doctorId
+          in: query
+          schema:
+            type: integer
+        - name: date
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: OPD visits
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OpdVisit"
+    post:
+      operationId: createOpdVisit
+      tags: [opd-visits]
+      summary: Create OPD visit record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOpdVisitBody"
+      responses:
+        "201":
+          description: Visit created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpdVisit"
+
+  /opd/visits/{id}:
+    get:
+      operationId: getOpdVisit
+      tags: [opd-visits]
+      summary: Get OPD visit details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visit details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpdVisit"
+    patch:
+      operationId: updateOpdVisit
+      tags: [opd-visits]
+      summary: Update OPD visit
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOpdVisitBody"
+      responses:
+        "200":
+          description: Visit updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpdVisit"
+
+  # ── Prescriptions ──
+  /prescriptions:
+    get:
+      operationId: listPrescriptions
+      tags: [prescriptions]
+      summary: List prescriptions
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: visitId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Prescriptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Prescription"
+    post:
+      operationId: createPrescription
+      tags: [prescriptions]
+      summary: Create prescription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePrescriptionBody"
+      responses:
+        "201":
+          description: Prescription created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prescription"
+
+  /prescriptions/{id}:
+    get:
+      operationId: getPrescription
+      tags: [prescriptions]
+      summary: Get prescription details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Prescription details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prescription"
+
+  # ── Lab Reports ──
+  /lab-reports:
+    get:
+      operationId: listLabReports
+      tags: [lab-reports]
+      summary: List lab reports
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, processing, completed]
+      responses:
+        "200":
+          description: Lab reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LabReport"
+    post:
+      operationId: createLabReport
+      tags: [lab-reports]
+      summary: Create lab report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLabReportBody"
+      responses:
+        "201":
+          description: Lab report created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LabReport"
+
+  /lab-reports/{id}:
+    get:
+      operationId: getLabReport
+      tags: [lab-reports]
+      summary: Get lab report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Lab report details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LabReport"
+    patch:
+      operationId: updateLabReport
+      tags: [lab-reports]
+      summary: Update lab report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLabReportBody"
+      responses:
+        "200":
+          description: Lab report updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LabReport"
+
+  # ── IPD Admissions ──
+  /ipd/admissions:
+    get:
+      operationId: listIpdAdmissions
+      tags: [ipd-admissions]
+      summary: List IPD admissions
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [admitted, discharged, transferred]
+        - name: wardId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Admissions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/IpdAdmission"
+    post:
+      operationId: createIpdAdmission
+      tags: [ipd-admissions]
+      summary: Admit patient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIpdAdmissionBody"
+      responses:
+        "201":
+          description: Admission created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IpdAdmission"
+
+  /ipd/admissions/{id}:
+    get:
+      operationId: getIpdAdmission
+      tags: [ipd-admissions]
+      summary: Get admission details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Admission details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IpdAdmission"
+    patch:
+      operationId: updateIpdAdmission
+      tags: [ipd-admissions]
+      summary: Update admission / discharge
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateIpdAdmissionBody"
+      responses:
+        "200":
+          description: Admission updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IpdAdmission"
+
+  # ── IPD Beds ──
+  /ipd/beds:
+    get:
+      operationId: listBeds
+      tags: [ipd-beds]
+      summary: List beds
+      parameters:
+        - name: wardId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [available, occupied, maintenance]
+      responses:
+        "200":
+          description: Beds
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Bed"
+    post:
+      operationId: createBed
+      tags: [ipd-beds]
+      summary: Create bed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBedBody"
+      responses:
+        "201":
+          description: Bed created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bed"
+
+  /ipd/beds/{id}:
+    patch:
+      operationId: updateBed
+      tags: [ipd-beds]
+      summary: Update bed status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBedBody"
+      responses:
+        "200":
+          description: Bed updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bed"
+
+  # ── Appointments ──
+  /appointments:
+    get:
+      operationId: listAppointments
+      tags: [appointments]
+      summary: List appointments
+      parameters:
+        - name: doctorId
+          in: query
+          schema:
+            type: integer
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: date
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [scheduled, completed, cancelled, no_show]
+      responses:
+        "200":
+          description: Appointments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Appointment"
+    post:
+      operationId: createAppointment
+      tags: [appointments]
+      summary: Schedule appointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAppointmentBody"
+      responses:
+        "201":
+          description: Appointment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Appointment"
+
+  /appointments/{id}:
+    patch:
+      operationId: updateAppointment
+      tags: [appointments]
+      summary: Update appointment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAppointmentBody"
+      responses:
+        "200":
+          description: Appointment updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Appointment"
+
+  # ── Settings ──
+  /settings:
+    get:
+      operationId: getSettings
+      tags: [settings]
+      summary: Get application settings
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppSettings"
+    patch:
+      operationId: updateSettings
+      tags: [settings]
+      summary: Update application settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSettingsBody"
+      responses:
+        "200":
+          description: Settings updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppSettings"
+
+  # ── Dashboard (wow endpoints) ──
+  /dashboard/stats:
+    get:
+      operationId: getDashboardStats
+      tags: [dashboard]
+      summary: Get dashboard statistics
+      responses:
+        "200":
+          description: Dashboard stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardStats"
+
+  /dashboard/recent-activity:
+    get:
+      operationId: getRecentActivity
+      tags: [dashboard]
+      summary: Get recent activity feed
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Recent activity
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ActivityEntry"
+
+  /dashboard/department-stats:
+    get:
+      operationId: getDepartmentStats
+      tags: [dashboard]
+      summary: Get department-wise patient stats
+      responses:
+        "200":
+          description: Department stats
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DepartmentStat"
+
+  /dashboard/opd-trends:
+    get:
+      operationId: getOpdTrends
+      tags: [dashboard]
+      summary: Get OPD visit trends (last 7 days)
+      responses:
+        "200":
+          description: OPD trends
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OpdTrend"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +979,1019 @@ components:
       required:
         - status
 
+    Patient:
+      type: object
+      properties:
+        id:
+          type: integer
+        mrn:
+          type: string
+        firstName:
+          type: string
+        lastName:
+          type: string
+        dateOfBirth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other]
+        phone:
+          type: string
+        email:
+          type: ["string", "null"]
+        address:
+          type: ["string", "null"]
+        bloodGroup:
+          type: ["string", "null"]
+        emergencyContact:
+          type: ["string", "null"]
+        emergencyPhone:
+          type: ["string", "null"]
+        allergies:
+          type: ["string", "null"]
+        medicalHistory:
+          type: ["string", "null"]
+        insuranceProvider:
+          type: ["string", "null"]
+        insuranceId:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [active, inactive, deceased]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - mrn
+        - firstName
+        - lastName
+        - dateOfBirth
+        - gender
+        - phone
+        - status
+        - createdAt
+        - updatedAt
+
+    CreatePatientBody:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        dateOfBirth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other]
+        phone:
+          type: string
+        email:
+          type: ["string", "null"]
+        address:
+          type: ["string", "null"]
+        bloodGroup:
+          type: ["string", "null"]
+        emergencyContact:
+          type: ["string", "null"]
+        emergencyPhone:
+          type: ["string", "null"]
+        allergies:
+          type: ["string", "null"]
+        medicalHistory:
+          type: ["string", "null"]
+        insuranceProvider:
+          type: ["string", "null"]
+        insuranceId:
+          type: ["string", "null"]
+      required:
+        - firstName
+        - lastName
+        - dateOfBirth
+        - gender
+        - phone
+
+    UpdatePatientBody:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phone:
+          type: string
+        email:
+          type: ["string", "null"]
+        address:
+          type: ["string", "null"]
+        bloodGroup:
+          type: ["string", "null"]
+        emergencyContact:
+          type: ["string", "null"]
+        emergencyPhone:
+          type: ["string", "null"]
+        allergies:
+          type: ["string", "null"]
+        medicalHistory:
+          type: ["string", "null"]
+        insuranceProvider:
+          type: ["string", "null"]
+        insuranceId:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [active, inactive, deceased]
+
+    Department:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        description:
+          type: ["string", "null"]
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - isActive
+        - createdAt
+
+    CreateDepartmentBody:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: ["string", "null"]
+      required:
+        - name
+
+    Doctor:
+      type: object
+      properties:
+        id:
+          type: integer
+        firstName:
+          type: string
+        lastName:
+          type: string
+        specialization:
+          type: string
+        departmentId:
+          type: integer
+        departmentName:
+          type: ["string", "null"]
+        phone:
+          type: string
+        email:
+          type: ["string", "null"]
+        licenseNumber:
+          type: string
+        isAvailable:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - firstName
+        - lastName
+        - specialization
+        - departmentId
+        - phone
+        - licenseNumber
+        - isAvailable
+        - createdAt
+
+    CreateDoctorBody:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        specialization:
+          type: string
+        departmentId:
+          type: integer
+        phone:
+          type: string
+        email:
+          type: ["string", "null"]
+        licenseNumber:
+          type: string
+      required:
+        - firstName
+        - lastName
+        - specialization
+        - departmentId
+        - phone
+        - licenseNumber
+
+    QueueEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        patientMrn:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        tokenNumber:
+          type: integer
+        status:
+          type: string
+          enum: [waiting, in_consultation, completed, cancelled]
+        priority:
+          type: string
+          enum: [normal, urgent, emergency]
+        chiefComplaint:
+          type: ["string", "null"]
+        checkInTime:
+          type: string
+          format: date-time
+        consultationStartTime:
+          type: ["string", "null"]
+          format: date-time
+        consultationEndTime:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - tokenNumber
+        - status
+        - priority
+        - checkInTime
+        - createdAt
+
+    CreateQueueEntryBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        priority:
+          type: string
+          enum: [normal, urgent, emergency]
+        chiefComplaint:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+
+    UpdateQueueEntryBody:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [waiting, in_consultation, completed, cancelled]
+
+    QueueStats:
+      type: object
+      properties:
+        totalWaiting:
+          type: integer
+        totalInConsultation:
+          type: integer
+        totalCompleted:
+          type: integer
+        averageWaitTime:
+          type: integer
+        totalToday:
+          type: integer
+      required:
+        - totalWaiting
+        - totalInConsultation
+        - totalCompleted
+        - averageWaitTime
+        - totalToday
+
+    OpdVisit:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        visitDate:
+          type: string
+          format: date-time
+        chiefComplaint:
+          type: ["string", "null"]
+        diagnosis:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        followUpDate:
+          type: ["string", "null"]
+          format: date
+        status:
+          type: string
+          enum: [in_progress, completed]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - visitDate
+        - status
+        - createdAt
+        - updatedAt
+
+    CreateOpdVisitBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        chiefComplaint:
+          type: ["string", "null"]
+        diagnosis:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        followUpDate:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+
+    UpdateOpdVisitBody:
+      type: object
+      properties:
+        diagnosis:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        followUpDate:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [in_progress, completed]
+
+    Prescription:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        visitId:
+          type: ["integer", "null"]
+        medications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Medication"
+        instructions:
+          type: ["string", "null"]
+        diagnosis:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - medications
+        - createdAt
+
+    Medication:
+      type: object
+      properties:
+        name:
+          type: string
+        dosage:
+          type: string
+        frequency:
+          type: string
+        duration:
+          type: string
+        route:
+          type: string
+        instructions:
+          type: ["string", "null"]
+      required:
+        - name
+        - dosage
+        - frequency
+        - duration
+        - route
+
+    CreatePrescriptionBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        visitId:
+          type: ["integer", "null"]
+        medications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Medication"
+        instructions:
+          type: ["string", "null"]
+        diagnosis:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+        - medications
+
+    LabReport:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        testName:
+          type: string
+        testCategory:
+          type: string
+        status:
+          type: string
+          enum: [pending, processing, completed]
+        results:
+          type: ["string", "null"]
+        normalRange:
+          type: ["string", "null"]
+        remarks:
+          type: ["string", "null"]
+        orderedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - testName
+        - testCategory
+        - status
+        - orderedAt
+        - createdAt
+
+    CreateLabReportBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        testName:
+          type: string
+        testCategory:
+          type: string
+        normalRange:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+        - testName
+        - testCategory
+
+    UpdateLabReportBody:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [pending, processing, completed]
+        results:
+          type: ["string", "null"]
+        remarks:
+          type: ["string", "null"]
+
+    IpdAdmission:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        bedId:
+          type: ["integer", "null"]
+        bedNumber:
+          type: ["string", "null"]
+        wardName:
+          type: ["string", "null"]
+        admissionDate:
+          type: string
+          format: date-time
+        dischargeDate:
+          type: ["string", "null"]
+          format: date-time
+        diagnosis:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [admitted, discharged, transferred]
+        notes:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - admissionDate
+        - status
+        - createdAt
+        - updatedAt
+
+    CreateIpdAdmissionBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        bedId:
+          type: ["integer", "null"]
+        diagnosis:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+
+    UpdateIpdAdmissionBody:
+      type: object
+      properties:
+        bedId:
+          type: ["integer", "null"]
+        diagnosis:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [admitted, discharged, transferred]
+        dischargeDate:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+
+    Bed:
+      type: object
+      properties:
+        id:
+          type: integer
+        bedNumber:
+          type: string
+        wardId:
+          type: integer
+        wardName:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [available, occupied, maintenance]
+        patientId:
+          type: ["integer", "null"]
+        patientName:
+          type: ["string", "null"]
+      required:
+        - id
+        - bedNumber
+        - wardId
+        - status
+
+    CreateBedBody:
+      type: object
+      properties:
+        bedNumber:
+          type: string
+        wardId:
+          type: integer
+      required:
+        - bedNumber
+        - wardId
+
+    UpdateBedBody:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [available, occupied, maintenance]
+        patientId:
+          type: ["integer", "null"]
+
+    Appointment:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        appointmentDate:
+          type: string
+          format: date-time
+        duration:
+          type: integer
+        type:
+          type: string
+          enum: [consultation, follow_up, procedure]
+        status:
+          type: string
+          enum: [scheduled, completed, cancelled, no_show]
+        notes:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - doctorId
+        - appointmentDate
+        - duration
+        - type
+        - status
+        - createdAt
+
+    CreateAppointmentBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        appointmentDate:
+          type: string
+          format: date-time
+        duration:
+          type: integer
+        type:
+          type: string
+          enum: [consultation, follow_up, procedure]
+        notes:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - doctorId
+        - appointmentDate
+        - duration
+        - type
+
+    UpdateAppointmentBody:
+      type: object
+      properties:
+        appointmentDate:
+          type: string
+          format: date-time
+        duration:
+          type: integer
+        status:
+          type: string
+          enum: [scheduled, completed, cancelled, no_show]
+        notes:
+          type: ["string", "null"]
+
+    AppSettings:
+      type: object
+      properties:
+        id:
+          type: integer
+        hospitalName:
+          type: string
+        hospitalLogo:
+          type: ["string", "null"]
+        address:
+          type: ["string", "null"]
+        phone:
+          type: ["string", "null"]
+        email:
+          type: ["string", "null"]
+        website:
+          type: ["string", "null"]
+        currency:
+          type: string
+        timezone:
+          type: string
+        dateFormat:
+          type: string
+        timeFormat:
+          type: string
+        appointmentDuration:
+          type: integer
+        workingHoursStart:
+          type: string
+        workingHoursEnd:
+          type: string
+        workingDays:
+          type: array
+          items:
+            type: string
+        opdTokenPrefix:
+          type: string
+        enableSmsNotifications:
+          type: boolean
+        enableEmailNotifications:
+          type: boolean
+        primaryColor:
+          type: string
+        accentColor:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - hospitalName
+        - currency
+        - timezone
+        - dateFormat
+        - timeFormat
+        - appointmentDuration
+        - workingHoursStart
+        - workingHoursEnd
+        - workingDays
+        - opdTokenPrefix
+        - enableSmsNotifications
+        - enableEmailNotifications
+        - primaryColor
+        - accentColor
+        - updatedAt
+
+    UpdateSettingsBody:
+      type: object
+      properties:
+        hospitalName:
+          type: string
+        hospitalLogo:
+          type: ["string", "null"]
+        address:
+          type: ["string", "null"]
+        phone:
+          type: ["string", "null"]
+        email:
+          type: ["string", "null"]
+        website:
+          type: ["string", "null"]
+        currency:
+          type: string
+        timezone:
+          type: string
+        dateFormat:
+          type: string
+        timeFormat:
+          type: string
+        appointmentDuration:
+          type: integer
+        workingHoursStart:
+          type: string
+        workingHoursEnd:
+          type: string
+        workingDays:
+          type: array
+          items:
+            type: string
+        opdTokenPrefix:
+          type: string
+        enableSmsNotifications:
+          type: boolean
+        enableEmailNotifications:
+          type: boolean
+        primaryColor:
+          type: string
+        accentColor:
+          type: string
+
+    Vitals:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        bloodPressureSystolic:
+          type: ["integer", "null"]
+        bloodPressureDiastolic:
+          type: ["integer", "null"]
+        heartRate:
+          type: ["integer", "null"]
+        temperature:
+          type: ["number", "null"]
+        respiratoryRate:
+          type: ["integer", "null"]
+        oxygenSaturation:
+          type: ["number", "null"]
+        weight:
+          type: ["number", "null"]
+        height:
+          type: ["number", "null"]
+        recordedAt:
+          type: string
+          format: date-time
+        recordedBy:
+          type: ["string", "null"]
+      required:
+        - id
+        - patientId
+        - recordedAt
+
+    CreateVitalsBody:
+      type: object
+      properties:
+        bloodPressureSystolic:
+          type: ["integer", "null"]
+        bloodPressureDiastolic:
+          type: ["integer", "null"]
+        heartRate:
+          type: ["integer", "null"]
+        temperature:
+          type: ["number", "null"]
+        respiratoryRate:
+          type: ["integer", "null"]
+        oxygenSaturation:
+          type: ["number", "null"]
+        weight:
+          type: ["number", "null"]
+        height:
+          type: ["number", "null"]
+        recordedBy:
+          type: ["string", "null"]
+
+    TimelineEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        type:
+          type: string
+          enum: [visit, prescription, lab_report, admission, discharge, vitals]
+        title:
+          type: string
+        description:
+          type: ["string", "null"]
+        date:
+          type: string
+          format: date-time
+        metadata:
+          type: ["string", "null"]
+      required:
+        - id
+        - patientId
+        - type
+        - title
+        - date
+
+    DashboardStats:
+      type: object
+      properties:
+        totalPatients:
+          type: integer
+        totalDoctors:
+          type: integer
+        opdVisitsToday:
+          type: integer
+        ipdAdmissions:
+          type: integer
+        availableBeds:
+          type: integer
+        totalBeds:
+          type: integer
+        pendingLabReports:
+          type: integer
+        appointmentsToday:
+          type: integer
+        queueWaiting:
+          type: integer
+        averageWaitTime:
+          type: integer
+      required:
+        - totalPatients
+        - totalDoctors
+        - opdVisitsToday
+        - ipdAdmissions
+        - availableBeds
+        - totalBeds
+        - pendingLabReports
+        - appointmentsToday
+        - queueWaiting
+        - averageWaitTime
+
+    ActivityEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+        description:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        patientName:
+          type: ["string", "null"]
+        doctorName:
+          type: ["string", "null"]
+      required:
+        - id
+        - type
+        - description
+        - timestamp
+
+    DepartmentStat:
+      type: object
+      properties:
+        departmentId:
+          type: integer
+        departmentName:
+          type: string
+        opdVisits:
+          type: integer
+        ipdAdmissions:
+          type: integer
+        doctorCount:
+          type: integer
+      required:
+        - departmentId
+        - departmentName
+        - opdVisits
+        - ipdAdmissions
+        - doctorCount
+
+    OpdTrend:
+      type: object
+      properties:
+        date:
+          type: string
+        count:
+          type: integer
+      required:
+        - date
+        - count
