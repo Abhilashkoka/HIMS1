@@ -1660,7 +1660,7 @@ components:
           type: integer
         type:
           type: string
-          enum: [consultation, follow_up, procedure]
+          enum: [consultation, follow_up, procedure, virtual_consultation]
         status:
           type: string
           enum: [scheduled, completed, cancelled, no_show]
@@ -1693,7 +1693,7 @@ components:
           type: integer
         type:
           type: string
-          enum: [consultation, follow_up, procedure]
+          enum: [consultation, follow_up, procedure, virtual_consultation]
         notes:
           type: ["string", "null"]
       required:

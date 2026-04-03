@@ -38,7 +38,7 @@ export default function Appointments() {
           doctorId: parseInt(form.doctorId),
           appointmentDate: new Date(form.appointmentDate).toISOString(),
           duration: parseInt(form.duration),
-          type: form.type as "consultation" | "follow_up" | "procedure",
+          type: form.type as "consultation" | "follow_up" | "procedure" | "virtual_consultation",
           notes: form.notes || null,
         },
       },
@@ -125,6 +125,7 @@ export default function Appointments() {
                       <SelectItem value="consultation">Consultation</SelectItem>
                       <SelectItem value="follow_up">Follow Up</SelectItem>
                       <SelectItem value="procedure">Procedure</SelectItem>
+                      <SelectItem value="virtual_consultation">Virtual Consultation</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

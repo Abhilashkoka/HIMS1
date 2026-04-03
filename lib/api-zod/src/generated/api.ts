@@ -815,7 +815,12 @@ export const ListAppointmentsResponseItem = zod.object({
   doctorName: zod.string().nullish(),
   appointmentDate: zod.coerce.date(),
   duration: zod.number(),
-  type: zod.enum(["consultation", "follow_up", "procedure"]),
+  type: zod.enum([
+    "consultation",
+    "follow_up",
+    "procedure",
+    "virtual_consultation",
+  ]),
   status: zod.enum(["scheduled", "completed", "cancelled", "no_show"]),
   notes: zod.string().nullish(),
   createdAt: zod.coerce.date(),
@@ -830,7 +835,12 @@ export const CreateAppointmentBody = zod.object({
   doctorId: zod.number(),
   appointmentDate: zod.coerce.date(),
   duration: zod.number(),
-  type: zod.enum(["consultation", "follow_up", "procedure"]),
+  type: zod.enum([
+    "consultation",
+    "follow_up",
+    "procedure",
+    "virtual_consultation",
+  ]),
   notes: zod.string().nullish(),
 });
 
@@ -858,7 +868,12 @@ export const UpdateAppointmentResponse = zod.object({
   doctorName: zod.string().nullish(),
   appointmentDate: zod.coerce.date(),
   duration: zod.number(),
-  type: zod.enum(["consultation", "follow_up", "procedure"]),
+  type: zod.enum([
+    "consultation",
+    "follow_up",
+    "procedure",
+    "virtual_consultation",
+  ]),
   status: zod.enum(["scheduled", "completed", "cancelled", "no_show"]),
   notes: zod.string().nullish(),
   createdAt: zod.coerce.date(),

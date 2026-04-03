@@ -522,6 +522,7 @@ export const AppointmentType = {
   consultation: "consultation",
   follow_up: "follow_up",
   procedure: "procedure",
+  virtual_consultation: "virtual_consultation",
 } as const;
 
 export type AppointmentStatus =
@@ -558,6 +559,7 @@ export const CreateAppointmentBodyType = {
   consultation: "consultation",
   follow_up: "follow_up",
   procedure: "procedure",
+  virtual_consultation: "virtual_consultation",
 } as const;
 
 export interface CreateAppointmentBody {
