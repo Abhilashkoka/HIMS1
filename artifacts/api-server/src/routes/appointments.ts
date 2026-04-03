@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql } from "drizzle-orm";
-import { db, appointmentsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import { eq, and, desc, sql } from "drizzle-orm";
+import { db, appointmentsTable, patientsTable, doctorsTable, activityLogTable, opdQueueTable } from "@workspace/db";
 import {
   ListAppointmentsQueryParams,
   ListAppointmentsResponse,
@@ -67,10 +67,41 @@ router.post("/appointments", async (req, res): Promise<void> => {
   }).returning();
 
   const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+  const patientFullName = patient ? `${patient.firstName} ${patient.lastName}` : "Unknown";
+
   await db.insert(activityLogTable).values({
     type: "appointment",
-    description: `Appointment scheduled for ${patient?.firstName} ${patient?.lastName}`,
-    patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
+    description: `Appointment scheduled for ${patientFullName}`,
+    patientName: patient ? patientFullName : null,
+  });
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayEnd = new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+
+  const [maxToken] = await db
+    .select({ max: sql<number>`COALESCE(MAX(${opdQueueTable.tokenNumber}), 0)` })
+    .from(opdQueueTable)
+    .where(and(
+      sql`${opdQueueTable.checkInTime} >= ${today}`,
+      sql`${opdQueueTable.checkInTime} <= ${todayEnd}`
+    ));
+
+  const tokenNumber = (maxToken?.max ?? 0) + 1;
+
+  await db.insert(opdQueueTable).values({
+    patientId: parsed.data.patientId,
+    doctorId: parsed.data.doctorId,
+    tokenNumber,
+    priority: "normal",
+    chiefComplaint: parsed.data.notes,
+  });
+
+  await db.insert(activityLogTable).values({
+    type: "queue_add",
+    description: `${patientFullName} added to OPD queue (Token #${tokenNumber}) via appointment`,
+    patientName: patient ? patientFullName : null,
   });
 
   res.status(201).json(appointment);
