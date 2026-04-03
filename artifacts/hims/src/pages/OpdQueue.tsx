@@ -1,104 +1,180 @@
 import { useState } from "react";
-import { useListOpdQueue, useGetQueueStats } from "@workspace/api-client-react";
+import {
+  useListOpdQueue,
+  useGetQueueStats,
+  useListAppointments,
+  useUpdateQueueEntry,
+  getListOpdQueueQueryKey,
+  getGetQueueStatsQueryKey,
+  getListAppointmentsQueryKey,
+} from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { UserPlus, Activity, Clock, Users, PlayCircle, CheckCircle2 } from "lucide-react";
+import {
+  UserPlus,
+  Activity,
+  Clock,
+  Users,
+  PlayCircle,
+  Calendar,
+  Stethoscope,
+  CheckCircle2,
+  XCircle,
+  Video,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/hooks/use-toast";
 
 export default function OpdQueue() {
   const { data: queueEntries, isLoading: queueLoading } = useListOpdQueue();
   const { data: stats, isLoading: statsLoading } = useGetQueueStats();
+  const { data: appointments, isLoading: appointmentsLoading } = useListAppointments();
+  const updateQueueEntry = useUpdateQueueEntry();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
+
+  const selected = queueEntries?.find((e) => e.id === selectedEntry);
 
   const getPriorityBadge = (priority: string) => {
-    switch(priority) {
-      case 'emergency': return <Badge className="bg-destructive hover:bg-destructive/90">Emergency</Badge>;
-      case 'urgent': return <Badge className="bg-warning text-warning-foreground hover:bg-warning/90">Urgent</Badge>;
-      default: return <Badge variant="secondary">Normal</Badge>;
+    switch (priority) {
+      case "emergency":
+        return <Badge className="bg-destructive hover:bg-destructive/90 text-white">Emergency</Badge>;
+      case "urgent":
+        return <Badge className="bg-orange-400 text-white hover:bg-orange-500">Urgent</Badge>;
+      default:
+        return <Badge variant="secondary">Normal</Badge>;
     }
   };
 
   const getStatusBadge = (status: string) => {
-    switch(status) {
-      case 'in_consultation': return <Badge className="bg-primary hover:bg-primary/90">In Consultation</Badge>;
-      case 'completed': return <Badge className="bg-success hover:bg-success/90">Completed</Badge>;
-      case 'cancelled': return <Badge variant="destructive">Cancelled</Badge>;
-      default: return <Badge variant="outline">Waiting</Badge>;
+    switch (status) {
+      case "in_consultation":
+        return <Badge className="bg-primary hover:bg-primary/90 text-white">In Consultation</Badge>;
+      case "completed":
+        return <Badge className="bg-green-500 hover:bg-green-600 text-white">Completed</Badge>;
+      case "cancelled":
+        return <Badge variant="destructive">Cancelled</Badge>;
+      default:
+        return <Badge variant="outline">Waiting</Badge>;
     }
   };
 
+  const getAppointmentStatusBadge = (status: string) => {
+    switch (status) {
+      case "scheduled":
+        return <Badge className="bg-blue-100 text-blue-700">Scheduled</Badge>;
+      case "completed":
+        return <Badge className="bg-green-100 text-green-700">Completed</Badge>;
+      case "cancelled":
+        return <Badge className="bg-red-100 text-red-700">Cancelled</Badge>;
+      case "no_show":
+        return <Badge className="bg-yellow-100 text-yellow-700">No Show</Badge>;
+      default:
+        return <Badge variant="outline">{status}</Badge>;
+    }
+  };
+
+  const getTypeIcon = (type: string) => {
+    if (type === "virtual_consultation") return <Video className="h-3.5 w-3.5 text-purple-500" />;
+    if (type === "procedure") return <Activity className="h-3.5 w-3.5 text-orange-500" />;
+    return <Stethoscope className="h-3.5 w-3.5 text-primary" />;
+  };
+
+  const handleStatusChange = (entryId: number, newStatus: "in_consultation" | "completed" | "cancelled") => {
+    updateQueueEntry.mutate(
+      { id: entryId, data: { status: newStatus } },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+          queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+          const label = newStatus === "in_consultation" ? "Consultation started" : newStatus === "completed" ? "Consultation completed" : "Entry cancelled";
+          toast({ title: label });
+          if (newStatus === "completed" || newStatus === "cancelled") setSelectedEntry(null);
+        },
+      }
+    );
+  };
+
+  const waitingEntries = queueEntries?.filter((q) => q.status === "waiting") || [];
+  const activeEntries = queueEntries?.filter((q) => q.status !== "waiting") || [];
+
   return (
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden">
-      {/* Left Panel: Queue Management */}
-      <div className="w-[400px] border-r bg-muted/20 flex flex-col">
+      <div className="w-[420px] border-r bg-muted/20 flex flex-col">
         <div className="p-4 border-b bg-card">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-xl font-bold tracking-tight">OPD Queue</h2>
-            <Button size="sm">
-              <UserPlus className="h-4 w-4 mr-2" /> Add
-            </Button>
           </div>
-          
-          <div className="grid grid-cols-2 gap-2 text-sm">
+
+          <div className="grid grid-cols-3 gap-2 text-sm">
             <div className="bg-background p-2 rounded-md border flex flex-col items-center justify-center text-center">
               <span className="text-muted-foreground text-xs mb-1">Waiting</span>
               <span className="text-xl font-bold text-foreground">{stats?.totalWaiting || 0}</span>
             </div>
             <div className="bg-background p-2 rounded-md border flex flex-col items-center justify-center text-center">
+              <span className="text-muted-foreground text-xs mb-1">In Consult</span>
+              <span className="text-xl font-bold text-primary">{stats?.totalInConsultation || 0}</span>
+            </div>
+            <div className="bg-background p-2 rounded-md border flex flex-col items-center justify-center text-center">
               <span className="text-muted-foreground text-xs mb-1">Avg. Wait</span>
-              <span className="text-xl font-bold text-primary">{stats?.averageWaitTime || 0}m</span>
+              <span className="text-xl font-bold text-muted-foreground">{stats?.averageWaitTime || 0}m</span>
             </div>
           </div>
         </div>
 
-        <Tabs defaultValue="waiting" className="flex-1 flex flex-col">
+        <Tabs defaultValue="queue" className="flex-1 flex flex-col">
           <div className="px-4 pt-4">
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="waiting">Waiting</TabsTrigger>
-              <TabsTrigger value="active">Active & Done</TabsTrigger>
+            <TabsList className="grid w-full grid-cols-3">
+              <TabsTrigger value="queue">Queue ({waitingEntries.length})</TabsTrigger>
+              <TabsTrigger value="active">Active ({activeEntries.filter((e) => e.status === "in_consultation").length})</TabsTrigger>
+              <TabsTrigger value="appointments">Appts ({appointments?.length || 0})</TabsTrigger>
             </TabsList>
           </div>
-          
-          <TabsContent value="waiting" className="flex-1 mt-0">
-            <ScrollArea className="h-[calc(100vh-14rem)]">
-              <div className="p-4 space-y-3">
+
+          <TabsContent value="queue" className="flex-1 mt-0">
+            <ScrollArea className="h-[calc(100vh-16rem)]">
+              <div className="p-4 space-y-2">
                 {queueLoading ? (
-                  Array.from({ length: 5 }).map((_, i) => (
-                    <Card key={i} className="rounded-lg">
-                      <CardContent className="p-4 space-y-2">
-                        <Skeleton className="h-4 w-full" />
-                        <Skeleton className="h-4 w-2/3" />
-                      </CardContent>
-                    </Card>
+                  Array.from({ length: 4 }).map((_, i) => (
+                    <Card key={i}><CardContent className="p-3"><Skeleton className="h-12 w-full" /></CardContent></Card>
                   ))
-                ) : queueEntries?.filter(q => q.status === 'waiting').length === 0 ? (
+                ) : waitingEntries.length === 0 ? (
                   <div className="text-center p-8 text-muted-foreground">
                     <Users className="mx-auto h-8 w-8 mb-2 opacity-50" />
                     <p>Queue is empty</p>
                   </div>
                 ) : (
-                  queueEntries?.filter(q => q.status === 'waiting').map((entry) => (
-                    <Card key={entry.id} className="cursor-pointer hover:bg-muted/50 transition-colors">
+                  waitingEntries.map((entry) => (
+                    <Card
+                      key={entry.id}
+                      className={`cursor-pointer hover:bg-muted/50 transition-colors ${selectedEntry === entry.id ? "ring-2 ring-primary" : ""}`}
+                      onClick={() => setSelectedEntry(entry.id)}
+                      data-testid={`queue-entry-${entry.id}`}
+                    >
                       <CardContent className="p-3">
-                        <div className="flex justify-between items-start mb-2">
-                          <div className="flex items-center">
-                            <span className="text-lg font-bold text-primary mr-2">#{entry.tokenNumber}</span>
+                        <div className="flex justify-between items-start mb-1.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-lg font-bold text-primary">#{entry.tokenNumber}</span>
                             <span className="font-medium text-sm">{entry.patientName}</span>
                           </div>
                           {getPriorityBadge(entry.priority)}
                         </div>
-                        <div className="flex justify-between items-end text-xs text-muted-foreground">
-                          <div className="flex items-center">
-                            <Clock className="mr-1 h-3 w-3" />
+                        {entry.chiefComplaint && (
+                          <p className="text-xs text-muted-foreground mb-1.5 line-clamp-1">{entry.chiefComplaint}</p>
+                        )}
+                        <div className="flex justify-between items-center text-xs text-muted-foreground">
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
                             {format(new Date(entry.checkInTime), "h:mm a")}
                           </div>
-                          <div className="font-medium">
-                            Dr. {entry.doctorName}
-                          </div>
+                          <span className="font-medium">Dr. {entry.doctorName}</span>
                         </div>
                       </CardContent>
                     </Card>
@@ -107,42 +183,193 @@ export default function OpdQueue() {
               </div>
             </ScrollArea>
           </TabsContent>
+
           <TabsContent value="active" className="flex-1 mt-0">
-            <ScrollArea className="h-[calc(100vh-14rem)]">
-               <div className="p-4 space-y-3">
-                 {queueEntries?.filter(q => q.status !== 'waiting').map((entry) => (
-                    <Card key={entry.id} className={entry.status === 'in_consultation' ? "border-primary shadow-sm" : ""}>
+            <ScrollArea className="h-[calc(100vh-16rem)]">
+              <div className="p-4 space-y-2">
+                {activeEntries.length === 0 ? (
+                  <div className="text-center p-8 text-muted-foreground">
+                    <Stethoscope className="mx-auto h-8 w-8 mb-2 opacity-50" />
+                    <p>No active or completed entries</p>
+                  </div>
+                ) : (
+                  activeEntries.map((entry) => (
+                    <Card
+                      key={entry.id}
+                      className={`cursor-pointer transition-colors ${entry.status === "in_consultation" ? "border-primary shadow-sm" : ""} ${selectedEntry === entry.id ? "ring-2 ring-primary" : ""}`}
+                      onClick={() => setSelectedEntry(entry.id)}
+                    >
                       <CardContent className="p-3">
-                        <div className="flex justify-between items-start mb-2">
-                          <div className="flex items-center">
-                            <span className="text-lg font-bold mr-2">#{entry.tokenNumber}</span>
+                        <div className="flex justify-between items-start mb-1.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-lg font-bold mr-1">#{entry.tokenNumber}</span>
                             <span className="font-medium text-sm">{entry.patientName}</span>
                           </div>
                           {getStatusBadge(entry.status)}
                         </div>
+                        <div className="flex justify-between items-center text-xs text-muted-foreground">
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            {format(new Date(entry.checkInTime), "h:mm a")}
+                          </div>
+                          <span className="font-medium">Dr. {entry.doctorName}</span>
+                        </div>
                       </CardContent>
                     </Card>
-                 ))}
-               </div>
+                  ))
+                )}
+              </div>
+            </ScrollArea>
+          </TabsContent>
+
+          <TabsContent value="appointments" className="flex-1 mt-0">
+            <ScrollArea className="h-[calc(100vh-16rem)]">
+              <div className="p-4 space-y-2">
+                {appointmentsLoading ? (
+                  Array.from({ length: 3 }).map((_, i) => (
+                    <Card key={i}><CardContent className="p-3"><Skeleton className="h-12 w-full" /></CardContent></Card>
+                  ))
+                ) : !appointments || appointments.length === 0 ? (
+                  <div className="text-center p-8 text-muted-foreground">
+                    <Calendar className="mx-auto h-8 w-8 mb-2 opacity-50" />
+                    <p>No appointments</p>
+                  </div>
+                ) : (
+                  appointments.map((appt) => (
+                    <Card key={appt.id} data-testid={`appointment-entry-${appt.id}`}>
+                      <CardContent className="p-3">
+                        <div className="flex justify-between items-start mb-1.5">
+                          <div className="flex items-center gap-2">
+                            {getTypeIcon(appt.type)}
+                            <span className="font-medium text-sm">{appt.patientName}</span>
+                          </div>
+                          {getAppointmentStatusBadge(appt.status)}
+                        </div>
+                        <div className="flex justify-between items-center text-xs text-muted-foreground mt-1">
+                          <div className="flex items-center gap-1">
+                            <Calendar className="h-3 w-3" />
+                            {format(new Date(appt.appointmentDate), "MMM d, yyyy")}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            {format(new Date(appt.appointmentDate), "h:mm a")}
+                          </div>
+                        </div>
+                        <div className="flex justify-between items-center text-xs text-muted-foreground mt-1">
+                          <span>{appt.doctorName}</span>
+                          <Badge variant="outline" className="text-[10px] capitalize h-5">{appt.type.replace(/_/g, " ")}</Badge>
+                        </div>
+                        {appt.notes && (
+                          <p className="text-xs text-muted-foreground mt-1 line-clamp-1 italic">{appt.notes}</p>
+                        )}
+                      </CardContent>
+                    </Card>
+                  ))
+                )}
+              </div>
             </ScrollArea>
           </TabsContent>
         </Tabs>
       </div>
 
-      {/* Right Panel: Workspace */}
-      <div className="flex-1 flex flex-col bg-background p-8">
-        <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto">
-          <div className="w-24 h-24 rounded-full bg-primary/10 flex items-center justify-center mb-6">
-            <Activity className="h-10 w-10 text-primary" />
+      <div className="flex-1 flex flex-col bg-background">
+        {selected ? (
+          <div className="p-8 space-y-6">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-2xl font-bold">Token #{selected.tokenNumber} - {selected.patientName}</h2>
+                <p className="text-muted-foreground">MRN: {selected.patientMrn} | Dr. {selected.doctorName}</p>
+              </div>
+              {getStatusBadge(selected.status)}
+            </div>
+
+            <div className="grid grid-cols-3 gap-4">
+              <Card>
+                <CardContent className="pt-4 text-center">
+                  <Clock className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
+                  <p className="text-xs text-muted-foreground">Check-in</p>
+                  <p className="text-sm font-medium">{format(new Date(selected.checkInTime), "h:mm a")}</p>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="pt-4 text-center">
+                  <Users className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
+                  <p className="text-xs text-muted-foreground">Priority</p>
+                  <p className="text-sm font-medium capitalize">{selected.priority}</p>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="pt-4 text-center">
+                  <Activity className="h-5 w-5 mx-auto text-muted-foreground mb-1" />
+                  <p className="text-xs text-muted-foreground">Status</p>
+                  <p className="text-sm font-medium capitalize">{selected.status.replace(/_/g, " ")}</p>
+                </CardContent>
+              </Card>
+            </div>
+
+            {selected.chiefComplaint && (
+              <Card>
+                <CardContent className="pt-4">
+                  <p className="text-xs text-muted-foreground mb-1">Chief Complaint / Notes</p>
+                  <p className="text-sm">{selected.chiefComplaint}</p>
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="flex gap-3">
+              {selected.status === "waiting" && (
+                <Button
+                  className="flex-1"
+                  onClick={() => handleStatusChange(selected.id, "in_consultation")}
+                  disabled={updateQueueEntry.isPending}
+                  data-testid="button-start-consultation"
+                >
+                  <PlayCircle className="mr-2 h-4 w-4" /> Start Consultation
+                </Button>
+              )}
+              {selected.status === "in_consultation" && (
+                <Button
+                  className="flex-1 bg-green-600 hover:bg-green-700"
+                  onClick={() => handleStatusChange(selected.id, "completed")}
+                  disabled={updateQueueEntry.isPending}
+                  data-testid="button-complete-consultation"
+                >
+                  <CheckCircle2 className="mr-2 h-4 w-4" /> Complete Consultation
+                </Button>
+              )}
+              {(selected.status === "waiting" || selected.status === "in_consultation") && (
+                <Button
+                  variant="outline"
+                  className="text-destructive"
+                  onClick={() => handleStatusChange(selected.id, "cancelled")}
+                  disabled={updateQueueEntry.isPending}
+                  data-testid="button-cancel-entry"
+                >
+                  <XCircle className="mr-2 h-4 w-4" /> Cancel
+                </Button>
+              )}
+            </div>
           </div>
-          <h2 className="text-2xl font-bold mb-2">Consultation Workspace</h2>
-          <p className="text-muted-foreground mb-8">
-            Select a patient from the queue to start the consultation. You can record vitals, write prescriptions, and order lab tests here.
-          </p>
-          <Button size="lg" className="w-full max-w-sm">
-            <PlayCircle className="mr-2 h-5 w-5" /> Start Next Consultation
-          </Button>
-        </div>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto p-8">
+            <div className="w-24 h-24 rounded-full bg-primary/10 flex items-center justify-center mb-6">
+              <Activity className="h-10 w-10 text-primary" />
+            </div>
+            <h2 className="text-2xl font-bold mb-2">Consultation Workspace</h2>
+            <p className="text-muted-foreground mb-8">
+              Select a patient from the queue to start the consultation. You can record vitals, write prescriptions, and order lab tests here.
+            </p>
+            {waitingEntries.length > 0 && (
+              <Button
+                size="lg"
+                className="w-full max-w-sm"
+                onClick={() => setSelectedEntry(waitingEntries[0].id)}
+              >
+                <PlayCircle className="mr-2 h-5 w-5" /> Start Next Consultation
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
