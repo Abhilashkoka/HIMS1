@@ -298,7 +298,7 @@ export default function Consultation() {
                     <CardContent className="space-y-2">
                       {vitals.slice(0, 1).map((v) => (
                         <div key={v.id} className="space-y-1.5 text-sm">
-                          {v.bloodPressure && <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Heart className="h-3 w-3" /> BP</span><span className="font-medium">{v.bloodPressure}</span></div>}
+                          {(v.bloodPressureSystolic || v.bloodPressureDiastolic) && <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Heart className="h-3 w-3" /> BP</span><span className="font-medium">{v.bloodPressureSystolic}/{v.bloodPressureDiastolic} mmHg</span></div>}
                           {v.heartRate && <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Activity className="h-3 w-3" /> HR</span><span className="font-medium">{v.heartRate} bpm</span></div>}
                           {v.temperature && <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Thermometer className="h-3 w-3" /> Temp</span><span className="font-medium">{v.temperature} F</span></div>}
                           {v.oxygenSaturation && <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Droplets className="h-3 w-3" /> SpO2</span><span className="font-medium">{v.oxygenSaturation}%</span></div>}
@@ -355,13 +355,16 @@ export default function Consultation() {
                   <Card key={v.id}>
                     <CardContent className="py-4">
                       <p className="text-xs text-muted-foreground mb-2">{format(new Date(v.recordedAt), "MMM d, yyyy h:mm a")}</p>
-                      <div className="grid grid-cols-5 gap-4 text-sm">
-                        {v.bloodPressure && <div><span className="text-muted-foreground block text-xs">Blood Pressure</span><span className="font-medium">{v.bloodPressure}</span></div>}
+                      <div className="grid grid-cols-4 gap-4 text-sm">
+                        {(v.bloodPressureSystolic || v.bloodPressureDiastolic) && <div><span className="text-muted-foreground block text-xs">Blood Pressure</span><span className="font-medium">{v.bloodPressureSystolic}/{v.bloodPressureDiastolic} mmHg</span></div>}
                         {v.heartRate && <div><span className="text-muted-foreground block text-xs">Heart Rate</span><span className="font-medium">{v.heartRate} bpm</span></div>}
                         {v.temperature && <div><span className="text-muted-foreground block text-xs">Temperature</span><span className="font-medium">{v.temperature} F</span></div>}
+                        {v.respiratoryRate && <div><span className="text-muted-foreground block text-xs">Resp. Rate</span><span className="font-medium">{v.respiratoryRate} /min</span></div>}
                         {v.oxygenSaturation && <div><span className="text-muted-foreground block text-xs">SpO2</span><span className="font-medium">{v.oxygenSaturation}%</span></div>}
                         {v.weight && <div><span className="text-muted-foreground block text-xs">Weight</span><span className="font-medium">{v.weight} kg</span></div>}
+                        {v.height && <div><span className="text-muted-foreground block text-xs">Height</span><span className="font-medium">{v.height} cm</span></div>}
                       </div>
+                      {v.recordedBy && <p className="text-xs text-muted-foreground mt-2">Recorded by: {v.recordedBy}</p>}
                     </CardContent>
                   </Card>
                 ))}

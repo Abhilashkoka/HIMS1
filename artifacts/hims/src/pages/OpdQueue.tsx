@@ -6,9 +6,11 @@ import {
   useListAppointments,
   useUpdateQueueEntry,
   useUpdateAppointment,
+  useRecordVitals,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
   getListAppointmentsQueryKey,
+  getGetPatientVitalsQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -26,6 +28,11 @@ import {
   Save,
   FileText,
   AlertTriangle,
+  Heart,
+  Thermometer,
+  Droplets,
+  Ruler,
+  Weight,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -54,6 +61,7 @@ export default function OpdQueue() {
   const { data: appointments, isLoading: appointmentsLoading } = useListAppointments();
   const updateQueueEntry = useUpdateQueueEntry();
   const updateAppointment = useUpdateAppointment();
+  const recordVitals = useRecordVitals();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, navigate] = useLocation();
@@ -67,6 +75,18 @@ export default function OpdQueue() {
     knownAllergies: "",
   });
 
+  const emptyVitals = {
+    bpSystolic: "",
+    bpDiastolic: "",
+    heartRate: "",
+    temperature: "",
+    respiratoryRate: "",
+    oxygenSaturation: "",
+    weight: "",
+    height: "",
+  };
+  const [vitalsForm, setVitalsForm] = useState(emptyVitals);
+
   const selected = queueEntries?.find((e) => e.id === selectedEntry);
 
   useEffect(() => {
@@ -78,6 +98,7 @@ export default function OpdQueue() {
         consultationNotes: selected.consultationNotes || "",
         knownAllergies: selected.knownAllergies || "",
       });
+      setVitalsForm(emptyVitals);
     }
   }, [selectedEntry, selected?.id]);
 
@@ -417,6 +438,91 @@ export default function OpdQueue() {
                   <p className="text-sm">{selected.chiefComplaint}</p>
                 </div>
               )}
+
+              <Separator />
+
+              <div>
+                <div className="flex items-center gap-2 mb-4">
+                  <Heart className="h-4 w-4 text-red-500" />
+                  <h3 className="text-sm font-semibold">Record Vitals</h3>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Droplets className="h-3 w-3 text-red-400" /> BP Systolic (mmHg)</Label>
+                      <Input data-testid="input-bp-systolic" type="number" placeholder="120" value={vitalsForm.bpSystolic} onChange={(e) => setVitalsForm((p) => ({ ...p, bpSystolic: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Droplets className="h-3 w-3 text-blue-400" /> BP Diastolic (mmHg)</Label>
+                      <Input data-testid="input-bp-diastolic" type="number" placeholder="80" value={vitalsForm.bpDiastolic} onChange={(e) => setVitalsForm((p) => ({ ...p, bpDiastolic: e.target.value }))} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Activity className="h-3 w-3 text-pink-500" /> Heart Rate (bpm)</Label>
+                      <Input data-testid="input-heart-rate" type="number" placeholder="72" value={vitalsForm.heartRate} onChange={(e) => setVitalsForm((p) => ({ ...p, heartRate: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Thermometer className="h-3 w-3 text-orange-500" /> Temperature (F)</Label>
+                      <Input data-testid="input-temperature" type="number" step="0.1" placeholder="98.6" value={vitalsForm.temperature} onChange={(e) => setVitalsForm((p) => ({ ...p, temperature: e.target.value }))} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Activity className="h-3 w-3 text-teal-500" /> Resp. Rate (/min)</Label>
+                      <Input data-testid="input-respiratory-rate" type="number" placeholder="16" value={vitalsForm.respiratoryRate} onChange={(e) => setVitalsForm((p) => ({ ...p, respiratoryRate: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Droplets className="h-3 w-3 text-cyan-500" /> SpO2 (%)</Label>
+                      <Input data-testid="input-spo2" type="number" step="0.1" placeholder="98" value={vitalsForm.oxygenSaturation} onChange={(e) => setVitalsForm((p) => ({ ...p, oxygenSaturation: e.target.value }))} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Weight className="h-3 w-3 text-gray-500" /> Weight (kg)</Label>
+                      <Input data-testid="input-weight" type="number" step="0.1" placeholder="70" value={vitalsForm.weight} onChange={(e) => setVitalsForm((p) => ({ ...p, weight: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Ruler className="h-3 w-3 text-gray-500" /> Height (cm)</Label>
+                      <Input data-testid="input-height" type="number" step="0.1" placeholder="170" value={vitalsForm.height} onChange={(e) => setVitalsForm((p) => ({ ...p, height: e.target.value }))} />
+                    </div>
+                  </div>
+
+                  <Button
+                    className="w-full"
+                    variant="outline"
+                    disabled={recordVitals.isPending || !Object.values(vitalsForm).some((v) => v !== "")}
+                    data-testid="button-save-vitals"
+                    onClick={() => {
+                      if (!selected) return;
+                      const data: Record<string, number | string | null> = {};
+                      if (vitalsForm.bpSystolic) data.bloodPressureSystolic = parseInt(vitalsForm.bpSystolic);
+                      if (vitalsForm.bpDiastolic) data.bloodPressureDiastolic = parseInt(vitalsForm.bpDiastolic);
+                      if (vitalsForm.heartRate) data.heartRate = parseInt(vitalsForm.heartRate);
+                      if (vitalsForm.temperature) data.temperature = parseFloat(vitalsForm.temperature);
+                      if (vitalsForm.respiratoryRate) data.respiratoryRate = parseInt(vitalsForm.respiratoryRate);
+                      if (vitalsForm.oxygenSaturation) data.oxygenSaturation = parseFloat(vitalsForm.oxygenSaturation);
+                      if (vitalsForm.weight) data.weight = parseFloat(vitalsForm.weight);
+                      if (vitalsForm.height) data.height = parseFloat(vitalsForm.height);
+                      data.recordedBy = "Nurse";
+                      recordVitals.mutate(
+                        { id: selected.patientId, data },
+                        {
+                          onSuccess: () => {
+                            queryClient.invalidateQueries({ queryKey: getGetPatientVitalsQueryKey(selected.patientId) });
+                            toast({ title: "Vitals recorded successfully" });
+                            setVitalsForm(emptyVitals);
+                          },
+                        }
+                      );
+                    }}
+                  >
+                    <Heart className="mr-2 h-4 w-4" />
+                    {recordVitals.isPending ? "Saving..." : "Save Vitals"}
+                  </Button>
+                </div>
+              </div>
 
               <Separator />
 
