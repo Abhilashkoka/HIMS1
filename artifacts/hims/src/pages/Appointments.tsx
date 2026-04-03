@@ -8,15 +8,24 @@ import {
   getListAppointmentsQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { Calendar, Plus, Clock } from "lucide-react";
+
+const initialForm = {
+  patientId: "",
+  doctorId: "",
+  appointmentDate: "",
+  duration: "30",
+  type: "consultation",
+  notes: "",
+};
 
 export default function Appointments() {
   const { data: appointments, isLoading } = useListAppointments();
@@ -27,10 +36,27 @@ export default function Appointments() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ patientId: "", doctorId: "", appointmentDate: "", duration: "30", type: "consultation", notes: "" });
+  const [form, setForm] = useState({ ...initialForm });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const validate = () => {
+    const errs: Record<string, string> = {};
+    if (!form.patientId) errs.patientId = "Please select a patient";
+    if (!form.doctorId) errs.doctorId = "Please select a doctor";
+    if (!form.appointmentDate) errs.appointmentDate = "Please select date and time";
+    if (!form.duration || parseInt(form.duration) <= 0) errs.duration = "Enter a valid duration";
+    return errs;
+  };
 
   const handleCreate = () => {
-    if (!form.patientId || !form.doctorId || !form.appointmentDate) return;
+    const errs = validate();
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      toast({ title: "Missing fields", description: "Please fill in all required fields.", variant: "destructive" });
+      return;
+    }
+    setErrors({});
+
     createAppointment.mutate(
       {
         data: {
@@ -45,9 +71,13 @@ export default function Appointments() {
       {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: getListAppointmentsQueryKey() });
-          toast({ title: "Appointment scheduled" });
+          toast({ title: "Appointment scheduled successfully" });
           setOpen(false);
-          setForm({ patientId: "", doctorId: "", appointmentDate: "", duration: "30", type: "consultation", notes: "" });
+          setForm({ ...initialForm });
+          setErrors({});
+        },
+        onError: (error) => {
+          toast({ title: "Failed to schedule appointment", description: String(error), variant: "destructive" });
         },
       }
     );
@@ -67,59 +97,77 @@ export default function Appointments() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-appointments-title">Appointments</h1>
           <p className="text-muted-foreground">Schedule and manage patient appointments.</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setForm({ ...initialForm }); setErrors({}); } }}>
           <DialogTrigger asChild>
             <Button data-testid="button-new-appointment"><Plus className="h-4 w-4 mr-2" /> New Appointment</Button>
           </DialogTrigger>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Schedule Appointment</DialogTitle>
+              <DialogDescription>Fill in all fields to schedule a new appointment.</DialogDescription>
             </DialogHeader>
-            <div className="space-y-4 pt-4">
+            <div className="space-y-4 pt-2">
               <div className="space-y-2">
-                <Label>Patient</Label>
-                <Select value={form.patientId} onValueChange={(v) => setForm({ ...form, patientId: v })}>
-                  <SelectTrigger data-testid="select-appointment-patient"><SelectValue placeholder="Select patient" /></SelectTrigger>
+                <Label>Patient <span className="text-destructive">*</span></Label>
+                <Select
+                  value={form.patientId}
+                  onValueChange={(v) => { setForm((prev) => ({ ...prev, patientId: v })); setErrors((prev) => ({ ...prev, patientId: "" })); }}
+                >
+                  <SelectTrigger data-testid="select-appointment-patient" className={errors.patientId ? "border-destructive" : ""}>
+                    <SelectValue placeholder="Select patient" />
+                  </SelectTrigger>
                   <SelectContent>
                     {patients?.map((p) => (
                       <SelectItem key={p.id} value={String(p.id)}>{p.firstName} {p.lastName}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {errors.patientId && <p className="text-xs text-destructive">{errors.patientId}</p>}
               </div>
               <div className="space-y-2">
-                <Label>Doctor</Label>
-                <Select value={form.doctorId} onValueChange={(v) => setForm({ ...form, doctorId: v })}>
-                  <SelectTrigger data-testid="select-appointment-doctor"><SelectValue placeholder="Select doctor" /></SelectTrigger>
+                <Label>Doctor <span className="text-destructive">*</span></Label>
+                <Select
+                  value={form.doctorId}
+                  onValueChange={(v) => { setForm((prev) => ({ ...prev, doctorId: v })); setErrors((prev) => ({ ...prev, doctorId: "" })); }}
+                >
+                  <SelectTrigger data-testid="select-appointment-doctor" className={errors.doctorId ? "border-destructive" : ""}>
+                    <SelectValue placeholder="Select doctor" />
+                  </SelectTrigger>
                   <SelectContent>
                     {doctors?.map((d) => (
                       <SelectItem key={d.id} value={String(d.id)}>Dr. {d.firstName} {d.lastName}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {errors.doctorId && <p className="text-xs text-destructive">{errors.doctorId}</p>}
               </div>
               <div className="space-y-2">
-                <Label>Date & Time</Label>
+                <Label>Date & Time <span className="text-destructive">*</span></Label>
                 <Input
                   type="datetime-local"
                   data-testid="input-appointment-date"
+                  className={errors.appointmentDate ? "border-destructive" : ""}
                   value={form.appointmentDate}
-                  onChange={(e) => setForm({ ...form, appointmentDate: e.target.value })}
+                  onChange={(e) => { setForm((prev) => ({ ...prev, appointmentDate: e.target.value })); setErrors((prev) => ({ ...prev, appointmentDate: "" })); }}
                 />
+                {errors.appointmentDate && <p className="text-xs text-destructive">{errors.appointmentDate}</p>}
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Duration (min)</Label>
+                  <Label>Duration (min) <span className="text-destructive">*</span></Label>
                   <Input
                     type="number"
+                    min={1}
                     data-testid="input-appointment-duration"
+                    className={errors.duration ? "border-destructive" : ""}
                     value={form.duration}
-                    onChange={(e) => setForm({ ...form, duration: e.target.value })}
+                    onChange={(e) => { setForm((prev) => ({ ...prev, duration: e.target.value })); setErrors((prev) => ({ ...prev, duration: "" })); }}
                   />
+                  {errors.duration && <p className="text-xs text-destructive">{errors.duration}</p>}
                 </div>
                 <div className="space-y-2">
                   <Label>Type</Label>
-                  <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v })}>
+                  <Select value={form.type} onValueChange={(v) => setForm((prev) => ({ ...prev, type: v }))}>
                     <SelectTrigger data-testid="select-appointment-type"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="consultation">Consultation</SelectItem>
@@ -130,7 +178,22 @@ export default function Appointments() {
                   </Select>
                 </div>
               </div>
-              <Button className="w-full" onClick={handleCreate} disabled={createAppointment.isPending} data-testid="button-submit-appointment">
+              <div className="space-y-2">
+                <Label>Notes (optional)</Label>
+                <Input
+                  data-testid="input-appointment-notes"
+                  placeholder="Any additional notes..."
+                  value={form.notes}
+                  onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
+                />
+              </div>
+              <Button
+                className="w-full"
+                type="button"
+                onClick={handleCreate}
+                disabled={createAppointment.isPending}
+                data-testid="button-submit-appointment"
+              >
                 {createAppointment.isPending ? "Scheduling..." : "Schedule Appointment"}
               </Button>
             </div>
