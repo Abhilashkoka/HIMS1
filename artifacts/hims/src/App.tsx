@@ -16,6 +16,7 @@ import Prescriptions from "@/pages/Prescriptions";
 import IpdModule from "@/pages/IpdModule";
 import Appointments from "@/pages/Appointments";
 import Settings from "@/pages/Settings";
+import Consultation from "@/pages/Consultation";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -33,6 +34,7 @@ function Router() {
         <Route path="/patients" component={Patients} />
         <Route path="/patients/:id" component={PatientDetail} />
         <Route path="/opd" component={OpdQueue} />
+        <Route path="/opd/consultation/:queueId" component={Consultation} />
         <Route path="/opd/visits" component={VisitHistory} />
         <Route path="/opd/prescriptions" component={Prescriptions} />
         <Route path="/doctors" component={Doctors} />

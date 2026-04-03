@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { useLocation } from "wouter";
 import {
   useListOpdQueue,
   useGetQueueStats,
@@ -55,6 +56,7 @@ export default function OpdQueue() {
   const updateAppointment = useUpdateAppointment();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
   const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
 
   const [consultForm, setConsultForm] = useState({
@@ -506,7 +508,18 @@ export default function OpdQueue() {
                 {selected.status === "waiting" && (
                   <Button
                     className="flex-1"
-                    onClick={() => handleStatusChange(selected.id, "in_consultation")}
+                    onClick={() => {
+                      updateQueueEntry.mutate(
+                        { id: selected.id, data: { status: "in_consultation" } },
+                        {
+                          onSuccess: () => {
+                            queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+                            queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+                            navigate(`/opd/consultation/${selected.id}`);
+                          },
+                        }
+                      );
+                    }}
                     disabled={updateQueueEntry.isPending}
                     data-testid="button-start-consultation"
                   >
@@ -515,12 +528,11 @@ export default function OpdQueue() {
                 )}
                 {selected.status === "in_consultation" && (
                   <Button
-                    className="flex-1 bg-green-600 hover:bg-green-700"
-                    onClick={() => handleStatusChange(selected.id, "completed")}
-                    disabled={updateQueueEntry.isPending}
-                    data-testid="button-complete-consultation"
+                    className="flex-1"
+                    onClick={() => navigate(`/opd/consultation/${selected.id}`)}
+                    data-testid="button-continue-consultation"
                   >
-                    <CheckCircle2 className="mr-2 h-4 w-4" /> Complete Consultation
+                    <PlayCircle className="mr-2 h-4 w-4" /> Continue Consultation
                   </Button>
                 )}
                 {(selected.status === "waiting" || selected.status === "in_consultation") && (
@@ -550,7 +562,20 @@ export default function OpdQueue() {
               <Button
                 size="lg"
                 className="w-full max-w-sm"
-                onClick={() => setSelectedEntry(waitingEntries[0].id)}
+                onClick={() => {
+                  const next = waitingEntries[0];
+                  updateQueueEntry.mutate(
+                    { id: next.id, data: { status: "in_consultation" } },
+                    {
+                      onSuccess: () => {
+                        queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+                        queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+                        navigate(`/opd/consultation/${next.id}`);
+                      },
+                    }
+                  );
+                }}
+                disabled={updateQueueEntry.isPending}
               >
                 <PlayCircle className="mr-2 h-5 w-5" /> Start Next Consultation
               </Button>
