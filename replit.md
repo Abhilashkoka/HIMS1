@@ -59,6 +59,12 @@ Express backend proxies AI requests to FastAPI:
 
 ## Prescription System
 
+- **Shared components** at `artifacts/hims/src/components/prescriptions/`:
+  - `PrescriptionDialog` — full prescription form (digital/manual), used in both OPD and IPD
+  - `PrescriptionList` — card-based prescription display with inline medication tables and print buttons
+  - `MedicationTable` — flattened medication view across all prescriptions
+  - `PrescriptionPrintHandler` — `printPrescription(rx, opts)` utility for formatted print output
+  - Barrel export via `index.ts`
 - Digital and manual prescription types
 - Medication table: category, name, dosage, frequency, duration, route, instructions
 - Pathology and radiology test ordering (checkboxes from test catalogs)

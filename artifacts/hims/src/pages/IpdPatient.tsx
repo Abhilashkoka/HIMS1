@@ -50,6 +50,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { PrescriptionDialog, PrescriptionList, MedicationTable, printPrescription } from "@/components/prescriptions";
 import {
   Table,
   TableBody,
@@ -183,6 +184,17 @@ export default function IpdPatient() {
 
   const { tabs: ipdTabs, handleReorder: handleTabReorder } = useDraggableTabs("ipd-patient", defaultIpdTabs);
   const [nurseNotes, setNurseNotes] = useState("");
+  const [rxDialogOpen, setRxDialogOpen] = useState(false);
+  const [rxType, setRxType] = useState<"digital" | "manual">("digital");
+
+  const rxPrintOptions = {
+    patientName: admission?.patientName || "",
+    patientAge: patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined,
+    patientGender: patient?.gender || undefined,
+    doctorName: admission?.doctorName || "",
+    admissionId: admissionId || undefined,
+  };
+
   const [consultForm, setConsultForm] = useState({
     symptomsType: "",
     symptomsTitle: "",
@@ -207,24 +219,6 @@ export default function IpdPatient() {
     }
   }, [patient?.id]);
 
-  const esc = (str: string) => str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-  const handlePrintPrescription = (rx: any) => {
-    const meds = Array.isArray(rx.medications) ? rx.medications : [];
-    const medRows = meds.map((m: any, i: number) =>
-      `<tr><td style="padding:6px 10px;border-bottom:1px solid #eee">${i + 1}</td><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(m.name || "")}</td><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(m.dosage || "")}</td><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(m.frequency || "")}</td><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(m.duration || "")}</td></tr>`
-    ).join("");
-    const html = `<html><head><title>Prescription</title></head><body style="font-family:system-ui;max-width:700px;margin:40px auto;padding:0 20px">
-      <div style="text-align:center;border-bottom:2px solid #333;padding-bottom:16px;margin-bottom:20px"><h2 style="margin:0">MedCore HIMS</h2><p style="margin:4px 0;color:#666;font-size:13px">Prescription</p></div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:20px;font-size:13px"><div><strong>Patient:</strong> ${esc(admission?.patientName || "")}<br/><strong>Doctor:</strong> ${esc(rx.doctorName || "")}</div><div style="text-align:right"><strong>Date:</strong> ${format(new Date(rx.createdAt), "MMM d, yyyy")}<br/><strong>Admission:</strong> #${admissionId}</div></div>
-      ${rx.diagnosis ? `<div style="background:#f9f9f9;padding:10px;border-radius:6px;margin-bottom:16px;font-size:13px"><strong>Diagnosis:</strong> ${esc(rx.diagnosis)}</div>` : ""}
-      <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f5f5f5"><th style="text-align:left;padding:8px 10px">#</th><th style="text-align:left;padding:8px 10px">Medicine</th><th style="text-align:left;padding:8px 10px">Dose</th><th style="text-align:left;padding:8px 10px">Frequency</th><th style="text-align:left;padding:8px 10px">Duration</th></tr></thead><tbody>${medRows || '<tr><td colspan="5" style="padding:20px;text-align:center;color:#999">No medications</td></tr>'}</tbody></table>
-      ${rx.notes ? `<div style="margin-top:16px;padding:10px;background:#f9f9f9;border-radius:6px;font-size:13px"><strong>Notes:</strong> ${esc(rx.notes)}</div>` : ""}
-      <div style="margin-top:40px;display:flex;justify-content:flex-end"><div style="text-align:center;width:200px"><div style="border-top:1px solid #333;padding-top:6px;font-size:12px">Doctor's Signature</div></div></div>
-    </body></html>`;
-    const w = window.open("", "_blank");
-    if (w) { w.document.write(html); w.document.close(); w.print(); }
-  };
 
   if (!admissionId) {
     return (
@@ -429,13 +423,13 @@ export default function IpdPatient() {
                   <div className="pt-3 mt-3 border-t">
                     <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-2">Create Prescription</p>
                     <div className="grid grid-cols-2 gap-2">
-                      <button className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors cursor-pointer group" onClick={() => toast({ title: "Coming soon", description: "Digital prescription flow will be available shortly." })}>
+                      <button className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors cursor-pointer group" onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}>
                         <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center group-hover:bg-primary/20 transition-colors">
                           <Monitor className="h-4 w-4 text-primary" />
                         </div>
                         <span className="text-[11px] font-medium text-primary">Digital Prescription</span>
                       </button>
-                      <button className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-orange-300/50 bg-orange-50/50 hover:bg-orange-50 hover:border-orange-400/50 transition-colors cursor-pointer group" onClick={() => toast({ title: "Coming soon", description: "Manual prescription flow will be available shortly." })}>
+                      <button className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-orange-300/50 bg-orange-50/50 hover:bg-orange-50 hover:border-orange-400/50 transition-colors cursor-pointer group" onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}>
                         <div className="h-8 w-8 rounded-full bg-orange-100 flex items-center justify-center group-hover:bg-orange-200 transition-colors">
                           <Camera className="h-4 w-4 text-orange-600" />
                         </div>
@@ -515,7 +509,7 @@ export default function IpdPatient() {
                         <td className="py-2 px-3 text-xs">{rx.diagnosis || "--"}</td>
                         <td className="py-2 px-3 text-xs">{Array.isArray(rx.medications) ? (rx.medications as Array<{ name: string }>).map((m) => m.name).join(", ") : "--"}</td>
                         <td className="py-2 px-3 text-right">
-                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => handlePrintPrescription(rx)}>
+                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => printPrescription(rx, rxPrintOptions)}>
                             <Printer className="h-3.5 w-3.5" />
                           </Button>
                         </td>
@@ -671,86 +665,33 @@ export default function IpdPatient() {
           </TabsContent>
 
           <TabsContent value="medication" className="mt-0 p-6">
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Pill className="h-4 w-4" /> Medication Schedule
-                  </CardTitle>
-                  <Button size="sm" variant="outline">Add Medication</Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {prescriptions && prescriptions.length > 0 ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Medicine</TableHead>
-                        <TableHead>Dosage</TableHead>
-                        <TableHead>Frequency</TableHead>
-                        <TableHead>Duration</TableHead>
-                        <TableHead>Status</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {prescriptions.flatMap((rx: any) =>
-                        (rx.medicines || []).map((med: any, idx: number) => (
-                          <TableRow key={`${rx.id}-${idx}`}>
-                            <TableCell className="text-xs font-medium">{med.name || med.medicineName || "--"}</TableCell>
-                            <TableCell className="text-xs">{med.dosage || "--"}</TableCell>
-                            <TableCell className="text-xs">{med.frequency || "--"}</TableCell>
-                            <TableCell className="text-xs">{med.duration || "--"}</TableCell>
-                            <TableCell><Badge variant="outline" className="text-xs">Active</Badge></TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                ) : (
-                  <p className="text-sm text-muted-foreground text-center py-8">No medications prescribed</p>
-                )}
-              </CardContent>
-            </Card>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold">Medication / Prescriptions</h3>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}>
+                  <Pill className="mr-1.5 h-3.5 w-3.5" /> Digital Prescription
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}>
+                  <Pill className="mr-1.5 h-3.5 w-3.5" /> Manual Prescription
+                </Button>
+              </div>
+            </div>
+            <MedicationTable prescriptions={prescriptions || []} />
           </TabsContent>
 
           <TabsContent value="prescription" className="mt-0 p-6">
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Printer className="h-4 w-4" /> Prescriptions
-                  </CardTitle>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {prescriptions && prescriptions.length > 0 ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Type</TableHead>
-                        <TableHead>Doctor</TableHead>
-                        <TableHead>Diagnosis</TableHead>
-                        <TableHead>Medicines</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {prescriptions.map((rx: any) => (
-                        <TableRow key={rx.id}>
-                          <TableCell className="text-xs">{format(new Date(rx.createdAt), "MMM d, yyyy")}</TableCell>
-                          <TableCell><Badge variant="outline" className="text-xs capitalize">{rx.type}</Badge></TableCell>
-                          <TableCell className="text-xs">{rx.doctorName || "--"}</TableCell>
-                          <TableCell className="text-xs">{rx.diagnosis || "--"}</TableCell>
-                          <TableCell className="text-xs">{rx.medicines?.length || 0} items</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                ) : (
-                  <p className="text-sm text-muted-foreground text-center py-8">No prescriptions</p>
-                )}
-              </CardContent>
-            </Card>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold">Prescriptions</h3>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}>
+                  <Printer className="mr-1.5 h-3.5 w-3.5" /> Digital Prescription
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}>
+                  <Printer className="mr-1.5 h-3.5 w-3.5" /> Manual Prescription
+                </Button>
+              </div>
+            </div>
+            <PrescriptionList prescriptions={prescriptions || []} printOptions={rxPrintOptions} />
           </TabsContent>
 
           <TabsContent value="consultant" className="mt-0 p-6">
@@ -1099,6 +1040,23 @@ export default function IpdPatient() {
             </Card>
           </TabsContent>
         </ScrollArea>
+
+        {admission && (
+          <PrescriptionDialog
+            open={rxDialogOpen}
+            onOpenChange={setRxDialogOpen}
+            prescriptionType={rxType}
+            patientId={admission.patientId}
+            doctorId={admission.doctorId}
+            patientName={admission.patientName}
+            doctorName={admission.doctorName}
+            patientAge={patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined}
+            patientGender={patient?.gender || undefined}
+            latestBP={vitals?.[0] ? `${vitals[0].bloodPressureSystolic || "--"}/${vitals[0].bloodPressureDiastolic || "--"}` : undefined}
+            latestWeight={vitals?.[0]?.weight ? `${vitals[0].weight} kg` : undefined}
+            admissionId={admissionId}
+          />
+        )}
       </Tabs>
     </div>
   );

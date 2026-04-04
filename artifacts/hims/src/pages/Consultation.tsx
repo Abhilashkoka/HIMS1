@@ -8,17 +8,12 @@ import {
   useGetPatientTimeline,
   useListOpdVisits,
   useListPrescriptions,
-  useCreatePrescription,
   useListLabReports,
   useListAppointments,
-  useListPathologyTests,
-  useListRadiologyTests,
   useListBills,
   useCreateBill,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
-  getListPrescriptionsQueryKey,
-  getListLabReportsQueryKey,
   getListBillsQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -75,6 +70,7 @@ import { Separator } from "@/components/ui/separator";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
+import { PrescriptionDialog, MedicationTable, printPrescription } from "@/components/prescriptions";
 
 const esc = (str: string | null | undefined): string => {
   if (!str) return "";
@@ -125,11 +121,8 @@ export default function Consultation() {
   const { data: timeline } = useGetPatientTimeline(patientId!, { query: { enabled: !!patientId } });
   const { data: visits } = useListOpdVisits({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const { data: prescriptions } = useListPrescriptions({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const createPrescription = useCreatePrescription();
   const { data: labReports } = useListLabReports({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const { data: appointments } = useListAppointments({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: pathologyTests } = useListPathologyTests();
-  const { data: radiologyTests } = useListRadiologyTests();
   const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const createBill = useCreateBill();
 
@@ -139,119 +132,13 @@ export default function Consultation() {
 
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
   const [rxType, setRxType] = useState<"digital" | "manual">("digital");
-  const [rxHeaderNote, setRxHeaderNote] = useState("");
-  const [rxFooterNote, setRxFooterNote] = useState("");
-  const [rxDiagnosis, setRxDiagnosis] = useState("");
-  const [rxSurgeryRec, setRxSurgeryRec] = useState("");
-  const [rxMeds, setRxMeds] = useState<Array<{ category: string; name: string; dosage: string; frequency: string; duration: string; route: string; instructions: string }>>([]);
-  const [rxPathologyTests, setRxPathologyTests] = useState<string[]>([]);
-  const [rxRadiologyTests, setRxRadiologyTests] = useState<string[]>([]);
-  const [rxNotifyTo, setRxNotifyTo] = useState<string[]>([]);
-  const [rxViewId, setRxViewId] = useState<number | null>(null);
 
-  const addMedRow = () => setRxMeds([...rxMeds, { category: "", name: "", dosage: "", frequency: "", duration: "", route: "oral", instructions: "" }]);
-  const removeMedRow = (i: number) => setRxMeds(rxMeds.filter((_, idx) => idx !== i));
-  const updateMedRow = (i: number, field: string, value: string) => {
-    const updated = [...rxMeds];
-    (updated[i] as any)[field] = value;
-    setRxMeds(updated);
-  };
-
-  const resetRxForm = () => {
-    setRxHeaderNote("");
-    setRxFooterNote("");
-    setRxDiagnosis("");
-    setRxSurgeryRec("");
-    setRxMeds([]);
-    setRxPathologyTests([]);
-    setRxRadiologyTests([]);
-    setRxNotifyTo([]);
-    setRxType("digital");
-  };
-
-  const handleSavePrescription = (andPrint: boolean) => {
-    if (!entry) return;
-    createPrescription.mutate(
-      {
-        data: {
-          patientId: entry.patientId,
-          doctorId: entry.doctorId,
-          prescriptionType: rxType,
-          medications: rxMeds.filter((m) => m.name),
-          headerNote: rxHeaderNote || null,
-          footerNote: rxFooterNote || null,
-          diagnosis: rxDiagnosis || null,
-          surgeryRecommendation: rxSurgeryRec || null,
-          pathologyTests: rxPathologyTests.length > 0 ? rxPathologyTests : null,
-          radiologyTests: rxRadiologyTests.length > 0 ? rxRadiologyTests : null,
-          notifyTo: rxNotifyTo.length > 0 ? rxNotifyTo : null,
-        },
-      },
-      {
-        onSuccess: (data) => {
-          queryClient.invalidateQueries({ queryKey: getListPrescriptionsQueryKey({ patientId: entry.patientId }) });
-          queryClient.invalidateQueries({ queryKey: getListLabReportsQueryKey({ patientId: entry.patientId }) });
-          toast({ title: `${rxType === "manual" ? "Manual" : "Digital"} prescription saved` });
-          resetRxForm();
-          setRxDialogOpen(false);
-          if (andPrint) {
-            setTimeout(() => handlePrintPrescription(data), 300);
-          }
-        },
-      }
-    );
-  };
-
-  const handlePrintPrescription = (rx: any) => {
-    const printWindow = window.open("", "_blank");
-    if (!printWindow) return;
-    const meds = Array.isArray(rx.medications) ? rx.medications : [];
-    printWindow.document.write(`
-      <html><head><title>Prescription</title>
-      <style>
-        body { font-family: 'Segoe UI', sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; color: #1a1a1a; }
-        h1 { font-size: 20px; text-align: center; border-bottom: 2px solid #333; padding-bottom: 10px; }
-        .patient-info { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; font-size: 13px; }
-        .patient-info span { color: #666; }
-        .header-note, .footer-note { background: #f8f8f8; padding: 12px; border-radius: 4px; margin: 12px 0; font-size: 13px; }
-        table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
-        th { background: #f0f0f0; text-align: left; padding: 8px; font-weight: 600; border: 1px solid #ddd; }
-        td { padding: 8px; border: 1px solid #ddd; }
-        .section-title { font-size: 14px; font-weight: 600; margin: 20px 0 8px; text-transform: uppercase; color: #444; letter-spacing: 0.5px; }
-        .tests { margin: 8px 0; font-size: 13px; }
-        .tests li { margin: 4px 0; }
-        .diagnosis { background: #f0f7ff; padding: 12px; border-radius: 4px; margin: 12px 0; font-size: 13px; }
-        .footer { margin-top: 40px; display: flex; justify-content: space-between; font-size: 12px; color: #666; }
-        .signature { margin-top: 60px; text-align: right; }
-        .signature-line { border-top: 1px solid #333; width: 200px; margin-left: auto; padding-top: 4px; }
-        @media print { body { padding: 20px; } }
-      </style></head><body>
-      <h1>MedCore HIMS -- Prescription</h1>
-      <div class="patient-info">
-        <div><span>Patient:</span> <strong>${esc(entry?.patientName)}</strong></div>
-        <div><span>Date:</span> ${format(new Date(rx.createdAt || new Date()), "MMM d, yyyy")}</div>
-        <div><span>MRN:</span> ${esc(entry?.patientMrn)}</div>
-        <div><span>Doctor:</span> Dr. ${esc(entry?.doctorName)}</div>
-        ${patient ? `<div><span>Age/Gender:</span> ${patient.dateOfBirth ? getAge(patient.dateOfBirth) : "--"} / ${esc(patient.gender) || "--"}</div>` : ""}
-      </div>
-      ${rx.headerNote ? `<div class="header-note">${esc(rx.headerNote)}</div>` : ""}
-      ${rx.diagnosis ? `<div class="diagnosis"><strong>Diagnosis:</strong> ${esc(rx.diagnosis)}</div>` : ""}
-      ${meds.length > 0 ? `
-        <div class="section-title">Medications</div>
-        <table>
-          <thead><tr><th>#</th><th>Medicine</th><th>Dose</th><th>Frequency</th><th>Duration</th><th>Route</th><th>Instructions</th></tr></thead>
-          <tbody>${meds.map((m: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(m.name)}</td><td>${esc(m.dosage)}</td><td>${esc(m.frequency)}</td><td>${esc(m.duration)}</td><td>${esc(m.route)}</td><td>${esc(m.instructions) || "--"}</td></tr>`).join("")}</tbody>
-        </table>` : ""}
-      ${rx.pathologyTests?.length ? `<div class="section-title">Pathology Tests</div><ul class="tests">${rx.pathologyTests.map((t: string) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
-      ${rx.radiologyTests?.length ? `<div class="section-title">Radiology Tests</div><ul class="tests">${rx.radiologyTests.map((t: string) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
-      ${rx.surgeryRecommendation ? `<div class="section-title">Surgery Recommendation</div><p style="font-size:13px">${esc(rx.surgeryRecommendation)}</p>` : ""}
-      ${rx.footerNote ? `<div class="footer-note">${esc(rx.footerNote)}</div>` : ""}
-      <div class="signature"><div class="signature-line">Dr. ${esc(entry?.doctorName)}</div></div>
-      <div class="footer"><span>Printed on ${format(new Date(), "MMM d, yyyy h:mm a")}</span><span>MedCore HIMS</span></div>
-      </body></html>
-    `);
-    printWindow.document.close();
-    printWindow.print();
+  const rxPrintOptions = {
+    patientName: entry?.patientName || "",
+    patientMrn: entry?.patientMrn || "",
+    patientAge: patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined,
+    patientGender: patient?.gender || undefined,
+    doctorName: entry?.doctorName || "",
   };
 
   const handlePrintBill = (billData?: any) => {
@@ -653,7 +540,7 @@ export default function Consultation() {
                         <td className="py-2 px-3 text-xs">{rx.diagnosis || "--"}</td>
                         <td className="py-2 px-3 text-xs">{Array.isArray(rx.medications) ? (rx.medications as Array<{ name: string }>).map((m) => m.name).join(", ") : "--"}</td>
                         <td className="py-2 px-3 text-right">
-                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => handlePrintPrescription(rx)}>
+                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => printPrescription(rx, rxPrintOptions)}>
                             <Printer className="h-3.5 w-3.5" />
                           </Button>
                         </td>
@@ -830,183 +717,22 @@ export default function Consultation() {
             <LabInvestigationTab labReports={labReports || []} />
           </TabsContent>
 
-          <Dialog open={rxDialogOpen} onOpenChange={(open) => { setRxDialogOpen(open); if (!open) resetRxForm(); }}>
-            <DialogContent className="max-w-[900px] max-h-[90vh] overflow-y-auto">
-                    <DialogHeader>
-                      <DialogTitle>
-                        {rxType === "digital" ? "Add Digital Prescription" : "Add Manual Prescription"}
-                      </DialogTitle>
-                    </DialogHeader>
-                    <div className="space-y-4 pt-2">
-                      <div className="bg-muted/30 rounded-lg p-3 text-sm grid grid-cols-4 gap-3">
-                        <div><span className="text-muted-foreground text-xs block">Patient</span><span className="font-medium">{entry.patientName}</span></div>
-                        <div><span className="text-muted-foreground text-xs block">Age/Gender</span><span className="font-medium">{patient?.dateOfBirth ? getAge(patient.dateOfBirth) : "--"} / {patient?.gender || "--"}</span></div>
-                        <div><span className="text-muted-foreground text-xs block">BP</span><span className="font-medium">{vitals?.[0]?.bloodPressureSystolic || "--"}/{vitals?.[0]?.bloodPressureDiastolic || "--"}</span></div>
-                        <div><span className="text-muted-foreground text-xs block">Weight</span><span className="font-medium">{vitals?.[0]?.weight || "--"} kg</span></div>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-4">
-                        <div className="col-span-2 space-y-4">
-                          <div className="space-y-1">
-                            <Label className="text-xs font-medium">Header Note</Label>
-                            <Textarea placeholder="Header note..." className="min-h-[50px] resize-none text-xs" value={rxHeaderNote} onChange={(e) => setRxHeaderNote(e.target.value)} />
-                          </div>
-
-                          <div>
-                            <div className="flex items-center justify-between mb-2">
-                              <Label className="text-xs font-medium">Medicines</Label>
-                              <Button size="sm" variant="outline" className="h-6 text-[10px] px-2" onClick={addMedRow}><Plus className="h-3 w-3 mr-1" /> Add Medicine</Button>
-                            </div>
-                            {rxMeds.length > 0 ? (
-                              <div className="border rounded-md overflow-hidden">
-                                <table className="w-full text-xs">
-                                  <thead><tr className="bg-muted/40">
-                                    <th className="text-left py-1.5 px-2 font-medium">Category</th>
-                                    <th className="text-left py-1.5 px-2 font-medium">Medicine</th>
-                                    <th className="text-left py-1.5 px-2 font-medium">Dose</th>
-                                    <th className="text-left py-1.5 px-2 font-medium">Interval</th>
-                                    <th className="text-left py-1.5 px-2 font-medium">Duration</th>
-                                    <th className="text-left py-1.5 px-2 font-medium">Instruction</th>
-                                    <th className="w-8"></th>
-                                  </tr></thead>
-                                  <tbody>
-                                    {rxMeds.map((med, i) => (
-                                      <tr key={i} className="border-t">
-                                        <td className="p-1"><Input className="h-7 text-xs" placeholder="Tablet" value={med.category} onChange={(e) => updateMedRow(i, "category", e.target.value)} /></td>
-                                        <td className="p-1"><Input className="h-7 text-xs" placeholder="Medicine name" value={med.name} onChange={(e) => updateMedRow(i, "name", e.target.value)} /></td>
-                                        <td className="p-1"><Input className="h-7 text-xs" placeholder="500mg" value={med.dosage} onChange={(e) => updateMedRow(i, "dosage", e.target.value)} /></td>
-                                        <td className="p-1">
-                                          <Select value={med.frequency} onValueChange={(v) => updateMedRow(i, "frequency", v)}>
-                                            <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Select" /></SelectTrigger>
-                                            <SelectContent>
-                                              <SelectItem value="once_daily">Once Daily</SelectItem>
-                                              <SelectItem value="twice_daily">Twice Daily</SelectItem>
-                                              <SelectItem value="thrice_daily">Thrice Daily</SelectItem>
-                                              <SelectItem value="four_times">4 Times/Day</SelectItem>
-                                              <SelectItem value="every_6hrs">Every 6 hrs</SelectItem>
-                                              <SelectItem value="every_8hrs">Every 8 hrs</SelectItem>
-                                              <SelectItem value="before_meals">Before Meals</SelectItem>
-                                              <SelectItem value="after_meals">After Meals</SelectItem>
-                                              <SelectItem value="bedtime">At Bedtime</SelectItem>
-                                              <SelectItem value="sos">SOS</SelectItem>
-                                              <SelectItem value="stat">STAT</SelectItem>
-                                            </SelectContent>
-                                          </Select>
-                                        </td>
-                                        <td className="p-1">
-                                          <Select value={med.duration} onValueChange={(v) => updateMedRow(i, "duration", v)}>
-                                            <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Select" /></SelectTrigger>
-                                            <SelectContent>
-                                              <SelectItem value="1_day">1 Day</SelectItem>
-                                              <SelectItem value="3_days">3 Days</SelectItem>
-                                              <SelectItem value="5_days">5 Days</SelectItem>
-                                              <SelectItem value="7_days">7 Days</SelectItem>
-                                              <SelectItem value="10_days">10 Days</SelectItem>
-                                              <SelectItem value="14_days">14 Days</SelectItem>
-                                              <SelectItem value="1_month">1 Month</SelectItem>
-                                              <SelectItem value="2_months">2 Months</SelectItem>
-                                              <SelectItem value="3_months">3 Months</SelectItem>
-                                              <SelectItem value="continuous">Continuous</SelectItem>
-                                            </SelectContent>
-                                          </Select>
-                                        </td>
-                                        <td className="p-1"><Input className="h-7 text-xs" placeholder="Instructions" value={med.instructions} onChange={(e) => updateMedRow(i, "instructions", e.target.value)} /></td>
-                                        <td className="p-1"><Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => removeMedRow(i)}><Trash2 className="h-3 w-3 text-destructive" /></Button></td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            ) : (
-                              <div className="border rounded-md p-4 text-center text-xs text-muted-foreground">Click "Add Medicine" to start prescribing</div>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="space-y-1">
-                              <Label className="text-xs font-medium">Surgery Recommendations</Label>
-                              <Input className="h-8 text-xs" placeholder="Select or type recommendation" value={rxSurgeryRec} onChange={(e) => setRxSurgeryRec(e.target.value)} />
-                            </div>
-                            <div className="space-y-1">
-                              <Label className="text-xs font-medium">Diagnosis</Label>
-                              <Input className="h-8 text-xs" placeholder="Enter diagnosis" value={rxDiagnosis} onChange={(e) => setRxDiagnosis(e.target.value)} />
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <Label className="text-xs font-medium">Footer Note</Label>
-                            <Textarea placeholder="Footer note / instructions for patient..." className="min-h-[50px] resize-none text-xs" value={rxFooterNote} onChange={(e) => setRxFooterNote(e.target.value)} />
-                          </div>
-                        </div>
-
-                        <div className="space-y-4">
-                          <div className="space-y-2">
-                            <Label className="text-xs font-medium">Pathology</Label>
-                            <div className="border rounded-md p-2 max-h-[120px] overflow-y-auto space-y-1">
-                              {pathologyTests?.slice(0, 15).map((t) => (
-                                <label key={t.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5">
-                                  <Checkbox
-                                    checked={rxPathologyTests.includes(t.testName)}
-                                    onCheckedChange={(checked) => {
-                                      if (checked) setRxPathologyTests([...rxPathologyTests, t.testName]);
-                                      else setRxPathologyTests(rxPathologyTests.filter((n) => n !== t.testName));
-                                    }}
-                                  />
-                                  {t.testName}
-                                </label>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label className="text-xs font-medium">Radiology</Label>
-                            <div className="border rounded-md p-2 max-h-[120px] overflow-y-auto space-y-1">
-                              {radiologyTests?.slice(0, 15).map((t) => (
-                                <label key={t.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5">
-                                  <Checkbox
-                                    checked={rxRadiologyTests.includes(t.testName)}
-                                    onCheckedChange={(checked) => {
-                                      if (checked) setRxRadiologyTests([...rxRadiologyTests, t.testName]);
-                                      else setRxRadiologyTests(rxRadiologyTests.filter((n) => n !== t.testName));
-                                    }}
-                                  />
-                                  {t.testName}
-                                </label>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label className="text-xs font-medium">Notification To</Label>
-                            <div className="border rounded-md p-2 space-y-1">
-                              {["Admin", "Accountant", "Doctor", "Pharmacist", "Pathologist", "Radiologist", "Receptionist", "Nurse"].map((role) => (
-                                <label key={role} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5">
-                                  <Checkbox
-                                    checked={rxNotifyTo.includes(role)}
-                                    onCheckedChange={(checked) => {
-                                      if (checked) setRxNotifyTo([...rxNotifyTo, role]);
-                                      else setRxNotifyTo(rxNotifyTo.filter((r) => r !== role));
-                                    }}
-                                  />
-                                  {role}
-                                </label>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end gap-2 pt-2 border-t">
-                        <Button variant="outline" size="sm" onClick={() => handleSavePrescription(true)} disabled={createPrescription.isPending}>
-                          <Printer className="mr-1.5 h-3.5 w-3.5" /> Save & Print
-                        </Button>
-                        <Button size="sm" onClick={() => handleSavePrescription(false)} disabled={createPrescription.isPending}>
-                          <Save className="mr-1.5 h-3.5 w-3.5" /> {createPrescription.isPending ? "Saving..." : "Save"}
-                        </Button>
-                      </div>
-                    </div>
-            </DialogContent>
-          </Dialog>
+          {entry && (
+            <PrescriptionDialog
+              open={rxDialogOpen}
+              onOpenChange={setRxDialogOpen}
+              prescriptionType={rxType}
+              patientId={entry.patientId}
+              doctorId={entry.doctorId}
+              patientName={entry.patientName}
+              doctorName={entry.doctorName}
+              patientAge={patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined}
+              patientGender={patient?.gender || undefined}
+              patientMrn={entry.patientMrn}
+              latestBP={vitals?.[0] ? `${vitals[0].bloodPressureSystolic || "--"}/${vitals[0].bloodPressureDiastolic || "--"}` : undefined}
+              latestWeight={vitals?.[0]?.weight ? `${vitals[0].weight} kg` : undefined}
+            />
+          )}
 
           <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
             <DialogContent className="max-w-md">
@@ -1048,65 +774,7 @@ export default function Consultation() {
                 </Button>
               </div>
             </div>
-
-            {!prescriptions || prescriptions.length === 0 ? (
-              <EmptyState icon={<Pill className="h-8 w-8" />} text="No prescriptions on record" />
-            ) : (
-              <div className="space-y-3">
-                {prescriptions.map((rx) => (
-                  <Card key={rx.id}>
-                    <CardContent className="py-4">
-                      <div className="flex justify-between items-start mb-2">
-                        <div className="flex items-center gap-2">
-                          <p className="font-medium text-sm">{format(new Date(rx.createdAt), "MMM d, yyyy h:mm a")}</p>
-                          <Badge variant="outline" className="text-[10px] capitalize">{rx.prescriptionType}</Badge>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs text-muted-foreground">Dr. {rx.doctorName}</p>
-                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => handlePrintPrescription(rx)}>
-                            <Printer className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-                      {rx.diagnosis && <p className="text-sm mb-2"><span className="text-muted-foreground">Diagnosis:</span> {rx.diagnosis}</p>}
-                      {rx.headerNote && <div className="bg-muted/30 rounded p-2 text-xs mb-2">{rx.headerNote}</div>}
-                      {Array.isArray(rx.medications) && rx.medications.length > 0 && (
-                        <div className="border rounded-md overflow-hidden mb-2">
-                          <table className="w-full text-xs">
-                            <thead><tr className="bg-muted/40">
-                              <th className="text-left py-1.5 px-2 font-medium">Medicine</th>
-                              <th className="text-left py-1.5 px-2 font-medium">Dose</th>
-                              <th className="text-left py-1.5 px-2 font-medium">Frequency</th>
-                              <th className="text-left py-1.5 px-2 font-medium">Duration</th>
-                              <th className="text-left py-1.5 px-2 font-medium">Route</th>
-                            </tr></thead>
-                            <tbody>
-                              {(rx.medications as Array<{ name: string; dosage: string; frequency: string; duration: string; route: string }>).map((med, i) => (
-                                <tr key={i} className="border-t">
-                                  <td className="py-1.5 px-2 font-medium">{med.name}</td>
-                                  <td className="py-1.5 px-2">{med.dosage}</td>
-                                  <td className="py-1.5 px-2">{med.frequency?.replace(/_/g, " ")}</td>
-                                  <td className="py-1.5 px-2">{med.duration?.replace(/_/g, " ")}</td>
-                                  <td className="py-1.5 px-2">{med.route}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                      {rx.pathologyTests && (rx.pathologyTests as string[]).length > 0 && (
-                        <div className="text-xs mb-1"><span className="text-muted-foreground">Pathology:</span> {(rx.pathologyTests as string[]).join(", ")}</div>
-                      )}
-                      {rx.radiologyTests && (rx.radiologyTests as string[]).length > 0 && (
-                        <div className="text-xs mb-1"><span className="text-muted-foreground">Radiology:</span> {(rx.radiologyTests as string[]).join(", ")}</div>
-                      )}
-                      {rx.surgeryRecommendation && <div className="text-xs"><span className="text-muted-foreground">Surgery:</span> {rx.surgeryRecommendation}</div>}
-                      {rx.footerNote && <div className="bg-muted/30 rounded p-2 text-xs mt-2">{rx.footerNote}</div>}
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-            )}
+            <MedicationTable prescriptions={prescriptions || []} />
           </TabsContent>
 
           <TabsContent value="procedures" className="mt-0 p-6">
