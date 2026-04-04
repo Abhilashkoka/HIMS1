@@ -56,13 +56,17 @@ import {
   Monitor,
   Bed,
   ArrowRightLeft,
+  Clipboard,
+  Receipt,
+  History,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { DraggableTabsList, useDraggableTabs, type TabItem } from "@/components/ui/draggable-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -76,6 +80,22 @@ const esc = (str: string | null | undefined): string => {
   if (!str) return "";
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 };
+
+const tabTriggerClass = "rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs";
+
+const defaultOpdTabs: TabItem[] = [
+  { value: "overview", label: "Overview", icon: <Clipboard className="h-3.5 w-3.5 mr-1" /> },
+  { value: "visits", label: "Visits", icon: <History className="h-3.5 w-3.5 mr-1" /> },
+  { value: "vitals", label: "Vitals", icon: <Activity className="h-3.5 w-3.5 mr-1" /> },
+  { value: "lab-investigation", label: "Lab Investigation", icon: <FlaskConical className="h-3.5 w-3.5 mr-1" /> },
+  { value: "medication", label: "Medication", icon: <Pill className="h-3.5 w-3.5 mr-1" /> },
+  { value: "procedures", label: "Procedures / Operations", icon: <Scissors className="h-3.5 w-3.5 mr-1" /> },
+  { value: "charges", label: "Charges", icon: <Receipt className="h-3.5 w-3.5 mr-1" /> },
+  { value: "payments", label: "Payments", icon: <CreditCard className="h-3.5 w-3.5 mr-1" /> },
+  { value: "virtual", label: "Virtual Consultations", icon: <Video className="h-3.5 w-3.5 mr-1" /> },
+  { value: "treatment", label: "Treatment History", icon: <History className="h-3.5 w-3.5 mr-1" /> },
+  { value: "timeline", label: "Timeline", icon: <Clock className="h-3.5 w-3.5 mr-1" /> },
+];
 
 const symptomsTypeOptions = [
   { value: "acute", label: "Acute" },
@@ -113,6 +133,7 @@ export default function Consultation() {
   const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const createBill = useCreateBill();
 
+  const { tabs: opdTabs, handleReorder: handleOpdTabReorder } = useDraggableTabs("opd-consultation", defaultOpdTabs);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [transferring, setTransferring] = useState(false);
 
@@ -426,19 +447,11 @@ export default function Consultation() {
 
       <Tabs defaultValue="overview" className="flex-1 flex flex-col">
         <div className="border-b bg-muted/20 px-6 overflow-x-auto scrollbar-hide">
-          <TabsList className="h-10 bg-transparent gap-0 p-0 w-max">
-            <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Overview</TabsTrigger>
-            <TabsTrigger value="visits" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Visits</TabsTrigger>
-            <TabsTrigger value="vitals" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Vitals</TabsTrigger>
-            <TabsTrigger value="lab-investigation" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Lab Investigation</TabsTrigger>
-            <TabsTrigger value="medication" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Medication</TabsTrigger>
-            <TabsTrigger value="procedures" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Procedures / Operations</TabsTrigger>
-            <TabsTrigger value="charges" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Charges</TabsTrigger>
-            <TabsTrigger value="payments" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Payments</TabsTrigger>
-            <TabsTrigger value="virtual" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Virtual Consultations</TabsTrigger>
-            <TabsTrigger value="treatment" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Treatment History</TabsTrigger>
-            <TabsTrigger value="timeline" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs">Timeline</TabsTrigger>
-          </TabsList>
+          <DraggableTabsList
+            tabs={opdTabs}
+            onReorder={handleOpdTabReorder}
+            triggerClassName={tabTriggerClass}
+          />
         </div>
 
         <ScrollArea className="flex-1">
