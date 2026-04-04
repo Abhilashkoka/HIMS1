@@ -1350,50 +1350,569 @@ export const GetBillResponse = zod.object({
 });
 
 /**
- * @summary List pathology test catalog
+ * @summary List all tests in the test master catalog
  */
-export const ListPathologyTestsResponseItem = zod.object({
-  id: zod.number(),
-  testName: zod.string(),
-  testCode: zod.string(),
-  category: zod.string(),
-  sampleType: zod.string(),
-  normalRange: zod.string().nullish(),
-  unit: zod.string().nullish(),
-  price: zod.number(),
-  turnaroundTime: zod.string().nullish(),
+export const ListPathTestMasterQueryParams = zod.object({
+  department: zod.coerce.string().optional(),
+  active: zod.coerce.boolean().optional(),
 });
-export const ListPathologyTestsResponse = zod.array(
-  ListPathologyTestsResponseItem,
+
+export const ListPathTestMasterResponseItem = zod.object({
+  id: zod.number(),
+  name: zod.string(),
+  department: zod.string(),
+  tubeColour: zod.string().nullish(),
+  tatMinutes: zod.number(),
+  price: zod.string(),
+  parameters: zod
+    .array(
+      zod.object({
+        name: zod.string().optional(),
+        unit: zod.string().optional(),
+        normalRange: zod.string().optional(),
+        method: zod.string().optional(),
+      }),
+    )
+    .nullish(),
+  isActive: zod.boolean(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathTestMasterResponse = zod.array(
+  ListPathTestMasterResponseItem,
 );
 
 /**
- * @summary List pathology reports
+ * @summary Add a new test to the master catalog
  */
-export const ListPathologyReportsQueryParams = zod.object({
-  patientId: zod.coerce.number().optional(),
-  status: zod.enum(["pending", "processing", "completed"]).optional(),
+export const CreatePathTestMasterBody = zod.object({
+  name: zod.string(),
+  department: zod.string(),
+  tubeColour: zod.string().nullish(),
+  tatMinutes: zod.number().optional(),
+  price: zod.string().optional(),
+  parameters: zod
+    .array(
+      zod.object({
+        name: zod.string().optional(),
+        unit: zod.string().optional(),
+        normalRange: zod.string().optional(),
+        method: zod.string().optional(),
+      }),
+    )
+    .nullish(),
 });
 
-export const ListPathologyReportsResponseItem = zod.object({
+/**
+ * @summary Get a single test from master catalog
+ */
+export const GetPathTestMasterParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetPathTestMasterResponse = zod.object({
   id: zod.number(),
-  patientId: zod.number(),
-  patientName: zod.string().nullish(),
-  doctorId: zod.number(),
-  doctorName: zod.string().nullish(),
-  testName: zod.string(),
-  testCategory: zod.string(),
-  status: zod.enum(["pending", "processing", "completed"]),
-  results: zod.string().nullish(),
-  normalRange: zod.string().nullish(),
-  remarks: zod.string().nullish(),
-  orderedAt: zod.coerce.date(),
-  completedAt: zod.coerce.date().nullish(),
+  name: zod.string(),
+  department: zod.string(),
+  tubeColour: zod.string().nullish(),
+  tatMinutes: zod.number(),
+  price: zod.string(),
+  parameters: zod
+    .array(
+      zod.object({
+        name: zod.string().optional(),
+        unit: zod.string().optional(),
+        normalRange: zod.string().optional(),
+        method: zod.string().optional(),
+      }),
+    )
+    .nullish(),
+  isActive: zod.boolean(),
   createdAt: zod.coerce.date(),
 });
-export const ListPathologyReportsResponse = zod.array(
-  ListPathologyReportsResponseItem,
+
+/**
+ * @summary Update a test in the master catalog
+ */
+export const UpdatePathTestMasterParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdatePathTestMasterBody = zod.object({
+  name: zod.string().optional(),
+  department: zod.string().optional(),
+  tubeColour: zod.string().nullish(),
+  tatMinutes: zod.number().optional(),
+  price: zod.string().optional(),
+  parameters: zod
+    .array(
+      zod.object({
+        name: zod.string().optional(),
+        unit: zod.string().optional(),
+        normalRange: zod.string().optional(),
+        method: zod.string().optional(),
+      }),
+    )
+    .nullish(),
+  isActive: zod.boolean().optional(),
+});
+
+export const UpdatePathTestMasterResponse = zod.object({
+  id: zod.number(),
+  name: zod.string(),
+  department: zod.string(),
+  tubeColour: zod.string().nullish(),
+  tatMinutes: zod.number(),
+  price: zod.string(),
+  parameters: zod
+    .array(
+      zod.object({
+        name: zod.string().optional(),
+        unit: zod.string().optional(),
+        normalRange: zod.string().optional(),
+        method: zod.string().optional(),
+      }),
+    )
+    .nullish(),
+  isActive: zod.boolean(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List lab orders
+ */
+export const ListPathOrdersQueryParams = zod.object({
+  patientId: zod.coerce.number().optional(),
+  status: zod.coerce.string().optional(),
+  priority: zod.coerce.string().optional(),
+});
+
+export const ListPathOrdersResponseItem = zod.object({
+  id: zod.number(),
+  orderNumber: zod.string(),
+  patientId: zod.number(),
+  doctorId: zod.number(),
+  patientName: zod.string().optional(),
+  doctorName: zod.string().optional(),
+  visitType: zod.string(),
+  priority: zod.string(),
+  status: zod.string(),
+  testCount: zod.number().optional(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathOrdersResponse = zod.array(ListPathOrdersResponseItem);
+
+/**
+ * @summary Create a new lab order
+ */
+export const CreatePathOrderBody = zod.object({
+  patientId: zod.number(),
+  doctorId: zod.number(),
+  visitType: zod.string().optional(),
+  priority: zod.string().optional(),
+  testIds: zod.array(zod.number()),
+});
+
+/**
+ * @summary Get a lab order with details
+ */
+export const GetPathOrderParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetPathOrderResponse = zod.object({
+  id: zod.number(),
+  orderNumber: zod.string(),
+  patientId: zod.number(),
+  doctorId: zod.number(),
+  patientName: zod.string().optional(),
+  doctorName: zod.string().optional(),
+  visitType: zod.string(),
+  priority: zod.string(),
+  status: zod.string(),
+  createdAt: zod.coerce.date(),
+  tests: zod.array(
+    zod.object({
+      id: zod.number().optional(),
+      testId: zod.number().optional(),
+      testName: zod.string().optional(),
+      status: zod.string().optional(),
+    }),
+  ),
+  samples: zod.array(
+    zod.object({
+      id: zod.number(),
+      sampleNumber: zod.string(),
+      orderId: zod.number(),
+      barcode: zod.string().nullish(),
+      tubeColour: zod.string().nullish(),
+      collectedBy: zod.string().nullish(),
+      collectedAt: zod.coerce.date().nullish(),
+      accepted: zod.boolean().nullish(),
+      rejectionReason: zod.string().nullish(),
+      createdAt: zod.coerce.date(),
+    }),
+  ),
+});
+
+/**
+ * @summary Update a lab order status
+ */
+export const UpdatePathOrderParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdatePathOrderBody = zod.object({
+  status: zod.string().optional(),
+  priority: zod.string().optional(),
+});
+
+export const UpdatePathOrderResponse = zod.object({
+  id: zod.number(),
+  orderNumber: zod.string(),
+  patientId: zod.number(),
+  doctorId: zod.number(),
+  patientName: zod.string().optional(),
+  doctorName: zod.string().optional(),
+  visitType: zod.string(),
+  priority: zod.string(),
+  status: zod.string(),
+  testCount: zod.number().optional(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List samples
+ */
+export const ListPathSamplesQueryParams = zod.object({
+  orderId: zod.coerce.number().optional(),
+});
+
+export const ListPathSamplesResponseItem = zod.object({
+  id: zod.number(),
+  sampleNumber: zod.string(),
+  orderId: zod.number(),
+  barcode: zod.string().nullish(),
+  tubeColour: zod.string().nullish(),
+  collectedBy: zod.string().nullish(),
+  collectedAt: zod.coerce.date().nullish(),
+  accepted: zod.boolean().nullish(),
+  rejectionReason: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathSamplesResponse = zod.array(ListPathSamplesResponseItem);
+
+/**
+ * @summary Collect a new sample
+ */
+export const CreatePathSampleBody = zod.object({
+  orderId: zod.number(),
+  tubeColour: zod.string().nullish(),
+  collectedBy: zod.string().nullish(),
+});
+
+/**
+ * @summary Update sample (accept/reject)
+ */
+export const UpdatePathSampleParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdatePathSampleBody = zod.object({
+  accepted: zod.boolean().optional(),
+  rejectionReason: zod.string().nullish(),
+  collectedBy: zod.string().nullish(),
+  collectedAt: zod.coerce.date().nullish(),
+});
+
+export const UpdatePathSampleResponse = zod.object({
+  id: zod.number(),
+  sampleNumber: zod.string(),
+  orderId: zod.number(),
+  barcode: zod.string().nullish(),
+  tubeColour: zod.string().nullish(),
+  collectedBy: zod.string().nullish(),
+  collectedAt: zod.coerce.date().nullish(),
+  accepted: zod.boolean().nullish(),
+  rejectionReason: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List results for a sample
+ */
+export const ListPathResultsQueryParams = zod.object({
+  sampleId: zod.coerce.number(),
+});
+
+export const ListPathResultsResponseItem = zod.object({
+  id: zod.number(),
+  sampleId: zod.number(),
+  testId: zod.number(),
+  parameter: zod.string(),
+  value: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  enteredBy: zod.string().nullish(),
+  approvedBy: zod.string().nullish(),
+  enteredAt: zod.coerce.date().nullish(),
+  approvedAt: zod.coerce.date().nullish(),
+});
+export const ListPathResultsResponse = zod.array(ListPathResultsResponseItem);
+
+/**
+ * @summary Enter results for a sample
+ */
+export const CreatePathResultsBody = zod.object({
+  sampleId: zod.number(),
+  testId: zod.number(),
+  results: zod.array(
+    zod.object({
+      parameter: zod.string(),
+      value: zod.string().optional(),
+      unit: zod.string().optional(),
+      normalRange: zod.string().optional(),
+      flag: zod.string().optional(),
+    }),
+  ),
+  enteredBy: zod.string().optional(),
+});
+
+/**
+ * @summary Approve a result entry
+ */
+export const ApprovePathResultParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const ApprovePathResultBody = zod.object({
+  approvedBy: zod.string(),
+});
+
+export const ApprovePathResultResponse = zod.object({
+  id: zod.number(),
+  sampleId: zod.number(),
+  testId: zod.number(),
+  parameter: zod.string(),
+  value: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  enteredBy: zod.string().nullish(),
+  approvedBy: zod.string().nullish(),
+  enteredAt: zod.coerce.date().nullish(),
+  approvedAt: zod.coerce.date().nullish(),
+});
+
+/**
+ * @summary List pathology bills
+ */
+export const ListPathBillingQueryParams = zod.object({
+  orderId: zod.coerce.number().optional(),
+  status: zod.coerce.string().optional(),
+});
+
+export const ListPathBillingResponseItem = zod.object({
+  id: zod.number(),
+  billNumber: zod.string(),
+  orderId: zod.number(),
+  total: zod.string(),
+  discount: zod.string(),
+  paid: zod.string(),
+  paymentMode: zod.string().nullish(),
+  status: zod.string(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathBillingResponse = zod.array(ListPathBillingResponseItem);
+
+/**
+ * @summary Generate a bill for an order
+ */
+export const CreatePathBillBody = zod.object({
+  orderId: zod.number(),
+  total: zod.string(),
+  discount: zod.string().optional(),
+  paymentMode: zod.string().nullish(),
+});
+
+/**
+ * @summary Update bill (payment)
+ */
+export const UpdatePathBillParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdatePathBillBody = zod.object({
+  paid: zod.string().optional(),
+  paymentMode: zod.string().optional(),
+  status: zod.string().optional(),
+  discount: zod.string().optional(),
+});
+
+export const UpdatePathBillResponse = zod.object({
+  id: zod.number(),
+  billNumber: zod.string(),
+  orderId: zod.number(),
+  total: zod.string(),
+  discount: zod.string(),
+  paid: zod.string(),
+  paymentMode: zod.string().nullish(),
+  status: zod.string(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List dispatched reports
+ */
+export const ListPathReportsQueryParams = zod.object({
+  orderId: zod.coerce.number().optional(),
+});
+
+export const ListPathReportsResponseItem = zod.object({
+  id: zod.number(),
+  orderId: zod.number(),
+  pdfUrl: zod.string().nullish(),
+  dispatchedVia: zod.string().nullish(),
+  dispatchedAt: zod.coerce.date().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathReportsResponse = zod.array(ListPathReportsResponseItem);
+
+/**
+ * @summary Generate/dispatch a report
+ */
+export const CreatePathReportBody = zod.object({
+  orderId: zod.number(),
+  pdfUrl: zod.string().nullish(),
+  dispatchedVia: zod.string().nullish(),
+});
+
+/**
+ * @summary List QC log entries
+ */
+export const ListPathQcLogQueryParams = zod.object({
+  testId: zod.coerce.number().optional(),
+});
+
+export const ListPathQcLogResponseItem = zod.object({
+  id: zod.number(),
+  testId: zod.number(),
+  testName: zod.string().optional(),
+  controlLot: zod.string().nullish(),
+  expectedRange: zod.string().nullish(),
+  actualValue: zod.string().nullish(),
+  passFail: zod.string().nullish(),
+  loggedBy: zod.string().nullish(),
+  loggedAt: zod.coerce.date(),
+});
+export const ListPathQcLogResponse = zod.array(ListPathQcLogResponseItem);
+
+/**
+ * @summary Log a QC entry
+ */
+export const CreatePathQcLogBody = zod.object({
+  testId: zod.number(),
+  controlLot: zod.string().optional(),
+  expectedRange: zod.string().optional(),
+  actualValue: zod.string().optional(),
+  passFail: zod.string().optional(),
+  loggedBy: zod.string().optional(),
+});
+
+/**
+ * @summary List critical value alerts
+ */
+export const ListPathCriticalAlertsResponseItem = zod.object({
+  id: zod.number(),
+  resultId: zod.number(),
+  sentTo: zod.string().nullish(),
+  sentAt: zod.coerce.date(),
+  acknowledgedBy: zod.string().nullish(),
+  acknowledgedAt: zod.coerce.date().nullish(),
+});
+export const ListPathCriticalAlertsResponse = zod.array(
+  ListPathCriticalAlertsResponseItem,
 );
+
+/**
+ * @summary Create a critical alert
+ */
+export const CreatePathCriticalAlertBody = zod.object({
+  resultId: zod.number(),
+  sentTo: zod.string().optional(),
+});
+
+/**
+ * @summary Acknowledge a critical alert
+ */
+export const AcknowledgePathCriticalAlertParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const AcknowledgePathCriticalAlertBody = zod.object({
+  acknowledgedBy: zod.string(),
+});
+
+export const AcknowledgePathCriticalAlertResponse = zod.object({
+  id: zod.number(),
+  resultId: zod.number(),
+  sentTo: zod.string().nullish(),
+  sentAt: zod.coerce.date(),
+  acknowledgedBy: zod.string().nullish(),
+  acknowledgedAt: zod.coerce.date().nullish(),
+});
+
+/**
+ * @summary List sample audit trail events
+ */
+export const ListPathSampleEventsQueryParams = zod.object({
+  sampleId: zod.coerce.number(),
+});
+
+export const ListPathSampleEventsResponseItem = zod.object({
+  id: zod.number(),
+  sampleId: zod.number(),
+  eventName: zod.string(),
+  actorId: zod.string().nullish(),
+  timestamp: zod.coerce.date(),
+});
+export const ListPathSampleEventsResponse = zod.array(
+  ListPathSampleEventsResponseItem,
+);
+
+/**
+ * @summary List TAT configurations
+ */
+export const ListPathTatConfigResponseItem = zod.object({
+  id: zod.number(),
+  testId: zod.number(),
+  testName: zod.string().optional(),
+  routineTat: zod.number(),
+  urgentTat: zod.number(),
+  statTat: zod.number(),
+});
+export const ListPathTatConfigResponse = zod.array(
+  ListPathTatConfigResponseItem,
+);
+
+/**
+ * @summary Create or update TAT config for a test
+ */
+export const UpsertPathTatConfigBody = zod.object({
+  testId: zod.number(),
+  routineTat: zod.number(),
+  urgentTat: zod.number(),
+  statTat: zod.number(),
+});
+
+export const UpsertPathTatConfigResponse = zod.object({
+  id: zod.number(),
+  testId: zod.number(),
+  testName: zod.string().optional(),
+  routineTat: zod.number(),
+  urgentTat: zod.number(),
+  statTat: zod.number(),
+});
 
 /**
  * @summary List radiology test catalog

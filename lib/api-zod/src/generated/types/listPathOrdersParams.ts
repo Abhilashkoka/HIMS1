@@ -5,9 +5,9 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
-import type { ListPathologyReportsStatus } from "./listPathologyReportsStatus";
 
-export type ListPathologyReportsParams = {
+export type ListPathOrdersParams = {
   patientId?: number;
-  status?: ListPathologyReportsStatus;
+  status?: string;
+  priority?: string;
 };

@@ -48,7 +48,7 @@ Express backend proxies AI requests to FastAPI:
 - **Consultation** (`/opd/consultation/:queueId`) - Full consultation page with 11 tabs: Overview, Visits, Vitals, Lab Investigation, Medication (digital/manual prescriptions with Save & Print), Procedures/Operations, Charges & Billing (generate & print bills), Payments, Virtual Consultations, Treatment History, Timeline
 - **Visit History** (`/opd/visits`) - All OPD visit records
 - **Prescriptions** (`/opd/prescriptions`) - Digital prescription management
-- **Pathology** (`/pathology`) - Pathology test catalog (20 tests), reports management with status tracking
+- **Pathology LIS** (`/pathology`) - Full Laboratory Information System with 8 tabs: Orders (create/view lab orders with patient/doctor/test selection), Samples (collection, accept/reject), Results (parameter-level entry with flags, approval workflow), Test Catalog (20 seeded tests grouped by department, add/deactivate), Billing (generate bills, mark paid), Reports (dispatch via print/email/SMS/WhatsApp), QC Log (quality control entries per test), Critical Alerts (acknowledge critical values)
 - **Radiology** (`/radiology`) - Radiology test catalog (20 tests), reports management with status tracking
 - **IPD Module** (`/ipd`) - Bed management grid (clickable beds), admissions list, admit/discharge
 - **IPD Patient** (`/ipd/patient/:admissionId`) - Full IPD patient detail page with 14 tabs: Overview (extended patient info, conditional vitals chips, symptoms/findings, edit consultation form, prescriptions table with print, medication table, lab investigation with status badges, operations/procedures, charges summary, payment, timeline), Nurse Notes, Medication, Prescription, Consultant Register, Lab Investigation, Operations, Charges, Payments, Live Consultation, Bed History, Timeline, Treatment History, Vitals
@@ -108,7 +108,7 @@ Express backend proxies AI requests to FastAPI:
 
 ## Database Schema
 
-18 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, ot_rooms, ot_bookings, patient_embeddings (pgvector)
+31 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, ot_rooms, ot_bookings, patient_embeddings (pgvector), path_test_master (20 seeded tests), path_orders, path_order_tests, path_samples, path_results, path_billing, path_reports, path_qc_log, path_critical_alerts, path_sample_events, path_tat_config
 
 ## Key Commands
 

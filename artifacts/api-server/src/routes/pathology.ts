@@ -1,68 +1,633 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql, and } from "drizzle-orm";
-import { db, labReportsTable, patientsTable, doctorsTable } from "@workspace/db";
+import { eq, desc, sql, and, count, max } from "drizzle-orm";
+import { db } from "@workspace/db";
+import {
+  pathTestMasterTable,
+  pathOrdersTable,
+  pathOrderTestsTable,
+  pathSamplesTable,
+  pathResultsTable,
+  pathBillingTable,
+  pathReportsTable,
+  pathQcLogTable,
+  pathCriticalAlertsTable,
+  pathSampleEventsTable,
+  pathTatConfigTable,
+  patientsTable,
+  doctorsTable,
+  activityLogTable,
+} from "@workspace/db/schema";
+import {
+  CreatePathTestMasterBody,
+  UpdatePathTestMasterBody,
+  CreatePathOrderBody,
+  UpdatePathOrderBody,
+  CreatePathSampleBody,
+  UpdatePathSampleBody,
+  CreatePathResultsBody,
+  ApprovePathResultBody,
+  CreatePathBillBody,
+  UpdatePathBillBody,
+  CreatePathReportBody,
+  CreatePathQcLogBody,
+  CreatePathCriticalAlertBody,
+  AcknowledgePathCriticalAlertBody,
+  UpsertPathTatConfigBody,
+} from "@workspace/api-zod";
 
 const router: IRouter = Router();
 
-const pathologyTestCatalog = [
-  { id: 1, testName: "Complete Blood Count (CBC)", testCode: "PATH-001", category: "Hematology", sampleType: "Blood", normalRange: "WBC: 4500-11000/uL, RBC: 4.5-5.5M/uL", unit: "cells/uL", price: 350, turnaroundTime: "4-6 hours" },
-  { id: 2, testName: "Blood Glucose Fasting", testCode: "PATH-002", category: "Biochemistry", sampleType: "Blood", normalRange: "70-100 mg/dL", unit: "mg/dL", price: 150, turnaroundTime: "2-4 hours" },
-  { id: 3, testName: "Blood Glucose PP", testCode: "PATH-003", category: "Biochemistry", sampleType: "Blood", normalRange: "< 140 mg/dL", unit: "mg/dL", price: 150, turnaroundTime: "2-4 hours" },
-  { id: 4, testName: "HbA1c", testCode: "PATH-004", category: "Biochemistry", sampleType: "Blood", normalRange: "< 5.7%", unit: "%", price: 500, turnaroundTime: "6-8 hours" },
-  { id: 5, testName: "Lipid Profile", testCode: "PATH-005", category: "Biochemistry", sampleType: "Blood", normalRange: "Total Cholesterol < 200 mg/dL", unit: "mg/dL", price: 600, turnaroundTime: "4-6 hours" },
-  { id: 6, testName: "Liver Function Test (LFT)", testCode: "PATH-006", category: "Biochemistry", sampleType: "Blood", normalRange: "SGPT: 7-56 U/L, SGOT: 10-40 U/L", unit: "U/L", price: 700, turnaroundTime: "4-6 hours" },
-  { id: 7, testName: "Kidney Function Test (KFT)", testCode: "PATH-007", category: "Biochemistry", sampleType: "Blood", normalRange: "Creatinine: 0.7-1.3 mg/dL, BUN: 7-20 mg/dL", unit: "mg/dL", price: 700, turnaroundTime: "4-6 hours" },
-  { id: 8, testName: "Thyroid Profile (T3, T4, TSH)", testCode: "PATH-008", category: "Endocrinology", sampleType: "Blood", normalRange: "TSH: 0.4-4.0 mIU/L", unit: "mIU/L", price: 800, turnaroundTime: "6-8 hours" },
-  { id: 9, testName: "Urine Routine & Microscopy", testCode: "PATH-009", category: "Microbiology", sampleType: "Urine", normalRange: "pH: 4.5-8.0", unit: null, price: 200, turnaroundTime: "2-3 hours" },
-  { id: 10, testName: "ESR (Erythrocyte Sedimentation Rate)", testCode: "PATH-010", category: "Hematology", sampleType: "Blood", normalRange: "Male: 0-15 mm/hr, Female: 0-20 mm/hr", unit: "mm/hr", price: 150, turnaroundTime: "1-2 hours" },
-  { id: 11, testName: "Prothrombin Time (PT/INR)", testCode: "PATH-011", category: "Hematology", sampleType: "Blood", normalRange: "PT: 11-13.5 sec, INR: 0.8-1.1", unit: "sec", price: 400, turnaroundTime: "2-4 hours" },
-  { id: 12, testName: "Blood Culture & Sensitivity", testCode: "PATH-012", category: "Microbiology", sampleType: "Blood", normalRange: "No growth", unit: null, price: 1200, turnaroundTime: "48-72 hours" },
-  { id: 13, testName: "Serum Electrolytes (Na, K, Cl)", testCode: "PATH-013", category: "Biochemistry", sampleType: "Blood", normalRange: "Na: 136-145 mEq/L, K: 3.5-5.0 mEq/L", unit: "mEq/L", price: 500, turnaroundTime: "2-4 hours" },
-  { id: 14, testName: "C-Reactive Protein (CRP)", testCode: "PATH-014", category: "Immunology", sampleType: "Blood", normalRange: "< 10 mg/L", unit: "mg/L", price: 450, turnaroundTime: "4-6 hours" },
-  { id: 15, testName: "Vitamin D (25-OH)", testCode: "PATH-015", category: "Biochemistry", sampleType: "Blood", normalRange: "30-100 ng/mL", unit: "ng/mL", price: 1200, turnaroundTime: "24 hours" },
-  { id: 16, testName: "Vitamin B12", testCode: "PATH-016", category: "Biochemistry", sampleType: "Blood", normalRange: "200-900 pg/mL", unit: "pg/mL", price: 900, turnaroundTime: "24 hours" },
-  { id: 17, testName: "Iron Studies (Serum Iron, TIBC, Ferritin)", testCode: "PATH-017", category: "Hematology", sampleType: "Blood", normalRange: "Ferritin: 12-300 ng/mL", unit: "ng/mL", price: 800, turnaroundTime: "6-8 hours" },
-  { id: 18, testName: "Widal Test", testCode: "PATH-018", category: "Serology", sampleType: "Blood", normalRange: "< 1:80", unit: null, price: 300, turnaroundTime: "2-4 hours" },
-  { id: 19, testName: "Dengue NS1 Antigen", testCode: "PATH-019", category: "Serology", sampleType: "Blood", normalRange: "Negative", unit: null, price: 500, turnaroundTime: "1-2 hours" },
-  { id: 20, testName: "Malaria Parasite (MP)", testCode: "PATH-020", category: "Hematology", sampleType: "Blood", normalRange: "Not detected", unit: null, price: 200, turnaroundTime: "1-2 hours" },
-];
+function validId(val: string | number): number | null {
+  const n = Number(val);
+  if (isNaN(n) || n <= 0 || !Number.isInteger(n)) return null;
+  return n;
+}
 
-router.get("/pathology/tests", async (_req, res): Promise<void> => {
-  res.json(pathologyTestCatalog);
+async function nextSeqNumber(
+  table: any,
+  column: any,
+  prefix: string,
+  pad: number
+): Promise<string> {
+  const [row] = await db
+    .select({ maxNum: max(column) })
+    .from(table);
+  const last = row?.maxNum;
+  let next = 1;
+  if (last) {
+    const m = last.match(/(\d+)$/);
+    if (m) next = parseInt(m[1], 10) + 1;
+  }
+  return `${prefix}${String(next).padStart(pad, "0")}`;
+}
+
+function dbError(res: any, err: any) {
+  if (err?.code === "23503") {
+    res.status(400).json({ error: "Referenced record does not exist" });
+  } else if (err?.code === "23505") {
+    res.status(409).json({ error: "Duplicate entry" });
+  } else {
+    console.error("DB error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+}
+
+router.get("/pathology/test-master", async (req, res): Promise<void> => {
+  const department = req.query.department as string | undefined;
+  const active = req.query.active as string | undefined;
+
+  const conditions: any[] = [];
+  if (department) conditions.push(eq(pathTestMasterTable.department, department));
+  if (active !== undefined) conditions.push(eq(pathTestMasterTable.isActive, active === "true"));
+
+  const tests = await db
+    .select()
+    .from(pathTestMasterTable)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(pathTestMasterTable.name);
+
+  res.json(tests);
+});
+
+router.get("/pathology/test-master/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid test ID" }); return; }
+  const [test] = await db.select().from(pathTestMasterTable).where(eq(pathTestMasterTable.id, id));
+  if (!test) { res.status(404).json({ error: "Test not found" }); return; }
+  res.json(test);
+});
+
+router.post("/pathology/test-master", async (req, res): Promise<void> => {
+  const body = CreatePathTestMasterBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [test] = await db.insert(pathTestMasterTable).values(body.data).returning();
+    res.status(201).json(test);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/test-master/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid test ID" }); return; }
+  const body = UpdatePathTestMasterBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [test] = await db
+      .update(pathTestMasterTable)
+      .set(body.data)
+      .where(eq(pathTestMasterTable.id, id))
+      .returning();
+    if (!test) { res.status(404).json({ error: "Test not found" }); return; }
+    res.json(test);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.get("/pathology/orders", async (req, res): Promise<void> => {
+  const patientId = req.query.patientId ? validId(req.query.patientId as string) : undefined;
+  const status = req.query.status as string | undefined;
+  const priority = req.query.priority as string | undefined;
+
+  const conditions: any[] = [];
+  if (patientId) conditions.push(eq(pathOrdersTable.patientId, patientId));
+  if (status) conditions.push(eq(pathOrdersTable.status, status));
+  if (priority) conditions.push(eq(pathOrdersTable.priority, priority));
+
+  const orders = await db
+    .select({
+      id: pathOrdersTable.id,
+      orderNumber: pathOrdersTable.orderNumber,
+      patientId: pathOrdersTable.patientId,
+      doctorId: pathOrdersTable.doctorId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      doctorName: sql<string>`concat('Dr. ', ${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      visitType: pathOrdersTable.visitType,
+      priority: pathOrdersTable.priority,
+      status: pathOrdersTable.status,
+      testCount: sql<number>`(SELECT count(*) FROM path_order_tests WHERE order_id = ${pathOrdersTable.id})::int`,
+      createdAt: pathOrdersTable.createdAt,
+    })
+    .from(pathOrdersTable)
+    .leftJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(pathOrdersTable.doctorId, doctorsTable.id))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathOrdersTable.createdAt));
+
+  res.json(orders);
+});
+
+router.get("/pathology/orders/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid order ID" }); return; }
+
+  const [order] = await db
+    .select({
+      id: pathOrdersTable.id,
+      orderNumber: pathOrdersTable.orderNumber,
+      patientId: pathOrdersTable.patientId,
+      doctorId: pathOrdersTable.doctorId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      doctorName: sql<string>`concat('Dr. ', ${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      visitType: pathOrdersTable.visitType,
+      priority: pathOrdersTable.priority,
+      status: pathOrdersTable.status,
+      createdAt: pathOrdersTable.createdAt,
+    })
+    .from(pathOrdersTable)
+    .leftJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(pathOrdersTable.doctorId, doctorsTable.id))
+    .where(eq(pathOrdersTable.id, id));
+
+  if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+
+  const tests = await db
+    .select({
+      id: pathOrderTestsTable.id,
+      testId: pathOrderTestsTable.testId,
+      testName: pathTestMasterTable.name,
+      status: pathOrderTestsTable.status,
+    })
+    .from(pathOrderTestsTable)
+    .leftJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+    .where(eq(pathOrderTestsTable.orderId, id));
+
+  const samples = await db
+    .select()
+    .from(pathSamplesTable)
+    .where(eq(pathSamplesTable.orderId, id))
+    .orderBy(desc(pathSamplesTable.createdAt));
+
+  res.json({ ...order, tests, samples });
+});
+
+router.post("/pathology/orders", async (req, res): Promise<void> => {
+  const body = CreatePathOrderBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const orderNumber = await nextSeqNumber(pathOrdersTable, pathOrdersTable.orderNumber, "LO-", 5);
+      const [order] = await tx
+        .insert(pathOrdersTable)
+        .values({
+          orderNumber,
+          patientId: body.data.patientId,
+          doctorId: body.data.doctorId,
+          visitType: body.data.visitType || "opd",
+          priority: body.data.priority || "routine",
+        })
+        .returning();
+
+      if (body.data.testIds && body.data.testIds.length > 0) {
+        await tx.insert(pathOrderTestsTable).values(
+          body.data.testIds.map((testId: number) => ({
+            orderId: order.id,
+            testId,
+          }))
+        );
+      }
+
+      await tx.insert(activityLogTable).values({
+        type: "path_order_created",
+        description: `Lab order ${orderNumber} created with ${body.data.testIds?.length || 0} tests`,
+      });
+
+      return { ...order, testCount: body.data.testIds?.length || 0 };
+    });
+
+    res.status(201).json(result);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/orders/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid order ID" }); return; }
+  const body = UpdatePathOrderBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [order] = await db
+    .update(pathOrdersTable)
+    .set(body.data)
+    .where(eq(pathOrdersTable.id, id))
+    .returning();
+  if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+  res.json(order);
+});
+
+router.get("/pathology/samples", async (req, res): Promise<void> => {
+  const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
+  const conditions: any[] = [];
+  if (orderId) conditions.push(eq(pathSamplesTable.orderId, orderId));
+
+  const samples = await db
+    .select()
+    .from(pathSamplesTable)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathSamplesTable.createdAt));
+  res.json(samples);
+});
+
+router.post("/pathology/samples", async (req, res): Promise<void> => {
+  const body = CreatePathSampleBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const sampleNumber = await nextSeqNumber(pathSamplesTable, pathSamplesTable.sampleNumber, "SMP-", 5);
+      const [sample] = await tx
+        .insert(pathSamplesTable)
+        .values({
+          sampleNumber,
+          orderId: body.data.orderId,
+          tubeColour: body.data.tubeColour,
+          collectedBy: body.data.collectedBy,
+          collectedAt: new Date(),
+          barcode: sampleNumber,
+        })
+        .returning();
+
+      await tx.insert(pathSampleEventsTable).values({
+        sampleId: sample.id,
+        eventName: "collected",
+        actorId: body.data.collectedBy,
+      });
+
+      await tx
+        .update(pathOrdersTable)
+        .set({ status: "sample_collected" })
+        .where(eq(pathOrdersTable.id, body.data.orderId));
+
+      return sample;
+    });
+
+    res.status(201).json(result);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/samples/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid sample ID" }); return; }
+  const body = UpdatePathSampleBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [sample] = await tx
+        .update(pathSamplesTable)
+        .set(body.data)
+        .where(eq(pathSamplesTable.id, id))
+        .returning();
+      if (!sample) return null;
+
+      const eventName = body.data.accepted === true ? "accepted" : body.data.accepted === false ? "rejected" : "updated";
+      await tx.insert(pathSampleEventsTable).values({
+        sampleId: id,
+        eventName,
+        actorId: body.data.collectedBy || null,
+      });
+
+      if (body.data.accepted === true) {
+        await tx
+          .update(pathOrdersTable)
+          .set({ status: "processing" })
+          .where(eq(pathOrdersTable.id, sample.orderId));
+      }
+
+      return sample;
+    });
+
+    if (!result) { res.status(404).json({ error: "Sample not found" }); return; }
+    res.json(result);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.get("/pathology/results", async (req, res): Promise<void> => {
+  const sampleId = validId(req.query.sampleId as string);
+  if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
+  const results = await db
+    .select()
+    .from(pathResultsTable)
+    .where(eq(pathResultsTable.sampleId, sampleId))
+    .orderBy(pathResultsTable.parameter);
+  res.json(results);
+});
+
+router.post("/pathology/results", async (req, res): Promise<void> => {
+  const body = CreatePathResultsBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const rows = body.data.results.map((r: any) => ({
+      sampleId: body.data.sampleId,
+      testId: body.data.testId,
+      parameter: r.parameter,
+      value: r.value || null,
+      unit: r.unit || null,
+      normalRange: r.normalRange || null,
+      flag: r.flag || null,
+      enteredBy: body.data.enteredBy || null,
+      enteredAt: new Date(),
+    }));
+
+    const result = await db.transaction(async (tx) => {
+      const results = await tx.insert(pathResultsTable).values(rows).returning();
+
+      const [sampleRow] = await tx
+        .select({ orderId: pathSamplesTable.orderId })
+        .from(pathSamplesTable)
+        .where(eq(pathSamplesTable.id, body.data.sampleId))
+        .limit(1);
+
+      if (sampleRow) {
+        await tx
+          .update(pathOrderTestsTable)
+          .set({ status: "result_entered" })
+          .where(
+            and(
+              eq(pathOrderTestsTable.testId, body.data.testId),
+              eq(pathOrderTestsTable.orderId, sampleRow.orderId)
+            )
+          );
+      }
+
+      return results;
+    });
+
+    res.status(201).json(result);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
+  const body = ApprovePathResultBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [result] = await db
+    .update(pathResultsTable)
+    .set({ approvedBy: body.data.approvedBy, approvedAt: new Date() })
+    .where(eq(pathResultsTable.id, id))
+    .returning();
+  if (!result) { res.status(404).json({ error: "Result not found" }); return; }
+  res.json(result);
+});
+
+router.get("/pathology/billing", async (req, res): Promise<void> => {
+  const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
+  const status = req.query.status as string | undefined;
+  const conditions: any[] = [];
+  if (orderId) conditions.push(eq(pathBillingTable.orderId, orderId));
+  if (status) conditions.push(eq(pathBillingTable.status, status));
+
+  const bills = await db
+    .select()
+    .from(pathBillingTable)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathBillingTable.createdAt));
+  res.json(bills);
+});
+
+router.post("/pathology/billing", async (req, res): Promise<void> => {
+  const body = CreatePathBillBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const billNumber = await nextSeqNumber(pathBillingTable, pathBillingTable.billNumber, "PB-", 5);
+    const [bill] = await db
+      .insert(pathBillingTable)
+      .values({
+        billNumber,
+        orderId: body.data.orderId,
+        total: body.data.total,
+        discount: body.data.discount || "0.00",
+        paymentMode: body.data.paymentMode,
+      })
+      .returning();
+    res.status(201).json(bill);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/billing/:id", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid bill ID" }); return; }
+  const body = UpdatePathBillBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [bill] = await db
+    .update(pathBillingTable)
+    .set(body.data)
+    .where(eq(pathBillingTable.id, id))
+    .returning();
+  if (!bill) { res.status(404).json({ error: "Bill not found" }); return; }
+  res.json(bill);
 });
 
 router.get("/pathology/reports", async (req, res): Promise<void> => {
-  const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
-  const status = req.query.status as string | undefined;
-
-  let conditions = [eq(labReportsTable.testCategory, "pathology")];
-  if (patientId) conditions.push(eq(labReportsTable.patientId, patientId));
-  if (status) conditions.push(eq(labReportsTable.status, status));
+  const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
+  const conditions: any[] = [];
+  if (orderId) conditions.push(eq(pathReportsTable.orderId, orderId));
 
   const reports = await db
-    .select({
-      id: labReportsTable.id,
-      patientId: labReportsTable.patientId,
-      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
-      doctorId: labReportsTable.doctorId,
-      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
-      testName: labReportsTable.testName,
-      testCategory: labReportsTable.testCategory,
-      status: labReportsTable.status,
-      results: labReportsTable.results,
-      normalRange: labReportsTable.normalRange,
-      remarks: labReportsTable.remarks,
-      orderedAt: labReportsTable.orderedAt,
-      completedAt: labReportsTable.completedAt,
-      createdAt: labReportsTable.createdAt,
-    })
-    .from(labReportsTable)
-    .leftJoin(patientsTable, eq(labReportsTable.patientId, patientsTable.id))
-    .leftJoin(doctorsTable, eq(labReportsTable.doctorId, doctorsTable.id))
-    .where(and(...conditions))
-    .orderBy(desc(labReportsTable.orderedAt));
-
+    .select()
+    .from(pathReportsTable)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathReportsTable.createdAt));
   res.json(reports);
+});
+
+router.post("/pathology/reports", async (req, res): Promise<void> => {
+  const body = CreatePathReportBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [report] = await tx
+        .insert(pathReportsTable)
+        .values({
+          orderId: body.data.orderId,
+          pdfUrl: body.data.pdfUrl,
+          dispatchedVia: body.data.dispatchedVia,
+          dispatchedAt: body.data.dispatchedVia ? new Date() : null,
+        })
+        .returning();
+
+      await tx
+        .update(pathOrdersTable)
+        .set({ status: "completed" })
+        .where(eq(pathOrdersTable.id, body.data.orderId));
+
+      return report;
+    });
+
+    res.status(201).json(result);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.get("/pathology/qc-log", async (req, res): Promise<void> => {
+  const testId = req.query.testId ? validId(req.query.testId as string) : undefined;
+  const conditions: any[] = [];
+  if (testId) conditions.push(eq(pathQcLogTable.testId, testId));
+
+  const logs = await db
+    .select({
+      id: pathQcLogTable.id,
+      testId: pathQcLogTable.testId,
+      testName: pathTestMasterTable.name,
+      controlLot: pathQcLogTable.controlLot,
+      expectedRange: pathQcLogTable.expectedRange,
+      actualValue: pathQcLogTable.actualValue,
+      passFail: pathQcLogTable.passFail,
+      loggedBy: pathQcLogTable.loggedBy,
+      loggedAt: pathQcLogTable.loggedAt,
+    })
+    .from(pathQcLogTable)
+    .leftJoin(pathTestMasterTable, eq(pathQcLogTable.testId, pathTestMasterTable.id))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathQcLogTable.loggedAt));
+  res.json(logs);
+});
+
+router.post("/pathology/qc-log", async (req, res): Promise<void> => {
+  const body = CreatePathQcLogBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const [entry] = await db.insert(pathQcLogTable).values(body.data).returning();
+    const [testName] = await db.select({ name: pathTestMasterTable.name }).from(pathTestMasterTable).where(eq(pathTestMasterTable.id, body.data.testId));
+    res.status(201).json({ ...entry, testName: testName?.name || "" });
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.get("/pathology/critical-alerts", async (_req, res): Promise<void> => {
+  const alerts = await db
+    .select()
+    .from(pathCriticalAlertsTable)
+    .orderBy(desc(pathCriticalAlertsTable.sentAt));
+  res.json(alerts);
+});
+
+router.post("/pathology/critical-alerts", async (req, res): Promise<void> => {
+  const body = CreatePathCriticalAlertBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const [alert] = await db
+      .insert(pathCriticalAlertsTable)
+      .values({
+        resultId: body.data.resultId,
+        sentTo: body.data.sentTo,
+      })
+      .returning();
+    res.status(201).json(alert);
+  } catch (err: any) { dbError(res, err); }
+});
+
+router.patch("/pathology/critical-alerts/:id/acknowledge", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid alert ID" }); return; }
+  const body = AcknowledgePathCriticalAlertBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [alert] = await db
+    .update(pathCriticalAlertsTable)
+    .set({ acknowledgedBy: body.data.acknowledgedBy, acknowledgedAt: new Date() })
+    .where(eq(pathCriticalAlertsTable.id, id))
+    .returning();
+  if (!alert) { res.status(404).json({ error: "Alert not found" }); return; }
+  res.json(alert);
+});
+
+router.get("/pathology/sample-events", async (req, res): Promise<void> => {
+  const sampleId = validId(req.query.sampleId as string);
+  if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
+  const events = await db
+    .select()
+    .from(pathSampleEventsTable)
+    .where(eq(pathSampleEventsTable.sampleId, sampleId))
+    .orderBy(desc(pathSampleEventsTable.timestamp));
+  res.json(events);
+});
+
+router.get("/pathology/tat-config", async (_req, res): Promise<void> => {
+  const configs = await db
+    .select({
+      id: pathTatConfigTable.id,
+      testId: pathTatConfigTable.testId,
+      testName: pathTestMasterTable.name,
+      routineTat: pathTatConfigTable.routineTat,
+      urgentTat: pathTatConfigTable.urgentTat,
+      statTat: pathTatConfigTable.statTat,
+    })
+    .from(pathTatConfigTable)
+    .leftJoin(pathTestMasterTable, eq(pathTatConfigTable.testId, pathTestMasterTable.id))
+    .orderBy(pathTestMasterTable.name);
+  res.json(configs);
+});
+
+router.post("/pathology/tat-config", async (req, res): Promise<void> => {
+  const body = UpsertPathTatConfigBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const existing = await db
+      .select()
+      .from(pathTatConfigTable)
+      .where(eq(pathTatConfigTable.testId, body.data.testId))
+      .limit(1);
+
+    let config;
+    if (existing.length > 0) {
+      [config] = await db
+        .update(pathTatConfigTable)
+        .set(body.data)
+        .where(eq(pathTatConfigTable.testId, body.data.testId))
+        .returning();
+    } else {
+      [config] = await db.insert(pathTatConfigTable).values(body.data).returning();
+    }
+
+    const [testName] = await db.select({ name: pathTestMasterTable.name }).from(pathTestMasterTable).where(eq(pathTestMasterTable.id, body.data.testId));
+    res.json({ ...config, testName: testName?.name || "" });
+  } catch (err: any) { dbError(res, err); }
 });
 
 export default router;

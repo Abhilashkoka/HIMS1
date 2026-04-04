@@ -1,14 +1,50 @@
 import { useState } from "react";
-import { useListPathologyTests, useListPathologyReports, useUpdateLabReport } from "@workspace/api-client-react";
+import {
+  useListPathTestMaster,
+  useCreatePathTestMaster,
+  useUpdatePathTestMaster,
+  useListPathOrders,
+  useCreatePathOrder,
+  useGetPathOrder,
+  useUpdatePathOrder,
+  useListPathSamples,
+  useCreatePathSample,
+  useUpdatePathSample,
+  useListPathResults,
+  useCreatePathResults,
+  useApprovePathResult,
+  useListPathBilling,
+  useCreatePathBill,
+  useUpdatePathBill,
+  useListPathReports,
+  useCreatePathReport,
+  useListPathQcLog,
+  useCreatePathQcLog,
+  useListPathCriticalAlerts,
+  useAcknowledgePathCriticalAlert,
+  useListPatients,
+  useListDoctors,
+} from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
@@ -18,102 +54,94 @@ import {
   FileText,
   Clock,
   CheckCircle2,
-  AlertCircle,
-  Beaker,
-  DollarSign,
+  AlertTriangle,
+  Plus,
+  TestTubes,
+  ClipboardList,
+  Receipt,
+  Shield,
+  Activity,
 } from "lucide-react";
 
 const statusColors: Record<string, string> = {
   pending: "bg-amber-50 text-amber-700 border-amber-200",
-  processing: "bg-blue-50 text-blue-700 border-blue-200",
+  sample_collected: "bg-blue-50 text-blue-700 border-blue-200",
+  processing: "bg-indigo-50 text-indigo-700 border-indigo-200",
   completed: "bg-green-50 text-green-700 border-green-200",
+  cancelled: "bg-red-50 text-red-700 border-red-200",
+  result_entered: "bg-purple-50 text-purple-700 border-purple-200",
+  paid: "bg-green-50 text-green-700 border-green-200",
+  unpaid: "bg-red-50 text-red-700 border-red-200",
+  partial: "bg-amber-50 text-amber-700 border-amber-200",
+  pass: "bg-green-50 text-green-700 border-green-200",
+  fail: "bg-red-50 text-red-700 border-red-200",
 };
 
-export default function Pathology() {
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [selectedReport, setSelectedReport] = useState<number | null>(null);
-  const [resultInput, setResultInput] = useState("");
-  const [remarksInput, setRemarksInput] = useState("");
-  const { toast } = useToast();
-  const queryClient = useQueryClient();
+function fmt(d: string | null | undefined) {
+  if (!d) return "--";
+  return format(new Date(d), "MMM d, yyyy HH:mm");
+}
 
-  const { data: tests } = useListPathologyTests();
-  const { data: reports } = useListPathologyReports(
-    statusFilter !== "all" ? { status: statusFilter as any } : {}
-  );
-  const updateReport = useUpdateLabReport();
-
-  const filteredTests = tests?.filter(
-    (t) =>
-      t.testName.toLowerCase().includes(search.toLowerCase()) ||
-      t.testCode.toLowerCase().includes(search.toLowerCase()) ||
-      t.category.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const categories = [...new Set(tests?.map((t) => t.category) || [])];
-
-  const handleUpdateReport = (id: number, status: string) => {
-    updateReport.mutate(
-      {
-        id,
-        data: {
-          status: status as any,
-          results: resultInput || undefined,
-          remarks: remarksInput || undefined,
-        },
-      },
-      {
-        onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: ["/api/pathology/reports"] });
-          queryClient.invalidateQueries({ queryKey: ["/api/lab-reports"] });
-          toast({ title: `Report ${status}` });
-          setSelectedReport(null);
-          setResultInput("");
-          setRemarksInput("");
-        },
-      }
-    );
+function mutOpts(toast: any, qc: any, successMsg: string, keys: string[], extra?: { onSuccess?: () => void }) {
+  return {
+    onSuccess: () => {
+      keys.forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast({ title: successMsg });
+      extra?.onSuccess?.();
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.error || err?.message || "Operation failed";
+      toast({ title: msg, variant: "destructive" as const });
+    },
   };
+}
+
+export default function Pathology() {
+  const [activeTab, setActiveTab] = useState("orders");
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  const { data: tests } = useListPathTestMaster();
+  const { data: orders } = useListPathOrders();
+  const { data: billing } = useListPathBilling();
+  const { data: reports } = useListPathReports();
+  const { data: qcLog } = useListPathQcLog();
+  const { data: alerts } = useListPathCriticalAlerts();
+
+  const pendingOrders = orders?.filter((o) => o.status === "pending").length || 0;
+  const processingOrders = orders?.filter((o) => ["sample_collected", "processing"].includes(o.status)).length || 0;
+  const completedOrders = orders?.filter((o) => o.status === "completed").length || 0;
+  const criticalCount = alerts?.filter((a) => !a.acknowledgedBy).length || 0;
 
   return (
     <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
       <div>
-        <h1 className="text-2xl font-bold">Pathology</h1>
-        <p className="text-sm text-muted-foreground">Manage pathology tests and reports</p>
+        <h1 className="text-2xl font-bold tracking-tight">Pathology LIS</h1>
+        <p className="text-sm text-muted-foreground">
+          Laboratory Information System
+        </p>
       </div>
 
-      <div className="grid grid-cols-4 gap-4">
-        <Card>
-          <CardContent className="pt-4 pb-3 flex items-center gap-3">
-            <div className="h-10 w-10 rounded-lg bg-teal-50 flex items-center justify-center">
-              <FlaskConical className="h-5 w-5 text-teal-600" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold">{tests?.length || 0}</p>
-              <p className="text-xs text-muted-foreground">Test Catalog</p>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <Card>
           <CardContent className="pt-4 pb-3 flex items-center gap-3">
             <div className="h-10 w-10 rounded-lg bg-amber-50 flex items-center justify-center">
               <Clock className="h-5 w-5 text-amber-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold">{reports?.filter((r) => r.status === "pending").length || 0}</p>
-              <p className="text-xs text-muted-foreground">Pending</p>
+              <p className="text-2xl font-bold">{pendingOrders}</p>
+              <p className="text-xs text-muted-foreground">Pending Orders</p>
             </div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="pt-4 pb-3 flex items-center gap-3">
             <div className="h-10 w-10 rounded-lg bg-blue-50 flex items-center justify-center">
-              <Beaker className="h-5 w-5 text-blue-600" />
+              <TestTubes className="h-5 w-5 text-blue-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold">{reports?.filter((r) => r.status === "processing").length || 0}</p>
-              <p className="text-xs text-muted-foreground">Processing</p>
+              <p className="text-2xl font-bold">{processingOrders}</p>
+              <p className="text-xs text-muted-foreground">In Progress</p>
             </div>
           </CardContent>
         </Card>
@@ -123,183 +151,1385 @@ export default function Pathology() {
               <CheckCircle2 className="h-5 w-5 text-green-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold">{reports?.filter((r) => r.status === "completed").length || 0}</p>
+              <p className="text-2xl font-bold">{completedOrders}</p>
               <p className="text-xs text-muted-foreground">Completed</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 pb-3 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-lg bg-red-50 flex items-center justify-center">
+              <AlertTriangle className="h-5 w-5 text-red-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold">{criticalCount}</p>
+              <p className="text-xs text-muted-foreground">Critical Alerts</p>
             </div>
           </CardContent>
         </Card>
       </div>
 
-      <Tabs defaultValue="reports">
-        <TabsList>
-          <TabsTrigger value="reports">Reports</TabsTrigger>
-          <TabsTrigger value="catalog">Test Catalog</TabsTrigger>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList className="flex-wrap h-auto gap-1">
+          <TabsTrigger value="orders" className="gap-1.5">
+            <ClipboardList className="h-3.5 w-3.5" />
+            Orders
+          </TabsTrigger>
+          <TabsTrigger value="samples" className="gap-1.5">
+            <TestTubes className="h-3.5 w-3.5" />
+            Samples
+          </TabsTrigger>
+          <TabsTrigger value="results" className="gap-1.5">
+            <Activity className="h-3.5 w-3.5" />
+            Results
+          </TabsTrigger>
+          <TabsTrigger value="catalog" className="gap-1.5">
+            <FlaskConical className="h-3.5 w-3.5" />
+            Test Catalog
+          </TabsTrigger>
+          <TabsTrigger value="billing" className="gap-1.5">
+            <Receipt className="h-3.5 w-3.5" />
+            Billing
+          </TabsTrigger>
+          <TabsTrigger value="reports" className="gap-1.5">
+            <FileText className="h-3.5 w-3.5" />
+            Reports
+          </TabsTrigger>
+          <TabsTrigger value="qc" className="gap-1.5">
+            <Shield className="h-3.5 w-3.5" />
+            QC Log
+          </TabsTrigger>
+          <TabsTrigger value="alerts" className="gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Critical Alerts
+            {criticalCount > 0 && (
+              <span className="ml-1 bg-red-500 text-white text-[10px] rounded-full px-1.5 py-0.5 leading-none">
+                {criticalCount}
+              </span>
+            )}
+          </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="reports" className="mt-4 space-y-4">
-          <div className="flex gap-3">
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-40">
-                <SelectValue placeholder="Filter status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Status</SelectItem>
-                <SelectItem value="pending">Pending</SelectItem>
-                <SelectItem value="processing">Processing</SelectItem>
-                <SelectItem value="completed">Completed</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+        <TabsContent value="orders" className="mt-4">
+          <OrdersTab toast={toast} qc={qc} orders={orders} tests={tests} />
+        </TabsContent>
+        <TabsContent value="samples" className="mt-4">
+          <SamplesTab toast={toast} qc={qc} orders={orders} />
+        </TabsContent>
+        <TabsContent value="results" className="mt-4">
+          <ResultsTab toast={toast} qc={qc} orders={orders} tests={tests} />
+        </TabsContent>
+        <TabsContent value="catalog" className="mt-4">
+          <CatalogTab toast={toast} qc={qc} tests={tests} />
+        </TabsContent>
+        <TabsContent value="billing" className="mt-4">
+          <BillingTab toast={toast} qc={qc} billing={billing} orders={orders} />
+        </TabsContent>
+        <TabsContent value="reports" className="mt-4">
+          <ReportsTab toast={toast} qc={qc} reports={reports} orders={orders} />
+        </TabsContent>
+        <TabsContent value="qc" className="mt-4">
+          <QcTab toast={toast} qc={qc} qcLog={qcLog} tests={tests} />
+        </TabsContent>
+        <TabsContent value="alerts" className="mt-4">
+          <AlertsTab toast={toast} qc={qc} alerts={alerts} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
 
-          {!reports || reports.length === 0 ? (
-            <div className="text-center py-12">
-              <FileText className="h-12 w-12 mx-auto text-muted-foreground/30 mb-3" />
-              <p className="text-sm text-muted-foreground">No pathology reports found</p>
-              <p className="text-xs text-muted-foreground mt-1">Reports will appear here when tests are ordered from prescriptions</p>
+function OrdersTab({ toast, qc, orders, tests }: any) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [patientSearch, setPatientSearch] = useState("");
+  const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null);
+  const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(null);
+  const [selectedTestIds, setSelectedTestIds] = useState<number[]>([]);
+  const [visitType, setVisitType] = useState("opd");
+  const [priority, setPriority] = useState("routine");
+  const [viewOrderId, setViewOrderId] = useState<number | null>(null);
+
+  const { data: patients } = useListPatients();
+  const { data: doctors } = useListDoctors();
+  const createOrder = useCreatePathOrder();
+  const updateOrder = useUpdatePathOrder();
+  const { data: orderDetail } = useGetPathOrder(viewOrderId || 0, {
+    query: { enabled: !!viewOrderId },
+  });
+
+  const filtered = orders?.filter(
+    (o: any) => statusFilter === "all" || o.status === statusFilter
+  );
+
+  const filteredPatients = patients?.filter(
+    (p: any) =>
+      patientSearch.length >= 2 &&
+      `${p.firstName} ${p.lastName}`.toLowerCase().includes(patientSearch.toLowerCase())
+  );
+
+  function handleCreate() {
+    if (!selectedPatientId || !selectedDoctorId || selectedTestIds.length === 0) {
+      toast({ title: "Please select patient, doctor, and at least one test", variant: "destructive" });
+      return;
+    }
+    createOrder.mutate(
+      { data: { patientId: selectedPatientId, doctorId: selectedDoctorId, testIds: selectedTestIds, visitType, priority } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+          toast({ title: "Lab order created" });
+          setShowCreate(false);
+          setSelectedPatientId(null);
+          setSelectedDoctorId(null);
+          setSelectedTestIds([]);
+          setPatientSearch("");
+        },
+      }
+    );
+  }
+
+  function toggleTest(id: number) {
+    setSelectedTestIds((prev: number[]) =>
+      prev.includes(id) ? prev.filter((t: number) => t !== id) : [...prev, id]
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex gap-3">
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Status</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="sample_collected">Sample Collected</SelectItem>
+              <SelectItem value="processing">Processing</SelectItem>
+              <SelectItem value="completed">Completed</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Button size="sm" onClick={() => setShowCreate(true)}>
+          <Plus className="h-4 w-4 mr-1" />
+          New Order
+        </Button>
+      </div>
+
+      {!filtered || filtered.length === 0 ? (
+        <EmptyState icon={ClipboardList} text="No lab orders found" sub="Create a new order to get started" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Order #</th>
+                <th className="text-left py-2.5 px-3 font-medium">Patient</th>
+                <th className="text-left py-2.5 px-3 font-medium">Doctor</th>
+                <th className="text-left py-2.5 px-3 font-medium">Priority</th>
+                <th className="text-left py-2.5 px-3 font-medium">Tests</th>
+                <th className="text-left py-2.5 px-3 font-medium">Status</th>
+                <th className="text-left py-2.5 px-3 font-medium">Date</th>
+                <th className="text-left py-2.5 px-3 font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((order: any) => (
+                <tr key={order.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-mono text-xs">{order.orderNumber}</td>
+                  <td className="py-2.5 px-3 font-medium">{order.patientName || "--"}</td>
+                  <td className="py-2.5 px-3">{order.doctorName || "--"}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] ${order.priority === "stat" ? "bg-red-50 text-red-700 border-red-200" : order.priority === "urgent" ? "bg-amber-50 text-amber-700 border-amber-200" : ""}`}
+                    >
+                      {order.priority}
+                    </Badge>
+                  </td>
+                  <td className="py-2.5 px-3">{order.testCount || 0}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge variant="outline" className={`text-[10px] ${statusColors[order.status] || ""}`}>
+                      {order.status.replace(/_/g, " ")}
+                    </Badge>
+                  </td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(order.createdAt)}</td>
+                  <td className="py-2.5 px-3">
+                    <Button variant="ghost" size="sm" className="text-xs h-7" onClick={() => setViewOrderId(order.id)}>
+                      View
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>New Lab Order</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 pt-2">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">Patient</Label>
+                <Input
+                  placeholder="Search patient by name..."
+                  value={patientSearch}
+                  onChange={(e) => { setPatientSearch(e.target.value); setSelectedPatientId(null); }}
+                />
+                {filteredPatients && filteredPatients.length > 0 && !selectedPatientId && (
+                  <div className="border rounded max-h-32 overflow-y-auto">
+                    {filteredPatients.map((p: any) => (
+                      <button
+                        key={p.id}
+                        className="w-full text-left px-3 py-1.5 text-sm hover:bg-muted/50 border-b last:border-0"
+                        onClick={() => { setSelectedPatientId(p.id); setPatientSearch(`${p.firstName} ${p.lastName}`); }}
+                      >
+                        {p.firstName} {p.lastName} (MRN: {p.mrn || p.id})
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {selectedPatientId && <p className="text-xs text-green-600">Patient selected</p>}
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">Doctor</Label>
+                <Select value={selectedDoctorId?.toString() || ""} onValueChange={(v) => setSelectedDoctorId(Number(v))}>
+                  <SelectTrigger><SelectValue placeholder="Select doctor" /></SelectTrigger>
+                  <SelectContent>
+                    {doctors?.map((d: any) => (
+                      <SelectItem key={d.id} value={d.id.toString()}>
+                        Dr. {d.firstName} {d.lastName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          ) : (
-            <div className="border rounded-lg overflow-hidden">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">Visit Type</Label>
+                <Select value={visitType} onValueChange={setVisitType}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="opd">OPD</SelectItem>
+                    <SelectItem value="ipd">IPD</SelectItem>
+                    <SelectItem value="emergency">Emergency</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">Priority</Label>
+                <Select value={priority} onValueChange={setPriority}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="routine">Routine</SelectItem>
+                    <SelectItem value="urgent">Urgent</SelectItem>
+                    <SelectItem value="stat">STAT</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs">Select Tests ({selectedTestIds.length} selected)</Label>
+              <div className="border rounded max-h-48 overflow-y-auto">
+                {tests?.map((t: any) => (
+                  <label
+                    key={t.id}
+                    className={`flex items-center gap-3 px-3 py-2 text-sm border-b last:border-0 cursor-pointer hover:bg-muted/30 ${selectedTestIds.includes(t.id) ? "bg-blue-50" : ""}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedTestIds.includes(t.id)}
+                      onChange={() => toggleTest(t.id)}
+                      className="rounded"
+                    />
+                    <span className="flex-1 font-medium">{t.name}</span>
+                    <span className="text-xs text-muted-foreground">{t.department}</span>
+                    <span className="text-xs font-medium">{t.price}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={handleCreate} disabled={createOrder.isPending}>
+                {createOrder.isPending ? "Creating..." : "Create Order"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!viewOrderId} onOpenChange={(open) => !open && setViewOrderId(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Order {orderDetail?.orderNumber}</DialogTitle>
+          </DialogHeader>
+          {orderDetail && (
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <div><span className="text-muted-foreground">Patient:</span> {orderDetail.patientName}</div>
+                <div><span className="text-muted-foreground">Doctor:</span> {orderDetail.doctorName}</div>
+                <div><span className="text-muted-foreground">Priority:</span> {orderDetail.priority}</div>
+                <div><span className="text-muted-foreground">Status:</span> {orderDetail.status.replace(/_/g, " ")}</div>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-muted-foreground mb-1">Tests</p>
+                <div className="border rounded">
+                  {orderDetail.tests?.map((t: any) => (
+                    <div key={t.id} className="flex items-center justify-between px-3 py-1.5 border-b last:border-0 text-sm">
+                      <span>{t.testName}</span>
+                      <Badge variant="outline" className={`text-[10px] ${statusColors[t.status] || ""}`}>
+                        {t.status?.replace(/_/g, " ") || "pending"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {orderDetail.samples && orderDetail.samples.length > 0 && (
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground mb-1">Samples</p>
+                  <div className="border rounded">
+                    {orderDetail.samples.map((s: any) => (
+                      <div key={s.id} className="flex items-center justify-between px-3 py-1.5 border-b last:border-0 text-sm">
+                        <span className="font-mono text-xs">{s.sampleNumber}</span>
+                        <span className="text-xs">{s.tubeColour || "--"}</span>
+                        <span className="text-xs">{s.accepted === true ? "Accepted" : s.accepted === false ? "Rejected" : "Pending"}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {orderDetail.status === "pending" && (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => {
+                    updateOrder.mutate(
+                      { id: orderDetail.id, data: { status: "cancelled" } },
+                      {
+                        onSuccess: () => {
+                          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+                          toast({ title: "Order cancelled" });
+                          setViewOrderId(null);
+                        },
+                      }
+                    );
+                  }}
+                >
+                  Cancel Order
+                </Button>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function SamplesTab({ toast, qc, orders }: any) {
+  const [orderId, setOrderId] = useState<string>("");
+  const [collectedBy, setCollectedBy] = useState("");
+
+  const { data: samples } = useListPathSamples(
+    orderId ? { orderId: Number(orderId) } : {}
+  );
+  const createSample = useCreatePathSample();
+  const updateSample = useUpdatePathSample();
+
+  const pendingOrders = orders?.filter((o: any) => o.status === "pending") || [];
+
+  function handleCollect(oid: number) {
+    createSample.mutate(
+      { data: { orderId: oid, collectedBy: collectedBy || "Lab Tech" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/samples"] });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+          toast({ title: "Sample collected" });
+        },
+      }
+    );
+  }
+
+  function handleAcceptReject(id: number, accepted: boolean, reason?: string) {
+    updateSample.mutate(
+      { id, data: { accepted, rejectionReason: reason || undefined } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/samples"] });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+          toast({ title: accepted ? "Sample accepted" : "Sample rejected" });
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <Select value={orderId} onValueChange={setOrderId}>
+          <SelectTrigger className="w-64">
+            <SelectValue placeholder="Filter by order..." />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Samples</SelectItem>
+            {orders?.map((o: any) => (
+              <SelectItem key={o.id} value={o.id.toString()}>
+                {o.orderNumber} - {o.patientName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Input
+          className="w-40"
+          placeholder="Collected by..."
+          value={collectedBy}
+          onChange={(e) => setCollectedBy(e.target.value)}
+        />
+      </div>
+
+      {pendingOrders.length > 0 && (
+        <div>
+          <p className="text-xs font-medium text-muted-foreground mb-2">Pending Collection</p>
+          <div className="grid gap-2">
+            {pendingOrders.map((o: any) => (
+              <div key={o.id} className="border rounded-lg p-3 flex items-center justify-between">
+                <div>
+                  <span className="font-mono text-xs">{o.orderNumber}</span>
+                  <span className="ml-2 text-sm font-medium">{o.patientName}</span>
+                  <Badge variant="outline" className="ml-2 text-[10px]">
+                    {o.priority}
+                  </Badge>
+                </div>
+                <Button size="sm" onClick={() => handleCollect(o.id)} disabled={createSample.isPending}>
+                  Collect Sample
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!samples || samples.length === 0 ? (
+        <EmptyState icon={TestTubes} text="No samples found" sub="Collect samples from pending orders above" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Sample #</th>
+                <th className="text-left py-2.5 px-3 font-medium">Barcode</th>
+                <th className="text-left py-2.5 px-3 font-medium">Tube</th>
+                <th className="text-left py-2.5 px-3 font-medium">Collected By</th>
+                <th className="text-left py-2.5 px-3 font-medium">Collected At</th>
+                <th className="text-left py-2.5 px-3 font-medium">Status</th>
+                <th className="text-left py-2.5 px-3 font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {samples.map((s: any) => (
+                <tr key={s.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-mono text-xs">{s.sampleNumber}</td>
+                  <td className="py-2.5 px-3 font-mono text-xs">{s.barcode || "--"}</td>
+                  <td className="py-2.5 px-3">{s.tubeColour || "--"}</td>
+                  <td className="py-2.5 px-3">{s.collectedBy || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(s.collectedAt)}</td>
+                  <td className="py-2.5 px-3">
+                    {s.accepted === true ? (
+                      <Badge variant="outline" className="text-[10px] bg-green-50 text-green-700 border-green-200">Accepted</Badge>
+                    ) : s.accepted === false ? (
+                      <Badge variant="outline" className="text-[10px] bg-red-50 text-red-700 border-red-200">Rejected</Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-[10px]">Pending Review</Badge>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    {s.accepted === null && (
+                      <div className="flex gap-1">
+                        <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleAcceptReject(s.id, true)}>
+                          Accept
+                        </Button>
+                        <Button variant="outline" size="sm" className="text-xs h-7 text-red-600" onClick={() => handleAcceptReject(s.id, false, "Quality issue")}>
+                          Reject
+                        </Button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ResultsTab({ toast, qc, orders, tests }: any) {
+  const [selectedOrderId, setSelectedOrderId] = useState<string>("");
+  const [showEntry, setShowEntry] = useState(false);
+  const [entrySampleId, setEntrySampleId] = useState<number | null>(null);
+  const [entryTestId, setEntryTestId] = useState<number | null>(null);
+  const [entryValues, setEntryValues] = useState<{ parameter: string; value: string; unit: string; normalRange: string; flag: string }[]>([]);
+
+  const { data: orderDetail } = useGetPathOrder(Number(selectedOrderId) || 0, {
+    query: { enabled: !!selectedOrderId && selectedOrderId !== "0" },
+  });
+
+  const { data: sampleResults } = useListPathResults(
+    entrySampleId ? { sampleId: entrySampleId } : { sampleId: 0 },
+    { query: { enabled: !!entrySampleId } }
+  );
+  const createResults = useCreatePathResults();
+  const approveResult = useApprovePathResult();
+
+  const processingOrders = orders?.filter((o: any) => ["sample_collected", "processing"].includes(o.status)) || [];
+
+  function openEntry(sampleId: number, testId: number) {
+    setEntrySampleId(sampleId);
+    setEntryTestId(testId);
+    const test = tests?.find((t: any) => t.id === testId);
+    if (test?.parameters) {
+      setEntryValues(
+        test.parameters.map((p: any) => ({
+          parameter: p.name,
+          value: "",
+          unit: p.unit || "",
+          normalRange: p.normalRange || "",
+          flag: "",
+        }))
+      );
+    } else {
+      setEntryValues([{ parameter: test?.name || "Value", value: "", unit: "", normalRange: "", flag: "" }]);
+    }
+    setShowEntry(true);
+  }
+
+  function handleSaveResults() {
+    if (!entrySampleId || !entryTestId) return;
+    createResults.mutate(
+      {
+        data: {
+          sampleId: entrySampleId,
+          testId: entryTestId,
+          results: entryValues.map((v) => ({
+            parameter: v.parameter,
+            value: v.value,
+            unit: v.unit,
+            normalRange: v.normalRange,
+            flag: v.flag || undefined,
+          })),
+          enteredBy: "Lab Tech",
+        },
+      },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+          toast({ title: "Results saved" });
+          setShowEntry(false);
+        },
+      }
+    );
+  }
+
+  function handleApprove(id: number) {
+    approveResult.mutate(
+      { id, data: { approvedBy: "Pathologist" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
+          toast({ title: "Result approved" });
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-3">
+        <Select value={selectedOrderId} onValueChange={setSelectedOrderId}>
+          <SelectTrigger className="w-72">
+            <SelectValue placeholder="Select order to enter results..." />
+          </SelectTrigger>
+          <SelectContent>
+            {processingOrders.map((o: any) => (
+              <SelectItem key={o.id} value={o.id.toString()}>
+                {o.orderNumber} - {o.patientName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {orderDetail && (
+        <div className="space-y-3">
+          <div className="text-sm text-muted-foreground">
+            Order {orderDetail.orderNumber} | {orderDetail.patientName} | {orderDetail.doctorName}
+          </div>
+          {orderDetail.tests?.map((t: any) => {
+            const sample = orderDetail.samples?.find((s: any) => s.accepted === true);
+            return (
+              <div key={t.id} className="border rounded-lg p-3 flex items-center justify-between">
+                <div>
+                  <span className="font-medium text-sm">{t.testName}</span>
+                  <Badge variant="outline" className={`ml-2 text-[10px] ${statusColors[t.status] || ""}`}>
+                    {t.status?.replace(/_/g, " ") || "pending"}
+                  </Badge>
+                </div>
+                {sample && t.status !== "result_entered" && (
+                  <Button size="sm" onClick={() => openEntry(sample.id, t.testId)}>
+                    Enter Results
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!selectedOrderId && (
+        <EmptyState icon={Activity} text="Select an order to enter results" sub="Choose a processing order from the dropdown above" />
+      )}
+
+      {entrySampleId && sampleResults && sampleResults.length > 0 && (
+        <div>
+          <p className="text-xs font-medium text-muted-foreground mb-2">Entered Results for Sample</p>
+          <div className="border rounded-lg overflow-hidden">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-muted/40 text-xs text-muted-foreground">
+                  <th className="text-left py-2 px-3 font-medium">Parameter</th>
+                  <th className="text-left py-2 px-3 font-medium">Value</th>
+                  <th className="text-left py-2 px-3 font-medium">Unit</th>
+                  <th className="text-left py-2 px-3 font-medium">Normal Range</th>
+                  <th className="text-left py-2 px-3 font-medium">Flag</th>
+                  <th className="text-left py-2 px-3 font-medium">Approved</th>
+                  <th className="text-left py-2 px-3 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sampleResults.map((r: any) => (
+                  <tr key={r.id} className="border-t">
+                    <td className="py-2 px-3 font-medium">{r.parameter}</td>
+                    <td className="py-2 px-3">{r.value || "--"}</td>
+                    <td className="py-2 px-3 text-xs">{r.unit || "--"}</td>
+                    <td className="py-2 px-3 text-xs">{r.normalRange || "--"}</td>
+                    <td className="py-2 px-3">
+                      {r.flag && (
+                        <Badge variant="outline" className={`text-[10px] ${r.flag === "H" || r.flag === "HH" ? "bg-red-50 text-red-700" : r.flag === "L" || r.flag === "LL" ? "bg-blue-50 text-blue-700" : ""}`}>
+                          {r.flag}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-xs">{r.approvedBy || "--"}</td>
+                    <td className="py-2 px-3">
+                      {!r.approvedBy && (
+                        <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleApprove(r.id)}>
+                          Approve
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <Dialog open={showEntry} onOpenChange={setShowEntry}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Enter Results</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            {entryValues.map((ev, i) => (
+              <div key={i} className="grid grid-cols-5 gap-2 items-end">
+                <div>
+                  <Label className="text-[10px]">Parameter</Label>
+                  <Input value={ev.parameter} disabled className="text-xs h-8" />
+                </div>
+                <div>
+                  <Label className="text-[10px]">Value</Label>
+                  <Input
+                    value={ev.value}
+                    onChange={(e) => {
+                      const arr = [...entryValues];
+                      arr[i] = { ...arr[i], value: e.target.value };
+                      setEntryValues(arr);
+                    }}
+                    className="text-xs h-8"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px]">Unit</Label>
+                  <Input value={ev.unit} disabled className="text-xs h-8" />
+                </div>
+                <div>
+                  <Label className="text-[10px]">Normal Range</Label>
+                  <Input value={ev.normalRange} disabled className="text-xs h-8" />
+                </div>
+                <div>
+                  <Label className="text-[10px]">Flag</Label>
+                  <Select
+                    value={ev.flag}
+                    onValueChange={(v) => {
+                      const arr = [...entryValues];
+                      arr[i] = { ...arr[i], flag: v };
+                      setEntryValues(arr);
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="--" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="normal">Normal</SelectItem>
+                      <SelectItem value="L">Low</SelectItem>
+                      <SelectItem value="H">High</SelectItem>
+                      <SelectItem value="LL">Critical Low</SelectItem>
+                      <SelectItem value="HH">Critical High</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ))}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setShowEntry(false)}>Cancel</Button>
+              <Button onClick={handleSaveResults} disabled={createResults.isPending}>
+                {createResults.isPending ? "Saving..." : "Save Results"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function CatalogTab({ toast, qc, tests }: any) {
+  const [search, setSearch] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDept, setNewDept] = useState("");
+  const [newTube, setNewTube] = useState("");
+  const [newTat, setNewTat] = useState("60");
+  const [newPrice, setNewPrice] = useState("");
+
+  const createTest = useCreatePathTestMaster();
+  const updateTest = useUpdatePathTestMaster();
+
+  const filtered = tests?.filter(
+    (t: any) =>
+      t.name.toLowerCase().includes(search.toLowerCase()) ||
+      t.department.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const departments = [...new Set((tests || []).map((t: any) => t.department))];
+
+  function handleAdd() {
+    if (!newName || !newDept) {
+      toast({ title: "Name and department are required", variant: "destructive" });
+      return;
+    }
+    createTest.mutate(
+      {
+        data: {
+          name: newName,
+          department: newDept,
+          tubeColour: newTube || null,
+          tatMinutes: Number(newTat) || 60,
+          price: newPrice || "0.00",
+        },
+      },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/test-master"] });
+          toast({ title: "Test added to catalog" });
+          setShowAdd(false);
+          setNewName("");
+          setNewDept("");
+          setNewTube("");
+          setNewTat("60");
+          setNewPrice("");
+        },
+      }
+    );
+  }
+
+  function handleToggleActive(id: number, current: boolean) {
+    updateTest.mutate(
+      { id, data: { isActive: !current } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/test-master"] });
+          toast({ title: current ? "Test deactivated" : "Test activated" });
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="relative max-w-sm">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search tests..."
+            className="pl-9"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <Button size="sm" onClick={() => setShowAdd(true)}>
+          <Plus className="h-4 w-4 mr-1" />
+          Add Test
+        </Button>
+      </div>
+
+      {departments.map((dept) => {
+        const deptTests = filtered?.filter((t: any) => t.department === dept);
+        if (!deptTests || deptTests.length === 0) return null;
+        return (
+          <div key={dept as string}>
+            <h3 className="text-xs font-semibold mb-2 uppercase tracking-wider text-muted-foreground">{dept as string}</h3>
+            <div className="border rounded-lg overflow-hidden mb-4">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-muted/40 text-xs text-muted-foreground">
-                    <th className="text-left py-2.5 px-3 font-medium">Test Name</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Patient</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Doctor</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Status</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Ordered</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Results</th>
-                    <th className="text-left py-2.5 px-3 font-medium">Action</th>
+                    <th className="text-left py-2 px-3 font-medium">Name</th>
+                    <th className="text-left py-2 px-3 font-medium">Tube</th>
+                    <th className="text-left py-2 px-3 font-medium">TAT (min)</th>
+                    <th className="text-left py-2 px-3 font-medium">Parameters</th>
+                    <th className="text-right py-2 px-3 font-medium">Price</th>
+                    <th className="text-center py-2 px-3 font-medium">Active</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {reports.map((report) => (
-                    <tr key={report.id} className="border-t hover:bg-muted/20">
-                      <td className="py-2.5 px-3 font-medium">{report.testName}</td>
-                      <td className="py-2.5 px-3">{report.patientName}</td>
-                      <td className="py-2.5 px-3">{report.doctorName}</td>
-                      <td className="py-2.5 px-3">
-                        <Badge variant="outline" className={`text-[10px] ${statusColors[report.status]}`}>
-                          {report.status}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 px-3 text-xs">{format(new Date(report.orderedAt), "MMM d, yyyy")}</td>
-                      <td className="py-2.5 px-3 text-xs">{report.results || "--"}</td>
-                      <td className="py-2.5 px-3">
-                        {report.status !== "completed" && (
-                          <Dialog>
-                            <DialogTrigger asChild>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="text-xs h-7"
-                                onClick={() => {
-                                  setSelectedReport(report.id);
-                                  setResultInput(report.results || "");
-                                  setRemarksInput(report.remarks || "");
-                                }}
-                              >
-                                Update
-                              </Button>
-                            </DialogTrigger>
-                            <DialogContent>
-                              <DialogHeader>
-                                <DialogTitle>Update Report: {report.testName}</DialogTitle>
-                              </DialogHeader>
-                              <div className="space-y-3 pt-2">
-                                <div className="space-y-1">
-                                  <Label className="text-xs">Results</Label>
-                                  <Textarea
-                                    placeholder="Enter test results..."
-                                    value={resultInput}
-                                    onChange={(e) => setResultInput(e.target.value)}
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <Label className="text-xs">Remarks</Label>
-                                  <Textarea
-                                    placeholder="Additional remarks..."
-                                    value={remarksInput}
-                                    onChange={(e) => setRemarksInput(e.target.value)}
-                                  />
-                                </div>
-                                <div className="flex gap-2">
-                                  {report.status === "pending" && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => handleUpdateReport(report.id, "processing")}
-                                    >
-                                      Mark Processing
-                                    </Button>
-                                  )}
-                                  <Button
-                                    size="sm"
-                                    onClick={() => handleUpdateReport(report.id, "completed")}
-                                  >
-                                    Mark Completed
-                                  </Button>
-                                </div>
-                              </div>
-                            </DialogContent>
-                          </Dialog>
-                        )}
+                  {deptTests.map((test: any) => (
+                    <tr key={test.id} className="border-t hover:bg-muted/20">
+                      <td className="py-2 px-3 font-medium">{test.name}</td>
+                      <td className="py-2 px-3 text-xs">{test.tubeColour || "--"}</td>
+                      <td className="py-2 px-3">{test.tatMinutes}</td>
+                      <td className="py-2 px-3 text-xs">{test.parameters?.length || 0}</td>
+                      <td className="py-2 px-3 text-right font-medium">{test.price}</td>
+                      <td className="py-2 px-3 text-center">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className={`text-xs h-7 ${test.isActive ? "text-green-600" : "text-red-600"}`}
+                          onClick={() => handleToggleActive(test.id, test.isActive)}
+                        >
+                          {test.isActive ? "Active" : "Inactive"}
+                        </Button>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </TabsContent>
-
-        <TabsContent value="catalog" className="mt-4 space-y-4">
-          <div className="relative max-w-sm">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search tests..."
-              className="pl-9"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
           </div>
+        );
+      })}
 
-          {categories.map((cat) => {
-            const catTests = filteredTests?.filter((t) => t.category === cat);
-            if (!catTests || catTests.length === 0) return null;
-            return (
-              <div key={cat}>
-                <h3 className="text-sm font-semibold mb-2 uppercase tracking-wider text-muted-foreground">{cat}</h3>
-                <div className="border rounded-lg overflow-hidden mb-4">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="bg-muted/40 text-xs text-muted-foreground">
-                        <th className="text-left py-2 px-3 font-medium">Code</th>
-                        <th className="text-left py-2 px-3 font-medium">Test Name</th>
-                        <th className="text-left py-2 px-3 font-medium">Sample</th>
-                        <th className="text-left py-2 px-3 font-medium">Normal Range</th>
-                        <th className="text-left py-2 px-3 font-medium">TAT</th>
-                        <th className="text-right py-2 px-3 font-medium">Price</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {catTests.map((test) => (
-                        <tr key={test.id} className="border-t">
-                          <td className="py-2 px-3 text-xs font-mono">{test.testCode}</td>
-                          <td className="py-2 px-3 font-medium">{test.testName}</td>
-                          <td className="py-2 px-3">{test.sampleType}</td>
-                          <td className="py-2 px-3 text-xs">{test.normalRange || "--"}</td>
-                          <td className="py-2 px-3 text-xs">{test.turnaroundTime || "--"}</td>
-                          <td className="py-2 px-3 text-right font-medium">{test.price.toFixed(0)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+      <Dialog open={showAdd} onOpenChange={setShowAdd}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add Test to Catalog</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Test Name</Label>
+              <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Serum Creatinine" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Department</Label>
+              <Input value={newDept} onChange={(e) => setNewDept(e.target.value)} placeholder="e.g. Biochemistry" />
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Tube Colour</Label>
+                <Input value={newTube} onChange={(e) => setNewTube(e.target.value)} placeholder="e.g. Red" />
               </div>
-            );
-          })}
-        </TabsContent>
-      </Tabs>
+              <div className="space-y-1">
+                <Label className="text-xs">TAT (minutes)</Label>
+                <Input type="number" value={newTat} onChange={(e) => setNewTat(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Price</Label>
+                <Input value={newPrice} onChange={(e) => setNewPrice(e.target.value)} placeholder="0.00" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowAdd(false)}>Cancel</Button>
+              <Button onClick={handleAdd} disabled={createTest.isPending}>Add Test</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function BillingTab({ toast, qc, billing, orders }: any) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [billOrderId, setBillOrderId] = useState("");
+  const [billTotal, setBillTotal] = useState("");
+  const [billDiscount, setBillDiscount] = useState("0");
+  const [billPayment, setBillPayment] = useState("cash");
+
+  const createBill = useCreatePathBill();
+  const updateBill = useUpdatePathBill();
+
+  function handleCreate() {
+    if (!billOrderId || !billTotal) {
+      toast({ title: "Order and total are required", variant: "destructive" });
+      return;
+    }
+    createBill.mutate(
+      { data: { orderId: Number(billOrderId), total: billTotal, discount: billDiscount, paymentMode: billPayment } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/billing"] });
+          toast({ title: "Bill created" });
+          setShowCreate(false);
+        },
+      }
+    );
+  }
+
+  function handleMarkPaid(id: number, total: string) {
+    updateBill.mutate(
+      { id, data: { paid: total, status: "paid" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/billing"] });
+          toast({ title: "Bill marked as paid" });
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button size="sm" onClick={() => setShowCreate(true)}>
+          <Plus className="h-4 w-4 mr-1" />
+          New Bill
+        </Button>
+      </div>
+
+      {!billing || billing.length === 0 ? (
+        <EmptyState icon={Receipt} text="No bills yet" sub="Generate a bill from a completed order" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Bill #</th>
+                <th className="text-left py-2.5 px-3 font-medium">Order</th>
+                <th className="text-right py-2.5 px-3 font-medium">Total</th>
+                <th className="text-right py-2.5 px-3 font-medium">Discount</th>
+                <th className="text-right py-2.5 px-3 font-medium">Paid</th>
+                <th className="text-left py-2.5 px-3 font-medium">Mode</th>
+                <th className="text-left py-2.5 px-3 font-medium">Status</th>
+                <th className="text-left py-2.5 px-3 font-medium">Date</th>
+                <th className="text-left py-2.5 px-3 font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {billing.map((b: any) => (
+                <tr key={b.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-mono text-xs">{b.billNumber}</td>
+                  <td className="py-2.5 px-3 text-xs">Order #{b.orderId}</td>
+                  <td className="py-2.5 px-3 text-right font-medium">{b.total}</td>
+                  <td className="py-2.5 px-3 text-right">{b.discount}</td>
+                  <td className="py-2.5 px-3 text-right">{b.paid}</td>
+                  <td className="py-2.5 px-3">{b.paymentMode || "--"}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge variant="outline" className={`text-[10px] ${statusColors[b.status] || ""}`}>
+                      {b.status}
+                    </Badge>
+                  </td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(b.createdAt)}</td>
+                  <td className="py-2.5 px-3">
+                    {b.status !== "paid" && (
+                      <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleMarkPaid(b.id, b.total)}>
+                        Mark Paid
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Generate Bill</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Order</Label>
+              <Select value={billOrderId} onValueChange={setBillOrderId}>
+                <SelectTrigger><SelectValue placeholder="Select order" /></SelectTrigger>
+                <SelectContent>
+                  {orders?.map((o: any) => (
+                    <SelectItem key={o.id} value={o.id.toString()}>
+                      {o.orderNumber} - {o.patientName}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Total</Label>
+                <Input value={billTotal} onChange={(e) => setBillTotal(e.target.value)} placeholder="0.00" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Discount</Label>
+                <Input value={billDiscount} onChange={(e) => setBillDiscount(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Payment Mode</Label>
+                <Select value={billPayment} onValueChange={setBillPayment}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="card">Card</SelectItem>
+                    <SelectItem value="upi">UPI</SelectItem>
+                    <SelectItem value="insurance">Insurance</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={handleCreate} disabled={createBill.isPending}>Generate Bill</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function ReportsTab({ toast, qc, reports, orders }: any) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [reportOrderId, setReportOrderId] = useState("");
+  const [dispatchVia, setDispatchVia] = useState("print");
+
+  const createReport = useCreatePathReport();
+
+  function handleCreate() {
+    if (!reportOrderId) {
+      toast({ title: "Select an order", variant: "destructive" });
+      return;
+    }
+    createReport.mutate(
+      { data: { orderId: Number(reportOrderId), dispatchedVia: dispatchVia } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/reports"] });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
+          toast({ title: "Report dispatched" });
+          setShowCreate(false);
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button size="sm" onClick={() => setShowCreate(true)}>
+          <Plus className="h-4 w-4 mr-1" />
+          Dispatch Report
+        </Button>
+      </div>
+
+      {!reports || reports.length === 0 ? (
+        <EmptyState icon={FileText} text="No reports dispatched" sub="Dispatch reports once results are approved" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Report ID</th>
+                <th className="text-left py-2.5 px-3 font-medium">Order</th>
+                <th className="text-left py-2.5 px-3 font-medium">Dispatched Via</th>
+                <th className="text-left py-2.5 px-3 font-medium">Dispatched At</th>
+                <th className="text-left py-2.5 px-3 font-medium">Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reports.map((r: any) => (
+                <tr key={r.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-mono text-xs">RPT-{String(r.id).padStart(5, "0")}</td>
+                  <td className="py-2.5 px-3 text-xs">Order #{r.orderId}</td>
+                  <td className="py-2.5 px-3">{r.dispatchedVia || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(r.dispatchedAt)}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(r.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Dispatch Report</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Order</Label>
+              <Select value={reportOrderId} onValueChange={setReportOrderId}>
+                <SelectTrigger><SelectValue placeholder="Select completed order" /></SelectTrigger>
+                <SelectContent>
+                  {orders?.filter((o: any) => ["processing", "sample_collected"].includes(o.status)).map((o: any) => (
+                    <SelectItem key={o.id} value={o.id.toString()}>
+                      {o.orderNumber} - {o.patientName}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Dispatch Via</Label>
+              <Select value={dispatchVia} onValueChange={setDispatchVia}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="print">Print</SelectItem>
+                  <SelectItem value="email">Email</SelectItem>
+                  <SelectItem value="sms">SMS</SelectItem>
+                  <SelectItem value="whatsapp">WhatsApp</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={handleCreate} disabled={createReport.isPending}>Dispatch</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function QcTab({ toast, qc, qcLog, tests }: any) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [qcTestId, setQcTestId] = useState("");
+  const [qcLot, setQcLot] = useState("");
+  const [qcExpected, setQcExpected] = useState("");
+  const [qcActual, setQcActual] = useState("");
+  const [qcPass, setQcPass] = useState("pass");
+
+  const createQc = useCreatePathQcLog();
+
+  function handleAdd() {
+    if (!qcTestId) {
+      toast({ title: "Select a test", variant: "destructive" });
+      return;
+    }
+    createQc.mutate(
+      {
+        data: {
+          testId: Number(qcTestId),
+          controlLot: qcLot,
+          expectedRange: qcExpected,
+          actualValue: qcActual,
+          passFail: qcPass,
+          loggedBy: "QC Supervisor",
+        },
+      },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/qc-log"] });
+          toast({ title: "QC entry logged" });
+          setShowAdd(false);
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button size="sm" onClick={() => setShowAdd(true)}>
+          <Plus className="h-4 w-4 mr-1" />
+          Log QC Entry
+        </Button>
+      </div>
+
+      {!qcLog || qcLog.length === 0 ? (
+        <EmptyState icon={Shield} text="No QC entries" sub="Log quality control checks for instruments and reagents" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Test</th>
+                <th className="text-left py-2.5 px-3 font-medium">Control Lot</th>
+                <th className="text-left py-2.5 px-3 font-medium">Expected</th>
+                <th className="text-left py-2.5 px-3 font-medium">Actual</th>
+                <th className="text-left py-2.5 px-3 font-medium">Result</th>
+                <th className="text-left py-2.5 px-3 font-medium">Logged By</th>
+                <th className="text-left py-2.5 px-3 font-medium">Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {qcLog.map((entry: any) => (
+                <tr key={entry.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-medium">{entry.testName || `Test #${entry.testId}`}</td>
+                  <td className="py-2.5 px-3">{entry.controlLot || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.expectedRange || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.actualValue || "--"}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge variant="outline" className={`text-[10px] ${statusColors[entry.passFail] || ""}`}>
+                      {entry.passFail || "--"}
+                    </Badge>
+                  </td>
+                  <td className="py-2.5 px-3">{entry.loggedBy || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(entry.loggedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={showAdd} onOpenChange={setShowAdd}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Log QC Entry</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Test</Label>
+              <Select value={qcTestId} onValueChange={setQcTestId}>
+                <SelectTrigger><SelectValue placeholder="Select test" /></SelectTrigger>
+                <SelectContent>
+                  {tests?.map((t: any) => (
+                    <SelectItem key={t.id} value={t.id.toString()}>{t.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Control Lot #</Label>
+                <Input value={qcLot} onChange={(e) => setQcLot(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Pass/Fail</Label>
+                <Select value={qcPass} onValueChange={setQcPass}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pass">Pass</SelectItem>
+                    <SelectItem value="fail">Fail</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Expected Range</Label>
+                <Input value={qcExpected} onChange={(e) => setQcExpected(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Actual Value</Label>
+                <Input value={qcActual} onChange={(e) => setQcActual(e.target.value)} />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowAdd(false)}>Cancel</Button>
+              <Button onClick={handleAdd} disabled={createQc.isPending}>Log Entry</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function AlertsTab({ toast, qc, alerts }: any) {
+  const acknowledge = useAcknowledgePathCriticalAlert();
+
+  function handleAcknowledge(id: number) {
+    acknowledge.mutate(
+      { id, data: { acknowledgedBy: "Pathologist" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/critical-alerts"] });
+          toast({ title: "Alert acknowledged" });
+        },
+      }
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {!alerts || alerts.length === 0 ? (
+        <EmptyState icon={AlertTriangle} text="No critical alerts" sub="Critical value alerts will appear here when flagged" />
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Alert ID</th>
+                <th className="text-left py-2.5 px-3 font-medium">Result ID</th>
+                <th className="text-left py-2.5 px-3 font-medium">Sent To</th>
+                <th className="text-left py-2.5 px-3 font-medium">Sent At</th>
+                <th className="text-left py-2.5 px-3 font-medium">Acknowledged By</th>
+                <th className="text-left py-2.5 px-3 font-medium">Acknowledged At</th>
+                <th className="text-left py-2.5 px-3 font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {alerts.map((a: any) => (
+                <tr key={a.id} className={`border-t hover:bg-muted/20 ${!a.acknowledgedBy ? "bg-red-50/50" : ""}`}>
+                  <td className="py-2.5 px-3 font-mono text-xs">CA-{String(a.id).padStart(4, "0")}</td>
+                  <td className="py-2.5 px-3">Result #{a.resultId}</td>
+                  <td className="py-2.5 px-3">{a.sentTo || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(a.sentAt)}</td>
+                  <td className="py-2.5 px-3">{a.acknowledgedBy || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{fmt(a.acknowledgedAt)}</td>
+                  <td className="py-2.5 px-3">
+                    {!a.acknowledgedBy && (
+                      <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleAcknowledge(a.id)}>
+                        Acknowledge
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({ icon: Icon, text, sub }: { icon: any; text: string; sub: string }) {
+  return (
+    <div className="text-center py-12">
+      <Icon className="h-12 w-12 mx-auto text-muted-foreground/30 mb-3" />
+      <p className="text-sm text-muted-foreground">{text}</p>
+      <p className="text-xs text-muted-foreground mt-1">{sub}</p>
     </div>
   );
 }

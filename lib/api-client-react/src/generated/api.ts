@@ -17,9 +17,11 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  AcknowledgePathAlertBody,
   ActivityEntry,
   AppSettings,
   Appointment,
+  ApprovePathResultBody,
   Bed,
   Bill,
   Case,
@@ -34,6 +36,14 @@ import type {
   CreateOpdVisitBody,
   CreateOtBookingBody,
   CreateOtRoomBody,
+  CreatePathBillBody,
+  CreatePathCriticalAlertBody,
+  CreatePathOrderBody,
+  CreatePathQcLogBody,
+  CreatePathReportBody,
+  CreatePathResultsBody,
+  CreatePathSampleBody,
+  CreatePathTestMasterBody,
   CreatePatientBody,
   CreatePrescriptionBody,
   CreateQueueEntryBody,
@@ -57,7 +67,14 @@ import type {
   ListOpdVisitsParams,
   ListOtBookingsParams,
   ListOtRoomsParams,
-  ListPathologyReportsParams,
+  ListPathBillingParams,
+  ListPathOrdersParams,
+  ListPathQcLogParams,
+  ListPathReportsParams,
+  ListPathResultsParams,
+  ListPathSampleEventsParams,
+  ListPathSamplesParams,
+  ListPathTestMasterParams,
   ListPatientsParams,
   ListPrescriptionsParams,
   ListRadiologyReportsParams,
@@ -65,7 +82,17 @@ import type {
   OpdVisit,
   OtBooking,
   OtRoom,
-  PathologyTest,
+  PathBill,
+  PathCriticalAlert,
+  PathOrder,
+  PathOrderDetail,
+  PathQcLogEntry,
+  PathReport,
+  PathResult,
+  PathSample,
+  PathSampleEvent,
+  PathTatConfig,
+  PathTestMaster,
   Patient,
   Prescription,
   QueueEntry,
@@ -80,9 +107,14 @@ import type {
   UpdateOpdVisitBody,
   UpdateOtBookingBody,
   UpdateOtRoomBody,
+  UpdatePathBillBody,
+  UpdatePathOrderBody,
+  UpdatePathSampleBody,
+  UpdatePathTestMasterBody,
   UpdatePatientBody,
   UpdateQueueEntryBody,
   UpdateSettingsBody,
+  UpsertPathTatConfigBody,
   Vitals,
 } from "./api.schemas";
 
@@ -4682,72 +4714,94 @@ export function useGetBill<
 }
 
 /**
- * @summary List pathology test catalog
+ * @summary List all tests in the test master catalog
  */
-export const getListPathologyTestsUrl = () => {
-  return `/api/pathology/tests`;
+export const getListPathTestMasterUrl = (params?: ListPathTestMasterParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/test-master?${stringifiedParams}`
+    : `/api/pathology/test-master`;
 };
 
-export const listPathologyTests = async (
+export const listPathTestMaster = async (
+  params?: ListPathTestMasterParams,
   options?: RequestInit,
-): Promise<PathologyTest[]> => {
-  return customFetch<PathologyTest[]>(getListPathologyTestsUrl(), {
+): Promise<PathTestMaster[]> => {
+  return customFetch<PathTestMaster[]>(getListPathTestMasterUrl(params), {
     ...options,
     method: "GET",
   });
 };
 
-export const getListPathologyTestsQueryKey = () => {
-  return [`/api/pathology/tests`] as const;
+export const getListPathTestMasterQueryKey = (
+  params?: ListPathTestMasterParams,
+) => {
+  return [`/api/pathology/test-master`, ...(params ? [params] : [])] as const;
 };
 
-export const getListPathologyTestsQueryOptions = <
-  TData = Awaited<ReturnType<typeof listPathologyTests>>,
+export const getListPathTestMasterQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathTestMaster>>,
   TError = ErrorType<unknown>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof listPathologyTests>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}) => {
+>(
+  params?: ListPathTestMasterParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathTestMaster>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
-  const queryKey = queryOptions?.queryKey ?? getListPathologyTestsQueryKey();
+  const queryKey =
+    queryOptions?.queryKey ?? getListPathTestMasterQueryKey(params);
 
   const queryFn: QueryFunction<
-    Awaited<ReturnType<typeof listPathologyTests>>
-  > = ({ signal }) => listPathologyTests({ signal, ...requestOptions });
+    Awaited<ReturnType<typeof listPathTestMaster>>
+  > = ({ signal }) => listPathTestMaster(params, { signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
-    Awaited<ReturnType<typeof listPathologyTests>>,
+    Awaited<ReturnType<typeof listPathTestMaster>>,
     TError,
     TData
   > & { queryKey: QueryKey };
 };
 
-export type ListPathologyTestsQueryResult = NonNullable<
-  Awaited<ReturnType<typeof listPathologyTests>>
+export type ListPathTestMasterQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathTestMaster>>
 >;
-export type ListPathologyTestsQueryError = ErrorType<unknown>;
+export type ListPathTestMasterQueryError = ErrorType<unknown>;
 
 /**
- * @summary List pathology test catalog
+ * @summary List all tests in the test master catalog
  */
 
-export function useListPathologyTests<
-  TData = Awaited<ReturnType<typeof listPathologyTests>>,
+export function useListPathTestMaster<
+  TData = Awaited<ReturnType<typeof listPathTestMaster>>,
   TError = ErrorType<unknown>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof listPathologyTests>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getListPathologyTestsQueryOptions(options);
+>(
+  params?: ListPathTestMasterParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathTestMaster>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathTestMasterQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
@@ -4757,11 +4811,1426 @@ export function useListPathologyTests<
 }
 
 /**
- * @summary List pathology reports
+ * @summary Add a new test to the master catalog
  */
-export const getListPathologyReportsUrl = (
-  params?: ListPathologyReportsParams,
+export const getCreatePathTestMasterUrl = () => {
+  return `/api/pathology/test-master`;
+};
+
+export const createPathTestMaster = async (
+  createPathTestMasterBody: CreatePathTestMasterBody,
+  options?: RequestInit,
+): Promise<PathTestMaster> => {
+  return customFetch<PathTestMaster>(getCreatePathTestMasterUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathTestMasterBody),
+  });
+};
+
+export const getCreatePathTestMasterMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathTestMaster>>,
+    TError,
+    { data: BodyType<CreatePathTestMasterBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathTestMaster>>,
+  TError,
+  { data: BodyType<CreatePathTestMasterBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathTestMaster"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathTestMaster>>,
+    { data: BodyType<CreatePathTestMasterBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathTestMaster(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathTestMasterMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathTestMaster>>
+>;
+export type CreatePathTestMasterMutationBody =
+  BodyType<CreatePathTestMasterBody>;
+export type CreatePathTestMasterMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Add a new test to the master catalog
+ */
+export const useCreatePathTestMaster = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathTestMaster>>,
+    TError,
+    { data: BodyType<CreatePathTestMasterBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathTestMaster>>,
+  TError,
+  { data: BodyType<CreatePathTestMasterBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathTestMasterMutationOptions(options));
+};
+
+/**
+ * @summary Get a single test from master catalog
+ */
+export const getGetPathTestMasterUrl = (id: number) => {
+  return `/api/pathology/test-master/${id}`;
+};
+
+export const getPathTestMaster = async (
+  id: number,
+  options?: RequestInit,
+): Promise<PathTestMaster> => {
+  return customFetch<PathTestMaster>(getGetPathTestMasterUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPathTestMasterQueryKey = (id: number) => {
+  return [`/api/pathology/test-master/${id}`] as const;
+};
+
+export const getGetPathTestMasterQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPathTestMaster>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathTestMaster>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
 ) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPathTestMasterQueryKey(id);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPathTestMaster>>
+  > = ({ signal }) => getPathTestMaster(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPathTestMaster>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPathTestMasterQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPathTestMaster>>
+>;
+export type GetPathTestMasterQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get a single test from master catalog
+ */
+
+export function useGetPathTestMaster<
+  TData = Awaited<ReturnType<typeof getPathTestMaster>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathTestMaster>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPathTestMasterQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Update a test in the master catalog
+ */
+export const getUpdatePathTestMasterUrl = (id: number) => {
+  return `/api/pathology/test-master/${id}`;
+};
+
+export const updatePathTestMaster = async (
+  id: number,
+  updatePathTestMasterBody: UpdatePathTestMasterBody,
+  options?: RequestInit,
+): Promise<PathTestMaster> => {
+  return customFetch<PathTestMaster>(getUpdatePathTestMasterUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updatePathTestMasterBody),
+  });
+};
+
+export const getUpdatePathTestMasterMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathTestMaster>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathTestMasterBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePathTestMaster>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathTestMasterBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePathTestMaster"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePathTestMaster>>,
+    { id: number; data: BodyType<UpdatePathTestMasterBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updatePathTestMaster(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePathTestMasterMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePathTestMaster>>
+>;
+export type UpdatePathTestMasterMutationBody =
+  BodyType<UpdatePathTestMasterBody>;
+export type UpdatePathTestMasterMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update a test in the master catalog
+ */
+export const useUpdatePathTestMaster = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathTestMaster>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathTestMasterBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePathTestMaster>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathTestMasterBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePathTestMasterMutationOptions(options));
+};
+
+/**
+ * @summary List lab orders
+ */
+export const getListPathOrdersUrl = (params?: ListPathOrdersParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/orders?${stringifiedParams}`
+    : `/api/pathology/orders`;
+};
+
+export const listPathOrders = async (
+  params?: ListPathOrdersParams,
+  options?: RequestInit,
+): Promise<PathOrder[]> => {
+  return customFetch<PathOrder[]>(getListPathOrdersUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathOrdersQueryKey = (params?: ListPathOrdersParams) => {
+  return [`/api/pathology/orders`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathOrdersQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathOrders>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathOrdersParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathOrders>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathOrdersQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathOrders>>> = ({
+    signal,
+  }) => listPathOrders(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathOrders>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathOrdersQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathOrders>>
+>;
+export type ListPathOrdersQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List lab orders
+ */
+
+export function useListPathOrders<
+  TData = Awaited<ReturnType<typeof listPathOrders>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathOrdersParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathOrders>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathOrdersQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create a new lab order
+ */
+export const getCreatePathOrderUrl = () => {
+  return `/api/pathology/orders`;
+};
+
+export const createPathOrder = async (
+  createPathOrderBody: CreatePathOrderBody,
+  options?: RequestInit,
+): Promise<PathOrder> => {
+  return customFetch<PathOrder>(getCreatePathOrderUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathOrderBody),
+  });
+};
+
+export const getCreatePathOrderMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathOrder>>,
+    TError,
+    { data: BodyType<CreatePathOrderBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathOrder>>,
+  TError,
+  { data: BodyType<CreatePathOrderBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathOrder"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathOrder>>,
+    { data: BodyType<CreatePathOrderBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathOrder(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathOrderMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathOrder>>
+>;
+export type CreatePathOrderMutationBody = BodyType<CreatePathOrderBody>;
+export type CreatePathOrderMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create a new lab order
+ */
+export const useCreatePathOrder = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathOrder>>,
+    TError,
+    { data: BodyType<CreatePathOrderBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathOrder>>,
+  TError,
+  { data: BodyType<CreatePathOrderBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathOrderMutationOptions(options));
+};
+
+/**
+ * @summary Get a lab order with details
+ */
+export const getGetPathOrderUrl = (id: number) => {
+  return `/api/pathology/orders/${id}`;
+};
+
+export const getPathOrder = async (
+  id: number,
+  options?: RequestInit,
+): Promise<PathOrderDetail> => {
+  return customFetch<PathOrderDetail>(getGetPathOrderUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPathOrderQueryKey = (id: number) => {
+  return [`/api/pathology/orders/${id}`] as const;
+};
+
+export const getGetPathOrderQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPathOrder>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathOrder>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPathOrderQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getPathOrder>>> = ({
+    signal,
+  }) => getPathOrder(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPathOrder>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPathOrderQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPathOrder>>
+>;
+export type GetPathOrderQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get a lab order with details
+ */
+
+export function useGetPathOrder<
+  TData = Awaited<ReturnType<typeof getPathOrder>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathOrder>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPathOrderQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Update a lab order status
+ */
+export const getUpdatePathOrderUrl = (id: number) => {
+  return `/api/pathology/orders/${id}`;
+};
+
+export const updatePathOrder = async (
+  id: number,
+  updatePathOrderBody: UpdatePathOrderBody,
+  options?: RequestInit,
+): Promise<PathOrder> => {
+  return customFetch<PathOrder>(getUpdatePathOrderUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updatePathOrderBody),
+  });
+};
+
+export const getUpdatePathOrderMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathOrder>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathOrderBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePathOrder>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathOrderBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePathOrder"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePathOrder>>,
+    { id: number; data: BodyType<UpdatePathOrderBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updatePathOrder(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePathOrderMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePathOrder>>
+>;
+export type UpdatePathOrderMutationBody = BodyType<UpdatePathOrderBody>;
+export type UpdatePathOrderMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update a lab order status
+ */
+export const useUpdatePathOrder = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathOrder>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathOrderBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePathOrder>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathOrderBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePathOrderMutationOptions(options));
+};
+
+/**
+ * @summary List samples
+ */
+export const getListPathSamplesUrl = (params?: ListPathSamplesParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/samples?${stringifiedParams}`
+    : `/api/pathology/samples`;
+};
+
+export const listPathSamples = async (
+  params?: ListPathSamplesParams,
+  options?: RequestInit,
+): Promise<PathSample[]> => {
+  return customFetch<PathSample[]>(getListPathSamplesUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathSamplesQueryKey = (params?: ListPathSamplesParams) => {
+  return [`/api/pathology/samples`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathSamplesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathSamples>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathSamplesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathSamples>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathSamplesQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathSamples>>> = ({
+    signal,
+  }) => listPathSamples(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathSamples>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathSamplesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathSamples>>
+>;
+export type ListPathSamplesQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List samples
+ */
+
+export function useListPathSamples<
+  TData = Awaited<ReturnType<typeof listPathSamples>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathSamplesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathSamples>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathSamplesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Collect a new sample
+ */
+export const getCreatePathSampleUrl = () => {
+  return `/api/pathology/samples`;
+};
+
+export const createPathSample = async (
+  createPathSampleBody: CreatePathSampleBody,
+  options?: RequestInit,
+): Promise<PathSample> => {
+  return customFetch<PathSample>(getCreatePathSampleUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathSampleBody),
+  });
+};
+
+export const getCreatePathSampleMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathSample>>,
+    TError,
+    { data: BodyType<CreatePathSampleBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathSample>>,
+  TError,
+  { data: BodyType<CreatePathSampleBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathSample"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathSample>>,
+    { data: BodyType<CreatePathSampleBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathSample(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathSampleMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathSample>>
+>;
+export type CreatePathSampleMutationBody = BodyType<CreatePathSampleBody>;
+export type CreatePathSampleMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Collect a new sample
+ */
+export const useCreatePathSample = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathSample>>,
+    TError,
+    { data: BodyType<CreatePathSampleBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathSample>>,
+  TError,
+  { data: BodyType<CreatePathSampleBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathSampleMutationOptions(options));
+};
+
+/**
+ * @summary Update sample (accept/reject)
+ */
+export const getUpdatePathSampleUrl = (id: number) => {
+  return `/api/pathology/samples/${id}`;
+};
+
+export const updatePathSample = async (
+  id: number,
+  updatePathSampleBody: UpdatePathSampleBody,
+  options?: RequestInit,
+): Promise<PathSample> => {
+  return customFetch<PathSample>(getUpdatePathSampleUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updatePathSampleBody),
+  });
+};
+
+export const getUpdatePathSampleMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathSample>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathSampleBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePathSample>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathSampleBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePathSample"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePathSample>>,
+    { id: number; data: BodyType<UpdatePathSampleBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updatePathSample(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePathSampleMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePathSample>>
+>;
+export type UpdatePathSampleMutationBody = BodyType<UpdatePathSampleBody>;
+export type UpdatePathSampleMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update sample (accept/reject)
+ */
+export const useUpdatePathSample = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathSample>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathSampleBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePathSample>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathSampleBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePathSampleMutationOptions(options));
+};
+
+/**
+ * @summary List results for a sample
+ */
+export const getListPathResultsUrl = (params: ListPathResultsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/results?${stringifiedParams}`
+    : `/api/pathology/results`;
+};
+
+export const listPathResults = async (
+  params: ListPathResultsParams,
+  options?: RequestInit,
+): Promise<PathResult[]> => {
+  return customFetch<PathResult[]>(getListPathResultsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathResultsQueryKey = (params?: ListPathResultsParams) => {
+  return [`/api/pathology/results`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathResultsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathResults>>,
+  TError = ErrorType<unknown>,
+>(
+  params: ListPathResultsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathResults>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathResultsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathResults>>> = ({
+    signal,
+  }) => listPathResults(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathResults>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathResultsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathResults>>
+>;
+export type ListPathResultsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List results for a sample
+ */
+
+export function useListPathResults<
+  TData = Awaited<ReturnType<typeof listPathResults>>,
+  TError = ErrorType<unknown>,
+>(
+  params: ListPathResultsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathResults>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathResultsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Enter results for a sample
+ */
+export const getCreatePathResultsUrl = () => {
+  return `/api/pathology/results`;
+};
+
+export const createPathResults = async (
+  createPathResultsBody: CreatePathResultsBody,
+  options?: RequestInit,
+): Promise<PathResult[]> => {
+  return customFetch<PathResult[]>(getCreatePathResultsUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathResultsBody),
+  });
+};
+
+export const getCreatePathResultsMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathResults>>,
+    TError,
+    { data: BodyType<CreatePathResultsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathResults>>,
+  TError,
+  { data: BodyType<CreatePathResultsBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathResults"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathResults>>,
+    { data: BodyType<CreatePathResultsBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathResults(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathResultsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathResults>>
+>;
+export type CreatePathResultsMutationBody = BodyType<CreatePathResultsBody>;
+export type CreatePathResultsMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Enter results for a sample
+ */
+export const useCreatePathResults = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathResults>>,
+    TError,
+    { data: BodyType<CreatePathResultsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathResults>>,
+  TError,
+  { data: BodyType<CreatePathResultsBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathResultsMutationOptions(options));
+};
+
+/**
+ * @summary Approve a result entry
+ */
+export const getApprovePathResultUrl = (id: number) => {
+  return `/api/pathology/results/${id}/approve`;
+};
+
+export const approvePathResult = async (
+  id: number,
+  approvePathResultBody: ApprovePathResultBody,
+  options?: RequestInit,
+): Promise<PathResult> => {
+  return customFetch<PathResult>(getApprovePathResultUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(approvePathResultBody),
+  });
+};
+
+export const getApprovePathResultMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approvePathResult>>,
+    TError,
+    { id: number; data: BodyType<ApprovePathResultBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof approvePathResult>>,
+  TError,
+  { id: number; data: BodyType<ApprovePathResultBody> },
+  TContext
+> => {
+  const mutationKey = ["approvePathResult"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof approvePathResult>>,
+    { id: number; data: BodyType<ApprovePathResultBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return approvePathResult(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApprovePathResultMutationResult = NonNullable<
+  Awaited<ReturnType<typeof approvePathResult>>
+>;
+export type ApprovePathResultMutationBody = BodyType<ApprovePathResultBody>;
+export type ApprovePathResultMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Approve a result entry
+ */
+export const useApprovePathResult = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approvePathResult>>,
+    TError,
+    { id: number; data: BodyType<ApprovePathResultBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof approvePathResult>>,
+  TError,
+  { id: number; data: BodyType<ApprovePathResultBody> },
+  TContext
+> => {
+  return useMutation(getApprovePathResultMutationOptions(options));
+};
+
+/**
+ * @summary List pathology bills
+ */
+export const getListPathBillingUrl = (params?: ListPathBillingParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/billing?${stringifiedParams}`
+    : `/api/pathology/billing`;
+};
+
+export const listPathBilling = async (
+  params?: ListPathBillingParams,
+  options?: RequestInit,
+): Promise<PathBill[]> => {
+  return customFetch<PathBill[]>(getListPathBillingUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathBillingQueryKey = (params?: ListPathBillingParams) => {
+  return [`/api/pathology/billing`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathBillingQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathBilling>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathBillingParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathBilling>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathBillingQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathBilling>>> = ({
+    signal,
+  }) => listPathBilling(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathBilling>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathBillingQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathBilling>>
+>;
+export type ListPathBillingQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List pathology bills
+ */
+
+export function useListPathBilling<
+  TData = Awaited<ReturnType<typeof listPathBilling>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathBillingParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathBilling>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathBillingQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Generate a bill for an order
+ */
+export const getCreatePathBillUrl = () => {
+  return `/api/pathology/billing`;
+};
+
+export const createPathBill = async (
+  createPathBillBody: CreatePathBillBody,
+  options?: RequestInit,
+): Promise<PathBill> => {
+  return customFetch<PathBill>(getCreatePathBillUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathBillBody),
+  });
+};
+
+export const getCreatePathBillMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathBill>>,
+    TError,
+    { data: BodyType<CreatePathBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathBill>>,
+  TError,
+  { data: BodyType<CreatePathBillBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathBill"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathBill>>,
+    { data: BodyType<CreatePathBillBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathBill(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathBillMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathBill>>
+>;
+export type CreatePathBillMutationBody = BodyType<CreatePathBillBody>;
+export type CreatePathBillMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Generate a bill for an order
+ */
+export const useCreatePathBill = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathBill>>,
+    TError,
+    { data: BodyType<CreatePathBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathBill>>,
+  TError,
+  { data: BodyType<CreatePathBillBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathBillMutationOptions(options));
+};
+
+/**
+ * @summary Update bill (payment)
+ */
+export const getUpdatePathBillUrl = (id: number) => {
+  return `/api/pathology/billing/${id}`;
+};
+
+export const updatePathBill = async (
+  id: number,
+  updatePathBillBody: UpdatePathBillBody,
+  options?: RequestInit,
+): Promise<PathBill> => {
+  return customFetch<PathBill>(getUpdatePathBillUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updatePathBillBody),
+  });
+};
+
+export const getUpdatePathBillMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathBill>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePathBill>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathBillBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePathBill"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePathBill>>,
+    { id: number; data: BodyType<UpdatePathBillBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updatePathBill(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePathBillMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePathBill>>
+>;
+export type UpdatePathBillMutationBody = BodyType<UpdatePathBillBody>;
+export type UpdatePathBillMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update bill (payment)
+ */
+export const useUpdatePathBill = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePathBill>>,
+    TError,
+    { id: number; data: BodyType<UpdatePathBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePathBill>>,
+  TError,
+  { id: number; data: BodyType<UpdatePathBillBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePathBillMutationOptions(options));
+};
+
+/**
+ * @summary List dispatched reports
+ */
+export const getListPathReportsUrl = (params?: ListPathReportsParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -4777,30 +6246,646 @@ export const getListPathologyReportsUrl = (
     : `/api/pathology/reports`;
 };
 
-export const listPathologyReports = async (
-  params?: ListPathologyReportsParams,
+export const listPathReports = async (
+  params?: ListPathReportsParams,
   options?: RequestInit,
-): Promise<LabReport[]> => {
-  return customFetch<LabReport[]>(getListPathologyReportsUrl(params), {
+): Promise<PathReport[]> => {
+  return customFetch<PathReport[]>(getListPathReportsUrl(params), {
     ...options,
     method: "GET",
   });
 };
 
-export const getListPathologyReportsQueryKey = (
-  params?: ListPathologyReportsParams,
-) => {
+export const getListPathReportsQueryKey = (params?: ListPathReportsParams) => {
   return [`/api/pathology/reports`, ...(params ? [params] : [])] as const;
 };
 
-export const getListPathologyReportsQueryOptions = <
-  TData = Awaited<ReturnType<typeof listPathologyReports>>,
+export const getListPathReportsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathReports>>,
   TError = ErrorType<unknown>,
 >(
-  params?: ListPathologyReportsParams,
+  params?: ListPathReportsParams,
   options?: {
     query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listPathologyReports>>,
+      Awaited<ReturnType<typeof listPathReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathReportsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathReports>>> = ({
+    signal,
+  }) => listPathReports(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathReports>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathReportsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathReports>>
+>;
+export type ListPathReportsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List dispatched reports
+ */
+
+export function useListPathReports<
+  TData = Awaited<ReturnType<typeof listPathReports>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathReportsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathReportsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Generate/dispatch a report
+ */
+export const getCreatePathReportUrl = () => {
+  return `/api/pathology/reports`;
+};
+
+export const createPathReport = async (
+  createPathReportBody: CreatePathReportBody,
+  options?: RequestInit,
+): Promise<PathReport> => {
+  return customFetch<PathReport>(getCreatePathReportUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathReportBody),
+  });
+};
+
+export const getCreatePathReportMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathReport>>,
+    TError,
+    { data: BodyType<CreatePathReportBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathReport>>,
+  TError,
+  { data: BodyType<CreatePathReportBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathReport"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathReport>>,
+    { data: BodyType<CreatePathReportBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathReport(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathReportMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathReport>>
+>;
+export type CreatePathReportMutationBody = BodyType<CreatePathReportBody>;
+export type CreatePathReportMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Generate/dispatch a report
+ */
+export const useCreatePathReport = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathReport>>,
+    TError,
+    { data: BodyType<CreatePathReportBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathReport>>,
+  TError,
+  { data: BodyType<CreatePathReportBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathReportMutationOptions(options));
+};
+
+/**
+ * @summary List QC log entries
+ */
+export const getListPathQcLogUrl = (params?: ListPathQcLogParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/qc-log?${stringifiedParams}`
+    : `/api/pathology/qc-log`;
+};
+
+export const listPathQcLog = async (
+  params?: ListPathQcLogParams,
+  options?: RequestInit,
+): Promise<PathQcLogEntry[]> => {
+  return customFetch<PathQcLogEntry[]>(getListPathQcLogUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathQcLogQueryKey = (params?: ListPathQcLogParams) => {
+  return [`/api/pathology/qc-log`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathQcLogQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathQcLog>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathQcLogParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathQcLog>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathQcLogQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listPathQcLog>>> = ({
+    signal,
+  }) => listPathQcLog(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathQcLog>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathQcLogQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathQcLog>>
+>;
+export type ListPathQcLogQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List QC log entries
+ */
+
+export function useListPathQcLog<
+  TData = Awaited<ReturnType<typeof listPathQcLog>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathQcLogParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathQcLog>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathQcLogQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Log a QC entry
+ */
+export const getCreatePathQcLogUrl = () => {
+  return `/api/pathology/qc-log`;
+};
+
+export const createPathQcLog = async (
+  createPathQcLogBody: CreatePathQcLogBody,
+  options?: RequestInit,
+): Promise<PathQcLogEntry> => {
+  return customFetch<PathQcLogEntry>(getCreatePathQcLogUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathQcLogBody),
+  });
+};
+
+export const getCreatePathQcLogMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathQcLog>>,
+    TError,
+    { data: BodyType<CreatePathQcLogBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathQcLog>>,
+  TError,
+  { data: BodyType<CreatePathQcLogBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathQcLog"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathQcLog>>,
+    { data: BodyType<CreatePathQcLogBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathQcLog(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathQcLogMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathQcLog>>
+>;
+export type CreatePathQcLogMutationBody = BodyType<CreatePathQcLogBody>;
+export type CreatePathQcLogMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Log a QC entry
+ */
+export const useCreatePathQcLog = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathQcLog>>,
+    TError,
+    { data: BodyType<CreatePathQcLogBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathQcLog>>,
+  TError,
+  { data: BodyType<CreatePathQcLogBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathQcLogMutationOptions(options));
+};
+
+/**
+ * @summary List critical value alerts
+ */
+export const getListPathCriticalAlertsUrl = () => {
+  return `/api/pathology/critical-alerts`;
+};
+
+export const listPathCriticalAlerts = async (
+  options?: RequestInit,
+): Promise<PathCriticalAlert[]> => {
+  return customFetch<PathCriticalAlert[]>(getListPathCriticalAlertsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathCriticalAlertsQueryKey = () => {
+  return [`/api/pathology/critical-alerts`] as const;
+};
+
+export const getListPathCriticalAlertsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathCriticalAlerts>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathCriticalAlerts>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPathCriticalAlertsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathCriticalAlerts>>
+  > = ({ signal }) => listPathCriticalAlerts({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathCriticalAlerts>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathCriticalAlertsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathCriticalAlerts>>
+>;
+export type ListPathCriticalAlertsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List critical value alerts
+ */
+
+export function useListPathCriticalAlerts<
+  TData = Awaited<ReturnType<typeof listPathCriticalAlerts>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathCriticalAlerts>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathCriticalAlertsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create a critical alert
+ */
+export const getCreatePathCriticalAlertUrl = () => {
+  return `/api/pathology/critical-alerts`;
+};
+
+export const createPathCriticalAlert = async (
+  createPathCriticalAlertBody: CreatePathCriticalAlertBody,
+  options?: RequestInit,
+): Promise<PathCriticalAlert> => {
+  return customFetch<PathCriticalAlert>(getCreatePathCriticalAlertUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createPathCriticalAlertBody),
+  });
+};
+
+export const getCreatePathCriticalAlertMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathCriticalAlert>>,
+    TError,
+    { data: BodyType<CreatePathCriticalAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createPathCriticalAlert>>,
+  TError,
+  { data: BodyType<CreatePathCriticalAlertBody> },
+  TContext
+> => {
+  const mutationKey = ["createPathCriticalAlert"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createPathCriticalAlert>>,
+    { data: BodyType<CreatePathCriticalAlertBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createPathCriticalAlert(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreatePathCriticalAlertMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createPathCriticalAlert>>
+>;
+export type CreatePathCriticalAlertMutationBody =
+  BodyType<CreatePathCriticalAlertBody>;
+export type CreatePathCriticalAlertMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create a critical alert
+ */
+export const useCreatePathCriticalAlert = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createPathCriticalAlert>>,
+    TError,
+    { data: BodyType<CreatePathCriticalAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createPathCriticalAlert>>,
+  TError,
+  { data: BodyType<CreatePathCriticalAlertBody> },
+  TContext
+> => {
+  return useMutation(getCreatePathCriticalAlertMutationOptions(options));
+};
+
+/**
+ * @summary Acknowledge a critical alert
+ */
+export const getAcknowledgePathCriticalAlertUrl = (id: number) => {
+  return `/api/pathology/critical-alerts/${id}/acknowledge`;
+};
+
+export const acknowledgePathCriticalAlert = async (
+  id: number,
+  acknowledgePathAlertBody: AcknowledgePathAlertBody,
+  options?: RequestInit,
+): Promise<PathCriticalAlert> => {
+  return customFetch<PathCriticalAlert>(
+    getAcknowledgePathCriticalAlertUrl(id),
+    {
+      ...options,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(acknowledgePathAlertBody),
+    },
+  );
+};
+
+export const getAcknowledgePathCriticalAlertMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>,
+    TError,
+    { id: number; data: BodyType<AcknowledgePathAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>,
+  TError,
+  { id: number; data: BodyType<AcknowledgePathAlertBody> },
+  TContext
+> => {
+  const mutationKey = ["acknowledgePathCriticalAlert"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>,
+    { id: number; data: BodyType<AcknowledgePathAlertBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return acknowledgePathCriticalAlert(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AcknowledgePathCriticalAlertMutationResult = NonNullable<
+  Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>
+>;
+export type AcknowledgePathCriticalAlertMutationBody =
+  BodyType<AcknowledgePathAlertBody>;
+export type AcknowledgePathCriticalAlertMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Acknowledge a critical alert
+ */
+export const useAcknowledgePathCriticalAlert = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>,
+    TError,
+    { id: number; data: BodyType<AcknowledgePathAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof acknowledgePathCriticalAlert>>,
+  TError,
+  { id: number; data: BodyType<AcknowledgePathAlertBody> },
+  TContext
+> => {
+  return useMutation(getAcknowledgePathCriticalAlertMutationOptions(options));
+};
+
+/**
+ * @summary List sample audit trail events
+ */
+export const getListPathSampleEventsUrl = (
+  params: ListPathSampleEventsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/sample-events?${stringifiedParams}`
+    : `/api/pathology/sample-events`;
+};
+
+export const listPathSampleEvents = async (
+  params: ListPathSampleEventsParams,
+  options?: RequestInit,
+): Promise<PathSampleEvent[]> => {
+  return customFetch<PathSampleEvent[]>(getListPathSampleEventsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathSampleEventsQueryKey = (
+  params?: ListPathSampleEventsParams,
+) => {
+  return [`/api/pathology/sample-events`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathSampleEventsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathSampleEvents>>,
+  TError = ErrorType<unknown>,
+>(
+  params: ListPathSampleEventsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathSampleEvents>>,
       TError,
       TData
     >;
@@ -4810,44 +6895,44 @@ export const getListPathologyReportsQueryOptions = <
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
   const queryKey =
-    queryOptions?.queryKey ?? getListPathologyReportsQueryKey(params);
+    queryOptions?.queryKey ?? getListPathSampleEventsQueryKey(params);
 
   const queryFn: QueryFunction<
-    Awaited<ReturnType<typeof listPathologyReports>>
+    Awaited<ReturnType<typeof listPathSampleEvents>>
   > = ({ signal }) =>
-    listPathologyReports(params, { signal, ...requestOptions });
+    listPathSampleEvents(params, { signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
-    Awaited<ReturnType<typeof listPathologyReports>>,
+    Awaited<ReturnType<typeof listPathSampleEvents>>,
     TError,
     TData
   > & { queryKey: QueryKey };
 };
 
-export type ListPathologyReportsQueryResult = NonNullable<
-  Awaited<ReturnType<typeof listPathologyReports>>
+export type ListPathSampleEventsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathSampleEvents>>
 >;
-export type ListPathologyReportsQueryError = ErrorType<unknown>;
+export type ListPathSampleEventsQueryError = ErrorType<unknown>;
 
 /**
- * @summary List pathology reports
+ * @summary List sample audit trail events
  */
 
-export function useListPathologyReports<
-  TData = Awaited<ReturnType<typeof listPathologyReports>>,
+export function useListPathSampleEvents<
+  TData = Awaited<ReturnType<typeof listPathSampleEvents>>,
   TError = ErrorType<unknown>,
 >(
-  params?: ListPathologyReportsParams,
+  params: ListPathSampleEventsParams,
   options?: {
     query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listPathologyReports>>,
+      Awaited<ReturnType<typeof listPathSampleEvents>>,
       TError,
       TData
     >;
     request?: SecondParameter<typeof customFetch>;
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getListPathologyReportsQueryOptions(params, options);
+  const queryOptions = getListPathSampleEventsQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
@@ -4855,6 +6940,167 @@ export function useListPathologyReports<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary List TAT configurations
+ */
+export const getListPathTatConfigUrl = () => {
+  return `/api/pathology/tat-config`;
+};
+
+export const listPathTatConfig = async (
+  options?: RequestInit,
+): Promise<PathTatConfig[]> => {
+  return customFetch<PathTatConfig[]>(getListPathTatConfigUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathTatConfigQueryKey = () => {
+  return [`/api/pathology/tat-config`] as const;
+};
+
+export const getListPathTatConfigQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathTatConfig>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathTatConfig>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathTatConfigQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathTatConfig>>
+  > = ({ signal }) => listPathTatConfig({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathTatConfig>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathTatConfigQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathTatConfig>>
+>;
+export type ListPathTatConfigQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List TAT configurations
+ */
+
+export function useListPathTatConfig<
+  TData = Awaited<ReturnType<typeof listPathTatConfig>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathTatConfig>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathTatConfigQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create or update TAT config for a test
+ */
+export const getUpsertPathTatConfigUrl = () => {
+  return `/api/pathology/tat-config`;
+};
+
+export const upsertPathTatConfig = async (
+  upsertPathTatConfigBody: UpsertPathTatConfigBody,
+  options?: RequestInit,
+): Promise<PathTatConfig> => {
+  return customFetch<PathTatConfig>(getUpsertPathTatConfigUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(upsertPathTatConfigBody),
+  });
+};
+
+export const getUpsertPathTatConfigMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof upsertPathTatConfig>>,
+    TError,
+    { data: BodyType<UpsertPathTatConfigBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof upsertPathTatConfig>>,
+  TError,
+  { data: BodyType<UpsertPathTatConfigBody> },
+  TContext
+> => {
+  const mutationKey = ["upsertPathTatConfig"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof upsertPathTatConfig>>,
+    { data: BodyType<UpsertPathTatConfigBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return upsertPathTatConfig(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpsertPathTatConfigMutationResult = NonNullable<
+  Awaited<ReturnType<typeof upsertPathTatConfig>>
+>;
+export type UpsertPathTatConfigMutationBody = BodyType<UpsertPathTatConfigBody>;
+export type UpsertPathTatConfigMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create or update TAT config for a test
+ */
+export const useUpsertPathTatConfig = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof upsertPathTatConfig>>,
+    TError,
+    { data: BodyType<UpsertPathTatConfigBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof upsertPathTatConfig>>,
+  TError,
+  { data: BodyType<UpsertPathTatConfigBody> },
+  TContext
+> => {
+  return useMutation(getUpsertPathTatConfigMutationOptions(options));
+};
 
 /**
  * @summary List radiology test catalog

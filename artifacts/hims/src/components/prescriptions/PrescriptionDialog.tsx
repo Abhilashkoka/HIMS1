@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   useCreatePrescription,
-  useListPathologyTests,
+  useListPathTestMaster,
   useListRadiologyTests,
   getListPrescriptionsQueryKey,
   getListLabReportsQueryKey,
@@ -66,7 +66,7 @@ export function PrescriptionDialog({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const createPrescription = useCreatePrescription();
-  const { data: pathologyTests } = useListPathologyTests();
+  const { data: pathologyTests } = useListPathTestMaster();
   const { data: radiologyTests } = useListRadiologyTests();
 
   const [headerNote, setHeaderNote] = useState("");
@@ -262,13 +262,13 @@ export function PrescriptionDialog({
                   {pathologyTests?.slice(0, 15).map((t) => (
                     <label key={t.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5">
                       <Checkbox
-                        checked={selectedPathology.includes(t.testName)}
+                        checked={selectedPathology.includes(t.name)}
                         onCheckedChange={(checked) => {
-                          if (checked) setSelectedPathology([...selectedPathology, t.testName]);
-                          else setSelectedPathology(selectedPathology.filter((n) => n !== t.testName));
+                          if (checked) setSelectedPathology([...selectedPathology, t.name]);
+                          else setSelectedPathology(selectedPathology.filter((n) => n !== t.name));
                         }}
                       />
-                      {t.testName}
+                      {t.name}
                     </label>
                   ))}
                 </div>

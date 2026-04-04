@@ -6,17 +6,14 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export interface PathologyTest {
+export interface PathCriticalAlert {
   id: number;
-  testName: string;
-  testCode: string;
-  category: string;
-  sampleType: string;
+  resultId: number;
   /** @nullable */
-  normalRange?: string | null;
+  sentTo?: string | null;
+  sentAt: Date;
   /** @nullable */
-  unit?: string | null;
-  price: number;
+  acknowledgedBy?: string | null;
   /** @nullable */
-  turnaroundTime?: string | null;
+  acknowledgedAt?: Date | null;
 }

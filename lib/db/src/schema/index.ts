@@ -13,3 +13,4 @@ export * from "./vitals";
 export * from "./settings";
 export * from "./activity-log";
 export * from "./operation-theater";
+export * from "./pathology";

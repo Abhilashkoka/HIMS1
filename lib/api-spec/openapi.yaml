@@ -1124,27 +1124,95 @@ paths:
               schema:
                 $ref: "#/components/schemas/Bill"
 
-  # ── Pathology ──
-  /pathology/tests:
+  # ── Pathology (LIS) ──
+  /pathology/test-master:
     get:
-      operationId: listPathologyTests
+      operationId: listPathTestMaster
       tags: [pathology]
-      summary: List pathology test catalog
+      summary: List all tests in the test master catalog
+      parameters:
+        - name: department
+          in: query
+          schema:
+            type: string
+        - name: active
+          in: query
+          schema:
+            type: boolean
       responses:
         "200":
-          description: Pathology test list
+          description: Test master list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathologyTest"
-
-  /pathology/reports:
-    get:
-      operationId: listPathologyReports
+                  $ref: "#/components/schemas/PathTestMaster"
+    post:
+      operationId: createPathTestMaster
       tags: [pathology]
-      summary: List pathology reports
+      summary: Add a new test to the master catalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathTestMasterBody"
+      responses:
+        "201":
+          description: Test created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathTestMaster"
+
+  /pathology/test-master/{id}:
+    get:
+      operationId: getPathTestMaster
+      tags: [pathology]
+      summary: Get a single test from master catalog
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Test details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathTestMaster"
+    patch:
+      operationId: updatePathTestMaster
+      tags: [pathology]
+      summary: Update a test in the master catalog
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePathTestMasterBody"
+      responses:
+        "200":
+          description: Test updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathTestMaster"
+
+  /pathology/orders:
+    get:
+      operationId: listPathOrders
+      tags: [pathology]
+      summary: List lab orders
       parameters:
         - name: patientId
           in: query
@@ -1154,16 +1222,455 @@ paths:
           in: query
           schema:
             type: string
-            enum: [pending, processing, completed]
+        - name: priority
+          in: query
+          schema:
+            type: string
       responses:
         "200":
-          description: Pathology reports
+          description: Lab orders
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/LabReport"
+                  $ref: "#/components/schemas/PathOrder"
+    post:
+      operationId: createPathOrder
+      tags: [pathology]
+      summary: Create a new lab order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathOrderBody"
+      responses:
+        "201":
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathOrder"
+
+  /pathology/orders/{id}:
+    get:
+      operationId: getPathOrder
+      tags: [pathology]
+      summary: Get a lab order with details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathOrderDetail"
+    patch:
+      operationId: updatePathOrder
+      tags: [pathology]
+      summary: Update a lab order status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePathOrderBody"
+      responses:
+        "200":
+          description: Order updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathOrder"
+
+  /pathology/samples:
+    get:
+      operationId: listPathSamples
+      tags: [pathology]
+      summary: List samples
+      parameters:
+        - name: orderId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Samples list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathSample"
+    post:
+      operationId: createPathSample
+      tags: [pathology]
+      summary: Collect a new sample
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathSampleBody"
+      responses:
+        "201":
+          description: Sample created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathSample"
+
+  /pathology/samples/{id}:
+    patch:
+      operationId: updatePathSample
+      tags: [pathology]
+      summary: Update sample (accept/reject)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePathSampleBody"
+      responses:
+        "200":
+          description: Sample updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathSample"
+
+  /pathology/results:
+    get:
+      operationId: listPathResults
+      tags: [pathology]
+      summary: List results for a sample
+      parameters:
+        - name: sampleId
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Results list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathResult"
+    post:
+      operationId: createPathResults
+      tags: [pathology]
+      summary: Enter results for a sample
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathResultsBody"
+      responses:
+        "201":
+          description: Results saved
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathResult"
+
+  /pathology/results/{id}/approve:
+    patch:
+      operationId: approvePathResult
+      tags: [pathology]
+      summary: Approve a result entry
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovePathResultBody"
+      responses:
+        "200":
+          description: Result approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathResult"
+
+  /pathology/billing:
+    get:
+      operationId: listPathBilling
+      tags: [pathology]
+      summary: List pathology bills
+      parameters:
+        - name: orderId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bills list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathBill"
+    post:
+      operationId: createPathBill
+      tags: [pathology]
+      summary: Generate a bill for an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathBillBody"
+      responses:
+        "201":
+          description: Bill created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathBill"
+
+  /pathology/billing/{id}:
+    patch:
+      operationId: updatePathBill
+      tags: [pathology]
+      summary: Update bill (payment)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePathBillBody"
+      responses:
+        "200":
+          description: Bill updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathBill"
+
+  /pathology/reports:
+    get:
+      operationId: listPathReports
+      tags: [pathology]
+      summary: List dispatched reports
+      parameters:
+        - name: orderId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Reports list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathReport"
+    post:
+      operationId: createPathReport
+      tags: [pathology]
+      summary: Generate/dispatch a report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathReportBody"
+      responses:
+        "201":
+          description: Report created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathReport"
+
+  /pathology/qc-log:
+    get:
+      operationId: listPathQcLog
+      tags: [pathology]
+      summary: List QC log entries
+      parameters:
+        - name: testId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: QC log
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathQcLogEntry"
+    post:
+      operationId: createPathQcLog
+      tags: [pathology]
+      summary: Log a QC entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathQcLogBody"
+      responses:
+        "201":
+          description: QC entry logged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathQcLogEntry"
+
+  /pathology/critical-alerts:
+    get:
+      operationId: listPathCriticalAlerts
+      tags: [pathology]
+      summary: List critical value alerts
+      responses:
+        "200":
+          description: Alerts list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathCriticalAlert"
+    post:
+      operationId: createPathCriticalAlert
+      tags: [pathology]
+      summary: Create a critical alert
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePathCriticalAlertBody"
+      responses:
+        "201":
+          description: Alert created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathCriticalAlert"
+
+  /pathology/critical-alerts/{id}/acknowledge:
+    patch:
+      operationId: acknowledgePathCriticalAlert
+      tags: [pathology]
+      summary: Acknowledge a critical alert
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcknowledgePathAlertBody"
+      responses:
+        "200":
+          description: Alert acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathCriticalAlert"
+
+  /pathology/sample-events:
+    get:
+      operationId: listPathSampleEvents
+      tags: [pathology]
+      summary: List sample audit trail events
+      parameters:
+        - name: sampleId
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Sample events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathSampleEvent"
+
+  /pathology/tat-config:
+    get:
+      operationId: listPathTatConfig
+      tags: [pathology]
+      summary: List TAT configurations
+      responses:
+        "200":
+          description: TAT config list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathTatConfig"
+    post:
+      operationId: upsertPathTatConfig
+      tags: [pathology]
+      summary: Create or update TAT config for a test
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertPathTatConfigBody"
+      responses:
+        "200":
+          description: TAT config saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathTatConfig"
 
   # ── Radiology ──
   /radiology/tests:
@@ -2820,34 +3327,510 @@ components:
         - subtotal
         - totalAmount
 
-    PathologyTest:
+    PathTestMaster:
       type: object
       properties:
         id:
           type: integer
-        testName:
+        name:
           type: string
-        testCode:
+        department:
           type: string
-        category:
+        tubeColour:
+          type: ["string", "null"]
+        tatMinutes:
+          type: integer
+        price:
           type: string
-        sampleType:
+        parameters:
+          type: ["array", "null"]
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              unit:
+                type: string
+              normalRange:
+                type: string
+              method:
+                type: string
+        isActive:
+          type: boolean
+        createdAt:
           type: string
-        normalRange:
+          format: date-time
+      required: [id, name, department, tatMinutes, price, isActive, createdAt]
+
+    CreatePathTestMasterBody:
+      type: object
+      properties:
+        name:
+          type: string
+        department:
+          type: string
+        tubeColour:
+          type: ["string", "null"]
+        tatMinutes:
+          type: integer
+        price:
+          type: string
+        parameters:
+          type: ["array", "null"]
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              unit:
+                type: string
+              normalRange:
+                type: string
+              method:
+                type: string
+      required: [name, department]
+
+    UpdatePathTestMasterBody:
+      type: object
+      properties:
+        name:
+          type: string
+        department:
+          type: string
+        tubeColour:
+          type: ["string", "null"]
+        tatMinutes:
+          type: integer
+        price:
+          type: string
+        parameters:
+          type: ["array", "null"]
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              unit:
+                type: string
+              normalRange:
+                type: string
+              method:
+                type: string
+        isActive:
+          type: boolean
+
+    PathOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+        orderNumber:
+          type: string
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        patientName:
+          type: string
+        doctorName:
+          type: string
+        visitType:
+          type: string
+        priority:
+          type: string
+        status:
+          type: string
+        testCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+      required: [id, orderNumber, patientId, doctorId, visitType, priority, status, createdAt]
+
+    PathOrderDetail:
+      type: object
+      properties:
+        id:
+          type: integer
+        orderNumber:
+          type: string
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        patientName:
+          type: string
+        doctorName:
+          type: string
+        visitType:
+          type: string
+        priority:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        tests:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              testId:
+                type: integer
+              testName:
+                type: string
+              status:
+                type: string
+        samples:
+          type: array
+          items:
+            $ref: "#/components/schemas/PathSample"
+      required: [id, orderNumber, patientId, doctorId, visitType, priority, status, createdAt, tests, samples]
+
+    CreatePathOrderBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        visitType:
+          type: string
+        priority:
+          type: string
+        testIds:
+          type: array
+          items:
+            type: integer
+      required: [patientId, doctorId, testIds]
+
+    UpdatePathOrderBody:
+      type: object
+      properties:
+        status:
+          type: string
+        priority:
+          type: string
+
+    PathSample:
+      type: object
+      properties:
+        id:
+          type: integer
+        sampleNumber:
+          type: string
+        orderId:
+          type: integer
+        barcode:
+          type: ["string", "null"]
+        tubeColour:
+          type: ["string", "null"]
+        collectedBy:
+          type: ["string", "null"]
+        collectedAt:
+          type: ["string", "null"]
+          format: date-time
+        accepted:
+          type: ["boolean", "null"]
+        rejectionReason:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required: [id, sampleNumber, orderId, createdAt]
+
+    CreatePathSampleBody:
+      type: object
+      properties:
+        orderId:
+          type: integer
+        tubeColour:
+          type: ["string", "null"]
+        collectedBy:
+          type: ["string", "null"]
+      required: [orderId]
+
+    UpdatePathSampleBody:
+      type: object
+      properties:
+        accepted:
+          type: boolean
+        rejectionReason:
+          type: ["string", "null"]
+        collectedBy:
+          type: ["string", "null"]
+        collectedAt:
+          type: ["string", "null"]
+          format: date-time
+
+    PathResult:
+      type: object
+      properties:
+        id:
+          type: integer
+        sampleId:
+          type: integer
+        testId:
+          type: integer
+        parameter:
+          type: string
+        value:
           type: ["string", "null"]
         unit:
           type: ["string", "null"]
-        price:
-          type: number
-        turnaroundTime:
+        normalRange:
           type: ["string", "null"]
-      required:
-        - id
-        - testName
-        - testCode
-        - category
-        - sampleType
-        - price
+        flag:
+          type: ["string", "null"]
+        enteredBy:
+          type: ["string", "null"]
+        approvedBy:
+          type: ["string", "null"]
+        enteredAt:
+          type: ["string", "null"]
+          format: date-time
+        approvedAt:
+          type: ["string", "null"]
+          format: date-time
+      required: [id, sampleId, testId, parameter]
+
+    CreatePathResultsBody:
+      type: object
+      properties:
+        sampleId:
+          type: integer
+        testId:
+          type: integer
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              parameter:
+                type: string
+              value:
+                type: string
+              unit:
+                type: string
+              normalRange:
+                type: string
+              flag:
+                type: string
+            required: [parameter]
+        enteredBy:
+          type: string
+      required: [sampleId, testId, results]
+
+    ApprovePathResultBody:
+      type: object
+      properties:
+        approvedBy:
+          type: string
+      required: [approvedBy]
+
+    PathBill:
+      type: object
+      properties:
+        id:
+          type: integer
+        billNumber:
+          type: string
+        orderId:
+          type: integer
+        total:
+          type: string
+        discount:
+          type: string
+        paid:
+          type: string
+        paymentMode:
+          type: ["string", "null"]
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+      required: [id, billNumber, orderId, total, discount, paid, status, createdAt]
+
+    CreatePathBillBody:
+      type: object
+      properties:
+        orderId:
+          type: integer
+        total:
+          type: string
+        discount:
+          type: string
+        paymentMode:
+          type: ["string", "null"]
+      required: [orderId, total]
+
+    UpdatePathBillBody:
+      type: object
+      properties:
+        paid:
+          type: string
+        paymentMode:
+          type: string
+        status:
+          type: string
+        discount:
+          type: string
+
+    PathReport:
+      type: object
+      properties:
+        id:
+          type: integer
+        orderId:
+          type: integer
+        pdfUrl:
+          type: ["string", "null"]
+        dispatchedVia:
+          type: ["string", "null"]
+        dispatchedAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+      required: [id, orderId, createdAt]
+
+    CreatePathReportBody:
+      type: object
+      properties:
+        orderId:
+          type: integer
+        pdfUrl:
+          type: ["string", "null"]
+        dispatchedVia:
+          type: ["string", "null"]
+      required: [orderId]
+
+    PathQcLogEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        testId:
+          type: integer
+        testName:
+          type: string
+        controlLot:
+          type: ["string", "null"]
+        expectedRange:
+          type: ["string", "null"]
+        actualValue:
+          type: ["string", "null"]
+        passFail:
+          type: ["string", "null"]
+        loggedBy:
+          type: ["string", "null"]
+        loggedAt:
+          type: string
+          format: date-time
+      required: [id, testId, loggedAt]
+
+    CreatePathQcLogBody:
+      type: object
+      properties:
+        testId:
+          type: integer
+        controlLot:
+          type: string
+        expectedRange:
+          type: string
+        actualValue:
+          type: string
+        passFail:
+          type: string
+        loggedBy:
+          type: string
+      required: [testId]
+
+    PathCriticalAlert:
+      type: object
+      properties:
+        id:
+          type: integer
+        resultId:
+          type: integer
+        sentTo:
+          type: ["string", "null"]
+        sentAt:
+          type: string
+          format: date-time
+        acknowledgedBy:
+          type: ["string", "null"]
+        acknowledgedAt:
+          type: ["string", "null"]
+          format: date-time
+      required: [id, resultId, sentAt]
+
+    CreatePathCriticalAlertBody:
+      type: object
+      properties:
+        resultId:
+          type: integer
+        sentTo:
+          type: string
+      required: [resultId]
+
+    AcknowledgePathAlertBody:
+      type: object
+      properties:
+        acknowledgedBy:
+          type: string
+      required: [acknowledgedBy]
+
+    PathSampleEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+        sampleId:
+          type: integer
+        eventName:
+          type: string
+        actorId:
+          type: ["string", "null"]
+        timestamp:
+          type: string
+          format: date-time
+      required: [id, sampleId, eventName, timestamp]
+
+    PathTatConfig:
+      type: object
+      properties:
+        id:
+          type: integer
+        testId:
+          type: integer
+        testName:
+          type: string
+        routineTat:
+          type: integer
+        urgentTat:
+          type: integer
+        statTat:
+          type: integer
+      required: [id, testId, routineTat, urgentTat, statTat]
+
+    UpsertPathTatConfigBody:
+      type: object
+      properties:
+        testId:
+          type: integer
+        routineTat:
+          type: integer
+        urgentTat:
+          type: integer
+        statTat:
+          type: integer
+      required: [testId, routineTat, urgentTat, statTat]
 
     RadiologyTest:
       type: object

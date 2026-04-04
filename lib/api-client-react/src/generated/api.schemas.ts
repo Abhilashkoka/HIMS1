@@ -1056,19 +1056,310 @@ export interface CreateBillBody {
   notes?: string | null;
 }
 
-export interface PathologyTest {
+export type PathTestMasterParametersItem = {
+  name?: string;
+  unit?: string;
+  normalRange?: string;
+  method?: string;
+};
+
+export interface PathTestMaster {
   id: number;
-  testName: string;
-  testCode: string;
-  category: string;
-  sampleType: string;
+  name: string;
+  department: string;
+  /** @nullable */
+  tubeColour?: string | null;
+  tatMinutes: number;
+  price: string;
+  /** @nullable */
+  parameters?: PathTestMasterParametersItem[] | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type CreatePathTestMasterBodyParametersItem = {
+  name?: string;
+  unit?: string;
+  normalRange?: string;
+  method?: string;
+};
+
+export interface CreatePathTestMasterBody {
+  name: string;
+  department: string;
+  /** @nullable */
+  tubeColour?: string | null;
+  tatMinutes?: number;
+  price?: string;
+  /** @nullable */
+  parameters?: CreatePathTestMasterBodyParametersItem[] | null;
+}
+
+export type UpdatePathTestMasterBodyParametersItem = {
+  name?: string;
+  unit?: string;
+  normalRange?: string;
+  method?: string;
+};
+
+export interface UpdatePathTestMasterBody {
+  name?: string;
+  department?: string;
+  /** @nullable */
+  tubeColour?: string | null;
+  tatMinutes?: number;
+  price?: string;
+  /** @nullable */
+  parameters?: UpdatePathTestMasterBodyParametersItem[] | null;
+  isActive?: boolean;
+}
+
+export interface PathOrder {
+  id: number;
+  orderNumber: string;
+  patientId: number;
+  doctorId: number;
+  patientName?: string;
+  doctorName?: string;
+  visitType: string;
+  priority: string;
+  status: string;
+  testCount?: number;
+  createdAt: string;
+}
+
+export type PathOrderDetailTestsItem = {
+  id?: number;
+  testId?: number;
+  testName?: string;
+  status?: string;
+};
+
+export interface PathSample {
+  id: number;
+  sampleNumber: string;
+  orderId: number;
+  /** @nullable */
+  barcode?: string | null;
+  /** @nullable */
+  tubeColour?: string | null;
+  /** @nullable */
+  collectedBy?: string | null;
+  /** @nullable */
+  collectedAt?: string | null;
+  /** @nullable */
+  accepted?: boolean | null;
+  /** @nullable */
+  rejectionReason?: string | null;
+  createdAt: string;
+}
+
+export interface PathOrderDetail {
+  id: number;
+  orderNumber: string;
+  patientId: number;
+  doctorId: number;
+  patientName?: string;
+  doctorName?: string;
+  visitType: string;
+  priority: string;
+  status: string;
+  createdAt: string;
+  tests: PathOrderDetailTestsItem[];
+  samples: PathSample[];
+}
+
+export interface CreatePathOrderBody {
+  patientId: number;
+  doctorId: number;
+  visitType?: string;
+  priority?: string;
+  testIds: number[];
+}
+
+export interface UpdatePathOrderBody {
+  status?: string;
+  priority?: string;
+}
+
+export interface CreatePathSampleBody {
+  orderId: number;
+  /** @nullable */
+  tubeColour?: string | null;
+  /** @nullable */
+  collectedBy?: string | null;
+}
+
+export interface UpdatePathSampleBody {
+  accepted?: boolean;
+  /** @nullable */
+  rejectionReason?: string | null;
+  /** @nullable */
+  collectedBy?: string | null;
+  /** @nullable */
+  collectedAt?: string | null;
+}
+
+export interface PathResult {
+  id: number;
+  sampleId: number;
+  testId: number;
+  parameter: string;
+  /** @nullable */
+  value?: string | null;
+  /** @nullable */
+  unit?: string | null;
   /** @nullable */
   normalRange?: string | null;
   /** @nullable */
-  unit?: string | null;
-  price: number;
+  flag?: string | null;
   /** @nullable */
-  turnaroundTime?: string | null;
+  enteredBy?: string | null;
+  /** @nullable */
+  approvedBy?: string | null;
+  /** @nullable */
+  enteredAt?: string | null;
+  /** @nullable */
+  approvedAt?: string | null;
+}
+
+export type CreatePathResultsBodyResultsItem = {
+  parameter: string;
+  value?: string;
+  unit?: string;
+  normalRange?: string;
+  flag?: string;
+};
+
+export interface CreatePathResultsBody {
+  sampleId: number;
+  testId: number;
+  results: CreatePathResultsBodyResultsItem[];
+  enteredBy?: string;
+}
+
+export interface ApprovePathResultBody {
+  approvedBy: string;
+}
+
+export interface PathBill {
+  id: number;
+  billNumber: string;
+  orderId: number;
+  total: string;
+  discount: string;
+  paid: string;
+  /** @nullable */
+  paymentMode?: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface CreatePathBillBody {
+  orderId: number;
+  total: string;
+  discount?: string;
+  /** @nullable */
+  paymentMode?: string | null;
+}
+
+export interface UpdatePathBillBody {
+  paid?: string;
+  paymentMode?: string;
+  status?: string;
+  discount?: string;
+}
+
+export interface PathReport {
+  id: number;
+  orderId: number;
+  /** @nullable */
+  pdfUrl?: string | null;
+  /** @nullable */
+  dispatchedVia?: string | null;
+  /** @nullable */
+  dispatchedAt?: string | null;
+  createdAt: string;
+}
+
+export interface CreatePathReportBody {
+  orderId: number;
+  /** @nullable */
+  pdfUrl?: string | null;
+  /** @nullable */
+  dispatchedVia?: string | null;
+}
+
+export interface PathQcLogEntry {
+  id: number;
+  testId: number;
+  testName?: string;
+  /** @nullable */
+  controlLot?: string | null;
+  /** @nullable */
+  expectedRange?: string | null;
+  /** @nullable */
+  actualValue?: string | null;
+  /** @nullable */
+  passFail?: string | null;
+  /** @nullable */
+  loggedBy?: string | null;
+  loggedAt: string;
+}
+
+export interface CreatePathQcLogBody {
+  testId: number;
+  controlLot?: string;
+  expectedRange?: string;
+  actualValue?: string;
+  passFail?: string;
+  loggedBy?: string;
+}
+
+export interface PathCriticalAlert {
+  id: number;
+  resultId: number;
+  /** @nullable */
+  sentTo?: string | null;
+  sentAt: string;
+  /** @nullable */
+  acknowledgedBy?: string | null;
+  /** @nullable */
+  acknowledgedAt?: string | null;
+}
+
+export interface CreatePathCriticalAlertBody {
+  resultId: number;
+  sentTo?: string;
+}
+
+export interface AcknowledgePathAlertBody {
+  acknowledgedBy: string;
+}
+
+export interface PathSampleEvent {
+  id: number;
+  sampleId: number;
+  eventName: string;
+  /** @nullable */
+  actorId?: string | null;
+  timestamp: string;
+}
+
+export interface PathTatConfig {
+  id: number;
+  testId: number;
+  testName?: string;
+  routineTat: number;
+  urgentTat: number;
+  statTat: number;
+}
+
+export interface UpsertPathTatConfigBody {
+  testId: number;
+  routineTat: number;
+  urgentTat: number;
+  statTat: number;
 }
 
 export interface RadiologyTest {
@@ -1470,19 +1761,41 @@ export const ListBillsPaymentStatus = {
   paid: "paid",
 } as const;
 
-export type ListPathologyReportsParams = {
-  patientId?: number;
-  status?: ListPathologyReportsStatus;
+export type ListPathTestMasterParams = {
+  department?: string;
+  active?: boolean;
 };
 
-export type ListPathologyReportsStatus =
-  (typeof ListPathologyReportsStatus)[keyof typeof ListPathologyReportsStatus];
+export type ListPathOrdersParams = {
+  patientId?: number;
+  status?: string;
+  priority?: string;
+};
 
-export const ListPathologyReportsStatus = {
-  pending: "pending",
-  processing: "processing",
-  completed: "completed",
-} as const;
+export type ListPathSamplesParams = {
+  orderId?: number;
+};
+
+export type ListPathResultsParams = {
+  sampleId: number;
+};
+
+export type ListPathBillingParams = {
+  orderId?: number;
+  status?: string;
+};
+
+export type ListPathReportsParams = {
+  orderId?: number;
+};
+
+export type ListPathQcLogParams = {
+  testId?: number;
+};
+
+export type ListPathSampleEventsParams = {
+  sampleId: number;
+};
 
 export type ListRadiologyReportsParams = {
   patientId?: number;
