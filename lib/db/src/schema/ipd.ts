@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
 import { departmentsTable } from "./departments";
+import { casesTable } from "./cases";
 
 export const wardsTable = pgTable("wards", {
   id: serial("id").primaryKey(),
@@ -25,6 +26,7 @@ export const ipdAdmissionsTable = pgTable("ipd_admissions", {
   id: serial("id").primaryKey(),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
+  caseId: integer("case_id").references(() => casesTable.id),
   bedId: integer("bed_id").references(() => bedsTable.id),
   admissionDate: timestamp("admission_date", { withTimezone: true }).notNull().defaultNow(),
   dischargeDate: timestamp("discharge_date", { withTimezone: true }),

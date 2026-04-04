@@ -98,6 +98,8 @@ export default function Appointments() {
           medicalHistory: null,
           emergencyContact: null,
           emergencyPhone: null,
+          aadhaarNumber: null,
+          abhaId: null,
           insuranceProvider: null,
           insuranceId: null,
         },

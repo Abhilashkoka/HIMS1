@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, and, sql, desc } from "drizzle-orm";
-import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable, ipdAdmissionsTable, prescriptionsTable, labReportsTable, vitalsTable } from "@workspace/db";
+import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable, ipdAdmissionsTable, prescriptionsTable, labReportsTable, vitalsTable, casesTable } from "@workspace/db";
 import {
   ListOpdQueueQueryParams,
   ListOpdQueueResponse,
@@ -39,6 +39,8 @@ router.get("/opd/queue", async (req, res): Promise<void> => {
       patientId: opdQueueTable.patientId,
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
       patientMrn: patientsTable.mrn,
+      caseId: opdQueueTable.caseId,
+      caseNumber: casesTable.caseNumber,
       doctorId: opdQueueTable.doctorId,
       doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
       tokenNumber: opdQueueTable.tokenNumber,
@@ -58,6 +60,7 @@ router.get("/opd/queue", async (req, res): Promise<void> => {
     .from(opdQueueTable)
     .leftJoin(patientsTable, eq(opdQueueTable.patientId, patientsTable.id))
     .leftJoin(doctorsTable, eq(opdQueueTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(opdQueueTable.caseId, casesTable.id))
     .orderBy(opdQueueTable.tokenNumber);
 
   const entries = conditions.length > 0
@@ -89,9 +92,18 @@ router.post("/opd/queue", async (req, res): Promise<void> => {
 
   const tokenNumber = (maxToken?.max ?? 0) + 1;
 
+  const caseTimestamp = Date.now().toString(36).toUpperCase();
+  const caseRandom = Math.random().toString(36).substring(2, 5).toUpperCase();
+  const [newCase] = await db.insert(casesTable).values({
+    caseNumber: `CASE-${caseTimestamp}${caseRandom}`,
+    patientId: parsed.data.patientId,
+    type: "opd",
+  }).returning();
+
   const [entry] = await db.insert(opdQueueTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
+    caseId: newCase.id,
     tokenNumber,
     priority: parsed.data.priority || "normal",
     chiefComplaint: parsed.data.chiefComplaint,

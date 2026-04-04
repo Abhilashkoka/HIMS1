@@ -55,6 +55,91 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
 
+  # ── Cases ──
+  /cases:
+    get:
+      operationId: listCases
+      tags: [cases]
+      summary: List all cases
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed]
+      responses:
+        "200":
+          description: List of cases
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Case"
+    post:
+      operationId: createCase
+      tags: [cases]
+      summary: Create a new case
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCaseBody"
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Case"
+
+  /cases/{id}:
+    get:
+      operationId: getCase
+      tags: [cases]
+      summary: Get case by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Case details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Case"
+    patch:
+      operationId: updateCase
+      tags: [cases]
+      summary: Update a case
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCaseBody"
+      responses:
+        "200":
+          description: Case updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Case"
+
   # ── Patients ──
   /patients:
     get:
@@ -1162,6 +1247,10 @@ components:
           type: ["string", "null"]
         medicalHistory:
           type: ["string", "null"]
+        aadhaarNumber:
+          type: ["string", "null"]
+        abhaId:
+          type: ["string", "null"]
         insuranceProvider:
           type: ["string", "null"]
         insuranceId:
@@ -1216,6 +1305,10 @@ components:
           type: ["string", "null"]
         medicalHistory:
           type: ["string", "null"]
+        aadhaarNumber:
+          type: ["string", "null"]
+        abhaId:
+          type: ["string", "null"]
         insuranceProvider:
           type: ["string", "null"]
         insuranceId:
@@ -1250,6 +1343,10 @@ components:
           type: ["string", "null"]
         medicalHistory:
           type: ["string", "null"]
+        aadhaarNumber:
+          type: ["string", "null"]
+        abhaId:
+          type: ["string", "null"]
         insuranceProvider:
           type: ["string", "null"]
         insuranceId:
@@ -1257,6 +1354,64 @@ components:
         status:
           type: string
           enum: [active, inactive, deceased]
+
+    Case:
+      type: object
+      properties:
+        id:
+          type: integer
+        caseNumber:
+          type: string
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        patientMrn:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [open, closed]
+        type:
+          type: string
+          enum: [opd, ipd]
+        diagnosis:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - caseNumber
+        - patientId
+        - status
+        - type
+        - createdAt
+        - updatedAt
+
+    CreateCaseBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        type:
+          type: string
+          enum: [opd, ipd]
+        diagnosis:
+          type: ["string", "null"]
+      required:
+        - patientId
+
+    UpdateCaseBody:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [open, closed]
+        diagnosis:
+          type: ["string", "null"]
 
     Department:
       type: object
@@ -1360,6 +1515,10 @@ components:
         patientName:
           type: ["string", "null"]
         patientMrn:
+          type: ["string", "null"]
+        caseId:
+          type: ["integer", "null"]
+        caseNumber:
           type: ["string", "null"]
         doctorId:
           type: integer
@@ -1740,6 +1899,10 @@ components:
         patientId:
           type: integer
         patientName:
+          type: ["string", "null"]
+        caseId:
+          type: ["integer", "null"]
+        caseNumber:
           type: ["string", "null"]
         doctorId:
           type: integer

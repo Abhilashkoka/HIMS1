@@ -1,6 +1,7 @@
 export * from "./patients";
 export * from "./departments";
 export * from "./doctors";
+export * from "./cases";
 export * from "./opd-queue";
 export * from "./opd-visits";
 export * from "./prescriptions";

@@ -81,9 +81,20 @@ Express backend proxies AI requests to FastAPI:
 - Generate & Print Bill from consultation charges tab
 - Print-friendly invoice layout
 
+## Government ID & Case System
+
+- **Government IDs**: `aadhaarNumber` (12 chars) and `abhaId` (30 chars) on patients table
+  - Displayed in Patient Detail subtitle, OPD Consultation patient info, IPD Patient info
+  - Passed as null during quick registration (Appointments page)
+- **Case System**: `cases` table with auto-generated `CASE-XXXXX` numbers (timestamp+random)
+  - Cases auto-created when adding patient to OPD queue or creating IPD admission
+  - `caseId` FK on `opd_queue`, `opd_visits`, `ipd_admissions`, `prescriptions`
+  - Case ID displayed in OPD Consultation header/info grid, IPD Patient header/info grid, OPD Queue detail panel
+  - API routes: `GET/POST /api/cases`, `GET/PATCH /api/cases/:id`
+
 ## Database Schema
 
-15 tables: patients, departments, doctors, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, patient_embeddings (pgvector)
+16 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, patient_embeddings (pgvector)
 
 ## Key Commands
 

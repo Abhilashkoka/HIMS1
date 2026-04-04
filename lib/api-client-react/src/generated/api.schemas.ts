@@ -48,6 +48,10 @@ export interface Patient {
   /** @nullable */
   medicalHistory?: string | null;
   /** @nullable */
+  aadhaarNumber?: string | null;
+  /** @nullable */
+  abhaId?: string | null;
+  /** @nullable */
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;
@@ -86,6 +90,10 @@ export interface CreatePatientBody {
   /** @nullable */
   medicalHistory?: string | null;
   /** @nullable */
+  aadhaarNumber?: string | null;
+  /** @nullable */
+  abhaId?: string | null;
+  /** @nullable */
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;
@@ -119,10 +127,73 @@ export interface UpdatePatientBody {
   /** @nullable */
   medicalHistory?: string | null;
   /** @nullable */
+  aadhaarNumber?: string | null;
+  /** @nullable */
+  abhaId?: string | null;
+  /** @nullable */
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;
   status?: UpdatePatientBodyStatus;
+}
+
+export type CaseStatus = (typeof CaseStatus)[keyof typeof CaseStatus];
+
+export const CaseStatus = {
+  open: "open",
+  closed: "closed",
+} as const;
+
+export type CaseType = (typeof CaseType)[keyof typeof CaseType];
+
+export const CaseType = {
+  opd: "opd",
+  ipd: "ipd",
+} as const;
+
+export interface Case {
+  id: number;
+  caseNumber: string;
+  patientId: number;
+  /** @nullable */
+  patientName?: string | null;
+  /** @nullable */
+  patientMrn?: string | null;
+  status: CaseStatus;
+  type: CaseType;
+  /** @nullable */
+  diagnosis?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CreateCaseBodyType =
+  (typeof CreateCaseBodyType)[keyof typeof CreateCaseBodyType];
+
+export const CreateCaseBodyType = {
+  opd: "opd",
+  ipd: "ipd",
+} as const;
+
+export interface CreateCaseBody {
+  patientId: number;
+  type?: CreateCaseBodyType;
+  /** @nullable */
+  diagnosis?: string | null;
+}
+
+export type UpdateCaseBodyStatus =
+  (typeof UpdateCaseBodyStatus)[keyof typeof UpdateCaseBodyStatus];
+
+export const UpdateCaseBodyStatus = {
+  open: "open",
+  closed: "closed",
+} as const;
+
+export interface UpdateCaseBody {
+  status?: UpdateCaseBodyStatus;
+  /** @nullable */
+  diagnosis?: string | null;
 }
 
 export interface Department {
@@ -193,6 +264,10 @@ export interface QueueEntry {
   patientName?: string | null;
   /** @nullable */
   patientMrn?: string | null;
+  /** @nullable */
+  caseId?: number | null;
+  /** @nullable */
+  caseNumber?: string | null;
   doctorId: number;
   /** @nullable */
   doctorName?: string | null;
@@ -484,6 +559,10 @@ export interface IpdAdmission {
   patientId: number;
   /** @nullable */
   patientName?: string | null;
+  /** @nullable */
+  caseId?: number | null;
+  /** @nullable */
+  caseNumber?: string | null;
   doctorId: number;
   /** @nullable */
   doctorName?: string | null;
@@ -934,6 +1013,19 @@ export interface RadiologyTest {
   /** @nullable */
   preparationInstructions?: string | null;
 }
+
+export type ListCasesParams = {
+  patientId?: number;
+  status?: ListCasesStatus;
+};
+
+export type ListCasesStatus =
+  (typeof ListCasesStatus)[keyof typeof ListCasesStatus];
+
+export const ListCasesStatus = {
+  open: "open",
+  closed: "closed",
+} as const;
 
 export type ListPatientsParams = {
   search?: string;

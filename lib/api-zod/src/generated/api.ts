@@ -16,6 +16,82 @@ export const HealthCheckResponse = zod.object({
 });
 
 /**
+ * @summary List all cases
+ */
+export const ListCasesQueryParams = zod.object({
+  patientId: zod.coerce.number().optional(),
+  status: zod.enum(["open", "closed"]).optional(),
+});
+
+export const ListCasesResponseItem = zod.object({
+  id: zod.number(),
+  caseNumber: zod.string(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  status: zod.enum(["open", "closed"]),
+  type: zod.enum(["opd", "ipd"]),
+  diagnosis: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});
+export const ListCasesResponse = zod.array(ListCasesResponseItem);
+
+/**
+ * @summary Create a new case
+ */
+export const CreateCaseBody = zod.object({
+  patientId: zod.number(),
+  type: zod.enum(["opd", "ipd"]).optional(),
+  diagnosis: zod.string().nullish(),
+});
+
+/**
+ * @summary Get case by ID
+ */
+export const GetCaseParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCaseResponse = zod.object({
+  id: zod.number(),
+  caseNumber: zod.string(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  status: zod.enum(["open", "closed"]),
+  type: zod.enum(["opd", "ipd"]),
+  diagnosis: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});
+
+/**
+ * @summary Update a case
+ */
+export const UpdateCaseParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCaseBody = zod.object({
+  status: zod.enum(["open", "closed"]).optional(),
+  diagnosis: zod.string().nullish(),
+});
+
+export const UpdateCaseResponse = zod.object({
+  id: zod.number(),
+  caseNumber: zod.string(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  status: zod.enum(["open", "closed"]),
+  type: zod.enum(["opd", "ipd"]),
+  diagnosis: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});
+
+/**
  * @summary List all patients
  */
 export const listPatientsQueryLimitDefault = 50;
@@ -42,6 +118,8 @@ export const ListPatientsResponseItem = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
+  aadhaarNumber: zod.string().nullish(),
+  abhaId: zod.string().nullish(),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
@@ -66,6 +144,8 @@ export const CreatePatientBody = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
+  aadhaarNumber: zod.string().nullish(),
+  abhaId: zod.string().nullish(),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
 });
@@ -92,6 +172,8 @@ export const GetPatientResponse = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
+  aadhaarNumber: zod.string().nullish(),
+  abhaId: zod.string().nullish(),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
@@ -117,6 +199,8 @@ export const UpdatePatientBody = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
+  aadhaarNumber: zod.string().nullish(),
+  abhaId: zod.string().nullish(),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]).optional(),
@@ -137,6 +221,8 @@ export const UpdatePatientResponse = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
+  aadhaarNumber: zod.string().nullish(),
+  abhaId: zod.string().nullish(),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
@@ -312,6 +398,8 @@ export const ListOpdQueueResponseItem = zod.object({
   patientId: zod.number(),
   patientName: zod.string().nullish(),
   patientMrn: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   tokenNumber: zod.number(),
@@ -363,6 +451,8 @@ export const UpdateQueueEntryResponse = zod.object({
   patientId: zod.number(),
   patientName: zod.string().nullish(),
   patientMrn: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   tokenNumber: zod.number(),
@@ -699,6 +789,8 @@ export const ListIpdAdmissionsResponseItem = zod.object({
   id: zod.number(),
   patientId: zod.number(),
   patientName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   bedId: zod.number().nullish(),
@@ -738,6 +830,8 @@ export const GetIpdAdmissionResponse = zod.object({
   id: zod.number(),
   patientId: zod.number(),
   patientName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   bedId: zod.number().nullish(),
@@ -771,6 +865,8 @@ export const UpdateIpdAdmissionResponse = zod.object({
   id: zod.number(),
   patientId: zod.number(),
   patientName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   bedId: zod.number().nullish(),

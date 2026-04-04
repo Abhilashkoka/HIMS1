@@ -12,6 +12,10 @@ export interface IpdAdmission {
   patientId: number;
   /** @nullable */
   patientName?: string | null;
+  /** @nullable */
+  caseId?: number | null;
+  /** @nullable */
+  caseNumber?: string | null;
   doctorId: number;
   /** @nullable */
   doctorName?: string | null;

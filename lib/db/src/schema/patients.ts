@@ -17,6 +17,8 @@ export const patientsTable = pgTable("patients", {
   emergencyPhone: varchar("emergency_phone", { length: 20 }),
   allergies: text("allergies"),
   medicalHistory: text("medical_history"),
+  aadhaarNumber: varchar("aadhaar_number", { length: 12 }),
+  abhaId: varchar("abha_id", { length: 30 }),
   insuranceProvider: varchar("insurance_provider", { length: 100 }),
   insuranceId: varchar("insurance_id", { length: 50 }),
   status: varchar("status", { length: 20 }).notNull().default("active"),

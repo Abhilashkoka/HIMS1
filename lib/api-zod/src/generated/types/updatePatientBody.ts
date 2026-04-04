@@ -26,6 +26,10 @@ export interface UpdatePatientBody {
   /** @nullable */
   medicalHistory?: string | null;
   /** @nullable */
+  aadhaarNumber?: string | null;
+  /** @nullable */
+  abhaId?: string | null;
+  /** @nullable */
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;

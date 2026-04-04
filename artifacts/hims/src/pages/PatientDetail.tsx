@@ -66,7 +66,7 @@ export default function PatientDetail() {
           <h1 className="text-2xl font-bold" data-testid="text-patient-name">
             {patient.firstName} {patient.lastName}
           </h1>
-          <p className="text-muted-foreground">MRN: {patient.mrn}</p>
+          <p className="text-muted-foreground">MRN: {patient.mrn}{patient.aadhaarNumber ? ` | Aadhaar: ${patient.aadhaarNumber}` : ""}{patient.abhaId ? ` | ABHA: ${patient.abhaId}` : ""}</p>
         </div>
         <Badge variant={patient.status === "active" ? "default" : "secondary"} data-testid="badge-patient-status">
           {patient.status}

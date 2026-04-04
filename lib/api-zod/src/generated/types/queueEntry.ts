@@ -15,6 +15,10 @@ export interface QueueEntry {
   patientName?: string | null;
   /** @nullable */
   patientMrn?: string | null;
+  /** @nullable */
+  caseId?: number | null;
+  /** @nullable */
+  caseNumber?: string | null;
   doctorId: number;
   /** @nullable */
   doctorName?: string | null;

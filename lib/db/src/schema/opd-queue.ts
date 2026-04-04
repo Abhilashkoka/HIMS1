@@ -3,11 +3,13 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
+import { casesTable } from "./cases";
 
 export const opdQueueTable = pgTable("opd_queue", {
   id: serial("id").primaryKey(),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
+  caseId: integer("case_id").references(() => casesTable.id),
   tokenNumber: integer("token_number").notNull(),
   status: varchar("status", { length: 20 }).notNull().default("waiting"),
   priority: varchar("priority", { length: 20 }).notNull().default("normal"),

@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql } from "drizzle-orm";
-import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
 import {
   ListIpdAdmissionsQueryParams,
   ListIpdAdmissionsResponse,
@@ -35,6 +35,8 @@ router.get("/ipd/admissions", async (req, res): Promise<void> => {
       id: ipdAdmissionsTable.id,
       patientId: ipdAdmissionsTable.patientId,
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      caseId: ipdAdmissionsTable.caseId,
+      caseNumber: casesTable.caseNumber,
       doctorId: ipdAdmissionsTable.doctorId,
       doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
       bedId: ipdAdmissionsTable.bedId,
@@ -53,6 +55,7 @@ router.get("/ipd/admissions", async (req, res): Promise<void> => {
     .leftJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id))
     .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
     .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .leftJoin(casesTable, eq(ipdAdmissionsTable.caseId, casesTable.id))
     .orderBy(desc(ipdAdmissionsTable.admissionDate));
 
   const admissions = conditions.length > 0
@@ -69,9 +72,18 @@ router.post("/ipd/admissions", async (req, res): Promise<void> => {
     return;
   }
 
+  const caseTimestamp = Date.now().toString(36).toUpperCase();
+  const caseRandom = Math.random().toString(36).substring(2, 5).toUpperCase();
+  const [newCase] = await db.insert(casesTable).values({
+    caseNumber: `CASE-${caseTimestamp}${caseRandom}`,
+    patientId: parsed.data.patientId,
+    type: "ipd",
+  }).returning();
+
   const [admission] = await db.insert(ipdAdmissionsTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
+    caseId: newCase.id,
     bedId: parsed.data.bedId,
     diagnosis: parsed.data.diagnosis,
     notes: parsed.data.notes,
@@ -103,6 +115,8 @@ router.get("/ipd/admissions/:id", async (req, res): Promise<void> => {
       id: ipdAdmissionsTable.id,
       patientId: ipdAdmissionsTable.patientId,
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      caseId: ipdAdmissionsTable.caseId,
+      caseNumber: casesTable.caseNumber,
       doctorId: ipdAdmissionsTable.doctorId,
       doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
       bedId: ipdAdmissionsTable.bedId,
@@ -121,6 +135,7 @@ router.get("/ipd/admissions/:id", async (req, res): Promise<void> => {
     .leftJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id))
     .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
     .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .leftJoin(casesTable, eq(ipdAdmissionsTable.caseId, casesTable.id))
     .where(eq(ipdAdmissionsTable.id, params.data.id));
 
   if (!admission) {

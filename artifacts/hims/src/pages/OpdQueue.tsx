@@ -403,7 +403,7 @@ export default function OpdQueue() {
               <div className="flex items-start justify-between">
                 <div>
                   <h2 className="text-xl font-bold">Token #{selected.tokenNumber} - {selected.patientName}</h2>
-                  <p className="text-sm text-muted-foreground">MRN: {selected.patientMrn} | Dr. {selected.doctorName}</p>
+                  <p className="text-sm text-muted-foreground">MRN: {selected.patientMrn}{selected.caseNumber ? ` | Case: ${selected.caseNumber}` : ""} | Dr. {selected.doctorName}</p>
                 </div>
                 {getStatusBadge(selected.status)}
               </div>

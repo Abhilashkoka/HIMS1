@@ -311,7 +311,7 @@ export default function Consultation() {
               </div>
               <div>
                 <h1 className="text-lg font-bold">Token #{entry.tokenNumber} - {entry.patientName}</h1>
-                <p className="text-xs text-muted-foreground">MRN: {entry.patientMrn} | Dr. {entry.doctorName} | {format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")}</p>
+                <p className="text-xs text-muted-foreground">MRN: {entry.patientMrn}{entry.caseNumber ? ` | Case: ${entry.caseNumber}` : ""} | Dr. {entry.doctorName} | {format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")}</p>
               </div>
             </div>
           </div>
@@ -363,11 +363,13 @@ export default function Consultation() {
                         <InfoRow label="Emergency Phone" value={patient?.emergencyPhone || "--"} />
                         <InfoRow label="Insurance" value={patient?.insuranceProvider || "--"} />
                         {patient?.insuranceId && <InfoRow label="Insurance ID" value={patient.insuranceId} />}
+                        {patient?.aadhaarNumber && <InfoRow label="Aadhaar" value={patient.aadhaarNumber} />}
+                        {patient?.abhaId && <InfoRow label="ABHA ID" value={patient.abhaId} />}
                       </div>
                     </div>
                   </div>
                   <div className="grid grid-cols-4 gap-3 mt-4 pt-4 border-t text-sm">
-                    <InfoRow label="Case / OPD No" value={`#${entry.tokenNumber}`} />
+                    <InfoRow label="Case / OPD No" value={entry.caseNumber || `#${entry.tokenNumber}`} />
                     <InfoRow label="MRN" value={entry.patientMrn} />
                     <InfoRow label="Consultant Doctor" value={`Dr. ${entry.doctorName}`} />
                     <InfoRow label="Check-in" value={format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")} />

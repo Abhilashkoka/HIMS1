@@ -284,7 +284,7 @@ export default function IpdPatient() {
               <div>
                 <h1 className="text-lg font-bold">{admission.patientName}</h1>
                 <p className="text-xs text-muted-foreground">
-                  Bed {admission.bedNumber || "Unassigned"} ({admission.wardName || "N/A"}) | Dr. {admission.doctorName} | Admitted: {format(new Date(admission.admissionDate), "MMM d, yyyy")}
+                  Bed {admission.bedNumber || "Unassigned"} ({admission.wardName || "N/A"}) | Dr. {admission.doctorName} | Admitted: {format(new Date(admission.admissionDate), "MMM d, yyyy")}{admission.caseNumber ? ` | Case: ${admission.caseNumber}` : ""}
                 </p>
               </div>
             </div>
@@ -333,11 +333,14 @@ export default function IpdPatient() {
                         <InfoRow label="Emergency Phone" value={patient?.emergencyPhone || "--"} />
                         <InfoRow label="Insurance" value={patient?.insuranceProvider || "--"} />
                         {patient?.insuranceId && <InfoRow label="Insurance ID" value={patient.insuranceId} />}
+                        {patient?.aadhaarNumber && <InfoRow label="Aadhaar" value={patient.aadhaarNumber} />}
+                        {patient?.abhaId && <InfoRow label="ABHA ID" value={patient.abhaId} />}
                       </div>
                     </div>
                   </div>
                   <div className="grid grid-cols-4 gap-3 mt-4 pt-4 border-t text-sm">
                     <InfoRow label="Admission ID" value={`#${admission.id}`} />
+                    <InfoRow label="Case ID" value={admission.caseNumber || "--"} />
                     <InfoRow label="Bed" value={admission.bedNumber ? `${admission.bedNumber} (${admission.wardName})` : "Unassigned"} />
                     <InfoRow label="Attending Doctor" value={`Dr. ${admission.doctorName}`} />
                     <InfoRow label="Admitted" value={format(new Date(admission.admissionDate), "MMM d, yyyy h:mm a")} />

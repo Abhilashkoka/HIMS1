@@ -15,10 +15,12 @@ import appointmentsRouter from "./appointments";
 import settingsRouter from "./settings";
 import dashboardRouter from "./dashboard";
 import aiRouter from "./ai";
+import casesRouter from "./cases";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(casesRouter);
 router.use(patientsRouter);
 router.use(departmentsRouter);
 router.use(doctorsRouter);
