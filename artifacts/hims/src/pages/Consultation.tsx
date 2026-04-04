@@ -452,12 +452,13 @@ export default function Consultation() {
                     <CardContent>
                       {vitals.slice(0, 1).map((v) => (
                         <div key={v.id} className="grid grid-cols-2 gap-2">
-                          {(v.bloodPressureSystolic || v.bloodPressureDiastolic) && <VitalChip label="BP" value={`${v.bloodPressureSystolic}/${v.bloodPressureDiastolic}`} unit="mmHg" color="red" />}
+                          {(v.bloodPressureSystolic || v.bloodPressureDiastolic) && <VitalChip label="BP" value={`${v.bloodPressureSystolic || "--"}/${v.bloodPressureDiastolic || "--"}`} unit="mmHg" color="red" />}
                           {v.heartRate && <VitalChip label="HR" value={`${v.heartRate}`} unit="bpm" color="pink" />}
                           {v.temperature && <VitalChip label="Temp" value={`${v.temperature}`} unit="F" color="orange" />}
                           {v.respiratoryRate && <VitalChip label="RR" value={`${v.respiratoryRate}`} unit="/min" color="teal" />}
                           {v.oxygenSaturation && <VitalChip label="SpO2" value={`${v.oxygenSaturation}`} unit="%" color="cyan" />}
                           {v.weight && <VitalChip label="Wt" value={`${v.weight}`} unit="kg" color="gray" />}
+                          {v.height && <VitalChip label="Ht" value={`${v.height}`} unit="cm" color="blue" />}
                         </div>
                       ))}
                       <p className="text-[10px] text-muted-foreground mt-2">{format(new Date(vitals[0].recordedAt), "MMM d, h:mm a")} {vitals[0].recordedBy && `by ${vitals[0].recordedBy}`}</p>
@@ -1424,6 +1425,7 @@ const vitalColors: Record<string, string> = {
   teal: "bg-teal-50 border-teal-100 text-teal-700",
   cyan: "bg-cyan-50 border-cyan-100 text-cyan-700",
   gray: "bg-gray-50 border-gray-100 text-gray-700",
+  blue: "bg-blue-50 border-blue-100 text-blue-700",
 };
 
 function VitalChip({ label, value, unit, color }: { label: string; value: string; unit: string; color: string }) {
