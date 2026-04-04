@@ -35,7 +35,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { DraggableTabsList, useDraggableTabs, type TabItem } from "@/components/ui/draggable-tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
@@ -50,6 +51,23 @@ import {
 } from "@/components/ui/table";
 
 const tabTriggerClass = "rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs";
+
+const defaultIpdTabs: TabItem[] = [
+  { value: "overview", label: "Overview", icon: <Clipboard className="h-3.5 w-3.5 mr-1" /> },
+  { value: "nurse-notes", label: "Nurse Notes", icon: <FileText className="h-3.5 w-3.5 mr-1" /> },
+  { value: "medication", label: "Medication", icon: <Pill className="h-3.5 w-3.5 mr-1" /> },
+  { value: "prescription", label: "Prescription", icon: <Printer className="h-3.5 w-3.5 mr-1" /> },
+  { value: "consultant", label: "Consultant Register", icon: <Stethoscope className="h-3.5 w-3.5 mr-1" /> },
+  { value: "lab-investigation", label: "Lab Investigation", icon: <FlaskConical className="h-3.5 w-3.5 mr-1" /> },
+  { value: "operations", label: "Operations", icon: <Scissors className="h-3.5 w-3.5 mr-1" /> },
+  { value: "charges", label: "Charges", icon: <Receipt className="h-3.5 w-3.5 mr-1" /> },
+  { value: "payments", label: "Payments", icon: <CreditCard className="h-3.5 w-3.5 mr-1" /> },
+  { value: "live-consultation", label: "Live Consultation", icon: <Video className="h-3.5 w-3.5 mr-1" /> },
+  { value: "bed-history", label: "Bed History", icon: <Bed className="h-3.5 w-3.5 mr-1" /> },
+  { value: "timeline", label: "Timeline", icon: <Clock className="h-3.5 w-3.5 mr-1" /> },
+  { value: "treatment-history", label: "Treatment History", icon: <History className="h-3.5 w-3.5 mr-1" /> },
+  { value: "vitals", label: "Vitals", icon: <Activity className="h-3.5 w-3.5 mr-1" /> },
+];
 
 function InfoRow({ label, value }: { label: string; value?: string | number | null }) {
   return (
@@ -109,6 +127,7 @@ export default function IpdPatient() {
   const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const updateAdmission = useUpdateIpdAdmission();
 
+  const { tabs: ipdTabs, handleReorder: handleTabReorder } = useDraggableTabs("ipd-patient", defaultIpdTabs);
   const [nurseNotes, setNurseNotes] = useState("");
 
   if (!admissionId) {
@@ -195,22 +214,11 @@ export default function IpdPatient() {
 
       <Tabs defaultValue="overview" className="flex-1 flex flex-col">
         <div className="border-b bg-muted/20 px-6 overflow-x-auto scrollbar-hide">
-          <TabsList className="h-10 bg-transparent gap-0 p-0 w-max">
-            <TabsTrigger value="overview" className={tabTriggerClass}><Clipboard className="h-3.5 w-3.5 mr-1" />Overview</TabsTrigger>
-            <TabsTrigger value="nurse-notes" className={tabTriggerClass}><FileText className="h-3.5 w-3.5 mr-1" />Nurse Notes</TabsTrigger>
-            <TabsTrigger value="medication" className={tabTriggerClass}><Pill className="h-3.5 w-3.5 mr-1" />Medication</TabsTrigger>
-            <TabsTrigger value="prescription" className={tabTriggerClass}><Printer className="h-3.5 w-3.5 mr-1" />Prescription</TabsTrigger>
-            <TabsTrigger value="consultant" className={tabTriggerClass}><Stethoscope className="h-3.5 w-3.5 mr-1" />Consultant Register</TabsTrigger>
-            <TabsTrigger value="lab-investigation" className={tabTriggerClass}><FlaskConical className="h-3.5 w-3.5 mr-1" />Lab Investigation</TabsTrigger>
-            <TabsTrigger value="operations" className={tabTriggerClass}><Scissors className="h-3.5 w-3.5 mr-1" />Operations</TabsTrigger>
-            <TabsTrigger value="charges" className={tabTriggerClass}><Receipt className="h-3.5 w-3.5 mr-1" />Charges</TabsTrigger>
-            <TabsTrigger value="payments" className={tabTriggerClass}><CreditCard className="h-3.5 w-3.5 mr-1" />Payments</TabsTrigger>
-            <TabsTrigger value="live-consultation" className={tabTriggerClass}><Video className="h-3.5 w-3.5 mr-1" />Live Consultation</TabsTrigger>
-            <TabsTrigger value="bed-history" className={tabTriggerClass}><Bed className="h-3.5 w-3.5 mr-1" />Bed History</TabsTrigger>
-            <TabsTrigger value="timeline" className={tabTriggerClass}><Clock className="h-3.5 w-3.5 mr-1" />Timeline</TabsTrigger>
-            <TabsTrigger value="treatment-history" className={tabTriggerClass}><History className="h-3.5 w-3.5 mr-1" />Treatment History</TabsTrigger>
-            <TabsTrigger value="vitals" className={tabTriggerClass}><Activity className="h-3.5 w-3.5 mr-1" />Vitals</TabsTrigger>
-          </TabsList>
+          <DraggableTabsList
+            tabs={ipdTabs}
+            onReorder={handleTabReorder}
+            triggerClassName={tabTriggerClass}
+          />
         </div>
 
         <ScrollArea className="flex-1">
