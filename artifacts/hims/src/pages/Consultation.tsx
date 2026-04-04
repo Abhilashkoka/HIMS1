@@ -54,6 +54,8 @@ import {
   Eye,
   Camera,
   Monitor,
+  Bed,
+  ArrowRightLeft,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -110,6 +112,9 @@ export default function Consultation() {
   const { data: radiologyTests } = useListRadiologyTests();
   const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const createBill = useCreateBill();
+
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  const [transferring, setTransferring] = useState(false);
 
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
   const [rxType, setRxType] = useState<"digital" | "manual">("digital");
@@ -291,6 +296,31 @@ export default function Consultation() {
     }
   }, [entry?.id]);
 
+  const handleTransferToIPD = async () => {
+    if (!queueId || !entry) return;
+    setTransferring(true);
+    try {
+      const res = await fetch(`/api/opd/queue/${queueId}/transfer-to-ipd`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          diagnosis: consultForm.consultationNotes || entry.chiefComplaint || "",
+          notes: consultForm.symptomsDescription || "",
+        }),
+      });
+      if (!res.ok) throw new Error("Transfer failed");
+      const data = await res.json();
+      toast({ title: "Transferred to IPD", description: `${data.patientName} has been admitted to IPD (Admission #${data.admissionId})` });
+      queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+      setTransferDialogOpen(false);
+      navigate("/ipd");
+    } catch {
+      toast({ title: "Transfer failed", description: "Could not transfer patient to IPD", variant: "destructive" });
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   const handleSave = () => {
     if (!queueId) return;
     updateQueueEntry.mutate(
@@ -441,6 +471,11 @@ export default function Consultation() {
                     <InfoRow label="MRN" value={entry.patientMrn} />
                     <InfoRow label="Consultant Doctor" value={`Dr. ${entry.doctorName}`} />
                     <InfoRow label="Check-in" value={format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")} />
+                  </div>
+                  <div className="mt-4 pt-4 border-t flex justify-end">
+                    <Button variant="outline" size="sm" className="text-purple-700 border-purple-200 hover:bg-purple-50" onClick={() => setTransferDialogOpen(true)}>
+                      <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" /> Transfer to IPD
+                    </Button>
                   </div>
                 </CardContent>
               </Card>
@@ -957,6 +992,34 @@ export default function Consultation() {
                         </Button>
                       </div>
                     </div>
+            </DialogContent>
+          </Dialog>
+
+          <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <ArrowRightLeft className="h-5 w-5 text-purple-600" /> Transfer to IPD
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 pt-2">
+                <div className="bg-purple-50 border border-purple-100 rounded-lg p-4">
+                  <p className="text-sm font-medium text-purple-900">Transfer {entry?.patientName} to Inpatient Department?</p>
+                  <p className="text-xs text-purple-700 mt-1">All medical records from this consultation (prescriptions, lab reports, vitals, and clinical notes) will be linked to the new IPD admission.</p>
+                </div>
+                <div className="text-xs text-muted-foreground space-y-1">
+                  <p><span className="font-medium">Patient:</span> {entry?.patientName}</p>
+                  <p><span className="font-medium">Doctor:</span> Dr. {entry?.doctorName}</p>
+                  <p><span className="font-medium">Chief Complaint:</span> {entry?.chiefComplaint || "--"}</p>
+                  {consultForm.consultationNotes && <p><span className="font-medium">Notes:</span> {consultForm.consultationNotes}</p>}
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t">
+                  <Button variant="outline" size="sm" onClick={() => setTransferDialogOpen(false)}>Cancel</Button>
+                  <Button size="sm" className="bg-purple-600 hover:bg-purple-700" onClick={handleTransferToIPD} disabled={transferring}>
+                    <Bed className="mr-1.5 h-3.5 w-3.5" /> {transferring ? "Transferring..." : "Confirm Transfer"}
+                  </Button>
+                </div>
+              </div>
             </DialogContent>
           </Dialog>
 

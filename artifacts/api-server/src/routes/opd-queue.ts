@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, and, sql, desc } from "drizzle-orm";
-import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable, ipdAdmissionsTable, prescriptionsTable, labReportsTable, vitalsTable } from "@workspace/db";
 import {
   ListOpdQueueQueryParams,
   ListOpdQueueResponse,
@@ -189,6 +189,60 @@ router.get("/opd/queue/stats", async (_req, res): Promise<void> => {
     totalToday: Number(stats?.totalToday ?? 0),
     averageWaitTime: Math.round(Number(stats?.averageWaitTime ?? 0)),
   }));
+});
+
+router.post("/opd/queue/:id/transfer-to-ipd", async (req, res): Promise<void> => {
+  const queueId = parseInt(req.params.id);
+  if (isNaN(queueId)) {
+    res.status(400).json({ error: "Invalid queue ID" });
+    return;
+  }
+
+  const [queueEntry] = await db
+    .select({
+      id: opdQueueTable.id,
+      patientId: opdQueueTable.patientId,
+      doctorId: opdQueueTable.doctorId,
+      chiefComplaint: opdQueueTable.chiefComplaint,
+      consultationNotes: opdQueueTable.consultationNotes,
+      status: opdQueueTable.status,
+    })
+    .from(opdQueueTable)
+    .where(eq(opdQueueTable.id, queueId));
+
+  if (!queueEntry) {
+    res.status(404).json({ error: "Queue entry not found" });
+    return;
+  }
+
+  const { diagnosis, notes } = req.body || {};
+
+  const [admission] = await db.insert(ipdAdmissionsTable).values({
+    patientId: queueEntry.patientId,
+    doctorId: queueEntry.doctorId,
+    diagnosis: diagnosis || queueEntry.chiefComplaint || null,
+    notes: notes || queueEntry.consultationNotes || null,
+  }).returning();
+
+  await db.update(opdQueueTable).set({
+    status: "completed",
+    consultationEndTime: new Date(),
+  }).where(eq(opdQueueTable.id, queueId));
+
+  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, queueEntry.patientId));
+  const patientName = patient ? `${patient.firstName} ${patient.lastName}` : "Unknown";
+
+  await db.insert(activityLogTable).values({
+    type: "transfer",
+    description: `Patient ${patientName} transferred from OPD to IPD (Admission #${admission.id})`,
+    patientName,
+  });
+
+  res.status(201).json({
+    message: "Patient transferred to IPD successfully",
+    admissionId: admission.id,
+    patientName,
+  });
 });
 
 export default router;
