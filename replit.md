@@ -56,7 +56,7 @@ Express backend proxies AI requests to FastAPI:
 - **Appointments** (`/appointments`) - Schedule, complete, cancel appointments
 - **Lab Reports** (`/lab-reports`) - Lab report list with status badges
 - **Doctors** (`/doctors`) - Doctor directory
-- **Settings** (`/settings`) - Hospital info, schedule, notifications, display preferences (4 tabs)
+- **Settings** (`/settings`) - 12-tab configuration: Hospital, Schedule, Notifications, Display, Patients (MRN prefix, auto-generate, gov ID required), OPD (token prefix, max tokens, consultation fee, follow-up days, auto-assign), IPD (bed prefix, daily rate, max stay alert, discharge summary required), OT (surgery duration, pre-op checklist, consent form, post-op review), Pathology (report prefix, TAT, sample instructions, auto-notify), Radiology (report prefix, TAT, auto-notify), Appointments (duration, slot length, max per doctor, walk-ins, reminders), Billing (invoice prefix, tax rate, payment methods: cash/card/UPI/insurance)
 
 ## Prescription System
 

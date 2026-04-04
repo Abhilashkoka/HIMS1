@@ -2324,6 +2324,72 @@ components:
           type: string
         accentColor:
           type: string
+        opdMaxTokensPerDay:
+          type: integer
+        opdDefaultConsultationFee:
+          type: string
+        opdAutoAssignDoctor:
+          type: boolean
+        opdFollowUpDays:
+          type: integer
+        ipdBedNumberPrefix:
+          type: string
+        ipdDischargeSummaryRequired:
+          type: boolean
+        ipdMaxStayAlertDays:
+          type: integer
+        ipdDefaultDailyRate:
+          type: string
+        otDefaultSurgeryDuration:
+          type: integer
+        otPreOpChecklistRequired:
+          type: boolean
+        otPostOpReviewHours:
+          type: integer
+        otConsentFormRequired:
+          type: boolean
+        pathReportPrefix:
+          type: string
+        pathDefaultTatHours:
+          type: integer
+        pathSampleInstructions:
+          type: ["string", "null"]
+        pathAutoNotifyResults:
+          type: boolean
+        radReportPrefix:
+          type: string
+        radDefaultTatHours:
+          type: integer
+        radAutoNotifyResults:
+          type: boolean
+        apptMaxPerDoctorPerDay:
+          type: integer
+        apptAllowWalkIns:
+          type: boolean
+        apptReminderHours:
+          type: integer
+        apptSlotDuration:
+          type: integer
+        billingInvoicePrefix:
+          type: string
+        billingTaxRate:
+          type: string
+        billingEnableCash:
+          type: boolean
+        billingEnableCard:
+          type: boolean
+        billingEnableUpi:
+          type: boolean
+        billingEnableInsurance:
+          type: boolean
+        patientMrnPrefix:
+          type: string
+        patientAutoGenerateMrn:
+          type: boolean
+        patientRequireGovId:
+          type: boolean
+        patientDefaultBloodGroup:
+          type: ["string", "null"]
         updatedAt:
           type: string
           format: date-time
@@ -2343,6 +2409,37 @@ components:
         - enableEmailNotifications
         - primaryColor
         - accentColor
+        - opdMaxTokensPerDay
+        - opdDefaultConsultationFee
+        - opdAutoAssignDoctor
+        - opdFollowUpDays
+        - ipdBedNumberPrefix
+        - ipdDischargeSummaryRequired
+        - ipdMaxStayAlertDays
+        - ipdDefaultDailyRate
+        - otDefaultSurgeryDuration
+        - otPreOpChecklistRequired
+        - otPostOpReviewHours
+        - otConsentFormRequired
+        - pathReportPrefix
+        - pathDefaultTatHours
+        - pathAutoNotifyResults
+        - radReportPrefix
+        - radDefaultTatHours
+        - radAutoNotifyResults
+        - apptMaxPerDoctorPerDay
+        - apptAllowWalkIns
+        - apptReminderHours
+        - apptSlotDuration
+        - billingInvoicePrefix
+        - billingTaxRate
+        - billingEnableCash
+        - billingEnableCard
+        - billingEnableUpi
+        - billingEnableInsurance
+        - patientMrnPrefix
+        - patientAutoGenerateMrn
+        - patientRequireGovId
         - updatedAt
 
     UpdateSettingsBody:
@@ -2388,6 +2485,72 @@ components:
           type: string
         accentColor:
           type: string
+        opdMaxTokensPerDay:
+          type: integer
+        opdDefaultConsultationFee:
+          type: string
+        opdAutoAssignDoctor:
+          type: boolean
+        opdFollowUpDays:
+          type: integer
+        ipdBedNumberPrefix:
+          type: string
+        ipdDischargeSummaryRequired:
+          type: boolean
+        ipdMaxStayAlertDays:
+          type: integer
+        ipdDefaultDailyRate:
+          type: string
+        otDefaultSurgeryDuration:
+          type: integer
+        otPreOpChecklistRequired:
+          type: boolean
+        otPostOpReviewHours:
+          type: integer
+        otConsentFormRequired:
+          type: boolean
+        pathReportPrefix:
+          type: string
+        pathDefaultTatHours:
+          type: integer
+        pathSampleInstructions:
+          type: ["string", "null"]
+        pathAutoNotifyResults:
+          type: boolean
+        radReportPrefix:
+          type: string
+        radDefaultTatHours:
+          type: integer
+        radAutoNotifyResults:
+          type: boolean
+        apptMaxPerDoctorPerDay:
+          type: integer
+        apptAllowWalkIns:
+          type: boolean
+        apptReminderHours:
+          type: integer
+        apptSlotDuration:
+          type: integer
+        billingInvoicePrefix:
+          type: string
+        billingTaxRate:
+          type: string
+        billingEnableCash:
+          type: boolean
+        billingEnableCard:
+          type: boolean
+        billingEnableUpi:
+          type: boolean
+        billingEnableInsurance:
+          type: boolean
+        patientMrnPrefix:
+          type: string
+        patientAutoGenerateMrn:
+          type: boolean
+        patientRequireGovId:
+          type: boolean
+        patientDefaultBloodGroup:
+          type: ["string", "null"]
 
     Vitals:
       type: object

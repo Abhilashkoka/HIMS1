@@ -10,7 +10,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
-import { Settings2, Building2, Clock, Bell, Palette } from "lucide-react";
+import {
+  Building2,
+  Clock,
+  Bell,
+  Palette,
+  Stethoscope,
+  Bed,
+  Scissors,
+  Microscope,
+  ScanLine,
+  Calendar,
+  CreditCard,
+  Users,
+} from "lucide-react";
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -26,6 +39,7 @@ export default function Settings() {
       {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: getGetSettingsQueryKey() });
+          setForm({});
           toast({ title: "Settings saved", description: "Your changes have been applied." });
         },
         onError: () => {
@@ -45,29 +59,61 @@ export default function Settings() {
   }
 
   return (
-    <div className="p-8 max-w-4xl" data-testid="settings-page">
+    <div className="p-8 max-w-5xl" data-testid="settings-page">
       <div className="mb-8">
         <h1 className="text-2xl font-bold tracking-tight" data-testid="text-settings-title">Settings</h1>
-        <p className="text-muted-foreground">Configure your hospital management system.</p>
+        <p className="text-muted-foreground">Configure your hospital management system and individual modules.</p>
       </div>
 
       <Tabs defaultValue="hospital" className="space-y-6">
-        <TabsList className="grid w-full grid-cols-4" data-testid="settings-tabs">
-          <TabsTrigger value="hospital" data-testid="tab-hospital">
-            <Building2 className="h-4 w-4 mr-2" />
+        <TabsList className="flex flex-wrap h-auto gap-1 bg-muted p-1" data-testid="settings-tabs">
+          <TabsTrigger value="hospital" className="text-xs" data-testid="tab-hospital">
+            <Building2 className="h-3.5 w-3.5 mr-1.5" />
             Hospital
           </TabsTrigger>
-          <TabsTrigger value="schedule" data-testid="tab-schedule">
-            <Clock className="h-4 w-4 mr-2" />
+          <TabsTrigger value="schedule" className="text-xs" data-testid="tab-schedule">
+            <Clock className="h-3.5 w-3.5 mr-1.5" />
             Schedule
           </TabsTrigger>
-          <TabsTrigger value="notifications" data-testid="tab-notifications">
-            <Bell className="h-4 w-4 mr-2" />
+          <TabsTrigger value="notifications" className="text-xs" data-testid="tab-notifications">
+            <Bell className="h-3.5 w-3.5 mr-1.5" />
             Notifications
           </TabsTrigger>
-          <TabsTrigger value="display" data-testid="tab-display">
-            <Palette className="h-4 w-4 mr-2" />
+          <TabsTrigger value="display" className="text-xs" data-testid="tab-display">
+            <Palette className="h-3.5 w-3.5 mr-1.5" />
             Display
+          </TabsTrigger>
+          <TabsTrigger value="patients" className="text-xs" data-testid="tab-patients">
+            <Users className="h-3.5 w-3.5 mr-1.5" />
+            Patients
+          </TabsTrigger>
+          <TabsTrigger value="opd" className="text-xs" data-testid="tab-opd">
+            <Stethoscope className="h-3.5 w-3.5 mr-1.5" />
+            OPD
+          </TabsTrigger>
+          <TabsTrigger value="ipd" className="text-xs" data-testid="tab-ipd">
+            <Bed className="h-3.5 w-3.5 mr-1.5" />
+            IPD
+          </TabsTrigger>
+          <TabsTrigger value="ot" className="text-xs" data-testid="tab-ot">
+            <Scissors className="h-3.5 w-3.5 mr-1.5" />
+            OT
+          </TabsTrigger>
+          <TabsTrigger value="pathology" className="text-xs" data-testid="tab-pathology">
+            <Microscope className="h-3.5 w-3.5 mr-1.5" />
+            Pathology
+          </TabsTrigger>
+          <TabsTrigger value="radiology" className="text-xs" data-testid="tab-radiology">
+            <ScanLine className="h-3.5 w-3.5 mr-1.5" />
+            Radiology
+          </TabsTrigger>
+          <TabsTrigger value="appointments" className="text-xs" data-testid="tab-appointments">
+            <Calendar className="h-3.5 w-3.5 mr-1.5" />
+            Appointments
+          </TabsTrigger>
+          <TabsTrigger value="billing" className="text-xs" data-testid="tab-billing">
+            <CreditCard className="h-3.5 w-3.5 mr-1.5" />
+            Billing
           </TabsTrigger>
         </TabsList>
 
@@ -141,8 +187,8 @@ export default function Settings() {
         <TabsContent value="schedule">
           <Card>
             <CardHeader>
-              <CardTitle>Working Hours & OPD</CardTitle>
-              <CardDescription>Configure scheduling and OPD token settings.</CardDescription>
+              <CardTitle>Working Hours</CardTitle>
+              <CardDescription>Configure hospital working schedule.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -164,27 +210,6 @@ export default function Settings() {
                     data-testid="input-working-end"
                     defaultValue={settings?.workingHoursEnd || "18:00"}
                     onChange={(e) => setForm({ ...form, workingHoursEnd: e.target.value })}
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="appointmentDuration">Default Appointment Duration (min)</Label>
-                  <Input
-                    id="appointmentDuration"
-                    type="number"
-                    data-testid="input-appointment-duration"
-                    defaultValue={settings?.appointmentDuration || 30}
-                    onChange={(e) => setForm({ ...form, appointmentDuration: parseInt(e.target.value) })}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="opdTokenPrefix">OPD Token Prefix</Label>
-                  <Input
-                    id="opdTokenPrefix"
-                    data-testid="input-opd-prefix"
-                    defaultValue={settings?.opdTokenPrefix || "OPD"}
-                    onChange={(e) => setForm({ ...form, opdTokenPrefix: e.target.value })}
                   />
                 </div>
               </div>
@@ -357,6 +382,468 @@ export default function Settings() {
                 onClick={() => handleSave(form)}
                 disabled={updateSettings.isPending}
               >
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="patients">
+          <Card>
+            <CardHeader>
+              <CardTitle>Patient Module</CardTitle>
+              <CardDescription>Configure patient registration and record defaults.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>MRN Prefix</Label>
+                  <Input
+                    defaultValue={settings?.patientMrnPrefix || "MRN"}
+                    onChange={(e) => setForm({ ...form, patientMrnPrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for Medical Record Numbers (e.g., MRN-00001)</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Default Blood Group</Label>
+                  <Select
+                    defaultValue={settings?.patientDefaultBloodGroup || ""}
+                    onValueChange={(val) => setForm({ ...form, patientDefaultBloodGroup: val === "none" ? null : val })}
+                  >
+                    <SelectTrigger><SelectValue placeholder="None" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">None</SelectItem>
+                      <SelectItem value="A+">A+</SelectItem>
+                      <SelectItem value="A-">A-</SelectItem>
+                      <SelectItem value="B+">B+</SelectItem>
+                      <SelectItem value="B-">B-</SelectItem>
+                      <SelectItem value="O+">O+</SelectItem>
+                      <SelectItem value="O-">O-</SelectItem>
+                      <SelectItem value="AB+">AB+</SelectItem>
+                      <SelectItem value="AB-">AB-</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-4 pt-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Auto-generate MRN</p>
+                    <p className="text-sm text-muted-foreground">Automatically assign Medical Record Numbers to new patients.</p>
+                  </div>
+                  <Switch
+                    defaultChecked={settings?.patientAutoGenerateMrn ?? true}
+                    onCheckedChange={(checked) => handleSave({ patientAutoGenerateMrn: checked })}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Require Government ID</p>
+                    <p className="text-sm text-muted-foreground">Make Aadhaar or ABHA ID mandatory during patient registration.</p>
+                  </div>
+                  <Switch
+                    defaultChecked={settings?.patientRequireGovId ?? false}
+                    onCheckedChange={(checked) => handleSave({ patientRequireGovId: checked })}
+                  />
+                </div>
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="opd">
+          <Card>
+            <CardHeader>
+              <CardTitle>OPD Module</CardTitle>
+              <CardDescription>Configure Outpatient Department settings.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Token Prefix</Label>
+                  <Input
+                    defaultValue={settings?.opdTokenPrefix || "OPD"}
+                    onChange={(e) => setForm({ ...form, opdTokenPrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for OPD tokens (e.g., OPD-001)</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Max Tokens Per Day</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.opdMaxTokensPerDay || 100}
+                    onChange={(e) => setForm({ ...form, opdMaxTokensPerDay: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Maximum number of OPD tokens issued per day.</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Default Consultation Fee</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    defaultValue={settings?.opdDefaultConsultationFee || "500.00"}
+                    onChange={(e) => setForm({ ...form, opdDefaultConsultationFee: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Follow-up Period (days)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.opdFollowUpDays || 7}
+                    onChange={(e) => setForm({ ...form, opdFollowUpDays: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Days within which a revisit counts as a follow-up.</p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <p className="font-medium">Auto-assign Doctor</p>
+                  <p className="text-sm text-muted-foreground">Automatically assign the next available doctor to OPD patients.</p>
+                </div>
+                <Switch
+                  defaultChecked={settings?.opdAutoAssignDoctor ?? false}
+                  onCheckedChange={(checked) => handleSave({ opdAutoAssignDoctor: checked })}
+                />
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="ipd">
+          <Card>
+            <CardHeader>
+              <CardTitle>IPD Module</CardTitle>
+              <CardDescription>Configure Inpatient Department settings.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Bed Number Prefix</Label>
+                  <Input
+                    defaultValue={settings?.ipdBedNumberPrefix || "BED"}
+                    onChange={(e) => setForm({ ...form, ipdBedNumberPrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for bed numbering system.</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Default Daily Rate</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    defaultValue={settings?.ipdDefaultDailyRate || "2000.00"}
+                    onChange={(e) => setForm({ ...form, ipdDefaultDailyRate: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Default daily bed charge for IPD admissions.</p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Max Stay Alert (days)</Label>
+                <Input
+                  type="number"
+                  className="max-w-xs"
+                  defaultValue={settings?.ipdMaxStayAlertDays || 30}
+                  onChange={(e) => setForm({ ...form, ipdMaxStayAlertDays: parseInt(e.target.value) })}
+                />
+                <p className="text-xs text-muted-foreground">Alert when a patient exceeds this number of stay days.</p>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <p className="font-medium">Require Discharge Summary</p>
+                  <p className="text-sm text-muted-foreground">Mandate a discharge summary before releasing patients.</p>
+                </div>
+                <Switch
+                  defaultChecked={settings?.ipdDischargeSummaryRequired ?? true}
+                  onCheckedChange={(checked) => handleSave({ ipdDischargeSummaryRequired: checked })}
+                />
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="ot">
+          <Card>
+            <CardHeader>
+              <CardTitle>Operation Theater Module</CardTitle>
+              <CardDescription>Configure OT scheduling and procedural requirements.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Default Surgery Duration (minutes)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.otDefaultSurgeryDuration || 60}
+                    onChange={(e) => setForm({ ...form, otDefaultSurgeryDuration: parseInt(e.target.value) })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Post-op Review Period (hours)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.otPostOpReviewHours || 24}
+                    onChange={(e) => setForm({ ...form, otPostOpReviewHours: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Hours after surgery to schedule a post-op review.</p>
+                </div>
+              </div>
+              <div className="space-y-4 pt-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Require Pre-op Checklist</p>
+                    <p className="text-sm text-muted-foreground">Mandate pre-operative checklist completion before surgery.</p>
+                  </div>
+                  <Switch
+                    defaultChecked={settings?.otPreOpChecklistRequired ?? true}
+                    onCheckedChange={(checked) => handleSave({ otPreOpChecklistRequired: checked })}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Require Consent Form</p>
+                    <p className="text-sm text-muted-foreground">Require signed patient consent before scheduling surgery.</p>
+                  </div>
+                  <Switch
+                    defaultChecked={settings?.otConsentFormRequired ?? true}
+                    onCheckedChange={(checked) => handleSave({ otConsentFormRequired: checked })}
+                  />
+                </div>
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="pathology">
+          <Card>
+            <CardHeader>
+              <CardTitle>Pathology Module</CardTitle>
+              <CardDescription>Configure pathology test and reporting settings.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Report Number Prefix</Label>
+                  <Input
+                    defaultValue={settings?.pathReportPrefix || "PATH"}
+                    onChange={(e) => setForm({ ...form, pathReportPrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for pathology report numbers (e.g., PATH-00001)</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Default Turnaround Time (hours)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.pathDefaultTatHours || 24}
+                    onChange={(e) => setForm({ ...form, pathDefaultTatHours: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Expected time to complete a pathology report.</p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Sample Collection Instructions</Label>
+                <Textarea
+                  defaultValue={settings?.pathSampleInstructions || ""}
+                  onChange={(e) => setForm({ ...form, pathSampleInstructions: e.target.value })}
+                  placeholder="Default instructions for sample collection..."
+                  rows={3}
+                />
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <p className="font-medium">Auto-notify Results</p>
+                  <p className="text-sm text-muted-foreground">Automatically notify doctors when pathology results are ready.</p>
+                </div>
+                <Switch
+                  defaultChecked={settings?.pathAutoNotifyResults ?? true}
+                  onCheckedChange={(checked) => handleSave({ pathAutoNotifyResults: checked })}
+                />
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="radiology">
+          <Card>
+            <CardHeader>
+              <CardTitle>Radiology Module</CardTitle>
+              <CardDescription>Configure radiology imaging and reporting settings.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Report Number Prefix</Label>
+                  <Input
+                    defaultValue={settings?.radReportPrefix || "RAD"}
+                    onChange={(e) => setForm({ ...form, radReportPrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for radiology report numbers (e.g., RAD-00001)</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Default Turnaround Time (hours)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.radDefaultTatHours || 48}
+                    onChange={(e) => setForm({ ...form, radDefaultTatHours: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Expected time to complete a radiology report.</p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <p className="font-medium">Auto-notify Results</p>
+                  <p className="text-sm text-muted-foreground">Automatically notify doctors when radiology results are ready.</p>
+                </div>
+                <Switch
+                  defaultChecked={settings?.radAutoNotifyResults ?? true}
+                  onCheckedChange={(checked) => handleSave({ radAutoNotifyResults: checked })}
+                />
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="appointments">
+          <Card>
+            <CardHeader>
+              <CardTitle>Appointments Module</CardTitle>
+              <CardDescription>Configure appointment scheduling behavior.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Default Appointment Duration (min)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.appointmentDuration || 30}
+                    onChange={(e) => setForm({ ...form, appointmentDuration: parseInt(e.target.value) })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Slot Duration (min)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.apptSlotDuration || 15}
+                    onChange={(e) => setForm({ ...form, apptSlotDuration: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Length of each time slot in the appointment calendar.</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Max Appointments Per Doctor/Day</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.apptMaxPerDoctorPerDay || 20}
+                    onChange={(e) => setForm({ ...form, apptMaxPerDoctorPerDay: parseInt(e.target.value) })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Reminder Lead Time (hours)</Label>
+                  <Input
+                    type="number"
+                    defaultValue={settings?.apptReminderHours || 24}
+                    onChange={(e) => setForm({ ...form, apptReminderHours: parseInt(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">Hours before the appointment to send reminders.</p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <p className="font-medium">Allow Walk-ins</p>
+                  <p className="text-sm text-muted-foreground">Allow walk-in appointments without prior booking.</p>
+                </div>
+                <Switch
+                  defaultChecked={settings?.apptAllowWalkIns ?? true}
+                  onCheckedChange={(checked) => handleSave({ apptAllowWalkIns: checked })}
+                />
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
+                {updateSettings.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="billing">
+          <Card>
+            <CardHeader>
+              <CardTitle>Billing Module</CardTitle>
+              <CardDescription>Configure invoicing, taxes, and payment methods.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Invoice Prefix</Label>
+                  <Input
+                    defaultValue={settings?.billingInvoicePrefix || "BILL"}
+                    onChange={(e) => setForm({ ...form, billingInvoicePrefix: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Prefix for invoice numbers (e.g., BILL-00001)</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Tax Rate (%)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    defaultValue={settings?.billingTaxRate || "18.00"}
+                    onChange={(e) => setForm({ ...form, billingTaxRate: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">Default GST/tax rate applied to invoices.</p>
+                </div>
+              </div>
+              <div className="pt-2">
+                <p className="font-medium mb-3">Accepted Payment Methods</p>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm">Cash</p>
+                    <Switch
+                      defaultChecked={settings?.billingEnableCash ?? true}
+                      onCheckedChange={(checked) => handleSave({ billingEnableCash: checked })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm">Card (Debit/Credit)</p>
+                    <Switch
+                      defaultChecked={settings?.billingEnableCard ?? true}
+                      onCheckedChange={(checked) => handleSave({ billingEnableCard: checked })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm">UPI</p>
+                    <Switch
+                      defaultChecked={settings?.billingEnableUpi ?? true}
+                      onCheckedChange={(checked) => handleSave({ billingEnableUpi: checked })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm">Insurance</p>
+                    <Switch
+                      defaultChecked={settings?.billingEnableInsurance ?? true}
+                      onCheckedChange={(checked) => handleSave({ billingEnableInsurance: checked })}
+                    />
+                  </div>
+                </div>
+              </div>
+              <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
                 {updateSettings.isPending ? "Saving..." : "Save Changes"}
               </Button>
             </CardContent>

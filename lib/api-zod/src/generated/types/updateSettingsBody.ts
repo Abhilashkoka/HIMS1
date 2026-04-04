@@ -31,4 +31,39 @@ export interface UpdateSettingsBody {
   enableEmailNotifications?: boolean;
   primaryColor?: string;
   accentColor?: string;
+  opdMaxTokensPerDay?: number;
+  opdDefaultConsultationFee?: string;
+  opdAutoAssignDoctor?: boolean;
+  opdFollowUpDays?: number;
+  ipdBedNumberPrefix?: string;
+  ipdDischargeSummaryRequired?: boolean;
+  ipdMaxStayAlertDays?: number;
+  ipdDefaultDailyRate?: string;
+  otDefaultSurgeryDuration?: number;
+  otPreOpChecklistRequired?: boolean;
+  otPostOpReviewHours?: number;
+  otConsentFormRequired?: boolean;
+  pathReportPrefix?: string;
+  pathDefaultTatHours?: number;
+  /** @nullable */
+  pathSampleInstructions?: string | null;
+  pathAutoNotifyResults?: boolean;
+  radReportPrefix?: string;
+  radDefaultTatHours?: number;
+  radAutoNotifyResults?: boolean;
+  apptMaxPerDoctorPerDay?: number;
+  apptAllowWalkIns?: boolean;
+  apptReminderHours?: number;
+  apptSlotDuration?: number;
+  billingInvoicePrefix?: string;
+  billingTaxRate?: string;
+  billingEnableCash?: boolean;
+  billingEnableCard?: boolean;
+  billingEnableUpi?: boolean;
+  billingEnableInsurance?: boolean;
+  patientMrnPrefix?: string;
+  patientAutoGenerateMrn?: boolean;
+  patientRequireGovId?: boolean;
+  /** @nullable */
+  patientDefaultBloodGroup?: string | null;
 }
