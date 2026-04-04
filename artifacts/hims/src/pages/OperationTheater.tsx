@@ -188,8 +188,15 @@ export default function OperationTheater() {
   };
 
   const handleCreateBooking = () => {
-    if (!bookingForm.otRoomId || !bookingForm.patientId || !bookingForm.doctorId || !bookingForm.operationCategory || !bookingForm.description || !bookingForm.operationDate) {
-      toast({ title: "Missing fields", description: "Please fill all required fields.", variant: "destructive" });
+    const missing: string[] = [];
+    if (!bookingForm.otRoomId) missing.push("OT Room");
+    if (!bookingForm.patientId) missing.push("Patient");
+    if (!bookingForm.doctorId) missing.push("Consultant Doctor");
+    if (!bookingForm.operationCategory) missing.push("Operation Category");
+    if (!bookingForm.description) missing.push("Description");
+    if (!bookingForm.operationDate) missing.push("Operation Date");
+    if (missing.length > 0) {
+      toast({ title: "Missing fields", description: `Please fill: ${missing.join(", ")}`, variant: "destructive" });
       return;
     }
 
@@ -225,6 +232,10 @@ export default function OperationTheater() {
           setSelectedBooking(data);
           setActiveTab("detail");
           toast({ title: "OT booked", description: "Operation theater has been booked successfully." });
+        },
+        onError: (error: any) => {
+          const msg = error?.response?.data?.error || error?.message || "Failed to create booking";
+          toast({ title: "Booking failed", description: msg, variant: "destructive" });
         },
       }
     );
@@ -424,9 +435,10 @@ export default function OperationTheater() {
         </div>
 
         <Dialog open={showOperationForm} onOpenChange={setShowOperationForm}>
-          <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
+          <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto" aria-describedby="op-data-dialog-desc">
             <DialogHeader>
               <DialogTitle>Operation Data Entry</DialogTitle>
+              <p id="op-data-dialog-desc" className="text-sm text-muted-foreground">Record operation details, results, and equipment information.</p>
             </DialogHeader>
             <OperationDataForm form={operationForm} setForm={setOperationForm} onSave={handleSaveOperationData} isPending={updateBooking.isPending} />
           </DialogContent>
@@ -552,9 +564,10 @@ export default function OperationTheater() {
       </Tabs>
 
       <Dialog open={showBookingDialog} onOpenChange={setShowBookingDialog}>
-        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto" aria-describedby="booking-dialog-desc">
           <DialogHeader>
             <DialogTitle>Book Operation Theater</DialogTitle>
+            <p id="booking-dialog-desc" className="text-sm text-muted-foreground">Fill in the required fields to schedule an operation.</p>
           </DialogHeader>
           <BookingForm
             form={bookingForm}
