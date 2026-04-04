@@ -52,6 +52,8 @@ import {
   Printer,
   Download,
   Eye,
+  Camera,
+  Monitor,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -552,6 +554,51 @@ export default function Consultation() {
                   </Button>
                 </CardContent>
               </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2"><Pill className="h-4 w-4 text-primary" /> Prescription</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}
+                      className="flex flex-col items-center gap-2 p-4 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors cursor-pointer group"
+                    >
+                      <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center group-hover:bg-primary/20 transition-colors">
+                        <Monitor className="h-5 w-5 text-primary" />
+                      </div>
+                      <span className="text-xs font-medium text-primary">Digital Prescription</span>
+                    </button>
+                    <button
+                      onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}
+                      className="flex flex-col items-center gap-2 p-4 rounded-lg border-2 border-dashed border-orange-300/50 bg-orange-50/50 hover:bg-orange-50 hover:border-orange-400/50 transition-colors cursor-pointer group"
+                    >
+                      <div className="h-10 w-10 rounded-full bg-orange-100 flex items-center justify-center group-hover:bg-orange-200 transition-colors">
+                        <Camera className="h-5 w-5 text-orange-600" />
+                      </div>
+                      <span className="text-xs font-medium text-orange-700">Manual Prescription</span>
+                    </button>
+                  </div>
+                  {prescriptions && prescriptions.length > 0 && (
+                    <div className="mt-3 pt-3 border-t space-y-2">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Recent ({prescriptions.length})</p>
+                      {prescriptions.slice(0, 3).map((rx) => (
+                        <div key={rx.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-muted/30 text-xs">
+                          <div className="flex items-center gap-2">
+                            {rx.prescriptionType === "digital" ? <Monitor className="h-3 w-3 text-primary" /> : <Camera className="h-3 w-3 text-orange-500" />}
+                            <span className="font-medium">{format(new Date(rx.createdAt), "MMM d, yyyy")}</span>
+                            <Badge variant="outline" className="text-[9px] capitalize h-4 px-1">{rx.prescriptionType}</Badge>
+                          </div>
+                          <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handlePrintPrescription(rx)}>
+                            <Printer className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
             </div>
 
             <SectionHeader title="Medication" icon={<Pill className="h-4 w-4 text-green-600" />} />
@@ -717,22 +764,8 @@ export default function Consultation() {
             <LabInvestigationTab labReports={labReports || []} />
           </TabsContent>
 
-          <TabsContent value="medication" className="mt-0 p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold">Medication / Prescriptions</h3>
-              <div className="flex gap-2">
-                <Dialog open={rxDialogOpen} onOpenChange={(open) => { setRxDialogOpen(open); if (!open) resetRxForm(); }}>
-                  <DialogTrigger asChild>
-                    <Button size="sm" onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}>
-                      <Plus className="mr-1.5 h-3.5 w-3.5" /> Digital Prescription
-                    </Button>
-                  </DialogTrigger>
-                  <DialogTrigger asChild>
-                    <Button size="sm" variant="outline" onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}>
-                      <Plus className="mr-1.5 h-3.5 w-3.5" /> Manual Prescription
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="max-w-[900px] max-h-[90vh] overflow-y-auto">
+          <Dialog open={rxDialogOpen} onOpenChange={(open) => { setRxDialogOpen(open); if (!open) resetRxForm(); }}>
+            <DialogContent className="max-w-[900px] max-h-[90vh] overflow-y-auto">
                     <DialogHeader>
                       <DialogTitle>
                         {rxType === "digital" ? "Add Digital Prescription" : "Add Manual Prescription"}
@@ -906,8 +939,19 @@ export default function Consultation() {
                         </Button>
                       </div>
                     </div>
-                  </DialogContent>
-                </Dialog>
+            </DialogContent>
+          </Dialog>
+
+          <TabsContent value="medication" className="mt-0 p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold">Medication / Prescriptions</h3>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}>
+                  <Plus className="mr-1.5 h-3.5 w-3.5" /> Digital Prescription
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}>
+                  <Plus className="mr-1.5 h-3.5 w-3.5" /> Manual Prescription
+                </Button>
               </div>
             </div>
 
