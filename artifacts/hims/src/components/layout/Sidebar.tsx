@@ -23,15 +23,7 @@ const navigation = [
     href: "/patients",
     icon: Users,
   },
-  {
-    name: "OPD Module",
-    icon: Stethoscope,
-    children: [
-      { name: "Queue & Workspace", href: "/opd" },
-      { name: "Visit History", href: "/opd/visits" },
-      { name: "Prescriptions", href: "/opd/prescriptions" },
-    ],
-  },
+  { name: "OPD", href: "/opd", icon: Stethoscope },
   {
     name: "IPD Module",
     icon: Bed,
