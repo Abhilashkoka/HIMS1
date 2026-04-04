@@ -21,8 +21,10 @@ import type {
   AppSettings,
   Appointment,
   Bed,
+  Bill,
   CreateAppointmentBody,
   CreateBedBody,
+  CreateBillBody,
   CreateDepartmentBody,
   CreateDoctorBody,
   CreateIpdAdmissionBody,
@@ -42,19 +44,24 @@ import type {
   LabReport,
   ListAppointmentsParams,
   ListBedsParams,
+  ListBillsParams,
   ListDoctorsParams,
   ListIpdAdmissionsParams,
   ListLabReportsParams,
   ListOpdQueueParams,
   ListOpdVisitsParams,
+  ListPathologyReportsParams,
   ListPatientsParams,
   ListPrescriptionsParams,
+  ListRadiologyReportsParams,
   OpdTrend,
   OpdVisit,
+  PathologyTest,
   Patient,
   Prescription,
   QueueEntry,
   QueueStats,
+  RadiologyTest,
   TimelineEntry,
   UpdateAppointmentBody,
   UpdateBedBody,
@@ -4053,6 +4060,613 @@ export function useGetOpdTrends<
   request?: SecondParameter<typeof customFetch>;
 }): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetOpdTrendsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List bills
+ */
+export const getListBillsUrl = (params?: ListBillsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/bills?${stringifiedParams}`
+    : `/api/bills`;
+};
+
+export const listBills = async (
+  params?: ListBillsParams,
+  options?: RequestInit,
+): Promise<Bill[]> => {
+  return customFetch<Bill[]>(getListBillsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListBillsQueryKey = (params?: ListBillsParams) => {
+  return [`/api/bills`, ...(params ? [params] : [])] as const;
+};
+
+export const getListBillsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listBills>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListBillsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listBills>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListBillsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listBills>>> = ({
+    signal,
+  }) => listBills(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listBills>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListBillsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listBills>>
+>;
+export type ListBillsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List bills
+ */
+
+export function useListBills<
+  TData = Awaited<ReturnType<typeof listBills>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListBillsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listBills>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListBillsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create a bill
+ */
+export const getCreateBillUrl = () => {
+  return `/api/bills`;
+};
+
+export const createBill = async (
+  createBillBody: CreateBillBody,
+  options?: RequestInit,
+): Promise<Bill> => {
+  return customFetch<Bill>(getCreateBillUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createBillBody),
+  });
+};
+
+export const getCreateBillMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createBill>>,
+    TError,
+    { data: BodyType<CreateBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createBill>>,
+  TError,
+  { data: BodyType<CreateBillBody> },
+  TContext
+> => {
+  const mutationKey = ["createBill"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createBill>>,
+    { data: BodyType<CreateBillBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createBill(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateBillMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createBill>>
+>;
+export type CreateBillMutationBody = BodyType<CreateBillBody>;
+export type CreateBillMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create a bill
+ */
+export const useCreateBill = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createBill>>,
+    TError,
+    { data: BodyType<CreateBillBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createBill>>,
+  TError,
+  { data: BodyType<CreateBillBody> },
+  TContext
+> => {
+  return useMutation(getCreateBillMutationOptions(options));
+};
+
+/**
+ * @summary Get bill details
+ */
+export const getGetBillUrl = (id: number) => {
+  return `/api/bills/${id}`;
+};
+
+export const getBill = async (
+  id: number,
+  options?: RequestInit,
+): Promise<Bill> => {
+  return customFetch<Bill>(getGetBillUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetBillQueryKey = (id: number) => {
+  return [`/api/bills/${id}`] as const;
+};
+
+export const getGetBillQueryOptions = <
+  TData = Awaited<ReturnType<typeof getBill>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getBill>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetBillQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getBill>>> = ({
+    signal,
+  }) => getBill(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof getBill>>, TError, TData> & {
+    queryKey: QueryKey;
+  };
+};
+
+export type GetBillQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getBill>>
+>;
+export type GetBillQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get bill details
+ */
+
+export function useGetBill<
+  TData = Awaited<ReturnType<typeof getBill>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getBill>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetBillQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List pathology test catalog
+ */
+export const getListPathologyTestsUrl = () => {
+  return `/api/pathology/tests`;
+};
+
+export const listPathologyTests = async (
+  options?: RequestInit,
+): Promise<PathologyTest[]> => {
+  return customFetch<PathologyTest[]>(getListPathologyTestsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathologyTestsQueryKey = () => {
+  return [`/api/pathology/tests`] as const;
+};
+
+export const getListPathologyTestsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathologyTests>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathologyTests>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListPathologyTestsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathologyTests>>
+  > = ({ signal }) => listPathologyTests({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathologyTests>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathologyTestsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathologyTests>>
+>;
+export type ListPathologyTestsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List pathology test catalog
+ */
+
+export function useListPathologyTests<
+  TData = Awaited<ReturnType<typeof listPathologyTests>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPathologyTests>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathologyTestsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List pathology reports
+ */
+export const getListPathologyReportsUrl = (
+  params?: ListPathologyReportsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/reports?${stringifiedParams}`
+    : `/api/pathology/reports`;
+};
+
+export const listPathologyReports = async (
+  params?: ListPathologyReportsParams,
+  options?: RequestInit,
+): Promise<LabReport[]> => {
+  return customFetch<LabReport[]>(getListPathologyReportsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathologyReportsQueryKey = (
+  params?: ListPathologyReportsParams,
+) => {
+  return [`/api/pathology/reports`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathologyReportsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathologyReports>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathologyReportsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathologyReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPathologyReportsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathologyReports>>
+  > = ({ signal }) =>
+    listPathologyReports(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathologyReports>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathologyReportsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathologyReports>>
+>;
+export type ListPathologyReportsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List pathology reports
+ */
+
+export function useListPathologyReports<
+  TData = Awaited<ReturnType<typeof listPathologyReports>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathologyReportsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathologyReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathologyReportsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List radiology test catalog
+ */
+export const getListRadiologyTestsUrl = () => {
+  return `/api/radiology/tests`;
+};
+
+export const listRadiologyTests = async (
+  options?: RequestInit,
+): Promise<RadiologyTest[]> => {
+  return customFetch<RadiologyTest[]>(getListRadiologyTestsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListRadiologyTestsQueryKey = () => {
+  return [`/api/radiology/tests`] as const;
+};
+
+export const getListRadiologyTestsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listRadiologyTests>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listRadiologyTests>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListRadiologyTestsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listRadiologyTests>>
+  > = ({ signal }) => listRadiologyTests({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listRadiologyTests>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListRadiologyTestsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listRadiologyTests>>
+>;
+export type ListRadiologyTestsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List radiology test catalog
+ */
+
+export function useListRadiologyTests<
+  TData = Awaited<ReturnType<typeof listRadiologyTests>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listRadiologyTests>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListRadiologyTestsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List radiology reports
+ */
+export const getListRadiologyReportsUrl = (
+  params?: ListRadiologyReportsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/radiology/reports?${stringifiedParams}`
+    : `/api/radiology/reports`;
+};
+
+export const listRadiologyReports = async (
+  params?: ListRadiologyReportsParams,
+  options?: RequestInit,
+): Promise<LabReport[]> => {
+  return customFetch<LabReport[]>(getListRadiologyReportsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListRadiologyReportsQueryKey = (
+  params?: ListRadiologyReportsParams,
+) => {
+  return [`/api/radiology/reports`, ...(params ? [params] : [])] as const;
+};
+
+export const getListRadiologyReportsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listRadiologyReports>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListRadiologyReportsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listRadiologyReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListRadiologyReportsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listRadiologyReports>>
+  > = ({ signal }) =>
+    listRadiologyReports(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listRadiologyReports>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListRadiologyReportsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listRadiologyReports>>
+>;
+export type ListRadiologyReportsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List radiology reports
+ */
+
+export function useListRadiologyReports<
+  TData = Awaited<ReturnType<typeof listRadiologyReports>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListRadiologyReportsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listRadiologyReports>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListRadiologyReportsQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

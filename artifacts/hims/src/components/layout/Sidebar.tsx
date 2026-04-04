@@ -10,7 +10,9 @@ import {
   Settings,
   Pill,
   ClipboardList,
-  Activity
+  Activity,
+  Microscope,
+  ScanLine,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -39,6 +41,8 @@ const navigation = [
     ],
   },
   { name: "Appointments", href: "/appointments", icon: Calendar },
+  { name: "Pathology", href: "/pathology", icon: Microscope },
+  { name: "Radiology", href: "/radiology", icon: ScanLine },
   { name: "Lab Reports", href: "/lab-reports", icon: FlaskConical },
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Settings", href: "/settings", icon: Settings },

@@ -5,6 +5,7 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { CreatePrescriptionBodyPrescriptionType } from "./createPrescriptionBodyPrescriptionType";
 import type { Medication } from "./medication";
 
 export interface CreatePrescriptionBody {
@@ -12,9 +13,22 @@ export interface CreatePrescriptionBody {
   doctorId: number;
   /** @nullable */
   visitId?: number | null;
+  prescriptionType?: CreatePrescriptionBodyPrescriptionType;
   medications: Medication[];
+  /** @nullable */
+  headerNote?: string | null;
+  /** @nullable */
+  footerNote?: string | null;
   /** @nullable */
   instructions?: string | null;
   /** @nullable */
   diagnosis?: string | null;
+  /** @nullable */
+  surgeryRecommendation?: string | null;
+  /** @nullable */
+  pathologyTests?: string[] | null;
+  /** @nullable */
+  radiologyTests?: string[] | null;
+  /** @nullable */
+  notifyTo?: string[] | null;
 }

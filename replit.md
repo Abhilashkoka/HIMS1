@@ -31,18 +31,38 @@ pnpm workspace monorepo using TypeScript. Hospital Information Management System
 - **Patients** (`/patients`) - Patient list with search, add patient dialog
 - **Patient Detail** (`/patients/:id`) - Patient overview with vitals, timeline, prescriptions, lab reports
 - **OPD Queue** (`/opd`) - Queue management with waiting/active/appointments tabs, consultation workspace
-- **Consultation** (`/opd/consultation/:queueId`) - Full consultation page with 11 tabs: Overview, Visits, Vitals, Lab Investigation (Pathology/Radiology), Medication, Procedures/Operations, Charges, Payments, Virtual Consultations, Treatment History, Timeline
+- **Consultation** (`/opd/consultation/:queueId`) - Full consultation page with 11 tabs: Overview, Visits, Vitals, Lab Investigation, Medication (digital/manual prescriptions with Save & Print), Procedures/Operations, Charges & Billing (generate & print bills), Payments, Virtual Consultations, Treatment History, Timeline
 - **Visit History** (`/opd/visits`) - All OPD visit records
 - **Prescriptions** (`/opd/prescriptions`) - Digital prescription management
+- **Pathology** (`/pathology`) - Pathology test catalog (20 tests), reports management with status tracking
+- **Radiology** (`/radiology`) - Radiology test catalog (20 tests), reports management with status tracking
 - **IPD Module** (`/ipd`) - Bed management grid, admissions list, admit/discharge
 - **Appointments** (`/appointments`) - Schedule, complete, cancel appointments
 - **Lab Reports** (`/lab-reports`) - Lab report list with status badges
 - **Doctors** (`/doctors`) - Doctor directory
 - **Settings** (`/settings`) - Hospital info, schedule, notifications, display preferences (4 tabs)
 
+## Prescription System
+
+- Digital and manual prescription types
+- Medication table: category, name, dosage, frequency, duration, route, instructions
+- Pathology and radiology test ordering (checkboxes from test catalogs)
+- Notification roles: Admin, Accountant, Doctor, Pharmacist, Pathologist, Radiologist, Receptionist, Nurse
+- Header/footer notes, diagnosis, surgery recommendations
+- Save & Print with formatted print layout (XSS-safe HTML escaping)
+- Creating a prescription with pathology/radiology tests auto-creates lab_reports entries
+
+## Billing System
+
+- Bills table with auto-generated bill numbers (BILL-00001)
+- Bill items stored as JSONB (description, category, quantity, unitPrice, amount)
+- Payment status tracking (pending, partial, paid)
+- Generate & Print Bill from consultation charges tab
+- Print-friendly invoice layout
+
 ## Database Schema
 
-12 tables: patients, departments, doctors, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log
+14 tables: patients, departments, doctors, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills
 
 ## Key Commands
 

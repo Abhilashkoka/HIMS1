@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { Medication } from "./medication";
+import type { PrescriptionPrescriptionType } from "./prescriptionPrescriptionType";
 
 export interface Prescription {
   id: number;
@@ -17,10 +18,23 @@ export interface Prescription {
   doctorName?: string | null;
   /** @nullable */
   visitId?: number | null;
+  prescriptionType: PrescriptionPrescriptionType;
   medications: Medication[];
+  /** @nullable */
+  headerNote?: string | null;
+  /** @nullable */
+  footerNote?: string | null;
   /** @nullable */
   instructions?: string | null;
   /** @nullable */
   diagnosis?: string | null;
+  /** @nullable */
+  surgeryRecommendation?: string | null;
+  /** @nullable */
+  pathologyTests?: string[] | null;
+  /** @nullable */
+  radiologyTests?: string[] | null;
+  /** @nullable */
+  notifyTo?: string[] | null;
   createdAt: Date;
 }

@@ -5,6 +5,7 @@ export * from "./opd-queue";
 export * from "./opd-visits";
 export * from "./prescriptions";
 export * from "./lab-reports";
+export * from "./billing";
 export * from "./ipd";
 export * from "./appointments";
 export * from "./vitals";

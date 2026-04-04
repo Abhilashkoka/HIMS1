@@ -7,6 +7,7 @@
  */
 
 export interface Medication {
+  category?: string;
   name: string;
   dosage: string;
   frequency: string;

@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, text, timestamp, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, varchar, timestamp, jsonb } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { patientsTable } from "./patients";
@@ -10,7 +10,9 @@ export const prescriptionsTable = pgTable("prescriptions", {
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
   visitId: integer("visit_id").references(() => opdVisitsTable.id),
+  prescriptionType: varchar("prescription_type", { length: 20 }).notNull().default("digital"),
   medications: jsonb("medications").notNull().$type<Array<{
+    category: string;
     name: string;
     dosage: string;
     frequency: string;
@@ -18,8 +20,14 @@ export const prescriptionsTable = pgTable("prescriptions", {
     route: string;
     instructions?: string | null;
   }>>(),
+  headerNote: text("header_note"),
+  footerNote: text("footer_note"),
   instructions: text("instructions"),
   diagnosis: text("diagnosis"),
+  surgeryRecommendation: text("surgery_recommendation"),
+  pathologyTests: jsonb("pathology_tests").$type<string[]>(),
+  radiologyTests: jsonb("radiology_tests").$type<string[]>(),
+  notifyTo: jsonb("notify_to").$type<string[]>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

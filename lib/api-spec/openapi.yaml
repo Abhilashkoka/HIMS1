@@ -33,6 +33,12 @@ tags:
     description: Application settings
   - name: dashboard
     description: Dashboard and analytics
+  - name: billing
+    description: Billing and invoices
+  - name: pathology
+    description: Pathology test catalog and management
+  - name: radiology
+    description: Radiology test catalog and management
 
 paths:
   /healthz:
@@ -969,6 +975,150 @@ paths:
                 items:
                   $ref: "#/components/schemas/OpdTrend"
 
+  # ── Billing ──
+  /bills:
+    get:
+      operationId: listBills
+      tags: [billing]
+      summary: List bills
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: paymentStatus
+          in: query
+          schema:
+            type: string
+            enum: [pending, partial, paid]
+      responses:
+        "200":
+          description: Bills list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Bill"
+    post:
+      operationId: createBill
+      tags: [billing]
+      summary: Create a bill
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBillBody"
+      responses:
+        "201":
+          description: Bill created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+
+  /bills/{id}:
+    get:
+      operationId: getBill
+      tags: [billing]
+      summary: Get bill details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Bill details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+
+  # ── Pathology ──
+  /pathology/tests:
+    get:
+      operationId: listPathologyTests
+      tags: [pathology]
+      summary: List pathology test catalog
+      responses:
+        "200":
+          description: Pathology test list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathologyTest"
+
+  /pathology/reports:
+    get:
+      operationId: listPathologyReports
+      tags: [pathology]
+      summary: List pathology reports
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, processing, completed]
+      responses:
+        "200":
+          description: Pathology reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LabReport"
+
+  # ── Radiology ──
+  /radiology/tests:
+    get:
+      operationId: listRadiologyTests
+      tags: [radiology]
+      summary: List radiology test catalog
+      responses:
+        "200":
+          description: Radiology test list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RadiologyTest"
+
+  /radiology/reports:
+    get:
+      operationId: listRadiologyReports
+      tags: [radiology]
+      summary: List radiology reports
+      parameters:
+        - name: patientId
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, processing, completed]
+      responses:
+        "200":
+          description: Radiology reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LabReport"
+
 components:
   schemas:
     HealthStatus:
@@ -1400,14 +1550,35 @@ components:
           type: ["string", "null"]
         visitId:
           type: ["integer", "null"]
+        prescriptionType:
+          type: string
+          enum: [digital, manual]
         medications:
           type: array
           items:
             $ref: "#/components/schemas/Medication"
+        headerNote:
+          type: ["string", "null"]
+        footerNote:
+          type: ["string", "null"]
         instructions:
           type: ["string", "null"]
         diagnosis:
           type: ["string", "null"]
+        surgeryRecommendation:
+          type: ["string", "null"]
+        pathologyTests:
+          type: ["array", "null"]
+          items:
+            type: string
+        radiologyTests:
+          type: ["array", "null"]
+          items:
+            type: string
+        notifyTo:
+          type: ["array", "null"]
+          items:
+            type: string
         createdAt:
           type: string
           format: date-time
@@ -1416,11 +1587,14 @@ components:
         - patientId
         - doctorId
         - medications
+        - prescriptionType
         - createdAt
 
     Medication:
       type: object
       properties:
+        category:
+          type: string
         name:
           type: string
         dosage:
@@ -1449,14 +1623,35 @@ components:
           type: integer
         visitId:
           type: ["integer", "null"]
+        prescriptionType:
+          type: string
+          enum: [digital, manual]
         medications:
           type: array
           items:
             $ref: "#/components/schemas/Medication"
+        headerNote:
+          type: ["string", "null"]
+        footerNote:
+          type: ["string", "null"]
         instructions:
           type: ["string", "null"]
         diagnosis:
           type: ["string", "null"]
+        surgeryRecommendation:
+          type: ["string", "null"]
+        pathologyTests:
+          type: ["array", "null"]
+          items:
+            type: string
+        radiologyTests:
+          type: ["array", "null"]
+          items:
+            type: string
+        notifyTo:
+          type: ["array", "null"]
+          items:
+            type: string
       required:
         - patientId
         - doctorId
@@ -2026,3 +2221,158 @@ components:
       required:
         - date
         - count
+
+    Bill:
+      type: object
+      properties:
+        id:
+          type: integer
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        billNumber:
+          type: string
+        billType:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillItem"
+        subtotal:
+          type: number
+        discount:
+          type: ["number", "null"]
+        tax:
+          type: ["number", "null"]
+        totalAmount:
+          type: number
+        paidAmount:
+          type: ["number", "null"]
+        paymentMode:
+          type: ["string", "null"]
+        paymentStatus:
+          type: string
+          enum: [pending, partial, paid]
+        notes:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - patientId
+        - billNumber
+        - billType
+        - items
+        - subtotal
+        - totalAmount
+        - paymentStatus
+        - createdAt
+
+    BillItem:
+      type: object
+      properties:
+        description:
+          type: string
+        category:
+          type: string
+        quantity:
+          type: number
+        unitPrice:
+          type: number
+        amount:
+          type: number
+      required:
+        - description
+        - category
+        - quantity
+        - unitPrice
+        - amount
+
+    CreateBillBody:
+      type: object
+      properties:
+        patientId:
+          type: integer
+        billType:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillItem"
+        subtotal:
+          type: number
+        discount:
+          type: ["number", "null"]
+        tax:
+          type: ["number", "null"]
+        totalAmount:
+          type: number
+        paymentMode:
+          type: ["string", "null"]
+        paidAmount:
+          type: ["number", "null"]
+        notes:
+          type: ["string", "null"]
+      required:
+        - patientId
+        - items
+        - subtotal
+        - totalAmount
+
+    PathologyTest:
+      type: object
+      properties:
+        id:
+          type: integer
+        testName:
+          type: string
+        testCode:
+          type: string
+        category:
+          type: string
+        sampleType:
+          type: string
+        normalRange:
+          type: ["string", "null"]
+        unit:
+          type: ["string", "null"]
+        price:
+          type: number
+        turnaroundTime:
+          type: ["string", "null"]
+      required:
+        - id
+        - testName
+        - testCode
+        - category
+        - sampleType
+        - price
+
+    RadiologyTest:
+      type: object
+      properties:
+        id:
+          type: integer
+        testName:
+          type: string
+        testCode:
+          type: string
+        category:
+          type: string
+        modality:
+          type: string
+        bodyPart:
+          type: ["string", "null"]
+        price:
+          type: number
+        preparationInstructions:
+          type: ["string", "null"]
+      required:
+        - id
+        - testName
+        - testCode
+        - category
+        - modality
+        - price

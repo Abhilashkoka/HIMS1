@@ -11,6 +11,26 @@ import {
 
 const router: IRouter = Router();
 
+const prescriptionSelect = {
+  id: prescriptionsTable.id,
+  patientId: prescriptionsTable.patientId,
+  patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+  doctorId: prescriptionsTable.doctorId,
+  doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+  visitId: prescriptionsTable.visitId,
+  prescriptionType: prescriptionsTable.prescriptionType,
+  medications: prescriptionsTable.medications,
+  headerNote: prescriptionsTable.headerNote,
+  footerNote: prescriptionsTable.footerNote,
+  instructions: prescriptionsTable.instructions,
+  diagnosis: prescriptionsTable.diagnosis,
+  surgeryRecommendation: prescriptionsTable.surgeryRecommendation,
+  pathologyTests: prescriptionsTable.pathologyTests,
+  radiologyTests: prescriptionsTable.radiologyTests,
+  notifyTo: prescriptionsTable.notifyTo,
+  createdAt: prescriptionsTable.createdAt,
+};
+
 router.get("/prescriptions", async (req, res): Promise<void> => {
   const params = ListPrescriptionsQueryParams.safeParse(req.query);
   if (!params.success) {
@@ -23,18 +43,7 @@ router.get("/prescriptions", async (req, res): Promise<void> => {
   if (params.data.visitId) conditions.push(eq(prescriptionsTable.visitId, params.data.visitId));
 
   const baseQuery = db
-    .select({
-      id: prescriptionsTable.id,
-      patientId: prescriptionsTable.patientId,
-      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
-      doctorId: prescriptionsTable.doctorId,
-      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
-      visitId: prescriptionsTable.visitId,
-      medications: prescriptionsTable.medications,
-      instructions: prescriptionsTable.instructions,
-      diagnosis: prescriptionsTable.diagnosis,
-      createdAt: prescriptionsTable.createdAt,
-    })
+    .select(prescriptionSelect)
     .from(prescriptionsTable)
     .leftJoin(patientsTable, eq(prescriptionsTable.patientId, patientsTable.id))
     .leftJoin(doctorsTable, eq(prescriptionsTable.doctorId, doctorsTable.id))
@@ -44,7 +53,7 @@ router.get("/prescriptions", async (req, res): Promise<void> => {
     ? await baseQuery.where(conditions[0])
     : await baseQuery;
 
-  res.json(ListPrescriptionsResponse.parse(prescriptions));
+  res.json(prescriptions);
 });
 
 router.post("/prescriptions", async (req, res): Promise<void> => {
@@ -58,17 +67,47 @@ router.post("/prescriptions", async (req, res): Promise<void> => {
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     visitId: parsed.data.visitId,
+    prescriptionType: parsed.data.prescriptionType || "digital",
     medications: parsed.data.medications,
+    headerNote: parsed.data.headerNote,
+    footerNote: parsed.data.footerNote,
     instructions: parsed.data.instructions,
     diagnosis: parsed.data.diagnosis,
+    surgeryRecommendation: parsed.data.surgeryRecommendation,
+    pathologyTests: parsed.data.pathologyTests,
+    radiologyTests: parsed.data.radiologyTests,
+    notifyTo: parsed.data.notifyTo,
   }).returning();
 
   const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
   await db.insert(activityLogTable).values({
     type: "prescription",
-    description: `Prescription created for ${patient?.firstName} ${patient?.lastName}`,
+    description: `${parsed.data.prescriptionType === "manual" ? "Manual" : "Digital"} prescription created for ${patient?.firstName} ${patient?.lastName}`,
     patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
   });
+
+  if (parsed.data.pathologyTests && parsed.data.pathologyTests.length > 0) {
+    const { labReportsTable } = await import("@workspace/db");
+    for (const testName of parsed.data.pathologyTests) {
+      await db.insert(labReportsTable).values({
+        patientId: parsed.data.patientId,
+        doctorId: parsed.data.doctorId,
+        testName,
+        testCategory: "pathology",
+      });
+    }
+  }
+  if (parsed.data.radiologyTests && parsed.data.radiologyTests.length > 0) {
+    const { labReportsTable } = await import("@workspace/db");
+    for (const testName of parsed.data.radiologyTests) {
+      await db.insert(labReportsTable).values({
+        patientId: parsed.data.patientId,
+        doctorId: parsed.data.doctorId,
+        testName,
+        testCategory: "radiology",
+      });
+    }
+  }
 
   res.status(201).json(prescription);
 });
@@ -81,18 +120,7 @@ router.get("/prescriptions/:id", async (req, res): Promise<void> => {
   }
 
   const [prescription] = await db
-    .select({
-      id: prescriptionsTable.id,
-      patientId: prescriptionsTable.patientId,
-      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
-      doctorId: prescriptionsTable.doctorId,
-      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
-      visitId: prescriptionsTable.visitId,
-      medications: prescriptionsTable.medications,
-      instructions: prescriptionsTable.instructions,
-      diagnosis: prescriptionsTable.diagnosis,
-      createdAt: prescriptionsTable.createdAt,
-    })
+    .select(prescriptionSelect)
     .from(prescriptionsTable)
     .leftJoin(patientsTable, eq(prescriptionsTable.patientId, patientsTable.id))
     .leftJoin(doctorsTable, eq(prescriptionsTable.doctorId, doctorsTable.id))
@@ -103,7 +131,7 @@ router.get("/prescriptions/:id", async (req, res): Promise<void> => {
     return;
   }
 
-  res.json(GetPrescriptionResponse.parse(prescription));
+  res.json(prescription);
 });
 
 export default router;

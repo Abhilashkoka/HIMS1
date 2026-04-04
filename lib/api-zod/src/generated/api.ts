@@ -504,8 +504,10 @@ export const ListPrescriptionsResponseItem = zod.object({
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   visitId: zod.number().nullish(),
+  prescriptionType: zod.enum(["digital", "manual"]),
   medications: zod.array(
     zod.object({
+      category: zod.string().optional(),
       name: zod.string(),
       dosage: zod.string(),
       frequency: zod.string(),
@@ -514,8 +516,14 @@ export const ListPrescriptionsResponseItem = zod.object({
       instructions: zod.string().nullish(),
     }),
   ),
+  headerNote: zod.string().nullish(),
+  footerNote: zod.string().nullish(),
   instructions: zod.string().nullish(),
   diagnosis: zod.string().nullish(),
+  surgeryRecommendation: zod.string().nullish(),
+  pathologyTests: zod.array(zod.string()).nullish(),
+  radiologyTests: zod.array(zod.string()).nullish(),
+  notifyTo: zod.array(zod.string()).nullish(),
   createdAt: zod.coerce.date(),
 });
 export const ListPrescriptionsResponse = zod.array(
@@ -529,8 +537,10 @@ export const CreatePrescriptionBody = zod.object({
   patientId: zod.number(),
   doctorId: zod.number(),
   visitId: zod.number().nullish(),
+  prescriptionType: zod.enum(["digital", "manual"]).optional(),
   medications: zod.array(
     zod.object({
+      category: zod.string().optional(),
       name: zod.string(),
       dosage: zod.string(),
       frequency: zod.string(),
@@ -539,8 +549,14 @@ export const CreatePrescriptionBody = zod.object({
       instructions: zod.string().nullish(),
     }),
   ),
+  headerNote: zod.string().nullish(),
+  footerNote: zod.string().nullish(),
   instructions: zod.string().nullish(),
   diagnosis: zod.string().nullish(),
+  surgeryRecommendation: zod.string().nullish(),
+  pathologyTests: zod.array(zod.string()).nullish(),
+  radiologyTests: zod.array(zod.string()).nullish(),
+  notifyTo: zod.array(zod.string()).nullish(),
 });
 
 /**
@@ -557,8 +573,10 @@ export const GetPrescriptionResponse = zod.object({
   doctorId: zod.number(),
   doctorName: zod.string().nullish(),
   visitId: zod.number().nullish(),
+  prescriptionType: zod.enum(["digital", "manual"]),
   medications: zod.array(
     zod.object({
+      category: zod.string().optional(),
       name: zod.string(),
       dosage: zod.string(),
       frequency: zod.string(),
@@ -567,8 +585,14 @@ export const GetPrescriptionResponse = zod.object({
       instructions: zod.string().nullish(),
     }),
   ),
+  headerNote: zod.string().nullish(),
+  footerNote: zod.string().nullish(),
   instructions: zod.string().nullish(),
   diagnosis: zod.string().nullish(),
+  surgeryRecommendation: zod.string().nullish(),
+  pathologyTests: zod.array(zod.string()).nullish(),
+  radiologyTests: zod.array(zod.string()).nullish(),
+  notifyTo: zod.array(zod.string()).nullish(),
   createdAt: zod.coerce.date(),
 });
 
@@ -1037,3 +1061,186 @@ export const GetOpdTrendsResponseItem = zod.object({
   count: zod.number(),
 });
 export const GetOpdTrendsResponse = zod.array(GetOpdTrendsResponseItem);
+
+/**
+ * @summary List bills
+ */
+export const ListBillsQueryParams = zod.object({
+  patientId: zod.coerce.number().optional(),
+  paymentStatus: zod.enum(["pending", "partial", "paid"]).optional(),
+});
+
+export const ListBillsResponseItem = zod.object({
+  id: zod.number(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  billNumber: zod.string(),
+  billType: zod.string(),
+  items: zod.array(
+    zod.object({
+      description: zod.string(),
+      category: zod.string(),
+      quantity: zod.number(),
+      unitPrice: zod.number(),
+      amount: zod.number(),
+    }),
+  ),
+  subtotal: zod.number(),
+  discount: zod.number().nullish(),
+  tax: zod.number().nullish(),
+  totalAmount: zod.number(),
+  paidAmount: zod.number().nullish(),
+  paymentMode: zod.string().nullish(),
+  paymentStatus: zod.enum(["pending", "partial", "paid"]),
+  notes: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListBillsResponse = zod.array(ListBillsResponseItem);
+
+/**
+ * @summary Create a bill
+ */
+export const CreateBillBody = zod.object({
+  patientId: zod.number(),
+  billType: zod.string().optional(),
+  items: zod.array(
+    zod.object({
+      description: zod.string(),
+      category: zod.string(),
+      quantity: zod.number(),
+      unitPrice: zod.number(),
+      amount: zod.number(),
+    }),
+  ),
+  subtotal: zod.number(),
+  discount: zod.number().nullish(),
+  tax: zod.number().nullish(),
+  totalAmount: zod.number(),
+  paymentMode: zod.string().nullish(),
+  paidAmount: zod.number().nullish(),
+  notes: zod.string().nullish(),
+});
+
+/**
+ * @summary Get bill details
+ */
+export const GetBillParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetBillResponse = zod.object({
+  id: zod.number(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  billNumber: zod.string(),
+  billType: zod.string(),
+  items: zod.array(
+    zod.object({
+      description: zod.string(),
+      category: zod.string(),
+      quantity: zod.number(),
+      unitPrice: zod.number(),
+      amount: zod.number(),
+    }),
+  ),
+  subtotal: zod.number(),
+  discount: zod.number().nullish(),
+  tax: zod.number().nullish(),
+  totalAmount: zod.number(),
+  paidAmount: zod.number().nullish(),
+  paymentMode: zod.string().nullish(),
+  paymentStatus: zod.enum(["pending", "partial", "paid"]),
+  notes: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List pathology test catalog
+ */
+export const ListPathologyTestsResponseItem = zod.object({
+  id: zod.number(),
+  testName: zod.string(),
+  testCode: zod.string(),
+  category: zod.string(),
+  sampleType: zod.string(),
+  normalRange: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  price: zod.number(),
+  turnaroundTime: zod.string().nullish(),
+});
+export const ListPathologyTestsResponse = zod.array(
+  ListPathologyTestsResponseItem,
+);
+
+/**
+ * @summary List pathology reports
+ */
+export const ListPathologyReportsQueryParams = zod.object({
+  patientId: zod.coerce.number().optional(),
+  status: zod.enum(["pending", "processing", "completed"]).optional(),
+});
+
+export const ListPathologyReportsResponseItem = zod.object({
+  id: zod.number(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  doctorId: zod.number(),
+  doctorName: zod.string().nullish(),
+  testName: zod.string(),
+  testCategory: zod.string(),
+  status: zod.enum(["pending", "processing", "completed"]),
+  results: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  remarks: zod.string().nullish(),
+  orderedAt: zod.coerce.date(),
+  completedAt: zod.coerce.date().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathologyReportsResponse = zod.array(
+  ListPathologyReportsResponseItem,
+);
+
+/**
+ * @summary List radiology test catalog
+ */
+export const ListRadiologyTestsResponseItem = zod.object({
+  id: zod.number(),
+  testName: zod.string(),
+  testCode: zod.string(),
+  category: zod.string(),
+  modality: zod.string(),
+  bodyPart: zod.string().nullish(),
+  price: zod.number(),
+  preparationInstructions: zod.string().nullish(),
+});
+export const ListRadiologyTestsResponse = zod.array(
+  ListRadiologyTestsResponseItem,
+);
+
+/**
+ * @summary List radiology reports
+ */
+export const ListRadiologyReportsQueryParams = zod.object({
+  patientId: zod.coerce.number().optional(),
+  status: zod.enum(["pending", "processing", "completed"]).optional(),
+});
+
+export const ListRadiologyReportsResponseItem = zod.object({
+  id: zod.number(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  doctorId: zod.number(),
+  doctorName: zod.string().nullish(),
+  testName: zod.string(),
+  testCategory: zod.string(),
+  status: zod.enum(["pending", "processing", "completed"]),
+  results: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  remarks: zod.string().nullish(),
+  orderedAt: zod.coerce.date(),
+  completedAt: zod.coerce.date().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListRadiologyReportsResponse = zod.array(
+  ListRadiologyReportsResponseItem,
+);

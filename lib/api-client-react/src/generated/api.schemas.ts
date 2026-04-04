@@ -329,7 +329,16 @@ export interface UpdateOpdVisitBody {
   status?: UpdateOpdVisitBodyStatus;
 }
 
+export type PrescriptionPrescriptionType =
+  (typeof PrescriptionPrescriptionType)[keyof typeof PrescriptionPrescriptionType];
+
+export const PrescriptionPrescriptionType = {
+  digital: "digital",
+  manual: "manual",
+} as const;
+
 export interface Medication {
+  category?: string;
   name: string;
   dosage: string;
   frequency: string;
@@ -349,24 +358,58 @@ export interface Prescription {
   doctorName?: string | null;
   /** @nullable */
   visitId?: number | null;
+  prescriptionType: PrescriptionPrescriptionType;
   medications: Medication[];
+  /** @nullable */
+  headerNote?: string | null;
+  /** @nullable */
+  footerNote?: string | null;
   /** @nullable */
   instructions?: string | null;
   /** @nullable */
   diagnosis?: string | null;
+  /** @nullable */
+  surgeryRecommendation?: string | null;
+  /** @nullable */
+  pathologyTests?: string[] | null;
+  /** @nullable */
+  radiologyTests?: string[] | null;
+  /** @nullable */
+  notifyTo?: string[] | null;
   createdAt: string;
 }
+
+export type CreatePrescriptionBodyPrescriptionType =
+  (typeof CreatePrescriptionBodyPrescriptionType)[keyof typeof CreatePrescriptionBodyPrescriptionType];
+
+export const CreatePrescriptionBodyPrescriptionType = {
+  digital: "digital",
+  manual: "manual",
+} as const;
 
 export interface CreatePrescriptionBody {
   patientId: number;
   doctorId: number;
   /** @nullable */
   visitId?: number | null;
+  prescriptionType?: CreatePrescriptionBodyPrescriptionType;
   medications: Medication[];
+  /** @nullable */
+  headerNote?: string | null;
+  /** @nullable */
+  footerNote?: string | null;
   /** @nullable */
   instructions?: string | null;
   /** @nullable */
   diagnosis?: string | null;
+  /** @nullable */
+  surgeryRecommendation?: string | null;
+  /** @nullable */
+  pathologyTests?: string[] | null;
+  /** @nullable */
+  radiologyTests?: string[] | null;
+  /** @nullable */
+  notifyTo?: string[] | null;
 }
 
 export type LabReportStatus =
@@ -805,6 +848,93 @@ export interface OpdTrend {
   count: number;
 }
 
+export type BillPaymentStatus =
+  (typeof BillPaymentStatus)[keyof typeof BillPaymentStatus];
+
+export const BillPaymentStatus = {
+  pending: "pending",
+  partial: "partial",
+  paid: "paid",
+} as const;
+
+export interface BillItem {
+  description: string;
+  category: string;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+}
+
+export interface Bill {
+  id: number;
+  patientId: number;
+  /** @nullable */
+  patientName?: string | null;
+  billNumber: string;
+  billType: string;
+  items: BillItem[];
+  subtotal: number;
+  /** @nullable */
+  discount?: number | null;
+  /** @nullable */
+  tax?: number | null;
+  totalAmount: number;
+  /** @nullable */
+  paidAmount?: number | null;
+  /** @nullable */
+  paymentMode?: string | null;
+  paymentStatus: BillPaymentStatus;
+  /** @nullable */
+  notes?: string | null;
+  createdAt: string;
+}
+
+export interface CreateBillBody {
+  patientId: number;
+  billType?: string;
+  items: BillItem[];
+  subtotal: number;
+  /** @nullable */
+  discount?: number | null;
+  /** @nullable */
+  tax?: number | null;
+  totalAmount: number;
+  /** @nullable */
+  paymentMode?: string | null;
+  /** @nullable */
+  paidAmount?: number | null;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export interface PathologyTest {
+  id: number;
+  testName: string;
+  testCode: string;
+  category: string;
+  sampleType: string;
+  /** @nullable */
+  normalRange?: string | null;
+  /** @nullable */
+  unit?: string | null;
+  price: number;
+  /** @nullable */
+  turnaroundTime?: string | null;
+}
+
+export interface RadiologyTest {
+  id: number;
+  testName: string;
+  testCode: string;
+  category: string;
+  modality: string;
+  /** @nullable */
+  bodyPart?: string | null;
+  price: number;
+  /** @nullable */
+  preparationInstructions?: string | null;
+}
+
 export type ListPatientsParams = {
   search?: string;
   limit?: number;
@@ -904,3 +1034,45 @@ export const ListAppointmentsStatus = {
 export type GetRecentActivityParams = {
   limit?: number;
 };
+
+export type ListBillsParams = {
+  patientId?: number;
+  paymentStatus?: ListBillsPaymentStatus;
+};
+
+export type ListBillsPaymentStatus =
+  (typeof ListBillsPaymentStatus)[keyof typeof ListBillsPaymentStatus];
+
+export const ListBillsPaymentStatus = {
+  pending: "pending",
+  partial: "partial",
+  paid: "paid",
+} as const;
+
+export type ListPathologyReportsParams = {
+  patientId?: number;
+  status?: ListPathologyReportsStatus;
+};
+
+export type ListPathologyReportsStatus =
+  (typeof ListPathologyReportsStatus)[keyof typeof ListPathologyReportsStatus];
+
+export const ListPathologyReportsStatus = {
+  pending: "pending",
+  processing: "processing",
+  completed: "completed",
+} as const;
+
+export type ListRadiologyReportsParams = {
+  patientId?: number;
+  status?: ListRadiologyReportsStatus;
+};
+
+export type ListRadiologyReportsStatus =
+  (typeof ListRadiologyReportsStatus)[keyof typeof ListRadiologyReportsStatus];
+
+export const ListRadiologyReportsStatus = {
+  pending: "pending",
+  processing: "processing",
+  completed: "completed",
+} as const;
