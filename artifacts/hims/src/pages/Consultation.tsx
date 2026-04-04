@@ -535,23 +535,6 @@ export default function Consultation() {
                         <span className="text-[11px] font-medium text-orange-700">Manual Prescription</span>
                       </button>
                     </div>
-                    {prescriptions && prescriptions.length > 0 && (
-                      <div className="mt-2 space-y-1.5">
-                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Recent ({prescriptions.length})</p>
-                        {prescriptions.slice(0, 3).map((rx) => (
-                          <div key={rx.id} className="flex items-center justify-between py-1 px-2 rounded bg-muted/30 text-xs">
-                            <div className="flex items-center gap-2">
-                              {rx.prescriptionType === "digital" ? <Monitor className="h-3 w-3 text-primary" /> : <Camera className="h-3 w-3 text-orange-500" />}
-                              <span className="font-medium">{format(new Date(rx.createdAt), "MMM d, yyyy")}</span>
-                              <Badge variant="outline" className="text-[9px] capitalize h-4 px-1">{rx.prescriptionType}</Badge>
-                            </div>
-                            <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handlePrintPrescription(rx)}>
-                              <Printer className="h-3 w-3" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -597,6 +580,40 @@ export default function Consultation() {
               </Card>
 
             </div>
+
+            <SectionHeader title="Prescriptions" icon={<FileText className="h-4 w-4 text-indigo-600" />} />
+            {!prescriptions || prescriptions.length === 0 ? (
+              <TableEmpty cols={6} headers={["Date", "Type", "Doctor", "Diagnosis", "Medicines", "Actions"]} />
+            ) : (
+              <div className="border rounded-md overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead><tr className="bg-muted/40 text-xs text-muted-foreground">
+                    <th className="text-left py-2 px-3 font-medium">Date</th>
+                    <th className="text-left py-2 px-3 font-medium">Type</th>
+                    <th className="text-left py-2 px-3 font-medium">Doctor</th>
+                    <th className="text-left py-2 px-3 font-medium">Diagnosis</th>
+                    <th className="text-left py-2 px-3 font-medium">Medicines</th>
+                    <th className="text-right py-2 px-3 font-medium">Actions</th>
+                  </tr></thead>
+                  <tbody>
+                    {prescriptions.map((rx) => (
+                      <tr key={rx.id} className="border-t">
+                        <td className="py-2 px-3 text-xs">{format(new Date(rx.createdAt), "MMM d, yyyy")}</td>
+                        <td className="py-2 px-3"><Badge variant="outline" className={`text-[10px] capitalize ${rx.prescriptionType === "digital" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-orange-50 text-orange-700 border-orange-200"}`}>{rx.prescriptionType}</Badge></td>
+                        <td className="py-2 px-3 text-xs">{rx.doctorName || "--"}</td>
+                        <td className="py-2 px-3 text-xs">{rx.diagnosis || "--"}</td>
+                        <td className="py-2 px-3 text-xs">{Array.isArray(rx.medications) ? (rx.medications as Array<{ name: string }>).map((m) => m.name).join(", ") : "--"}</td>
+                        <td className="py-2 px-3 text-right">
+                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => handlePrintPrescription(rx)}>
+                            <Printer className="h-3.5 w-3.5" />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <SectionHeader title="Medication" icon={<Pill className="h-4 w-4 text-green-600" />} />
             {!prescriptions || prescriptions.length === 0 ? (
