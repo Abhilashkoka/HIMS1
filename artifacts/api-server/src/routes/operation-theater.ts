@@ -1,0 +1,469 @@
+import { Router } from "express";
+import { eq, and, desc, sql, gte, lte } from "drizzle-orm";
+import { db } from "@workspace/db";
+import {
+  otRoomsTable,
+  otBookingsTable,
+  patientsTable,
+  doctorsTable,
+  casesTable,
+  activityLogTable,
+} from "@workspace/db/schema";
+import {
+  ListOtRoomsQueryParams,
+  ListOtRoomsResponseItem,
+  CreateOtRoomBody,
+  UpdateOtRoomBody,
+  ListOtBookingsQueryParams,
+  ListOtBookingsResponseItem,
+  CreateOtBookingBody,
+  UpdateOtBookingBody,
+} from "@workspace/api-zod";
+
+const router = Router();
+
+router.get("/ot/rooms", async (req, res): Promise<void> => {
+  const params = ListOtRoomsQueryParams.safeParse(req.query);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const query = db
+    .select()
+    .from(otRoomsTable)
+    .orderBy(otRoomsTable.roomNumber);
+
+  if (params.data.status) {
+    query.where(eq(otRoomsTable.status, params.data.status));
+  }
+
+  const rooms = await query;
+  res.json(rooms.map((r) => ListOtRoomsResponseItem.parse(r)));
+});
+
+router.get("/ot/rooms/:id", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid ID" });
+    return;
+  }
+
+  const [room] = await db
+    .select()
+    .from(otRoomsTable)
+    .where(eq(otRoomsTable.id, id));
+
+  if (!room) {
+    res.status(404).json({ error: "OT room not found" });
+    return;
+  }
+
+  res.json(ListOtRoomsResponseItem.parse(room));
+});
+
+router.post("/ot/rooms", async (req, res): Promise<void> => {
+  const body = CreateOtRoomBody.safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({ error: body.error.message });
+    return;
+  }
+
+  const [room] = await db
+    .insert(otRoomsTable)
+    .values(body.data)
+    .returning();
+
+  await db.insert(activityLogTable).values({
+    type: "ot_room_created",
+    description: `OT room ${room.name} (${room.roomNumber}) created`,
+  });
+
+  res.status(201).json(ListOtRoomsResponseItem.parse(room));
+});
+
+router.patch("/ot/rooms/:id", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid ID" });
+    return;
+  }
+
+  const body = UpdateOtRoomBody.safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({ error: body.error.message });
+    return;
+  }
+
+  const [room] = await db
+    .update(otRoomsTable)
+    .set(body.data)
+    .where(eq(otRoomsTable.id, id))
+    .returning();
+
+  if (!room) {
+    res.status(404).json({ error: "OT room not found" });
+    return;
+  }
+
+  res.json(ListOtRoomsResponseItem.parse(room));
+});
+
+router.get("/ot/bookings", async (req, res): Promise<void> => {
+  const params = ListOtBookingsQueryParams.safeParse(req.query);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const conditions: any[] = [];
+  if (params.data.status) {
+    conditions.push(eq(otBookingsTable.status, params.data.status));
+  }
+  if (params.data.otRoomId) {
+    conditions.push(eq(otBookingsTable.otRoomId, params.data.otRoomId));
+  }
+  if (params.data.date) {
+    const dayStart = new Date(params.data.date);
+    dayStart.setHours(0, 0, 0, 0);
+    const dayEnd = new Date(params.data.date);
+    dayEnd.setHours(23, 59, 59, 999);
+    conditions.push(gte(otBookingsTable.operationDate, dayStart));
+    conditions.push(lte(otBookingsTable.operationDate, dayEnd));
+  }
+
+  const bookings = await db
+    .select({
+      id: otBookingsTable.id,
+      otRoomId: otBookingsTable.otRoomId,
+      otRoomName: otRoomsTable.name,
+      otRoomNumber: otRoomsTable.roomNumber,
+      patientId: otBookingsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientMrn: patientsTable.mrn,
+      doctorId: otBookingsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      caseId: otBookingsTable.caseId,
+      caseNumber: casesTable.caseNumber,
+      operationCategory: otBookingsTable.operationCategory,
+      operationName: otBookingsTable.operationName,
+      operationType: otBookingsTable.operationType,
+      description: otBookingsTable.description,
+      operationDate: otBookingsTable.operationDate,
+      startTime: otBookingsTable.startTime,
+      endTime: otBookingsTable.endTime,
+      status: otBookingsTable.status,
+      assistantConsultant1: otBookingsTable.assistantConsultant1,
+      assistantConsultant2: otBookingsTable.assistantConsultant2,
+      anesthetist: otBookingsTable.anesthetist,
+      anesthesiaType: otBookingsTable.anesthesiaType,
+      otTechnician: otBookingsTable.otTechnician,
+      otAssistant: otBookingsTable.otAssistant,
+      remark: otBookingsTable.remark,
+      result: otBookingsTable.result,
+      serialNo: otBookingsTable.serialNo,
+      manufacturer: otBookingsTable.manufacturer,
+      iolName: otBookingsTable.iolName,
+      iolModel: otBookingsTable.iolModel,
+      batchNo: otBookingsTable.batchNo,
+      iolType: otBookingsTable.iolType,
+      axialLength: otBookingsTable.axialLength,
+      aConstant: otBookingsTable.aConstant,
+      iolPower: otBookingsTable.iolPower,
+      optinDioptor: otBookingsTable.optinDioptor,
+      acPc: otBookingsTable.acPc,
+      mfgDate: otBookingsTable.mfgDate,
+      expiryDate: otBookingsTable.expiryDate,
+      supplier: otBookingsTable.supplier,
+      purchasePrice: otBookingsTable.purchasePrice,
+      mrp: otBookingsTable.mrp,
+      invoiceNo: otBookingsTable.invoiceNo,
+      createdAt: otBookingsTable.createdAt,
+      updatedAt: otBookingsTable.updatedAt,
+    })
+    .from(otBookingsTable)
+    .leftJoin(otRoomsTable, eq(otBookingsTable.otRoomId, otRoomsTable.id))
+    .leftJoin(patientsTable, eq(otBookingsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(otBookingsTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(otBookingsTable.caseId, casesTable.id))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(otBookingsTable.operationDate));
+
+  res.json(bookings.map((b) => ListOtBookingsResponseItem.parse(b)));
+});
+
+router.get("/ot/bookings/:id", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid ID" });
+    return;
+  }
+
+  const [booking] = await db
+    .select({
+      id: otBookingsTable.id,
+      otRoomId: otBookingsTable.otRoomId,
+      otRoomName: otRoomsTable.name,
+      otRoomNumber: otRoomsTable.roomNumber,
+      patientId: otBookingsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientMrn: patientsTable.mrn,
+      doctorId: otBookingsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      caseId: otBookingsTable.caseId,
+      caseNumber: casesTable.caseNumber,
+      operationCategory: otBookingsTable.operationCategory,
+      operationName: otBookingsTable.operationName,
+      operationType: otBookingsTable.operationType,
+      description: otBookingsTable.description,
+      operationDate: otBookingsTable.operationDate,
+      startTime: otBookingsTable.startTime,
+      endTime: otBookingsTable.endTime,
+      status: otBookingsTable.status,
+      assistantConsultant1: otBookingsTable.assistantConsultant1,
+      assistantConsultant2: otBookingsTable.assistantConsultant2,
+      anesthetist: otBookingsTable.anesthetist,
+      anesthesiaType: otBookingsTable.anesthesiaType,
+      otTechnician: otBookingsTable.otTechnician,
+      otAssistant: otBookingsTable.otAssistant,
+      remark: otBookingsTable.remark,
+      result: otBookingsTable.result,
+      serialNo: otBookingsTable.serialNo,
+      manufacturer: otBookingsTable.manufacturer,
+      iolName: otBookingsTable.iolName,
+      iolModel: otBookingsTable.iolModel,
+      batchNo: otBookingsTable.batchNo,
+      iolType: otBookingsTable.iolType,
+      axialLength: otBookingsTable.axialLength,
+      aConstant: otBookingsTable.aConstant,
+      iolPower: otBookingsTable.iolPower,
+      optinDioptor: otBookingsTable.optinDioptor,
+      acPc: otBookingsTable.acPc,
+      mfgDate: otBookingsTable.mfgDate,
+      expiryDate: otBookingsTable.expiryDate,
+      supplier: otBookingsTable.supplier,
+      purchasePrice: otBookingsTable.purchasePrice,
+      mrp: otBookingsTable.mrp,
+      invoiceNo: otBookingsTable.invoiceNo,
+      createdAt: otBookingsTable.createdAt,
+      updatedAt: otBookingsTable.updatedAt,
+    })
+    .from(otBookingsTable)
+    .leftJoin(otRoomsTable, eq(otBookingsTable.otRoomId, otRoomsTable.id))
+    .leftJoin(patientsTable, eq(otBookingsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(otBookingsTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(otBookingsTable.caseId, casesTable.id))
+    .where(eq(otBookingsTable.id, id));
+
+  if (!booking) {
+    res.status(404).json({ error: "OT booking not found" });
+    return;
+  }
+
+  res.json(ListOtBookingsResponseItem.parse(booking));
+});
+
+router.post("/ot/bookings", async (req, res): Promise<void> => {
+  const body = CreateOtBookingBody.safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({ error: body.error.message });
+    return;
+  }
+
+  const [room] = await db
+    .select()
+    .from(otRoomsTable)
+    .where(eq(otRoomsTable.id, body.data.otRoomId));
+
+  if (!room) {
+    res.status(404).json({ error: "OT room not found" });
+    return;
+  }
+
+  if (room.status !== "available") {
+    res.status(409).json({ error: "OT room is not available" });
+    return;
+  }
+
+  const [booking] = await db
+    .insert(otBookingsTable)
+    .values(body.data)
+    .returning();
+
+  await db
+    .update(otRoomsTable)
+    .set({ status: "blocked" })
+    .where(eq(otRoomsTable.id, body.data.otRoomId));
+
+  await db.insert(activityLogTable).values({
+    type: "ot_booking_created",
+    description: `OT booking created for room ${room.roomNumber} - ${body.data.operationCategory}`,
+  });
+
+  const [full] = await db
+    .select({
+      id: otBookingsTable.id,
+      otRoomId: otBookingsTable.otRoomId,
+      otRoomName: otRoomsTable.name,
+      otRoomNumber: otRoomsTable.roomNumber,
+      patientId: otBookingsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientMrn: patientsTable.mrn,
+      doctorId: otBookingsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      caseId: otBookingsTable.caseId,
+      caseNumber: casesTable.caseNumber,
+      operationCategory: otBookingsTable.operationCategory,
+      operationName: otBookingsTable.operationName,
+      operationType: otBookingsTable.operationType,
+      description: otBookingsTable.description,
+      operationDate: otBookingsTable.operationDate,
+      startTime: otBookingsTable.startTime,
+      endTime: otBookingsTable.endTime,
+      status: otBookingsTable.status,
+      assistantConsultant1: otBookingsTable.assistantConsultant1,
+      assistantConsultant2: otBookingsTable.assistantConsultant2,
+      anesthetist: otBookingsTable.anesthetist,
+      anesthesiaType: otBookingsTable.anesthesiaType,
+      otTechnician: otBookingsTable.otTechnician,
+      otAssistant: otBookingsTable.otAssistant,
+      remark: otBookingsTable.remark,
+      result: otBookingsTable.result,
+      serialNo: otBookingsTable.serialNo,
+      manufacturer: otBookingsTable.manufacturer,
+      iolName: otBookingsTable.iolName,
+      iolModel: otBookingsTable.iolModel,
+      batchNo: otBookingsTable.batchNo,
+      iolType: otBookingsTable.iolType,
+      axialLength: otBookingsTable.axialLength,
+      aConstant: otBookingsTable.aConstant,
+      iolPower: otBookingsTable.iolPower,
+      optinDioptor: otBookingsTable.optinDioptor,
+      acPc: otBookingsTable.acPc,
+      mfgDate: otBookingsTable.mfgDate,
+      expiryDate: otBookingsTable.expiryDate,
+      supplier: otBookingsTable.supplier,
+      purchasePrice: otBookingsTable.purchasePrice,
+      mrp: otBookingsTable.mrp,
+      invoiceNo: otBookingsTable.invoiceNo,
+      createdAt: otBookingsTable.createdAt,
+      updatedAt: otBookingsTable.updatedAt,
+    })
+    .from(otBookingsTable)
+    .leftJoin(otRoomsTable, eq(otBookingsTable.otRoomId, otRoomsTable.id))
+    .leftJoin(patientsTable, eq(otBookingsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(otBookingsTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(otBookingsTable.caseId, casesTable.id))
+    .where(eq(otBookingsTable.id, booking.id));
+
+  res.status(201).json(ListOtBookingsResponseItem.parse(full));
+});
+
+router.patch("/ot/bookings/:id", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid ID" });
+    return;
+  }
+
+  const body = UpdateOtBookingBody.safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({ error: body.error.message });
+    return;
+  }
+
+  const [existing] = await db
+    .select()
+    .from(otBookingsTable)
+    .where(eq(otBookingsTable.id, id));
+
+  if (!existing) {
+    res.status(404).json({ error: "OT booking not found" });
+    return;
+  }
+
+  await db
+    .update(otBookingsTable)
+    .set(body.data)
+    .where(eq(otBookingsTable.id, id));
+
+  if (body.data.status === "completed" || body.data.status === "cancelled") {
+    const otherActive = await db
+      .select({ id: otBookingsTable.id })
+      .from(otBookingsTable)
+      .where(
+        and(
+          eq(otBookingsTable.otRoomId, existing.otRoomId),
+          eq(otBookingsTable.status, "scheduled"),
+        )
+      )
+      .limit(1);
+
+    if (otherActive.length === 0) {
+      await db
+        .update(otRoomsTable)
+        .set({ status: "available" })
+        .where(eq(otRoomsTable.id, existing.otRoomId));
+    }
+  }
+
+  const [full] = await db
+    .select({
+      id: otBookingsTable.id,
+      otRoomId: otBookingsTable.otRoomId,
+      otRoomName: otRoomsTable.name,
+      otRoomNumber: otRoomsTable.roomNumber,
+      patientId: otBookingsTable.patientId,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientMrn: patientsTable.mrn,
+      doctorId: otBookingsTable.doctorId,
+      doctorName: sql<string>`concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
+      caseId: otBookingsTable.caseId,
+      caseNumber: casesTable.caseNumber,
+      operationCategory: otBookingsTable.operationCategory,
+      operationName: otBookingsTable.operationName,
+      operationType: otBookingsTable.operationType,
+      description: otBookingsTable.description,
+      operationDate: otBookingsTable.operationDate,
+      startTime: otBookingsTable.startTime,
+      endTime: otBookingsTable.endTime,
+      status: otBookingsTable.status,
+      assistantConsultant1: otBookingsTable.assistantConsultant1,
+      assistantConsultant2: otBookingsTable.assistantConsultant2,
+      anesthetist: otBookingsTable.anesthetist,
+      anesthesiaType: otBookingsTable.anesthesiaType,
+      otTechnician: otBookingsTable.otTechnician,
+      otAssistant: otBookingsTable.otAssistant,
+      remark: otBookingsTable.remark,
+      result: otBookingsTable.result,
+      serialNo: otBookingsTable.serialNo,
+      manufacturer: otBookingsTable.manufacturer,
+      iolName: otBookingsTable.iolName,
+      iolModel: otBookingsTable.iolModel,
+      batchNo: otBookingsTable.batchNo,
+      iolType: otBookingsTable.iolType,
+      axialLength: otBookingsTable.axialLength,
+      aConstant: otBookingsTable.aConstant,
+      iolPower: otBookingsTable.iolPower,
+      optinDioptor: otBookingsTable.optinDioptor,
+      acPc: otBookingsTable.acPc,
+      mfgDate: otBookingsTable.mfgDate,
+      expiryDate: otBookingsTable.expiryDate,
+      supplier: otBookingsTable.supplier,
+      purchasePrice: otBookingsTable.purchasePrice,
+      mrp: otBookingsTable.mrp,
+      invoiceNo: otBookingsTable.invoiceNo,
+      createdAt: otBookingsTable.createdAt,
+      updatedAt: otBookingsTable.updatedAt,
+    })
+    .from(otBookingsTable)
+    .leftJoin(otRoomsTable, eq(otBookingsTable.otRoomId, otRoomsTable.id))
+    .leftJoin(patientsTable, eq(otBookingsTable.patientId, patientsTable.id))
+    .leftJoin(doctorsTable, eq(otBookingsTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(otBookingsTable.caseId, casesTable.id))
+    .where(eq(otBookingsTable.id, id));
+
+  res.json(ListOtBookingsResponseItem.parse(full));
+});
+
+export default router;

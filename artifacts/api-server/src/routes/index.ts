@@ -16,11 +16,13 @@ import settingsRouter from "./settings";
 import dashboardRouter from "./dashboard";
 import aiRouter from "./ai";
 import casesRouter from "./cases";
+import otRouter from "./operation-theater";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
 router.use(casesRouter);
+router.use(otRouter);
 router.use(patientsRouter);
 router.use(departmentsRouter);
 router.use(doctorsRouter);

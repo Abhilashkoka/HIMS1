@@ -39,6 +39,8 @@ tags:
     description: Pathology test catalog and management
   - name: radiology
     description: Radiology test catalog and management
+  - name: operation-theater
+    description: Operation theater rooms and booking management
 
 paths:
   /healthz:
@@ -1203,6 +1205,177 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/LabReport"
+
+  # ── Operation Theater Rooms ──
+  /ot/rooms:
+    get:
+      operationId: listOtRooms
+      tags: [operation-theater]
+      summary: List all OT rooms
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [available, blocked, maintenance]
+      responses:
+        "200":
+          description: OT room list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OtRoom"
+    post:
+      operationId: createOtRoom
+      tags: [operation-theater]
+      summary: Create an OT room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOtRoomBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtRoom"
+
+  /ot/rooms/{id}:
+    get:
+      operationId: getOtRoom
+      tags: [operation-theater]
+      summary: Get an OT room
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: OT room details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtRoom"
+    patch:
+      operationId: updateOtRoom
+      tags: [operation-theater]
+      summary: Update an OT room
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOtRoomBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtRoom"
+
+  # ── OT Bookings ──
+  /ot/bookings:
+    get:
+      operationId: listOtBookings
+      tags: [operation-theater]
+      summary: List OT bookings
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [scheduled, in_progress, completed, cancelled]
+        - name: otRoomId
+          in: query
+          schema:
+            type: integer
+        - name: date
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: OT booking list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OtBooking"
+    post:
+      operationId: createOtBooking
+      tags: [operation-theater]
+      summary: Create an OT booking
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOtBookingBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtBooking"
+
+  /ot/bookings/{id}:
+    get:
+      operationId: getOtBooking
+      tags: [operation-theater]
+      summary: Get an OT booking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: OT booking details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtBooking"
+    patch:
+      operationId: updateOtBooking
+      tags: [operation-theater]
+      summary: Update an OT booking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOtBookingBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtBooking"
 
 components:
   schemas:
@@ -2539,3 +2712,288 @@ components:
         - category
         - modality
         - price
+
+    OtRoom:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        roomNumber:
+          type: string
+        status:
+          type: string
+          enum: [available, blocked, maintenance]
+        equipment:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - roomNumber
+        - status
+        - createdAt
+
+    CreateOtRoomBody:
+      type: object
+      properties:
+        name:
+          type: string
+        roomNumber:
+          type: string
+        status:
+          type: string
+          enum: [available, blocked, maintenance]
+        equipment:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+      required:
+        - name
+        - roomNumber
+
+    UpdateOtRoomBody:
+      type: object
+      properties:
+        name:
+          type: string
+        roomNumber:
+          type: string
+        status:
+          type: string
+          enum: [available, blocked, maintenance]
+        equipment:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+
+    OtBooking:
+      type: object
+      properties:
+        id:
+          type: integer
+        otRoomId:
+          type: integer
+        otRoomName:
+          type: ["string", "null"]
+        otRoomNumber:
+          type: ["string", "null"]
+        patientId:
+          type: integer
+        patientName:
+          type: ["string", "null"]
+        patientMrn:
+          type: ["string", "null"]
+        doctorId:
+          type: integer
+        doctorName:
+          type: ["string", "null"]
+        caseId:
+          type: ["integer", "null"]
+        caseNumber:
+          type: ["string", "null"]
+        operationCategory:
+          type: string
+        operationName:
+          type: ["string", "null"]
+        operationType:
+          type: ["string", "null"]
+        description:
+          type: string
+        operationDate:
+          type: string
+          format: date-time
+        startTime:
+          type: ["string", "null"]
+        endTime:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [scheduled, in_progress, completed, cancelled]
+        assistantConsultant1:
+          type: ["string", "null"]
+        assistantConsultant2:
+          type: ["string", "null"]
+        anesthetist:
+          type: ["string", "null"]
+        anesthesiaType:
+          type: ["string", "null"]
+        otTechnician:
+          type: ["string", "null"]
+        otAssistant:
+          type: ["string", "null"]
+        remark:
+          type: ["string", "null"]
+        result:
+          type: ["string", "null"]
+        serialNo:
+          type: ["string", "null"]
+        manufacturer:
+          type: ["string", "null"]
+        iolName:
+          type: ["string", "null"]
+        iolModel:
+          type: ["string", "null"]
+        batchNo:
+          type: ["string", "null"]
+        iolType:
+          type: ["string", "null"]
+        axialLength:
+          type: ["string", "null"]
+        aConstant:
+          type: ["string", "null"]
+        iolPower:
+          type: ["string", "null"]
+        optinDioptor:
+          type: ["string", "null"]
+        acPc:
+          type: ["string", "null"]
+        mfgDate:
+          type: ["string", "null"]
+        expiryDate:
+          type: ["string", "null"]
+        supplier:
+          type: ["string", "null"]
+        purchasePrice:
+          type: ["string", "null"]
+        mrp:
+          type: ["string", "null"]
+        invoiceNo:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - otRoomId
+        - patientId
+        - doctorId
+        - operationCategory
+        - description
+        - operationDate
+        - status
+        - createdAt
+        - updatedAt
+
+    CreateOtBookingBody:
+      type: object
+      properties:
+        otRoomId:
+          type: integer
+        patientId:
+          type: integer
+        doctorId:
+          type: integer
+        caseId:
+          type: ["integer", "null"]
+        operationCategory:
+          type: string
+        operationName:
+          type: ["string", "null"]
+        operationType:
+          type: ["string", "null"]
+        description:
+          type: string
+        operationDate:
+          type: string
+          format: date-time
+        startTime:
+          type: ["string", "null"]
+        endTime:
+          type: ["string", "null"]
+        assistantConsultant1:
+          type: ["string", "null"]
+        assistantConsultant2:
+          type: ["string", "null"]
+        anesthetist:
+          type: ["string", "null"]
+        anesthesiaType:
+          type: ["string", "null"]
+        otTechnician:
+          type: ["string", "null"]
+        otAssistant:
+          type: ["string", "null"]
+        remark:
+          type: ["string", "null"]
+      required:
+        - otRoomId
+        - patientId
+        - doctorId
+        - operationCategory
+        - description
+        - operationDate
+
+    UpdateOtBookingBody:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [scheduled, in_progress, completed, cancelled]
+        operationName:
+          type: ["string", "null"]
+        operationType:
+          type: ["string", "null"]
+        description:
+          type: string
+        startTime:
+          type: ["string", "null"]
+        endTime:
+          type: ["string", "null"]
+        assistantConsultant1:
+          type: ["string", "null"]
+        assistantConsultant2:
+          type: ["string", "null"]
+        anesthetist:
+          type: ["string", "null"]
+        anesthesiaType:
+          type: ["string", "null"]
+        otTechnician:
+          type: ["string", "null"]
+        otAssistant:
+          type: ["string", "null"]
+        remark:
+          type: ["string", "null"]
+        result:
+          type: ["string", "null"]
+        serialNo:
+          type: ["string", "null"]
+        manufacturer:
+          type: ["string", "null"]
+        iolName:
+          type: ["string", "null"]
+        iolModel:
+          type: ["string", "null"]
+        batchNo:
+          type: ["string", "null"]
+        iolType:
+          type: ["string", "null"]
+        axialLength:
+          type: ["string", "null"]
+        aConstant:
+          type: ["string", "null"]
+        iolPower:
+          type: ["string", "null"]
+        optinDioptor:
+          type: ["string", "null"]
+        acPc:
+          type: ["string", "null"]
+        mfgDate:
+          type: ["string", "null"]
+        expiryDate:
+          type: ["string", "null"]
+        supplier:
+          type: ["string", "null"]
+        purchasePrice:
+          type: ["string", "null"]
+        mrp:
+          type: ["string", "null"]
+        invoiceNo:
+          type: ["string", "null"]

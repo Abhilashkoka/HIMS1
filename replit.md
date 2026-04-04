@@ -52,6 +52,7 @@ Express backend proxies AI requests to FastAPI:
 - **Radiology** (`/radiology`) - Radiology test catalog (20 tests), reports management with status tracking
 - **IPD Module** (`/ipd`) - Bed management grid (clickable beds), admissions list, admit/discharge
 - **IPD Patient** (`/ipd/patient/:admissionId`) - Full IPD patient detail page with 14 tabs: Overview (extended patient info, conditional vitals chips, symptoms/findings, edit consultation form, prescriptions table with print, medication table, lab investigation with status badges, operations/procedures, charges summary, payment, timeline), Nurse Notes, Medication, Prescription, Consultant Register, Lab Investigation, Operations, Charges, Payments, Live Consultation, Bed History, Timeline, Treatment History, Vitals
+- **Operation Theater** (`/operation-theater`) - OT room grid with availability, booking dialog, booking detail view with operation data entry form, bookings list
 - **Appointments** (`/appointments`) - Schedule, complete, cancel appointments
 - **Lab Reports** (`/lab-reports`) - Lab report list with status badges
 - **Doctors** (`/doctors`) - Doctor directory
@@ -92,9 +93,22 @@ Express backend proxies AI requests to FastAPI:
   - Case ID displayed in OPD Consultation header/info grid, IPD Patient header/info grid, OPD Queue detail panel
   - API routes: `GET/POST /api/cases`, `GET/PATCH /api/cases/:id`
 
+## Operation Theater Module
+
+- **OT Rooms** (`/operation-theater`): 5 pre-seeded rooms (General Surgery, Orthopedic, Ophthalmology, ENT, Emergency)
+  - Room status: available, blocked, maintenance
+  - Grid display with color-coded status badges
+  - Click available room to book, click blocked room to view booking
+- **OT Bookings**: Full surgical booking lifecycle
+  - Booking form: operation category, name, type, description, date, patient, doctor, assistants, anesthetist, OT technician/assistant
+  - Status flow: scheduled -> in_progress -> completed/cancelled
+  - Operation data entry form (during/after): result, IOL details (name, model, type, batch, axial length, A constant, power, dioptor, AC/PC), equipment (serial no, manufacturer, supplier, MFG/expiry dates, purchase price, MRP, invoice no), start/end times
+  - Room auto-blocks on booking, auto-releases on completion/cancellation (with active booking check)
+  - API routes: `GET/POST /api/ot/rooms`, `GET/PATCH /api/ot/rooms/:id`, `GET/POST /api/ot/bookings`, `GET/PATCH /api/ot/bookings/:id`
+
 ## Database Schema
 
-16 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, patient_embeddings (pgvector)
+18 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, ot_rooms, ot_bookings, patient_embeddings (pgvector)
 
 ## Key Commands
 

@@ -32,6 +32,8 @@ import type {
   CreateIpdAdmissionBody,
   CreateLabReportBody,
   CreateOpdVisitBody,
+  CreateOtBookingBody,
+  CreateOtRoomBody,
   CreatePatientBody,
   CreatePrescriptionBody,
   CreateQueueEntryBody,
@@ -53,12 +55,16 @@ import type {
   ListLabReportsParams,
   ListOpdQueueParams,
   ListOpdVisitsParams,
+  ListOtBookingsParams,
+  ListOtRoomsParams,
   ListPathologyReportsParams,
   ListPatientsParams,
   ListPrescriptionsParams,
   ListRadiologyReportsParams,
   OpdTrend,
   OpdVisit,
+  OtBooking,
+  OtRoom,
   PathologyTest,
   Patient,
   Prescription,
@@ -72,6 +78,8 @@ import type {
   UpdateIpdAdmissionBody,
   UpdateLabReportBody,
   UpdateOpdVisitBody,
+  UpdateOtBookingBody,
+  UpdateOtRoomBody,
   UpdatePatientBody,
   UpdateQueueEntryBody,
   UpdateSettingsBody,
@@ -5022,3 +5030,709 @@ export function useListRadiologyReports<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary List all OT rooms
+ */
+export const getListOtRoomsUrl = (params?: ListOtRoomsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/ot/rooms?${stringifiedParams}`
+    : `/api/ot/rooms`;
+};
+
+export const listOtRooms = async (
+  params?: ListOtRoomsParams,
+  options?: RequestInit,
+): Promise<OtRoom[]> => {
+  return customFetch<OtRoom[]>(getListOtRoomsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListOtRoomsQueryKey = (params?: ListOtRoomsParams) => {
+  return [`/api/ot/rooms`, ...(params ? [params] : [])] as const;
+};
+
+export const getListOtRoomsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listOtRooms>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListOtRoomsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listOtRooms>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListOtRoomsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listOtRooms>>> = ({
+    signal,
+  }) => listOtRooms(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listOtRooms>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListOtRoomsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listOtRooms>>
+>;
+export type ListOtRoomsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List all OT rooms
+ */
+
+export function useListOtRooms<
+  TData = Awaited<ReturnType<typeof listOtRooms>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListOtRoomsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listOtRooms>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListOtRoomsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create an OT room
+ */
+export const getCreateOtRoomUrl = () => {
+  return `/api/ot/rooms`;
+};
+
+export const createOtRoom = async (
+  createOtRoomBody: CreateOtRoomBody,
+  options?: RequestInit,
+): Promise<OtRoom> => {
+  return customFetch<OtRoom>(getCreateOtRoomUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createOtRoomBody),
+  });
+};
+
+export const getCreateOtRoomMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createOtRoom>>,
+    TError,
+    { data: BodyType<CreateOtRoomBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createOtRoom>>,
+  TError,
+  { data: BodyType<CreateOtRoomBody> },
+  TContext
+> => {
+  const mutationKey = ["createOtRoom"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createOtRoom>>,
+    { data: BodyType<CreateOtRoomBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createOtRoom(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateOtRoomMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createOtRoom>>
+>;
+export type CreateOtRoomMutationBody = BodyType<CreateOtRoomBody>;
+export type CreateOtRoomMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create an OT room
+ */
+export const useCreateOtRoom = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createOtRoom>>,
+    TError,
+    { data: BodyType<CreateOtRoomBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createOtRoom>>,
+  TError,
+  { data: BodyType<CreateOtRoomBody> },
+  TContext
+> => {
+  return useMutation(getCreateOtRoomMutationOptions(options));
+};
+
+/**
+ * @summary Get an OT room
+ */
+export const getGetOtRoomUrl = (id: number) => {
+  return `/api/ot/rooms/${id}`;
+};
+
+export const getOtRoom = async (
+  id: number,
+  options?: RequestInit,
+): Promise<OtRoom> => {
+  return customFetch<OtRoom>(getGetOtRoomUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetOtRoomQueryKey = (id: number) => {
+  return [`/api/ot/rooms/${id}`] as const;
+};
+
+export const getGetOtRoomQueryOptions = <
+  TData = Awaited<ReturnType<typeof getOtRoom>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getOtRoom>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetOtRoomQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getOtRoom>>> = ({
+    signal,
+  }) => getOtRoom(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof getOtRoom>>, TError, TData> & {
+    queryKey: QueryKey;
+  };
+};
+
+export type GetOtRoomQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getOtRoom>>
+>;
+export type GetOtRoomQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get an OT room
+ */
+
+export function useGetOtRoom<
+  TData = Awaited<ReturnType<typeof getOtRoom>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getOtRoom>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetOtRoomQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Update an OT room
+ */
+export const getUpdateOtRoomUrl = (id: number) => {
+  return `/api/ot/rooms/${id}`;
+};
+
+export const updateOtRoom = async (
+  id: number,
+  updateOtRoomBody: UpdateOtRoomBody,
+  options?: RequestInit,
+): Promise<OtRoom> => {
+  return customFetch<OtRoom>(getUpdateOtRoomUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updateOtRoomBody),
+  });
+};
+
+export const getUpdateOtRoomMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateOtRoom>>,
+    TError,
+    { id: number; data: BodyType<UpdateOtRoomBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateOtRoom>>,
+  TError,
+  { id: number; data: BodyType<UpdateOtRoomBody> },
+  TContext
+> => {
+  const mutationKey = ["updateOtRoom"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateOtRoom>>,
+    { id: number; data: BodyType<UpdateOtRoomBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateOtRoom(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateOtRoomMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateOtRoom>>
+>;
+export type UpdateOtRoomMutationBody = BodyType<UpdateOtRoomBody>;
+export type UpdateOtRoomMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update an OT room
+ */
+export const useUpdateOtRoom = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateOtRoom>>,
+    TError,
+    { id: number; data: BodyType<UpdateOtRoomBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateOtRoom>>,
+  TError,
+  { id: number; data: BodyType<UpdateOtRoomBody> },
+  TContext
+> => {
+  return useMutation(getUpdateOtRoomMutationOptions(options));
+};
+
+/**
+ * @summary List OT bookings
+ */
+export const getListOtBookingsUrl = (params?: ListOtBookingsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/ot/bookings?${stringifiedParams}`
+    : `/api/ot/bookings`;
+};
+
+export const listOtBookings = async (
+  params?: ListOtBookingsParams,
+  options?: RequestInit,
+): Promise<OtBooking[]> => {
+  return customFetch<OtBooking[]>(getListOtBookingsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListOtBookingsQueryKey = (params?: ListOtBookingsParams) => {
+  return [`/api/ot/bookings`, ...(params ? [params] : [])] as const;
+};
+
+export const getListOtBookingsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listOtBookings>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListOtBookingsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listOtBookings>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListOtBookingsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listOtBookings>>> = ({
+    signal,
+  }) => listOtBookings(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listOtBookings>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListOtBookingsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listOtBookings>>
+>;
+export type ListOtBookingsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List OT bookings
+ */
+
+export function useListOtBookings<
+  TData = Awaited<ReturnType<typeof listOtBookings>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListOtBookingsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listOtBookings>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListOtBookingsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create an OT booking
+ */
+export const getCreateOtBookingUrl = () => {
+  return `/api/ot/bookings`;
+};
+
+export const createOtBooking = async (
+  createOtBookingBody: CreateOtBookingBody,
+  options?: RequestInit,
+): Promise<OtBooking> => {
+  return customFetch<OtBooking>(getCreateOtBookingUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createOtBookingBody),
+  });
+};
+
+export const getCreateOtBookingMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createOtBooking>>,
+    TError,
+    { data: BodyType<CreateOtBookingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createOtBooking>>,
+  TError,
+  { data: BodyType<CreateOtBookingBody> },
+  TContext
+> => {
+  const mutationKey = ["createOtBooking"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createOtBooking>>,
+    { data: BodyType<CreateOtBookingBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createOtBooking(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateOtBookingMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createOtBooking>>
+>;
+export type CreateOtBookingMutationBody = BodyType<CreateOtBookingBody>;
+export type CreateOtBookingMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create an OT booking
+ */
+export const useCreateOtBooking = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createOtBooking>>,
+    TError,
+    { data: BodyType<CreateOtBookingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createOtBooking>>,
+  TError,
+  { data: BodyType<CreateOtBookingBody> },
+  TContext
+> => {
+  return useMutation(getCreateOtBookingMutationOptions(options));
+};
+
+/**
+ * @summary Get an OT booking
+ */
+export const getGetOtBookingUrl = (id: number) => {
+  return `/api/ot/bookings/${id}`;
+};
+
+export const getOtBooking = async (
+  id: number,
+  options?: RequestInit,
+): Promise<OtBooking> => {
+  return customFetch<OtBooking>(getGetOtBookingUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetOtBookingQueryKey = (id: number) => {
+  return [`/api/ot/bookings/${id}`] as const;
+};
+
+export const getGetOtBookingQueryOptions = <
+  TData = Awaited<ReturnType<typeof getOtBooking>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getOtBooking>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetOtBookingQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getOtBooking>>> = ({
+    signal,
+  }) => getOtBooking(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getOtBooking>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetOtBookingQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getOtBooking>>
+>;
+export type GetOtBookingQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get an OT booking
+ */
+
+export function useGetOtBooking<
+  TData = Awaited<ReturnType<typeof getOtBooking>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getOtBooking>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetOtBookingQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Update an OT booking
+ */
+export const getUpdateOtBookingUrl = (id: number) => {
+  return `/api/ot/bookings/${id}`;
+};
+
+export const updateOtBooking = async (
+  id: number,
+  updateOtBookingBody: UpdateOtBookingBody,
+  options?: RequestInit,
+): Promise<OtBooking> => {
+  return customFetch<OtBooking>(getUpdateOtBookingUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updateOtBookingBody),
+  });
+};
+
+export const getUpdateOtBookingMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateOtBooking>>,
+    TError,
+    { id: number; data: BodyType<UpdateOtBookingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateOtBooking>>,
+  TError,
+  { id: number; data: BodyType<UpdateOtBookingBody> },
+  TContext
+> => {
+  const mutationKey = ["updateOtBooking"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateOtBooking>>,
+    { id: number; data: BodyType<UpdateOtBookingBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateOtBooking(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateOtBookingMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateOtBooking>>
+>;
+export type UpdateOtBookingMutationBody = BodyType<UpdateOtBookingBody>;
+export type UpdateOtBookingMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update an OT booking
+ */
+export const useUpdateOtBooking = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateOtBooking>>,
+    TError,
+    { id: number; data: BodyType<UpdateOtBookingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateOtBooking>>,
+  TError,
+  { id: number; data: BodyType<UpdateOtBookingBody> },
+  TContext
+> => {
+  return useMutation(getUpdateOtBookingMutationOptions(options));
+};

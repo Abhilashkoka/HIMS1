@@ -1340,3 +1340,307 @@ export const ListRadiologyReportsResponseItem = zod.object({
 export const ListRadiologyReportsResponse = zod.array(
   ListRadiologyReportsResponseItem,
 );
+
+/**
+ * @summary List all OT rooms
+ */
+export const ListOtRoomsQueryParams = zod.object({
+  status: zod.enum(["available", "blocked", "maintenance"]).optional(),
+});
+
+export const ListOtRoomsResponseItem = zod.object({
+  id: zod.number(),
+  name: zod.string(),
+  roomNumber: zod.string(),
+  status: zod.enum(["available", "blocked", "maintenance"]),
+  equipment: zod.string().nullish(),
+  notes: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListOtRoomsResponse = zod.array(ListOtRoomsResponseItem);
+
+/**
+ * @summary Create an OT room
+ */
+export const CreateOtRoomBody = zod.object({
+  name: zod.string(),
+  roomNumber: zod.string(),
+  status: zod.enum(["available", "blocked", "maintenance"]).optional(),
+  equipment: zod.string().nullish(),
+  notes: zod.string().nullish(),
+});
+
+/**
+ * @summary Get an OT room
+ */
+export const GetOtRoomParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetOtRoomResponse = zod.object({
+  id: zod.number(),
+  name: zod.string(),
+  roomNumber: zod.string(),
+  status: zod.enum(["available", "blocked", "maintenance"]),
+  equipment: zod.string().nullish(),
+  notes: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary Update an OT room
+ */
+export const UpdateOtRoomParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateOtRoomBody = zod.object({
+  name: zod.string().optional(),
+  roomNumber: zod.string().optional(),
+  status: zod.enum(["available", "blocked", "maintenance"]).optional(),
+  equipment: zod.string().nullish(),
+  notes: zod.string().nullish(),
+});
+
+export const UpdateOtRoomResponse = zod.object({
+  id: zod.number(),
+  name: zod.string(),
+  roomNumber: zod.string(),
+  status: zod.enum(["available", "blocked", "maintenance"]),
+  equipment: zod.string().nullish(),
+  notes: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
+ * @summary List OT bookings
+ */
+export const ListOtBookingsQueryParams = zod.object({
+  status: zod
+    .enum(["scheduled", "in_progress", "completed", "cancelled"])
+    .optional(),
+  otRoomId: zod.coerce.number().optional(),
+  date: zod.date().optional(),
+});
+
+export const ListOtBookingsResponseItem = zod.object({
+  id: zod.number(),
+  otRoomId: zod.number(),
+  otRoomName: zod.string().nullish(),
+  otRoomNumber: zod.string().nullish(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  doctorId: zod.number(),
+  doctorName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
+  operationCategory: zod.string(),
+  operationName: zod.string().nullish(),
+  operationType: zod.string().nullish(),
+  description: zod.string(),
+  operationDate: zod.coerce.date(),
+  startTime: zod.string().nullish(),
+  endTime: zod.string().nullish(),
+  status: zod.enum(["scheduled", "in_progress", "completed", "cancelled"]),
+  assistantConsultant1: zod.string().nullish(),
+  assistantConsultant2: zod.string().nullish(),
+  anesthetist: zod.string().nullish(),
+  anesthesiaType: zod.string().nullish(),
+  otTechnician: zod.string().nullish(),
+  otAssistant: zod.string().nullish(),
+  remark: zod.string().nullish(),
+  result: zod.string().nullish(),
+  serialNo: zod.string().nullish(),
+  manufacturer: zod.string().nullish(),
+  iolName: zod.string().nullish(),
+  iolModel: zod.string().nullish(),
+  batchNo: zod.string().nullish(),
+  iolType: zod.string().nullish(),
+  axialLength: zod.string().nullish(),
+  aConstant: zod.string().nullish(),
+  iolPower: zod.string().nullish(),
+  optinDioptor: zod.string().nullish(),
+  acPc: zod.string().nullish(),
+  mfgDate: zod.string().nullish(),
+  expiryDate: zod.string().nullish(),
+  supplier: zod.string().nullish(),
+  purchasePrice: zod.string().nullish(),
+  mrp: zod.string().nullish(),
+  invoiceNo: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});
+export const ListOtBookingsResponse = zod.array(ListOtBookingsResponseItem);
+
+/**
+ * @summary Create an OT booking
+ */
+export const CreateOtBookingBody = zod.object({
+  otRoomId: zod.number(),
+  patientId: zod.number(),
+  doctorId: zod.number(),
+  caseId: zod.number().nullish(),
+  operationCategory: zod.string(),
+  operationName: zod.string().nullish(),
+  operationType: zod.string().nullish(),
+  description: zod.string(),
+  operationDate: zod.coerce.date(),
+  startTime: zod.string().nullish(),
+  endTime: zod.string().nullish(),
+  assistantConsultant1: zod.string().nullish(),
+  assistantConsultant2: zod.string().nullish(),
+  anesthetist: zod.string().nullish(),
+  anesthesiaType: zod.string().nullish(),
+  otTechnician: zod.string().nullish(),
+  otAssistant: zod.string().nullish(),
+  remark: zod.string().nullish(),
+});
+
+/**
+ * @summary Get an OT booking
+ */
+export const GetOtBookingParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetOtBookingResponse = zod.object({
+  id: zod.number(),
+  otRoomId: zod.number(),
+  otRoomName: zod.string().nullish(),
+  otRoomNumber: zod.string().nullish(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  doctorId: zod.number(),
+  doctorName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
+  operationCategory: zod.string(),
+  operationName: zod.string().nullish(),
+  operationType: zod.string().nullish(),
+  description: zod.string(),
+  operationDate: zod.coerce.date(),
+  startTime: zod.string().nullish(),
+  endTime: zod.string().nullish(),
+  status: zod.enum(["scheduled", "in_progress", "completed", "cancelled"]),
+  assistantConsultant1: zod.string().nullish(),
+  assistantConsultant2: zod.string().nullish(),
+  anesthetist: zod.string().nullish(),
+  anesthesiaType: zod.string().nullish(),
+  otTechnician: zod.string().nullish(),
+  otAssistant: zod.string().nullish(),
+  remark: zod.string().nullish(),
+  result: zod.string().nullish(),
+  serialNo: zod.string().nullish(),
+  manufacturer: zod.string().nullish(),
+  iolName: zod.string().nullish(),
+  iolModel: zod.string().nullish(),
+  batchNo: zod.string().nullish(),
+  iolType: zod.string().nullish(),
+  axialLength: zod.string().nullish(),
+  aConstant: zod.string().nullish(),
+  iolPower: zod.string().nullish(),
+  optinDioptor: zod.string().nullish(),
+  acPc: zod.string().nullish(),
+  mfgDate: zod.string().nullish(),
+  expiryDate: zod.string().nullish(),
+  supplier: zod.string().nullish(),
+  purchasePrice: zod.string().nullish(),
+  mrp: zod.string().nullish(),
+  invoiceNo: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});
+
+/**
+ * @summary Update an OT booking
+ */
+export const UpdateOtBookingParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateOtBookingBody = zod.object({
+  status: zod
+    .enum(["scheduled", "in_progress", "completed", "cancelled"])
+    .optional(),
+  operationName: zod.string().nullish(),
+  operationType: zod.string().nullish(),
+  description: zod.string().optional(),
+  startTime: zod.string().nullish(),
+  endTime: zod.string().nullish(),
+  assistantConsultant1: zod.string().nullish(),
+  assistantConsultant2: zod.string().nullish(),
+  anesthetist: zod.string().nullish(),
+  anesthesiaType: zod.string().nullish(),
+  otTechnician: zod.string().nullish(),
+  otAssistant: zod.string().nullish(),
+  remark: zod.string().nullish(),
+  result: zod.string().nullish(),
+  serialNo: zod.string().nullish(),
+  manufacturer: zod.string().nullish(),
+  iolName: zod.string().nullish(),
+  iolModel: zod.string().nullish(),
+  batchNo: zod.string().nullish(),
+  iolType: zod.string().nullish(),
+  axialLength: zod.string().nullish(),
+  aConstant: zod.string().nullish(),
+  iolPower: zod.string().nullish(),
+  optinDioptor: zod.string().nullish(),
+  acPc: zod.string().nullish(),
+  mfgDate: zod.string().nullish(),
+  expiryDate: zod.string().nullish(),
+  supplier: zod.string().nullish(),
+  purchasePrice: zod.string().nullish(),
+  mrp: zod.string().nullish(),
+  invoiceNo: zod.string().nullish(),
+});
+
+export const UpdateOtBookingResponse = zod.object({
+  id: zod.number(),
+  otRoomId: zod.number(),
+  otRoomName: zod.string().nullish(),
+  otRoomNumber: zod.string().nullish(),
+  patientId: zod.number(),
+  patientName: zod.string().nullish(),
+  patientMrn: zod.string().nullish(),
+  doctorId: zod.number(),
+  doctorName: zod.string().nullish(),
+  caseId: zod.number().nullish(),
+  caseNumber: zod.string().nullish(),
+  operationCategory: zod.string(),
+  operationName: zod.string().nullish(),
+  operationType: zod.string().nullish(),
+  description: zod.string(),
+  operationDate: zod.coerce.date(),
+  startTime: zod.string().nullish(),
+  endTime: zod.string().nullish(),
+  status: zod.enum(["scheduled", "in_progress", "completed", "cancelled"]),
+  assistantConsultant1: zod.string().nullish(),
+  assistantConsultant2: zod.string().nullish(),
+  anesthetist: zod.string().nullish(),
+  anesthesiaType: zod.string().nullish(),
+  otTechnician: zod.string().nullish(),
+  otAssistant: zod.string().nullish(),
+  remark: zod.string().nullish(),
+  result: zod.string().nullish(),
+  serialNo: zod.string().nullish(),
+  manufacturer: zod.string().nullish(),
+  iolName: zod.string().nullish(),
+  iolModel: zod.string().nullish(),
+  batchNo: zod.string().nullish(),
+  iolType: zod.string().nullish(),
+  axialLength: zod.string().nullish(),
+  aConstant: zod.string().nullish(),
+  iolPower: zod.string().nullish(),
+  optinDioptor: zod.string().nullish(),
+  acPc: zod.string().nullish(),
+  mfgDate: zod.string().nullish(),
+  expiryDate: zod.string().nullish(),
+  supplier: zod.string().nullish(),
+  purchasePrice: zod.string().nullish(),
+  mrp: zod.string().nullish(),
+  invoiceNo: zod.string().nullish(),
+  createdAt: zod.coerce.date(),
+  updatedAt: zod.coerce.date(),
+});

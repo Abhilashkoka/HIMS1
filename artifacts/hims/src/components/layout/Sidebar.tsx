@@ -13,6 +13,7 @@ import {
   Activity,
   Microscope,
   ScanLine,
+  Scissors,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +26,7 @@ const navigation = [
   },
   { name: "OPD", href: "/opd", icon: Stethoscope },
   { name: "IPD", href: "/ipd", icon: Bed },
+  { name: "Operation Theater", href: "/operation-theater", icon: Scissors },
   { name: "Appointments", href: "/appointments", icon: Calendar },
   { name: "Pathology", href: "/pathology", icon: Microscope },
   { name: "Radiology", href: "/radiology", icon: ScanLine },

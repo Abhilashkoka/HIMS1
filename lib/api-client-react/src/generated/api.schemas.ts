@@ -1014,6 +1014,265 @@ export interface RadiologyTest {
   preparationInstructions?: string | null;
 }
 
+export type OtRoomStatus = (typeof OtRoomStatus)[keyof typeof OtRoomStatus];
+
+export const OtRoomStatus = {
+  available: "available",
+  blocked: "blocked",
+  maintenance: "maintenance",
+} as const;
+
+export interface OtRoom {
+  id: number;
+  name: string;
+  roomNumber: string;
+  status: OtRoomStatus;
+  /** @nullable */
+  equipment?: string | null;
+  /** @nullable */
+  notes?: string | null;
+  createdAt: string;
+}
+
+export type CreateOtRoomBodyStatus =
+  (typeof CreateOtRoomBodyStatus)[keyof typeof CreateOtRoomBodyStatus];
+
+export const CreateOtRoomBodyStatus = {
+  available: "available",
+  blocked: "blocked",
+  maintenance: "maintenance",
+} as const;
+
+export interface CreateOtRoomBody {
+  name: string;
+  roomNumber: string;
+  status?: CreateOtRoomBodyStatus;
+  /** @nullable */
+  equipment?: string | null;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export type UpdateOtRoomBodyStatus =
+  (typeof UpdateOtRoomBodyStatus)[keyof typeof UpdateOtRoomBodyStatus];
+
+export const UpdateOtRoomBodyStatus = {
+  available: "available",
+  blocked: "blocked",
+  maintenance: "maintenance",
+} as const;
+
+export interface UpdateOtRoomBody {
+  name?: string;
+  roomNumber?: string;
+  status?: UpdateOtRoomBodyStatus;
+  /** @nullable */
+  equipment?: string | null;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export type OtBookingStatus =
+  (typeof OtBookingStatus)[keyof typeof OtBookingStatus];
+
+export const OtBookingStatus = {
+  scheduled: "scheduled",
+  in_progress: "in_progress",
+  completed: "completed",
+  cancelled: "cancelled",
+} as const;
+
+export interface OtBooking {
+  id: number;
+  otRoomId: number;
+  /** @nullable */
+  otRoomName?: string | null;
+  /** @nullable */
+  otRoomNumber?: string | null;
+  patientId: number;
+  /** @nullable */
+  patientName?: string | null;
+  /** @nullable */
+  patientMrn?: string | null;
+  doctorId: number;
+  /** @nullable */
+  doctorName?: string | null;
+  /** @nullable */
+  caseId?: number | null;
+  /** @nullable */
+  caseNumber?: string | null;
+  operationCategory: string;
+  /** @nullable */
+  operationName?: string | null;
+  /** @nullable */
+  operationType?: string | null;
+  description: string;
+  operationDate: string;
+  /** @nullable */
+  startTime?: string | null;
+  /** @nullable */
+  endTime?: string | null;
+  status: OtBookingStatus;
+  /** @nullable */
+  assistantConsultant1?: string | null;
+  /** @nullable */
+  assistantConsultant2?: string | null;
+  /** @nullable */
+  anesthetist?: string | null;
+  /** @nullable */
+  anesthesiaType?: string | null;
+  /** @nullable */
+  otTechnician?: string | null;
+  /** @nullable */
+  otAssistant?: string | null;
+  /** @nullable */
+  remark?: string | null;
+  /** @nullable */
+  result?: string | null;
+  /** @nullable */
+  serialNo?: string | null;
+  /** @nullable */
+  manufacturer?: string | null;
+  /** @nullable */
+  iolName?: string | null;
+  /** @nullable */
+  iolModel?: string | null;
+  /** @nullable */
+  batchNo?: string | null;
+  /** @nullable */
+  iolType?: string | null;
+  /** @nullable */
+  axialLength?: string | null;
+  /** @nullable */
+  aConstant?: string | null;
+  /** @nullable */
+  iolPower?: string | null;
+  /** @nullable */
+  optinDioptor?: string | null;
+  /** @nullable */
+  acPc?: string | null;
+  /** @nullable */
+  mfgDate?: string | null;
+  /** @nullable */
+  expiryDate?: string | null;
+  /** @nullable */
+  supplier?: string | null;
+  /** @nullable */
+  purchasePrice?: string | null;
+  /** @nullable */
+  mrp?: string | null;
+  /** @nullable */
+  invoiceNo?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateOtBookingBody {
+  otRoomId: number;
+  patientId: number;
+  doctorId: number;
+  /** @nullable */
+  caseId?: number | null;
+  operationCategory: string;
+  /** @nullable */
+  operationName?: string | null;
+  /** @nullable */
+  operationType?: string | null;
+  description: string;
+  operationDate: string;
+  /** @nullable */
+  startTime?: string | null;
+  /** @nullable */
+  endTime?: string | null;
+  /** @nullable */
+  assistantConsultant1?: string | null;
+  /** @nullable */
+  assistantConsultant2?: string | null;
+  /** @nullable */
+  anesthetist?: string | null;
+  /** @nullable */
+  anesthesiaType?: string | null;
+  /** @nullable */
+  otTechnician?: string | null;
+  /** @nullable */
+  otAssistant?: string | null;
+  /** @nullable */
+  remark?: string | null;
+}
+
+export type UpdateOtBookingBodyStatus =
+  (typeof UpdateOtBookingBodyStatus)[keyof typeof UpdateOtBookingBodyStatus];
+
+export const UpdateOtBookingBodyStatus = {
+  scheduled: "scheduled",
+  in_progress: "in_progress",
+  completed: "completed",
+  cancelled: "cancelled",
+} as const;
+
+export interface UpdateOtBookingBody {
+  status?: UpdateOtBookingBodyStatus;
+  /** @nullable */
+  operationName?: string | null;
+  /** @nullable */
+  operationType?: string | null;
+  description?: string;
+  /** @nullable */
+  startTime?: string | null;
+  /** @nullable */
+  endTime?: string | null;
+  /** @nullable */
+  assistantConsultant1?: string | null;
+  /** @nullable */
+  assistantConsultant2?: string | null;
+  /** @nullable */
+  anesthetist?: string | null;
+  /** @nullable */
+  anesthesiaType?: string | null;
+  /** @nullable */
+  otTechnician?: string | null;
+  /** @nullable */
+  otAssistant?: string | null;
+  /** @nullable */
+  remark?: string | null;
+  /** @nullable */
+  result?: string | null;
+  /** @nullable */
+  serialNo?: string | null;
+  /** @nullable */
+  manufacturer?: string | null;
+  /** @nullable */
+  iolName?: string | null;
+  /** @nullable */
+  iolModel?: string | null;
+  /** @nullable */
+  batchNo?: string | null;
+  /** @nullable */
+  iolType?: string | null;
+  /** @nullable */
+  axialLength?: string | null;
+  /** @nullable */
+  aConstant?: string | null;
+  /** @nullable */
+  iolPower?: string | null;
+  /** @nullable */
+  optinDioptor?: string | null;
+  /** @nullable */
+  acPc?: string | null;
+  /** @nullable */
+  mfgDate?: string | null;
+  /** @nullable */
+  expiryDate?: string | null;
+  /** @nullable */
+  supplier?: string | null;
+  /** @nullable */
+  purchasePrice?: string | null;
+  /** @nullable */
+  mrp?: string | null;
+  /** @nullable */
+  invoiceNo?: string | null;
+}
+
 export type ListCasesParams = {
   patientId?: number;
   status?: ListCasesStatus;
@@ -1167,4 +1426,33 @@ export const ListRadiologyReportsStatus = {
   pending: "pending",
   processing: "processing",
   completed: "completed",
+} as const;
+
+export type ListOtRoomsParams = {
+  status?: ListOtRoomsStatus;
+};
+
+export type ListOtRoomsStatus =
+  (typeof ListOtRoomsStatus)[keyof typeof ListOtRoomsStatus];
+
+export const ListOtRoomsStatus = {
+  available: "available",
+  blocked: "blocked",
+  maintenance: "maintenance",
+} as const;
+
+export type ListOtBookingsParams = {
+  status?: ListOtBookingsStatus;
+  otRoomId?: number;
+  date?: string;
+};
+
+export type ListOtBookingsStatus =
+  (typeof ListOtBookingsStatus)[keyof typeof ListOtBookingsStatus];
+
+export const ListOtBookingsStatus = {
+  scheduled: "scheduled",
+  in_progress: "in_progress",
+  completed: "completed",
+  cancelled: "cancelled",
 } as const;
