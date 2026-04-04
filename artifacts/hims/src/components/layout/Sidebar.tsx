@@ -24,14 +24,7 @@ const navigation = [
     icon: Users,
   },
   { name: "OPD", href: "/opd", icon: Stethoscope },
-  {
-    name: "IPD Module",
-    icon: Bed,
-    children: [
-      { name: "Ward Overview", href: "/ipd" },
-      { name: "Admissions", href: "/ipd/admissions" },
-    ],
-  },
+  { name: "IPD", href: "/ipd", icon: Bed },
   { name: "Appointments", href: "/appointments", icon: Calendar },
   { name: "Pathology", href: "/pathology", icon: Microscope },
   { name: "Radiology", href: "/radiology", icon: ScanLine },
