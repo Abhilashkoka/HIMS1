@@ -512,6 +512,47 @@ export default function Consultation() {
                   {!entry.chiefComplaint && !consultForm.symptomsTitle && !consultForm.consultationNotes && (
                     <p className="text-xs text-muted-foreground py-2">No symptoms or findings recorded</p>
                   )}
+
+                  <div className="pt-3 mt-3 border-t">
+                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-2">Prescription</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}
+                        className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors cursor-pointer group"
+                      >
+                        <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center group-hover:bg-primary/20 transition-colors">
+                          <Monitor className="h-4 w-4 text-primary" />
+                        </div>
+                        <span className="text-[11px] font-medium text-primary">Digital Prescription</span>
+                      </button>
+                      <button
+                        onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}
+                        className="flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 border-dashed border-orange-300/50 bg-orange-50/50 hover:bg-orange-50 hover:border-orange-400/50 transition-colors cursor-pointer group"
+                      >
+                        <div className="h-8 w-8 rounded-full bg-orange-100 flex items-center justify-center group-hover:bg-orange-200 transition-colors">
+                          <Camera className="h-4 w-4 text-orange-600" />
+                        </div>
+                        <span className="text-[11px] font-medium text-orange-700">Manual Prescription</span>
+                      </button>
+                    </div>
+                    {prescriptions && prescriptions.length > 0 && (
+                      <div className="mt-2 space-y-1.5">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Recent ({prescriptions.length})</p>
+                        {prescriptions.slice(0, 3).map((rx) => (
+                          <div key={rx.id} className="flex items-center justify-between py-1 px-2 rounded bg-muted/30 text-xs">
+                            <div className="flex items-center gap-2">
+                              {rx.prescriptionType === "digital" ? <Monitor className="h-3 w-3 text-primary" /> : <Camera className="h-3 w-3 text-orange-500" />}
+                              <span className="font-medium">{format(new Date(rx.createdAt), "MMM d, yyyy")}</span>
+                              <Badge variant="outline" className="text-[9px] capitalize h-4 px-1">{rx.prescriptionType}</Badge>
+                            </div>
+                            <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handlePrintPrescription(rx)}>
+                              <Printer className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </CardContent>
               </Card>
 
@@ -555,50 +596,6 @@ export default function Consultation() {
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm flex items-center gap-2"><Pill className="h-4 w-4 text-primary" /> Prescription</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}
-                      className="flex flex-col items-center gap-2 p-4 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors cursor-pointer group"
-                    >
-                      <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center group-hover:bg-primary/20 transition-colors">
-                        <Monitor className="h-5 w-5 text-primary" />
-                      </div>
-                      <span className="text-xs font-medium text-primary">Digital Prescription</span>
-                    </button>
-                    <button
-                      onClick={() => { setRxType("manual"); setRxDialogOpen(true); }}
-                      className="flex flex-col items-center gap-2 p-4 rounded-lg border-2 border-dashed border-orange-300/50 bg-orange-50/50 hover:bg-orange-50 hover:border-orange-400/50 transition-colors cursor-pointer group"
-                    >
-                      <div className="h-10 w-10 rounded-full bg-orange-100 flex items-center justify-center group-hover:bg-orange-200 transition-colors">
-                        <Camera className="h-5 w-5 text-orange-600" />
-                      </div>
-                      <span className="text-xs font-medium text-orange-700">Manual Prescription</span>
-                    </button>
-                  </div>
-                  {prescriptions && prescriptions.length > 0 && (
-                    <div className="mt-3 pt-3 border-t space-y-2">
-                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Recent ({prescriptions.length})</p>
-                      {prescriptions.slice(0, 3).map((rx) => (
-                        <div key={rx.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-muted/30 text-xs">
-                          <div className="flex items-center gap-2">
-                            {rx.prescriptionType === "digital" ? <Monitor className="h-3 w-3 text-primary" /> : <Camera className="h-3 w-3 text-orange-500" />}
-                            <span className="font-medium">{format(new Date(rx.createdAt), "MMM d, yyyy")}</span>
-                            <Badge variant="outline" className="text-[9px] capitalize h-4 px-1">{rx.prescriptionType}</Badge>
-                          </div>
-                          <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handlePrintPrescription(rx)}>
-                            <Printer className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
             </div>
 
             <SectionHeader title="Medication" icon={<Pill className="h-4 w-4 text-green-600" />} />
