@@ -514,7 +514,7 @@ export default function Consultation() {
                   )}
 
                   <div className="pt-3 mt-3 border-t">
-                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-2">Prescription</p>
+                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-2">Create Prescription</p>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         onClick={() => { setRxType("digital"); setRxDialogOpen(true); }}
