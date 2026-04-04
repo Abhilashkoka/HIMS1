@@ -674,6 +674,9 @@ export default function Consultation() {
               </div>
             )}
 
+            <SectionHeader title="Operations / Procedures" icon={<Scissors className="h-4 w-4 text-purple-600" />} />
+            <TableEmpty cols={5} headers={["Procedure Name", "Type", "Status", "Date", "Surgeon"]} />
+
             <SectionHeader title="Charges" icon={<DollarSign className="h-4 w-4 text-amber-600" />} />
             <div className="border rounded-md overflow-hidden">
               <table className="w-full text-sm">
