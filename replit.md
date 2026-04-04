@@ -2,28 +2,42 @@
 
 ## Overview
 
-pnpm workspace monorepo using TypeScript. Hospital Information Management System (HIMS) with OPD and IPD modules, digital prescriptions, lab reports, appointments, and settings.
+pnpm workspace monorepo using TypeScript. Hospital Information Management System (HIMS) with OPD and IPD modules, digital prescriptions, lab reports, appointments, and settings. Hybrid architecture with Node.js core backend and Python FastAPI AI microservice.
 
 ## Stack
 
 - **Monorepo tool**: pnpm workspaces
 - **Node.js version**: 24
-- **Package manager**: pnpm
+- **Python version**: 3.12
+- **Package manager**: pnpm (Node.js), pip (Python)
 - **TypeScript version**: 5.9
 - **Frontend**: React 19 + Vite, wouter routing, TanStack React Query, Recharts, shadcn/ui, Tailwind CSS
-- **API framework**: Express 5
-- **Database**: PostgreSQL + Drizzle ORM
-- **Validation**: Zod (`zod/v4`), `drizzle-zod`
+- **Core API**: Express 5 (Node.js) - HMIS logic, user management, hospital workflows
+- **AI Microservice**: FastAPI (Python) - LLM inference, RAG pipelines, clinical AI
+- **Database**: PostgreSQL + Drizzle ORM + pgvector extension
+- **AI Provider**: OpenAI via Replit AI Integrations (no API key needed)
+- **Validation**: Zod (`zod/v4`), `drizzle-zod`, Pydantic (Python)
 - **API codegen**: Orval (from OpenAPI spec)
 - **Build**: esbuild (CJS bundle)
 
-## Architecture
+## Architecture (Hybrid)
 
 - `artifacts/hims` - React frontend (HIMS web app, previewPath: "/")
-- `artifacts/api-server` - Express API server (port 8080, previewPath: n/a)
+- `artifacts/api-server` - Express API server (port 8080) - core HMIS logic + AI proxy routes
+- `artifacts/ai-service` - Python FastAPI AI microservice (port 8000) - LLM, RAG, embeddings
 - `lib/api-spec` - OpenAPI spec + codegen config
 - `lib/api-client-react` - Generated React Query hooks and Zod schemas
 - `lib/db` - Drizzle ORM schema and database connection
+
+### AI Service Communication
+Express backend proxies AI requests to FastAPI:
+- `POST /api/ai/diagnosis/suggest` - AI-powered diagnosis suggestions
+- `POST /api/ai/summarize` - Clinical text summarization
+- `POST /api/ai/medications/check-interactions` - Drug interaction checks
+- `POST /api/ai/lab/interpret` - Lab result interpretation
+- `POST /api/ai/embeddings/store` - Store patient data as vector embeddings
+- `POST /api/ai/embeddings/search` - Semantic search across patient records
+- `GET /api/ai-health` - AI service health check
 
 ## Frontend Pages
 
@@ -62,7 +76,7 @@ pnpm workspace monorepo using TypeScript. Hospital Information Management System
 
 ## Database Schema
 
-14 tables: patients, departments, doctors, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills
+15 tables: patients, departments, doctors, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, patient_embeddings (pgvector)
 
 ## Key Commands
 

@@ -14,6 +14,7 @@ import ipdRouter from "./ipd";
 import appointmentsRouter from "./appointments";
 import settingsRouter from "./settings";
 import dashboardRouter from "./dashboard";
+import aiRouter from "./ai";
 
 const router: IRouter = Router();
 
@@ -32,5 +33,6 @@ router.use(ipdRouter);
 router.use(appointmentsRouter);
 router.use(settingsRouter);
 router.use(dashboardRouter);
+router.use(aiRouter);
 
 export default router;
