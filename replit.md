@@ -50,7 +50,8 @@ Express backend proxies AI requests to FastAPI:
 - **Prescriptions** (`/opd/prescriptions`) - Digital prescription management
 - **Pathology** (`/pathology`) - Pathology test catalog (20 tests), reports management with status tracking
 - **Radiology** (`/radiology`) - Radiology test catalog (20 tests), reports management with status tracking
-- **IPD Module** (`/ipd`) - Bed management grid, admissions list, admit/discharge
+- **IPD Module** (`/ipd`) - Bed management grid (clickable beds), admissions list, admit/discharge
+- **IPD Patient** (`/ipd/patient/:admissionId`) - Full IPD patient detail page with 14 tabs: Overview, Nurse Notes, Medication, Prescription, Consultant Register, Lab Investigation, Operations, Charges, Payments, Live Consultation, Bed History, Timeline, Treatment History, Vitals
 - **Appointments** (`/appointments`) - Schedule, complete, cancel appointments
 - **Lab Reports** (`/lab-reports`) - Lab report list with status badges
 - **Doctors** (`/doctors`) - Doctor directory

@@ -19,6 +19,7 @@ import Settings from "@/pages/Settings";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
+import IpdPatient from "@/pages/IpdPatient";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -44,6 +45,7 @@ function Router() {
         <Route path="/radiology" component={Radiology} />
         <Route path="/lab-reports" component={LabReports} />
         <Route path="/ipd" component={IpdModule} />
+        <Route path="/ipd/patient/:admissionId" component={IpdPatient} />
         <Route path="/ipd/admissions" component={IpdModule} />
         <Route path="/appointments" component={Appointments} />
         <Route path="/settings" component={Settings} />

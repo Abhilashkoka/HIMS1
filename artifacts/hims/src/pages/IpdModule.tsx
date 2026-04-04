@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLocation } from "wouter";
 import {
   useListBeds,
   useListIpdAdmissions,
@@ -22,6 +23,7 @@ import { useToast } from "@/hooks/use-toast";
 import { BedDouble, Plus, UserPlus } from "lucide-react";
 
 export default function IpdModule() {
+  const [, navigate] = useLocation();
   const { data: beds, isLoading: loadingBeds } = useListBeds();
   const { data: admissions, isLoading: loadingAdmissions } = useListIpdAdmissions();
   const { data: patients } = useListPatients();
@@ -149,20 +151,27 @@ export default function IpdModule() {
                 </div>
               </div>
               <div className="grid grid-cols-6 gap-3">
-                {beds?.map((bed) => (
-                  <Card
-                    key={bed.id}
-                    className={`border-2 ${bedStatusColor[bed.status] || ""}`}
-                    data-testid={`bed-card-${bed.id}`}
-                  >
-                    <CardContent className="p-3 text-center">
-                      <BedDouble className="h-5 w-5 mx-auto mb-1" />
-                      <p className="font-semibold text-sm">{bed.bedNumber}</p>
-                      <p className="text-xs">{bed.wardName}</p>
-                      {bed.patientName && <p className="text-xs mt-1 font-medium">{bed.patientName}</p>}
-                    </CardContent>
-                  </Card>
-                ))}
+                {beds?.map((bed) => {
+                  const bedAdmission = bed.status === "occupied" && bed.patientId
+                    ? admissions?.find((a) => a.patientId === bed.patientId && a.status === "admitted")
+                    : null;
+                  const isClickable = !!bedAdmission;
+                  return (
+                    <Card
+                      key={bed.id}
+                      className={`border-2 ${bedStatusColor[bed.status] || ""} ${isClickable ? "cursor-pointer hover:shadow-md hover:scale-[1.02] transition-all" : ""}`}
+                      data-testid={`bed-card-${bed.id}`}
+                      onClick={() => { if (bedAdmission) navigate(`/ipd/patient/${bedAdmission.id}`); }}
+                    >
+                      <CardContent className="p-3 text-center">
+                        <BedDouble className="h-5 w-5 mx-auto mb-1" />
+                        <p className="font-semibold text-sm">{bed.bedNumber}</p>
+                        <p className="text-xs">{bed.wardName}</p>
+                        {bed.patientName && <p className="text-xs mt-1 font-medium">{bed.patientName}</p>}
+                      </CardContent>
+                    </Card>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -183,7 +192,7 @@ export default function IpdModule() {
           ) : (
             <div className="space-y-3">
               {admissions.map((adm) => (
-                <Card key={adm.id} data-testid={`admission-card-${adm.id}`}>
+                <Card key={adm.id} data-testid={`admission-card-${adm.id}`} className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => navigate(`/ipd/patient/${adm.id}`)}>
                   <CardContent className="flex items-center justify-between py-4">
                     <div>
                       <p className="font-medium">{adm.patientName}</p>
@@ -204,7 +213,7 @@ export default function IpdModule() {
                           size="sm"
                           variant="outline"
                           data-testid={`button-discharge-${adm.id}`}
-                          onClick={() => {
+                          onClick={(e) => { e.stopPropagation();
                             updateAdmission.mutate(
                               { id: adm.id, data: { status: "discharged" } },
                               {
