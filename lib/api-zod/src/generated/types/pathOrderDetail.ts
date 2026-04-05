@@ -16,6 +16,8 @@ export interface PathOrderDetail {
   patientName?: string;
   doctorName?: string;
   visitType: string;
+  caseId?: number | null;
+  caseNumber?: string | null;
   priority: string;
   status: string;
   createdAt: Date;

@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
+import { casesTable } from "./cases";
 
 export const pathTestMasterTable = pgTable("path_test_master", {
   id: serial("id").primaryKey(),
@@ -41,6 +42,7 @@ export const pathOrdersTable = pgTable("path_orders", {
     .notNull()
     .references(() => doctorsTable.id),
   visitType: varchar("visit_type", { length: 20 }).notNull().default("opd"),
+  caseId: integer("case_id").references(() => casesTable.id),
   priority: varchar("priority", { length: 20 }).notNull().default("routine"),
   status: varchar("status", { length: 30 }).notNull().default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

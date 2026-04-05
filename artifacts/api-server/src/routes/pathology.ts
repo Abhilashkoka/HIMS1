@@ -17,6 +17,7 @@ import {
   pathTatConfigTable,
   patientsTable,
   doctorsTable,
+  casesTable,
   activityLogTable,
 } from "@workspace/db/schema";
 import {
@@ -145,6 +146,8 @@ router.get("/pathology/orders", async (req, res): Promise<void> => {
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
       doctorName: sql<string>`concat('Dr. ', ${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
       visitType: pathOrdersTable.visitType,
+      caseId: pathOrdersTable.caseId,
+      caseNumber: casesTable.caseNumber,
       priority: pathOrdersTable.priority,
       status: pathOrdersTable.status,
       testCount: sql<number>`(SELECT count(*) FROM path_order_tests WHERE order_id = ${pathOrdersTable.id})::int`,
@@ -154,6 +157,7 @@ router.get("/pathology/orders", async (req, res): Promise<void> => {
     .from(pathOrdersTable)
     .leftJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
     .leftJoin(doctorsTable, eq(pathOrdersTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(pathOrdersTable.caseId, casesTable.id))
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(pathOrdersTable.createdAt));
 
@@ -173,6 +177,8 @@ router.get("/pathology/orders/:id", async (req, res): Promise<void> => {
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
       doctorName: sql<string>`concat('Dr. ', ${doctorsTable.firstName}, ' ', ${doctorsTable.lastName})`,
       visitType: pathOrdersTable.visitType,
+      caseId: pathOrdersTable.caseId,
+      caseNumber: casesTable.caseNumber,
       priority: pathOrdersTable.priority,
       status: pathOrdersTable.status,
       createdAt: pathOrdersTable.createdAt,
@@ -180,6 +186,7 @@ router.get("/pathology/orders/:id", async (req, res): Promise<void> => {
     .from(pathOrdersTable)
     .leftJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
     .leftJoin(doctorsTable, eq(pathOrdersTable.doctorId, doctorsTable.id))
+    .leftJoin(casesTable, eq(pathOrdersTable.caseId, casesTable.id))
     .where(eq(pathOrdersTable.id, id));
 
   if (!order) { res.status(404).json({ error: "Order not found" }); return; }
@@ -209,6 +216,19 @@ router.post("/pathology/orders", async (req, res): Promise<void> => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    let validatedCaseId: number | null = null;
+    if (body.data.caseId) {
+      const [linkedCase] = await db
+        .select({ id: casesTable.id })
+        .from(casesTable)
+        .where(and(eq(casesTable.id, body.data.caseId), eq(casesTable.patientId, body.data.patientId)));
+      if (!linkedCase) {
+        res.status(400).json({ error: "Case does not belong to this patient" });
+        return;
+      }
+      validatedCaseId = linkedCase.id;
+    }
+
     const result = await db.transaction(async (tx) => {
       const orderNumber = await nextSeqNumber(pathOrdersTable, pathOrdersTable.orderNumber, "LO-", 5);
       const [order] = await tx
@@ -218,6 +238,7 @@ router.post("/pathology/orders", async (req, res): Promise<void> => {
           patientId: body.data.patientId,
           doctorId: body.data.doctorId,
           visitType: body.data.visitType || "opd",
+          caseId: validatedCaseId,
           priority: body.data.priority || "routine",
         })
         .returning();

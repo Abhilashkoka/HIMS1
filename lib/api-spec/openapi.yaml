@@ -3881,6 +3881,12 @@ components:
           type: string
         visitType:
           type: string
+        caseId:
+          type: integer
+          nullable: true
+        caseNumber:
+          type: string
+          nullable: true
         priority:
           type: string
         status:
@@ -3909,6 +3915,12 @@ components:
           type: string
         visitType:
           type: string
+        caseId:
+          type: integer
+          nullable: true
+        caseNumber:
+          type: string
+          nullable: true
         priority:
           type: string
         status:
@@ -3944,6 +3956,9 @@ components:
           type: integer
         visitType:
           type: string
+        caseId:
+          type: integer
+          nullable: true
         priority:
           type: string
         testIds:

@@ -33,6 +33,7 @@ import {
   useCheckPathTatBreaches,
   useListPatients,
   useListDoctors,
+  useListCases,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -279,10 +280,15 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
   const [selectedTestIds, setSelectedTestIds] = useState<number[]>([]);
   const [visitType, setVisitType] = useState("opd");
   const [priority, setPriority] = useState("routine");
+  const [selectedCaseId, setSelectedCaseId] = useState<number | null>(null);
   const [viewOrderId, setViewOrderId] = useState<number | null>(null);
 
   const { data: patients } = useListPatients();
   const { data: doctors } = useListDoctors();
+  const { data: patientCases } = useListCases(
+    { patientId: selectedPatientId || 0 },
+    { query: { enabled: !!selectedPatientId } }
+  );
   const createOrder = useCreatePathOrder();
   const updateOrder = useUpdatePathOrder();
   const { data: orderDetail } = useGetPathOrder(viewOrderId || 0, {
@@ -305,7 +311,7 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
       return;
     }
     createOrder.mutate(
-      { data: { patientId: selectedPatientId, doctorId: selectedDoctorId, testIds: selectedTestIds, visitType, priority } },
+      { data: { patientId: selectedPatientId, doctorId: selectedDoctorId, testIds: selectedTestIds, visitType, priority, caseId: selectedCaseId || undefined } },
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
@@ -314,6 +320,7 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
           setSelectedPatientId(null);
           setSelectedDoctorId(null);
           setSelectedTestIds([]);
+          setSelectedCaseId(null);
           setPatientSearch("");
         },
       }
@@ -358,6 +365,7 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
               <tr className="bg-muted/40 text-xs text-muted-foreground">
                 <th className="text-left py-2.5 px-3 font-medium">Order #</th>
                 <th className="text-left py-2.5 px-3 font-medium">Patient</th>
+                <th className="text-left py-2.5 px-3 font-medium">Visit / Case</th>
                 <th className="text-left py-2.5 px-3 font-medium">Doctor</th>
                 <th className="text-left py-2.5 px-3 font-medium">Priority</th>
                 <th className="text-left py-2.5 px-3 font-medium">Tests</th>
@@ -371,6 +379,17 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
                 <tr key={order.id} className="border-t hover:bg-muted/20">
                   <td className="py-2.5 px-3 font-mono text-xs">{order.orderNumber}</td>
                   <td className="py-2.5 px-3 font-medium">{order.patientName || "--"}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] ${order.visitType === "ipd" ? "bg-violet-50 text-violet-700 border-violet-200" : order.visitType === "emergency" ? "bg-red-50 text-red-700 border-red-200" : "bg-sky-50 text-sky-700 border-sky-200"}`}
+                    >
+                      {order.visitType?.toUpperCase()}
+                    </Badge>
+                    {order.caseNumber && (
+                      <span className="block text-[10px] text-muted-foreground mt-0.5 font-mono">{order.caseNumber}</span>
+                    )}
+                  </td>
                   <td className="py-2.5 px-3">{order.doctorName || "--"}</td>
                   <td className="py-2.5 px-3">
                     <Badge
@@ -411,7 +430,7 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
                 <Input
                   placeholder="Search patient by name..."
                   value={patientSearch}
-                  onChange={(e) => { setPatientSearch(e.target.value); setSelectedPatientId(null); }}
+                  onChange={(e) => { setPatientSearch(e.target.value); setSelectedPatientId(null); setSelectedCaseId(null); }}
                 />
                 {filteredPatients && filteredPatients.length > 0 && !selectedPatientId && (
                   <div className="border rounded max-h-32 overflow-y-auto">
@@ -442,15 +461,32 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
                 <Label className="text-xs">Visit Type</Label>
-                <Select value={visitType} onValueChange={setVisitType}>
+                <Select value={visitType} onValueChange={(v) => { setVisitType(v); setSelectedCaseId(null); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="opd">OPD</SelectItem>
                     <SelectItem value="ipd">IPD</SelectItem>
                     <SelectItem value="emergency">Emergency</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">Case</Label>
+                <Select
+                  value={selectedCaseId?.toString() || "none"}
+                  onValueChange={(v) => setSelectedCaseId(v === "none" ? null : Number(v))}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select case..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No case linked</SelectItem>
+                    {patientCases?.filter((c: any) => c.type === visitType || !c.type)?.map((c: any) => (
+                      <SelectItem key={c.id} value={c.id.toString()}>
+                        {c.caseNumber} ({c.type?.toUpperCase()}) - {c.status}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -507,6 +543,18 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <div><span className="text-muted-foreground">Patient:</span> {orderDetail.patientName}</div>
                 <div><span className="text-muted-foreground">Doctor:</span> {orderDetail.doctorName}</div>
+                <div>
+                  <span className="text-muted-foreground">Visit Type:</span>{" "}
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] ${orderDetail.visitType === "ipd" ? "bg-violet-50 text-violet-700 border-violet-200" : orderDetail.visitType === "emergency" ? "bg-red-50 text-red-700 border-red-200" : "bg-sky-50 text-sky-700 border-sky-200"}`}
+                  >
+                    {orderDetail.visitType?.toUpperCase()}
+                  </Badge>
+                  {orderDetail.caseNumber && (
+                    <span className="ml-2 font-mono text-xs">{orderDetail.caseNumber}</span>
+                  )}
+                </div>
                 <div><span className="text-muted-foreground">Priority:</span> {orderDetail.priority}</div>
                 <div><span className="text-muted-foreground">Status:</span> {orderDetail.status.replace(/_/g, " ")}</div>
               </div>

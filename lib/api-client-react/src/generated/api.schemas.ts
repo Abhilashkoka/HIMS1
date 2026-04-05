@@ -1138,6 +1138,8 @@ export interface PathOrder {
   patientName?: string;
   doctorName?: string;
   visitType: string;
+  caseId?: number | null;
+  caseNumber?: string | null;
   priority: string;
   status: string;
   testCount?: number;
@@ -1180,6 +1182,8 @@ export interface PathOrderDetail {
   patientName?: string;
   doctorName?: string;
   visitType: string;
+  caseId?: number | null;
+  caseNumber?: string | null;
   priority: string;
   status: string;
   createdAt: string;
@@ -1191,6 +1195,7 @@ export interface CreatePathOrderBody {
   patientId: number;
   doctorId: number;
   visitType?: string;
+  caseId?: number | null;
   priority?: string;
   testIds: number[];
 }

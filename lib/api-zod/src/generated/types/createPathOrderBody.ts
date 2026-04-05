@@ -10,6 +10,7 @@ export interface CreatePathOrderBody {
   patientId: number;
   doctorId: number;
   visitType?: string;
+  caseId?: number | null;
   priority?: string;
   testIds: number[];
 }

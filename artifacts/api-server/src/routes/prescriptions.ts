@@ -128,6 +128,7 @@ router.post("/prescriptions", async (req, res): Promise<void> => {
               patientId: parsed.data.patientId,
               doctorId: parsed.data.doctorId,
               visitType,
+              caseId: parsed.data.caseId || null,
               priority: "routine",
             })
             .returning();
