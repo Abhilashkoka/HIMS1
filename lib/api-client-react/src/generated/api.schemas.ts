@@ -1260,14 +1260,57 @@ export interface PathResult {
   normalRange?: string | null;
   /** @nullable */
   flag?: string | null;
+  status: string;
   /** @nullable */
   enteredBy?: string | null;
   /** @nullable */
+  submittedBy?: string | null;
+  /** @nullable */
   approvedBy?: string | null;
+  /** @nullable */
+  rejectedReason?: string | null;
+  /** @nullable */
+  rerunOf?: number | null;
   /** @nullable */
   enteredAt?: string | null;
   /** @nullable */
+  submittedAt?: string | null;
+  /** @nullable */
   approvedAt?: string | null;
+}
+
+export interface PathReferenceRange {
+  id: number;
+  testId: number;
+  parameter: string;
+  gender: string;
+  ageMin: number;
+  ageMax: number;
+  /** @nullable */
+  lowCritical?: string | null;
+  /** @nullable */
+  low?: string | null;
+  /** @nullable */
+  high?: string | null;
+  /** @nullable */
+  highCritical?: string | null;
+  /** @nullable */
+  unit?: string | null;
+  /** @nullable */
+  deltaThresholdPct?: string | null;
+}
+
+export interface DeltaCheckResult {
+  parameter: string;
+  /** @nullable */
+  previousValue?: string | null;
+  /** @nullable */
+  previousDate?: string | null;
+  /** @nullable */
+  deltaPercent?: number | null;
+  /** @nullable */
+  thresholdPct?: number | null;
+  exceeded: boolean;
 }
 
 export type CreatePathResultsBodyResultsItem = {
@@ -1281,8 +1324,19 @@ export type CreatePathResultsBodyResultsItem = {
 export interface CreatePathResultsBody {
   sampleId: number;
   testId: number;
+  patientId?: number;
+  patientAge?: number;
+  patientGender?: string;
   results: CreatePathResultsBodyResultsItem[];
   enteredBy?: string;
+}
+
+export interface SubmitPathResultsBody {
+  submittedBy: string;
+}
+
+export interface RejectPathResultBody {
+  rejectedReason: string;
 }
 
 export interface ApprovePathResultBody {
@@ -1356,7 +1410,12 @@ export interface PathQcLogEntry {
 
 export interface CreatePathQcLogBody {
   testId: number;
+  batchId?: string;
+  controlLevel?: string;
   controlLot?: string;
+  parameter?: string;
+  expectedMean?: number;
+  expectedSd?: number;
   expectedRange?: string;
   actualValue?: string;
   passFail?: string;
@@ -1830,6 +1889,17 @@ export type ListPathWorkQueueParams = {
 
 export type ListPathResultsParams = {
   sampleId: number;
+};
+
+export type ListPathReferenceRangesParams = {
+  testId: number;
+  parameter?: string;
+  age?: number;
+  gender?: string;
+};
+
+export type GetPathDeltaCheckParams = {
+  patientId: number;
 };
 
 export type ListPathBillingParams = {

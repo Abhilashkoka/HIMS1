@@ -1446,6 +1446,134 @@ paths:
               schema:
                 $ref: "#/components/schemas/PathResult"
 
+  /pathology/reference-ranges:
+    get:
+      operationId: listPathReferenceRanges
+      tags: [pathology]
+      summary: Get reference ranges for a test parameter
+      parameters:
+        - name: testId
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: parameter
+          in: query
+          schema:
+            type: string
+        - name: age
+          in: query
+          schema:
+            type: integer
+        - name: gender
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Reference ranges
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathReferenceRange"
+
+  /pathology/results/{testId}/delta-check:
+    get:
+      operationId: getPathDeltaCheck
+      tags: [pathology]
+      summary: Get delta check data for a test and patient
+      parameters:
+        - name: testId
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: patientId
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Delta check data
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DeltaCheckResult"
+
+  /pathology/results/{id}/submit:
+    patch:
+      operationId: submitPathResult
+      tags: [pathology]
+      summary: Technician submits results for review
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitPathResultsBody"
+      responses:
+        "200":
+          description: Results submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathResult"
+
+  /pathology/results/{id}/reject:
+    patch:
+      operationId: rejectPathResult
+      tags: [pathology]
+      summary: Reject a result with reason
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectPathResultBody"
+      responses:
+        "200":
+          description: Result rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathResult"
+
+  /pathology/results/{id}/rerun:
+    post:
+      operationId: rerunPathResult
+      tags: [pathology]
+      summary: Create a re-run linked to original result
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "201":
+          description: Re-run created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathResult"
+
   /pathology/billing:
     get:
       operationId: listPathBilling
@@ -3664,17 +3792,75 @@ components:
           type: ["string", "null"]
         flag:
           type: ["string", "null"]
+        status:
+          type: string
         enteredBy:
+          type: ["string", "null"]
+        submittedBy:
           type: ["string", "null"]
         approvedBy:
           type: ["string", "null"]
+        rejectedReason:
+          type: ["string", "null"]
+        rerunOf:
+          type: ["integer", "null"]
         enteredAt:
+          type: ["string", "null"]
+          format: date-time
+        submittedAt:
           type: ["string", "null"]
           format: date-time
         approvedAt:
           type: ["string", "null"]
           format: date-time
-      required: [id, sampleId, testId, parameter]
+      required: [id, sampleId, testId, parameter, status]
+
+    PathReferenceRange:
+      type: object
+      properties:
+        id:
+          type: integer
+        testId:
+          type: integer
+        parameter:
+          type: string
+        gender:
+          type: string
+        ageMin:
+          type: integer
+        ageMax:
+          type: integer
+        lowCritical:
+          type: ["string", "null"]
+        low:
+          type: ["string", "null"]
+        high:
+          type: ["string", "null"]
+        highCritical:
+          type: ["string", "null"]
+        unit:
+          type: ["string", "null"]
+        deltaThresholdPct:
+          type: ["string", "null"]
+      required: [id, testId, parameter, gender, ageMin, ageMax]
+
+    DeltaCheckResult:
+      type: object
+      properties:
+        parameter:
+          type: string
+        previousValue:
+          type: ["string", "null"]
+        previousDate:
+          type: ["string", "null"]
+          format: date-time
+        deltaPercent:
+          type: ["number", "null"]
+        thresholdPct:
+          type: ["number", "null"]
+        exceeded:
+          type: boolean
+      required: [parameter, exceeded]
 
     CreatePathResultsBody:
       type: object
@@ -3683,6 +3869,12 @@ components:
           type: integer
         testId:
           type: integer
+        patientId:
+          type: integer
+        patientAge:
+          type: integer
+        patientGender:
+          type: string
         results:
           type: array
           items:
@@ -3702,6 +3894,20 @@ components:
         enteredBy:
           type: string
       required: [sampleId, testId, results]
+
+    SubmitPathResultsBody:
+      type: object
+      properties:
+        submittedBy:
+          type: string
+      required: [submittedBy]
+
+    RejectPathResultBody:
+      type: object
+      properties:
+        rejectedReason:
+          type: string
+      required: [rejectedReason]
 
     ApprovePathResultBody:
       type: object
@@ -3818,8 +4024,18 @@ components:
       properties:
         testId:
           type: integer
+        batchId:
+          type: string
+        controlLevel:
+          type: string
         controlLot:
           type: string
+        parameter:
+          type: string
+        expectedMean:
+          type: number
+        expectedSd:
+          type: number
         expectedRange:
           type: string
         actualValue:

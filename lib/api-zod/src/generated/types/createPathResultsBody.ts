@@ -10,6 +10,9 @@ import type { CreatePathResultsBodyResultsItem } from "./createPathResultsBodyRe
 export interface CreatePathResultsBody {
   sampleId: number;
   testId: number;
+  patientId?: number;
+  patientAge?: number;
+  patientGender?: string;
   results: CreatePathResultsBodyResultsItem[];
   enteredBy?: string;
 }

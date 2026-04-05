@@ -49,9 +49,11 @@ import type {
   CreateQueueEntryBody,
   CreateVitalsBody,
   DashboardStats,
+  DeltaCheckResult,
   Department,
   DepartmentStat,
   Doctor,
+  GetPathDeltaCheckParams,
   GetRecentActivityParams,
   HealthStatus,
   IpdAdmission,
@@ -70,6 +72,7 @@ import type {
   ListPathBillingParams,
   ListPathOrdersParams,
   ListPathQcLogParams,
+  ListPathReferenceRangesParams,
   ListPathReportsParams,
   ListPathResultsParams,
   ListPathSampleEventsParams,
@@ -88,6 +91,7 @@ import type {
   PathOrder,
   PathOrderDetail,
   PathQcLogEntry,
+  PathReferenceRange,
   PathReport,
   PathResult,
   PathSample,
@@ -100,6 +104,8 @@ import type {
   QueueEntry,
   QueueStats,
   RadiologyTest,
+  RejectPathResultBody,
+  SubmitPathResultsBody,
   TimelineEntry,
   UpdateAppointmentBody,
   UpdateBedBody,
@@ -6057,6 +6063,490 @@ export const useApprovePathResult = <
   TContext
 > => {
   return useMutation(getApprovePathResultMutationOptions(options));
+};
+
+/**
+ * @summary Get reference ranges for a test parameter
+ */
+export const getListPathReferenceRangesUrl = (
+  params: ListPathReferenceRangesParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/reference-ranges?${stringifiedParams}`
+    : `/api/pathology/reference-ranges`;
+};
+
+export const listPathReferenceRanges = async (
+  params: ListPathReferenceRangesParams,
+  options?: RequestInit,
+): Promise<PathReferenceRange[]> => {
+  return customFetch<PathReferenceRange[]>(
+    getListPathReferenceRangesUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListPathReferenceRangesQueryKey = (
+  params?: ListPathReferenceRangesParams,
+) => {
+  return [
+    `/api/pathology/reference-ranges`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getListPathReferenceRangesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathReferenceRanges>>,
+  TError = ErrorType<unknown>,
+>(
+  params: ListPathReferenceRangesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathReferenceRanges>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPathReferenceRangesQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathReferenceRanges>>
+  > = ({ signal }) =>
+    listPathReferenceRanges(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathReferenceRanges>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathReferenceRangesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathReferenceRanges>>
+>;
+export type ListPathReferenceRangesQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get reference ranges for a test parameter
+ */
+
+export function useListPathReferenceRanges<
+  TData = Awaited<ReturnType<typeof listPathReferenceRanges>>,
+  TError = ErrorType<unknown>,
+>(
+  params: ListPathReferenceRangesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathReferenceRanges>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathReferenceRangesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get delta check data for a test and patient
+ */
+export const getGetPathDeltaCheckUrl = (
+  testId: number,
+  params: GetPathDeltaCheckParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/results/${testId}/delta-check?${stringifiedParams}`
+    : `/api/pathology/results/${testId}/delta-check`;
+};
+
+export const getPathDeltaCheck = async (
+  testId: number,
+  params: GetPathDeltaCheckParams,
+  options?: RequestInit,
+): Promise<DeltaCheckResult[]> => {
+  return customFetch<DeltaCheckResult[]>(
+    getGetPathDeltaCheckUrl(testId, params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetPathDeltaCheckQueryKey = (
+  testId: number,
+  params?: GetPathDeltaCheckParams,
+) => {
+  return [
+    `/api/pathology/results/${testId}/delta-check`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getGetPathDeltaCheckQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPathDeltaCheck>>,
+  TError = ErrorType<unknown>,
+>(
+  testId: number,
+  params: GetPathDeltaCheckParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathDeltaCheck>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetPathDeltaCheckQueryKey(testId, params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPathDeltaCheck>>
+  > = ({ signal }) =>
+    getPathDeltaCheck(testId, params, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!testId,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPathDeltaCheck>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPathDeltaCheckQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPathDeltaCheck>>
+>;
+export type GetPathDeltaCheckQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get delta check data for a test and patient
+ */
+
+export function useGetPathDeltaCheck<
+  TData = Awaited<ReturnType<typeof getPathDeltaCheck>>,
+  TError = ErrorType<unknown>,
+>(
+  testId: number,
+  params: GetPathDeltaCheckParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathDeltaCheck>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPathDeltaCheckQueryOptions(
+    testId,
+    params,
+    options,
+  );
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Technician submits results for review
+ */
+export const getSubmitPathResultUrl = (id: number) => {
+  return `/api/pathology/results/${id}/submit`;
+};
+
+export const submitPathResult = async (
+  id: number,
+  submitPathResultsBody: SubmitPathResultsBody,
+  options?: RequestInit,
+): Promise<PathResult> => {
+  return customFetch<PathResult>(getSubmitPathResultUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(submitPathResultsBody),
+  });
+};
+
+export const getSubmitPathResultMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitPathResult>>,
+    TError,
+    { id: number; data: BodyType<SubmitPathResultsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof submitPathResult>>,
+  TError,
+  { id: number; data: BodyType<SubmitPathResultsBody> },
+  TContext
+> => {
+  const mutationKey = ["submitPathResult"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof submitPathResult>>,
+    { id: number; data: BodyType<SubmitPathResultsBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return submitPathResult(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SubmitPathResultMutationResult = NonNullable<
+  Awaited<ReturnType<typeof submitPathResult>>
+>;
+export type SubmitPathResultMutationBody = BodyType<SubmitPathResultsBody>;
+export type SubmitPathResultMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Technician submits results for review
+ */
+export const useSubmitPathResult = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitPathResult>>,
+    TError,
+    { id: number; data: BodyType<SubmitPathResultsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof submitPathResult>>,
+  TError,
+  { id: number; data: BodyType<SubmitPathResultsBody> },
+  TContext
+> => {
+  return useMutation(getSubmitPathResultMutationOptions(options));
+};
+
+/**
+ * @summary Reject a result with reason
+ */
+export const getRejectPathResultUrl = (id: number) => {
+  return `/api/pathology/results/${id}/reject`;
+};
+
+export const rejectPathResult = async (
+  id: number,
+  rejectPathResultBody: RejectPathResultBody,
+  options?: RequestInit,
+): Promise<PathResult> => {
+  return customFetch<PathResult>(getRejectPathResultUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(rejectPathResultBody),
+  });
+};
+
+export const getRejectPathResultMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rejectPathResult>>,
+    TError,
+    { id: number; data: BodyType<RejectPathResultBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof rejectPathResult>>,
+  TError,
+  { id: number; data: BodyType<RejectPathResultBody> },
+  TContext
+> => {
+  const mutationKey = ["rejectPathResult"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof rejectPathResult>>,
+    { id: number; data: BodyType<RejectPathResultBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return rejectPathResult(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RejectPathResultMutationResult = NonNullable<
+  Awaited<ReturnType<typeof rejectPathResult>>
+>;
+export type RejectPathResultMutationBody = BodyType<RejectPathResultBody>;
+export type RejectPathResultMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Reject a result with reason
+ */
+export const useRejectPathResult = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rejectPathResult>>,
+    TError,
+    { id: number; data: BodyType<RejectPathResultBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof rejectPathResult>>,
+  TError,
+  { id: number; data: BodyType<RejectPathResultBody> },
+  TContext
+> => {
+  return useMutation(getRejectPathResultMutationOptions(options));
+};
+
+/**
+ * @summary Create a re-run linked to original result
+ */
+export const getRerunPathResultUrl = (id: number) => {
+  return `/api/pathology/results/${id}/rerun`;
+};
+
+export const rerunPathResult = async (
+  id: number,
+  options?: RequestInit,
+): Promise<PathResult> => {
+  return customFetch<PathResult>(getRerunPathResultUrl(id), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getRerunPathResultMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rerunPathResult>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof rerunPathResult>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  const mutationKey = ["rerunPathResult"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof rerunPathResult>>,
+    { id: number }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return rerunPathResult(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RerunPathResultMutationResult = NonNullable<
+  Awaited<ReturnType<typeof rerunPathResult>>
+>;
+
+export type RerunPathResultMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create a re-run linked to original result
+ */
+export const useRerunPathResult = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rerunPathResult>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof rerunPathResult>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  return useMutation(getRerunPathResultMutationOptions(options));
 };
 
 /**

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql, and, count, max } from "drizzle-orm";
+import { eq, desc, sql, and, count, max, lte, gte, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   pathTestMasterTable,
@@ -7,6 +7,7 @@ import {
   pathOrderTestsTable,
   pathSamplesTable,
   pathResultsTable,
+  pathReferenceRangesTable,
   pathBillingTable,
   pathReportsTable,
   pathQcLogTable,
@@ -25,6 +26,8 @@ import {
   CreatePathSampleBody,
   UpdatePathSampleBody,
   CreatePathResultsBody,
+  SubmitPathResultBody,
+  RejectPathResultBody,
   ApprovePathResultBody,
   CreatePathBillBody,
   UpdatePathBillBody,
@@ -413,6 +416,27 @@ router.patch("/pathology/samples/:id", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
+function computeFlag(value: string, range: { lowCritical: string | null; low: string | null; high: string | null; highCritical: string | null }): string {
+  const v = parseFloat(value);
+  if (isNaN(v)) return "normal";
+  const lc = range.lowCritical ? parseFloat(range.lowCritical) : null;
+  const lo = range.low ? parseFloat(range.low) : null;
+  const hi = range.high ? parseFloat(range.high) : null;
+  const hc = range.highCritical ? parseFloat(range.highCritical) : null;
+  if (lc !== null && v < lc) return "critical_low";
+  if (hc !== null && v > hc) return "critical_high";
+  if (lo !== null && v < lo) return "low";
+  if (hi !== null && v > hi) return "high";
+  return "normal";
+}
+
+function formatRange(range: { low: string | null; high: string | null }): string {
+  if (range.low && range.high) return `${range.low}-${range.high}`;
+  if (range.low) return `>${range.low}`;
+  if (range.high) return `<${range.high}`;
+  return "";
+}
+
 router.get("/pathology/results", async (req, res): Promise<void> => {
   const sampleId = validId(req.query.sampleId as string);
   if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
@@ -424,22 +448,146 @@ router.get("/pathology/results", async (req, res): Promise<void> => {
   res.json(results);
 });
 
+router.get("/pathology/reference-ranges", async (req, res): Promise<void> => {
+  const testId = validId(req.query.testId as string);
+  if (!testId) { res.status(400).json({ error: "Valid testId is required" }); return; }
+  const parameter = req.query.parameter as string | undefined;
+  const age = req.query.age ? parseInt(req.query.age as string, 10) : undefined;
+  const gender = req.query.gender as string | undefined;
+
+  const conditions: any[] = [eq(pathReferenceRangesTable.testId, testId)];
+  if (parameter) conditions.push(eq(pathReferenceRangesTable.parameter, parameter));
+  if (age !== undefined) {
+    conditions.push(lte(pathReferenceRangesTable.ageMin, age));
+    conditions.push(gte(pathReferenceRangesTable.ageMax, age));
+  }
+  if (gender) {
+    conditions.push(
+      sql`(${pathReferenceRangesTable.gender} = ${gender} OR ${pathReferenceRangesTable.gender} = 'all')`
+    );
+  }
+
+  const ranges = await db
+    .select()
+    .from(pathReferenceRangesTable)
+    .where(and(...conditions));
+  res.json(ranges);
+});
+
+router.get("/pathology/results/:testId/delta-check", async (req, res): Promise<void> => {
+  const testId = validId(req.params.testId);
+  const patientId = validId(req.query.patientId as string);
+  if (!testId || !patientId) { res.status(400).json({ error: "Valid testId and patientId required" }); return; }
+
+  const patientSamples = await db
+    .select({ sampleId: pathSamplesTable.id })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .where(eq(pathOrdersTable.patientId, patientId));
+
+  const sampleIds = patientSamples.map(s => s.sampleId);
+  if (sampleIds.length === 0) { res.json([]); return; }
+
+  const prevResults = await db
+    .select()
+    .from(pathResultsTable)
+    .where(
+      and(
+        eq(pathResultsTable.testId, testId),
+        inArray(pathResultsTable.sampleId, sampleIds),
+        eq(pathResultsTable.status, "approved")
+      )
+    )
+    .orderBy(desc(pathResultsTable.approvedAt));
+
+  const ranges = await db
+    .select()
+    .from(pathReferenceRangesTable)
+    .where(eq(pathReferenceRangesTable.testId, testId));
+
+  const paramGroups = new Map<string, typeof prevResults>();
+  for (const r of prevResults) {
+    if (!paramGroups.has(r.parameter)) paramGroups.set(r.parameter, []);
+    paramGroups.get(r.parameter)!.push(r);
+  }
+
+  const deltaResults = Array.from(paramGroups.entries()).map(([param, results]) => {
+    const latest = results[0];
+    const rangeRow = ranges.find(r => r.parameter === param);
+    const thresholdPct = rangeRow?.deltaThresholdPct ? parseFloat(rangeRow.deltaThresholdPct) : null;
+    return {
+      parameter: param,
+      previousValue: latest?.value || null,
+      previousDate: latest?.approvedAt?.toISOString() || latest?.enteredAt?.toISOString() || null,
+      deltaPercent: null as number | null,
+      thresholdPct,
+      exceeded: false,
+    };
+  });
+
+  res.json(deltaResults);
+});
+
 router.post("/pathology/results", async (req, res): Promise<void> => {
   const body = CreatePathResultsBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
-    const rows = body.data.results.map((r: any) => ({
-      sampleId: body.data.sampleId,
-      testId: body.data.testId,
-      parameter: r.parameter,
-      value: r.value || null,
-      unit: r.unit || null,
-      normalRange: r.normalRange || null,
-      flag: r.flag || null,
-      enteredBy: body.data.enteredBy || null,
-      enteredAt: new Date(),
-    }));
+    let refRanges: any[] = [];
+    let age = body.data.patientAge;
+    let gender = body.data.patientGender;
+
+    if (body.data.patientId && (age === undefined || !gender)) {
+      const [patient] = await db
+        .select({ dateOfBirth: patientsTable.dateOfBirth, gender: patientsTable.gender })
+        .from(patientsTable)
+        .where(eq(patientsTable.id, body.data.patientId));
+      if (patient) {
+        if (age === undefined && patient.dateOfBirth) {
+          const dob = new Date(patient.dateOfBirth);
+          age = Math.floor((Date.now() - dob.getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+        }
+        if (!gender && patient.gender) {
+          gender = patient.gender.toLowerCase();
+        }
+      }
+    }
+
+    const rangeConditions: any[] = [eq(pathReferenceRangesTable.testId, body.data.testId)];
+    if (age !== undefined) {
+      rangeConditions.push(lte(pathReferenceRangesTable.ageMin, age));
+      rangeConditions.push(gte(pathReferenceRangesTable.ageMax, age));
+    }
+    if (gender) {
+      rangeConditions.push(
+        sql`(${pathReferenceRangesTable.gender} = ${gender} OR ${pathReferenceRangesTable.gender} = 'all')`
+      );
+    }
+    refRanges = await db.select().from(pathReferenceRangesTable).where(and(...rangeConditions));
+
+    const rows = body.data.results.map((r: any) => {
+      const range = refRanges.find((rr: any) => rr.parameter === r.parameter);
+      let flag = r.flag || null;
+      let normalRange = r.normalRange || null;
+
+      if (range && r.value) {
+        flag = computeFlag(r.value, range);
+        normalRange = formatRange(range);
+      }
+
+      return {
+        sampleId: body.data.sampleId,
+        testId: body.data.testId,
+        parameter: r.parameter,
+        value: r.value || null,
+        unit: r.unit || (range?.unit) || null,
+        normalRange,
+        flag,
+        status: "pending" as const,
+        enteredBy: body.data.enteredBy || null,
+        enteredAt: new Date(),
+      };
+    });
 
     const result = await db.transaction(async (tx) => {
       const results = await tx.insert(pathResultsTable).values(rows).returning();
@@ -469,6 +617,21 @@ router.post("/pathology/results", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
+router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
+  const body = SubmitPathResultBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [result] = await db
+    .update(pathResultsTable)
+    .set({ status: "submitted", submittedBy: body.data.submittedBy, submittedAt: new Date() })
+    .where(and(eq(pathResultsTable.id, id), eq(pathResultsTable.status, "pending")))
+    .returning();
+  if (!result) { res.status(404).json({ error: "Result not found or not in pending status" }); return; }
+  res.json(result);
+});
+
 router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
@@ -477,11 +640,52 @@ router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> =
 
   const [result] = await db
     .update(pathResultsTable)
-    .set({ approvedBy: body.data.approvedBy, approvedAt: new Date() })
-    .where(eq(pathResultsTable.id, id))
+    .set({ status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date() })
+    .where(and(eq(pathResultsTable.id, id), eq(pathResultsTable.status, "submitted")))
     .returning();
-  if (!result) { res.status(404).json({ error: "Result not found" }); return; }
+  if (!result) { res.status(404).json({ error: "Result not found or not in submitted status" }); return; }
   res.json(result);
+});
+
+router.patch("/pathology/results/:id/reject", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
+  const body = RejectPathResultBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [result] = await db
+    .update(pathResultsTable)
+    .set({ status: "rejected", rejectedReason: body.data.rejectedReason })
+    .where(and(eq(pathResultsTable.id, id), eq(pathResultsTable.status, "submitted")))
+    .returning();
+  if (!result) { res.status(404).json({ error: "Result not found or not in submitted status" }); return; }
+  res.json(result);
+});
+
+router.post("/pathology/results/:id/rerun", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
+
+  const [original] = await db
+    .select()
+    .from(pathResultsTable)
+    .where(eq(pathResultsTable.id, id));
+  if (!original) { res.status(404).json({ error: "Result not found" }); return; }
+
+  const [rerun] = await db
+    .insert(pathResultsTable)
+    .values({
+      sampleId: original.sampleId,
+      testId: original.testId,
+      parameter: original.parameter,
+      unit: original.unit,
+      normalRange: original.normalRange,
+      status: "pending",
+      rerunOf: id,
+    })
+    .returning();
+
+  res.status(201).json(rerun);
 });
 
 router.get("/pathology/billing", async (req, res): Promise<void> => {
@@ -585,7 +789,12 @@ router.get("/pathology/qc-log", async (req, res): Promise<void> => {
       id: pathQcLogTable.id,
       testId: pathQcLogTable.testId,
       testName: pathTestMasterTable.name,
+      batchId: pathQcLogTable.batchId,
+      controlLevel: pathQcLogTable.controlLevel,
       controlLot: pathQcLogTable.controlLot,
+      parameter: pathQcLogTable.parameter,
+      expectedMean: pathQcLogTable.expectedMean,
+      expectedSd: pathQcLogTable.expectedSd,
       expectedRange: pathQcLogTable.expectedRange,
       actualValue: pathQcLogTable.actualValue,
       passFail: pathQcLogTable.passFail,
@@ -604,7 +813,18 @@ router.post("/pathology/qc-log", async (req, res): Promise<void> => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
-    const [entry] = await db.insert(pathQcLogTable).values(body.data).returning();
+    const data = { ...body.data } as any;
+    if (data.expectedMean != null && data.expectedSd != null && data.actualValue != null) {
+      const mean = parseFloat(String(data.expectedMean));
+      const sd = parseFloat(String(data.expectedSd));
+      const actual = parseFloat(String(data.actualValue));
+      if (!isNaN(mean) && !isNaN(sd) && !isNaN(actual) && sd > 0) {
+        const z = Math.abs((actual - mean) / sd);
+        data.passFail = z <= 2 ? "pass" : "fail";
+        data.expectedRange = `${(mean - 2 * sd).toFixed(2)} - ${(mean + 2 * sd).toFixed(2)}`;
+      }
+    }
+    const [entry] = await db.insert(pathQcLogTable).values(data).returning();
     const [testName] = await db.select({ name: pathTestMasterTable.name }).from(pathTestMasterTable).where(eq(pathTestMasterTable.id, body.data.testId));
     res.status(201).json({ ...entry, testName: testName?.name || "" });
   } catch (err: any) { dbError(res, err); }

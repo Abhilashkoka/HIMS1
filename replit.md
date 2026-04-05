@@ -107,9 +107,18 @@ Express backend proxies AI requests to FastAPI:
   - Room auto-blocks on booking, auto-releases on completion/cancellation (with active booking check)
   - API routes: `GET/POST /api/ot/rooms`, `GET/PATCH /api/ot/rooms/:id`, `GET/POST /api/ot/bookings`, `GET/PATCH /api/ot/bookings/:id`
 
+## Pathology LIS - Result Entry & QC
+
+- **Reference Ranges**: `path_reference_ranges` table with age/gender-adjusted ranges (lowCritical, low, high, highCritical, deltaThresholdPct). 42 seeded ranges for CBC, LFT, KFT, Thyroid, Lipid Panel, Electrolytes, Blood Sugar, Troponin
+- **Auto-Flagging**: Server-side auto-flag computation from reference ranges + patient demographics (age from DOB, gender). Flags: Normal, Low (L), High (H), Critical Low (C), Critical High (C). Client-side real-time preview during entry
+- **Delta Check**: GET /pathology/results/:testId/delta-check?patientId=X returns previous values + threshold percentage for delta comparison
+- **Two-Level Authorization**: Pending (tech enters) -> Submit (tech submits) -> Approve (pathologist approves) or Reject (pathologist rejects with reason) -> Re-run (creates new linked result)
+- **QC Log Enhanced**: batchId, controlLevel (Level 1/2/3), parameter, expectedMean, expectedSd fields. Server-side Westgard 2SD auto pass/fail computation
+- **API Routes**: GET /pathology/reference-ranges, PATCH /pathology/results/:id/submit, PATCH /pathology/results/:id/approve, PATCH /pathology/results/:id/reject, POST /pathology/results/:id/rerun, GET /pathology/results/:testId/delta-check
+
 ## Database Schema
 
-31 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, ot_rooms, ot_bookings, patient_embeddings (pgvector), path_test_master (20 seeded tests), path_orders, path_order_tests, path_samples, path_results, path_billing, path_reports, path_qc_log, path_critical_alerts, path_sample_events, path_tat_config
+32 tables: patients, departments, doctors, cases, opd_queue, opd_visits, prescriptions, lab_reports, wards, beds, ipd_admissions, appointments, vitals, settings, activity_log, pathology_tests, radiology_tests, bills, ot_rooms, ot_bookings, patient_embeddings (pgvector), path_test_master (20 seeded tests), path_orders, path_order_tests, path_samples, path_results, path_reference_ranges, path_billing, path_reports, path_qc_log, path_critical_alerts, path_sample_events, path_tat_config
 
 ## Key Commands
 

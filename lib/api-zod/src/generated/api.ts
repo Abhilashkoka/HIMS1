@@ -1710,9 +1710,14 @@ export const ListPathResultsResponseItem = zod.object({
   unit: zod.string().nullish(),
   normalRange: zod.string().nullish(),
   flag: zod.string().nullish(),
+  status: zod.string(),
   enteredBy: zod.string().nullish(),
+  submittedBy: zod.string().nullish(),
   approvedBy: zod.string().nullish(),
+  rejectedReason: zod.string().nullish(),
+  rerunOf: zod.number().nullish(),
   enteredAt: zod.coerce.date().nullish(),
+  submittedAt: zod.coerce.date().nullish(),
   approvedAt: zod.coerce.date().nullish(),
 });
 export const ListPathResultsResponse = zod.array(ListPathResultsResponseItem);
@@ -1723,6 +1728,9 @@ export const ListPathResultsResponse = zod.array(ListPathResultsResponseItem);
 export const CreatePathResultsBody = zod.object({
   sampleId: zod.number(),
   testId: zod.number(),
+  patientId: zod.number().optional(),
+  patientAge: zod.number().optional(),
+  patientGender: zod.string().optional(),
   results: zod.array(
     zod.object({
       parameter: zod.string(),
@@ -1755,10 +1763,135 @@ export const ApprovePathResultResponse = zod.object({
   unit: zod.string().nullish(),
   normalRange: zod.string().nullish(),
   flag: zod.string().nullish(),
+  status: zod.string(),
   enteredBy: zod.string().nullish(),
+  submittedBy: zod.string().nullish(),
   approvedBy: zod.string().nullish(),
+  rejectedReason: zod.string().nullish(),
+  rerunOf: zod.number().nullish(),
   enteredAt: zod.coerce.date().nullish(),
+  submittedAt: zod.coerce.date().nullish(),
   approvedAt: zod.coerce.date().nullish(),
+});
+
+/**
+ * @summary Get reference ranges for a test parameter
+ */
+export const ListPathReferenceRangesQueryParams = zod.object({
+  testId: zod.coerce.number(),
+  parameter: zod.coerce.string().optional(),
+  age: zod.coerce.number().optional(),
+  gender: zod.coerce.string().optional(),
+});
+
+export const ListPathReferenceRangesResponseItem = zod.object({
+  id: zod.number(),
+  testId: zod.number(),
+  parameter: zod.string(),
+  gender: zod.string(),
+  ageMin: zod.number(),
+  ageMax: zod.number(),
+  lowCritical: zod.string().nullish(),
+  low: zod.string().nullish(),
+  high: zod.string().nullish(),
+  highCritical: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  deltaThresholdPct: zod.string().nullish(),
+});
+export const ListPathReferenceRangesResponse = zod.array(
+  ListPathReferenceRangesResponseItem,
+);
+
+/**
+ * @summary Get delta check data for a test and patient
+ */
+export const GetPathDeltaCheckParams = zod.object({
+  testId: zod.coerce.number(),
+});
+
+export const GetPathDeltaCheckQueryParams = zod.object({
+  patientId: zod.coerce.number(),
+});
+
+export const GetPathDeltaCheckResponseItem = zod.object({
+  parameter: zod.string(),
+  previousValue: zod.string().nullish(),
+  previousDate: zod.coerce.date().nullish(),
+  deltaPercent: zod.number().nullish(),
+  thresholdPct: zod.number().nullish(),
+  exceeded: zod.boolean(),
+});
+export const GetPathDeltaCheckResponse = zod.array(
+  GetPathDeltaCheckResponseItem,
+);
+
+/**
+ * @summary Technician submits results for review
+ */
+export const SubmitPathResultParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const SubmitPathResultBody = zod.object({
+  submittedBy: zod.string(),
+});
+
+export const SubmitPathResultResponse = zod.object({
+  id: zod.number(),
+  sampleId: zod.number(),
+  testId: zod.number(),
+  parameter: zod.string(),
+  value: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  status: zod.string(),
+  enteredBy: zod.string().nullish(),
+  submittedBy: zod.string().nullish(),
+  approvedBy: zod.string().nullish(),
+  rejectedReason: zod.string().nullish(),
+  rerunOf: zod.number().nullish(),
+  enteredAt: zod.coerce.date().nullish(),
+  submittedAt: zod.coerce.date().nullish(),
+  approvedAt: zod.coerce.date().nullish(),
+});
+
+/**
+ * @summary Reject a result with reason
+ */
+export const RejectPathResultParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const RejectPathResultBody = zod.object({
+  rejectedReason: zod.string(),
+});
+
+export const RejectPathResultResponse = zod.object({
+  id: zod.number(),
+  sampleId: zod.number(),
+  testId: zod.number(),
+  parameter: zod.string(),
+  value: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  status: zod.string(),
+  enteredBy: zod.string().nullish(),
+  submittedBy: zod.string().nullish(),
+  approvedBy: zod.string().nullish(),
+  rejectedReason: zod.string().nullish(),
+  rerunOf: zod.number().nullish(),
+  enteredAt: zod.coerce.date().nullish(),
+  submittedAt: zod.coerce.date().nullish(),
+  approvedAt: zod.coerce.date().nullish(),
+});
+
+/**
+ * @summary Create a re-run linked to original result
+ */
+export const RerunPathResultParams = zod.object({
+  id: zod.coerce.number(),
 });
 
 /**
@@ -1869,7 +2002,12 @@ export const ListPathQcLogResponse = zod.array(ListPathQcLogResponseItem);
  */
 export const CreatePathQcLogBody = zod.object({
   testId: zod.number(),
+  batchId: zod.string().optional(),
+  controlLevel: zod.string().optional(),
   controlLot: zod.string().optional(),
+  parameter: zod.string().optional(),
+  expectedMean: zod.number().optional(),
+  expectedSd: zod.number().optional(),
   expectedRange: zod.string().optional(),
   actualValue: zod.string().optional(),
   passFail: zod.string().optional(),

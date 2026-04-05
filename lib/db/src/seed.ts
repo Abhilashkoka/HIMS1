@@ -1,5 +1,5 @@
 import { db } from "./index";
-import { pathTestMasterTable, pathTatConfigTable } from "./schema/pathology";
+import { pathTestMasterTable, pathTatConfigTable, pathReferenceRangesTable } from "./schema/pathology";
 import { sql } from "drizzle-orm";
 
 const tests = [
@@ -67,12 +67,14 @@ async function seed() {
   await db.execute(sql`DELETE FROM path_order_tests`);
   await db.execute(sql`DELETE FROM path_orders`);
   await db.execute(sql`DELETE FROM path_tat_config`);
+  await db.execute(sql`DELETE FROM path_reference_ranges`);
   await db.execute(sql`DELETE FROM path_test_master`);
   await db.execute(sql`ALTER SEQUENCE path_test_master_id_seq RESTART WITH 1`);
   await db.execute(sql`ALTER SEQUENCE path_tat_config_id_seq RESTART WITH 1`);
   await db.execute(sql`ALTER SEQUENCE path_orders_id_seq RESTART WITH 1`);
   await db.execute(sql`ALTER SEQUENCE path_samples_id_seq RESTART WITH 1`);
   await db.execute(sql`ALTER SEQUENCE path_billing_id_seq RESTART WITH 1`);
+  await db.execute(sql`ALTER SEQUENCE path_reference_ranges_id_seq RESTART WITH 1`);
 
   console.log(`Seeding ${tests.length} pathology tests...`);
   const inserted = await db.insert(pathTestMasterTable).values(tests).returning();
@@ -86,7 +88,106 @@ async function seed() {
   }));
   await db.insert(pathTatConfigTable).values(tatConfigs);
 
-  console.log(`Done! Seeded ${inserted.length} tests with TAT configs.`);
+  console.log("Seeding reference ranges (age/gender-adjusted)...");
+  const refRanges: Array<{
+    testId: number;
+    parameter: string;
+    gender: string;
+    ageMin: number;
+    ageMax: number;
+    lowCritical: string | null;
+    low: string | null;
+    high: string | null;
+    highCritical: string | null;
+    unit: string;
+    deltaThresholdPct: string | null;
+  }> = [];
+
+  const testMap = new Map(inserted.map((t) => [t.name, t]));
+
+  const cbc = testMap.get("Complete Blood Count (CBC)")!;
+  refRanges.push(
+    { testId: cbc.id, parameter: "Hemoglobin", gender: "male", ageMin: 18, ageMax: 150, lowCritical: "7.0", low: "13.0", high: "17.5", highCritical: "20.0", unit: "g/dL", deltaThresholdPct: "20" },
+    { testId: cbc.id, parameter: "Hemoglobin", gender: "female", ageMin: 18, ageMax: 150, lowCritical: "7.0", low: "12.0", high: "16.0", highCritical: "20.0", unit: "g/dL", deltaThresholdPct: "20" },
+    { testId: cbc.id, parameter: "Hemoglobin", gender: "all", ageMin: 0, ageMax: 17, lowCritical: "5.0", low: "10.0", high: "16.0", highCritical: "20.0", unit: "g/dL", deltaThresholdPct: "20" },
+    { testId: cbc.id, parameter: "WBC", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "2000", low: "4500", high: "11000", highCritical: "30000", unit: "cells/uL", deltaThresholdPct: "50" },
+    { testId: cbc.id, parameter: "Platelet Count", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "50", low: "150", high: "400", highCritical: "1000", unit: "K/uL", deltaThresholdPct: "50" },
+    { testId: cbc.id, parameter: "RBC", gender: "male", ageMin: 18, ageMax: 150, lowCritical: null, low: "4.5", high: "5.5", highCritical: null, unit: "M/uL", deltaThresholdPct: "15" },
+    { testId: cbc.id, parameter: "RBC", gender: "female", ageMin: 18, ageMax: 150, lowCritical: null, low: "4.0", high: "5.0", highCritical: null, unit: "M/uL", deltaThresholdPct: "15" },
+    { testId: cbc.id, parameter: "Hematocrit", gender: "male", ageMin: 18, ageMax: 150, lowCritical: "20", low: "38", high: "50", highCritical: "60", unit: "%", deltaThresholdPct: "15" },
+    { testId: cbc.id, parameter: "Hematocrit", gender: "female", ageMin: 18, ageMax: 150, lowCritical: "20", low: "36", high: "44", highCritical: "60", unit: "%", deltaThresholdPct: "15" },
+    { testId: cbc.id, parameter: "MCV", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "80", high: "100", highCritical: null, unit: "fL", deltaThresholdPct: "10" },
+    { testId: cbc.id, parameter: "MCH", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "27", high: "33", highCritical: null, unit: "pg", deltaThresholdPct: "10" },
+    { testId: cbc.id, parameter: "MCHC", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "32", high: "36", highCritical: null, unit: "g/dL", deltaThresholdPct: "10" },
+  );
+
+  const lft = testMap.get("Liver Function Test (LFT)")!;
+  refRanges.push(
+    { testId: lft.id, parameter: "Total Bilirubin", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "0.1", high: "1.2", highCritical: "10.0", unit: "mg/dL", deltaThresholdPct: "50" },
+    { testId: lft.id, parameter: "Direct Bilirubin", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "0.0", high: "0.3", highCritical: "5.0", unit: "mg/dL", deltaThresholdPct: "50" },
+    { testId: lft.id, parameter: "SGOT (AST)", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "10", high: "40", highCritical: "500", unit: "U/L", deltaThresholdPct: "30" },
+    { testId: lft.id, parameter: "SGPT (ALT)", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "7", high: "56", highCritical: "500", unit: "U/L", deltaThresholdPct: "30" },
+    { testId: lft.id, parameter: "ALP", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "44", high: "147", highCritical: null, unit: "U/L", deltaThresholdPct: "30" },
+    { testId: lft.id, parameter: "GGT", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "9", high: "48", highCritical: null, unit: "U/L", deltaThresholdPct: "30" },
+    { testId: lft.id, parameter: "Total Protein", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "6.0", high: "8.3", highCritical: null, unit: "g/dL", deltaThresholdPct: "15" },
+    { testId: lft.id, parameter: "Albumin", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "1.5", low: "3.5", high: "5.0", highCritical: null, unit: "g/dL", deltaThresholdPct: "20" },
+  );
+
+  const kft = testMap.get("Kidney Function Test (KFT)")!;
+  refRanges.push(
+    { testId: kft.id, parameter: "Blood Urea", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "7", high: "20", highCritical: "100", unit: "mg/dL", deltaThresholdPct: "30" },
+    { testId: kft.id, parameter: "Serum Creatinine", gender: "male", ageMin: 18, ageMax: 150, lowCritical: null, low: "0.7", high: "1.3", highCritical: "10.0", unit: "mg/dL", deltaThresholdPct: "25" },
+    { testId: kft.id, parameter: "Serum Creatinine", gender: "female", ageMin: 18, ageMax: 150, lowCritical: null, low: "0.6", high: "1.1", highCritical: "10.0", unit: "mg/dL", deltaThresholdPct: "25" },
+    { testId: kft.id, parameter: "Uric Acid", gender: "male", ageMin: 18, ageMax: 150, lowCritical: null, low: "3.5", high: "7.2", highCritical: null, unit: "mg/dL", deltaThresholdPct: "20" },
+    { testId: kft.id, parameter: "Uric Acid", gender: "female", ageMin: 18, ageMax: 150, lowCritical: null, low: "2.6", high: "6.0", highCritical: null, unit: "mg/dL", deltaThresholdPct: "20" },
+    { testId: kft.id, parameter: "BUN", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "6", high: "20", highCritical: "100", unit: "mg/dL", deltaThresholdPct: "30" },
+    { testId: kft.id, parameter: "eGFR", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "15", low: "60", high: null, highCritical: null, unit: "mL/min/1.73m2", deltaThresholdPct: "25" },
+  );
+
+  const thyroid = testMap.get("Thyroid Profile (T3, T4, TSH)")!;
+  refRanges.push(
+    { testId: thyroid.id, parameter: "TSH", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "0.01", low: "0.4", high: "4.0", highCritical: "50.0", unit: "mIU/L", deltaThresholdPct: "50" },
+    { testId: thyroid.id, parameter: "T3", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "80", high: "200", highCritical: null, unit: "ng/dL", deltaThresholdPct: "30" },
+    { testId: thyroid.id, parameter: "T4", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "4.5", high: "12.0", highCritical: null, unit: "ug/dL", deltaThresholdPct: "30" },
+  );
+
+  const lipid = testMap.get("Lipid Profile")!;
+  refRanges.push(
+    { testId: lipid.id, parameter: "Total Cholesterol", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: null, high: "200", highCritical: "300", unit: "mg/dL", deltaThresholdPct: "20" },
+    { testId: lipid.id, parameter: "LDL", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: null, high: "100", highCritical: "190", unit: "mg/dL", deltaThresholdPct: "25" },
+    { testId: lipid.id, parameter: "HDL", gender: "male", ageMin: 18, ageMax: 150, lowCritical: null, low: "40", high: null, highCritical: null, unit: "mg/dL", deltaThresholdPct: "20" },
+    { testId: lipid.id, parameter: "HDL", gender: "female", ageMin: 18, ageMax: 150, lowCritical: null, low: "50", high: null, highCritical: null, unit: "mg/dL", deltaThresholdPct: "20" },
+    { testId: lipid.id, parameter: "Triglycerides", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: null, high: "150", highCritical: "500", unit: "mg/dL", deltaThresholdPct: "30" },
+    { testId: lipid.id, parameter: "VLDL", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: "5", high: "40", highCritical: null, unit: "mg/dL", deltaThresholdPct: "30" },
+  );
+
+  const electrolytes = testMap.get("Serum Electrolytes")!;
+  refRanges.push(
+    { testId: electrolytes.id, parameter: "Sodium", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "120", low: "136", high: "145", highCritical: "160", unit: "mEq/L", deltaThresholdPct: "5" },
+    { testId: electrolytes.id, parameter: "Potassium", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "2.5", low: "3.5", high: "5.0", highCritical: "6.5", unit: "mEq/L", deltaThresholdPct: "15" },
+    { testId: electrolytes.id, parameter: "Chloride", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "80", low: "98", high: "106", highCritical: "120", unit: "mEq/L", deltaThresholdPct: "10" },
+  );
+
+  const bsf = testMap.get("Blood Sugar Fasting")!;
+  refRanges.push(
+    { testId: bsf.id, parameter: "Fasting Blood Sugar", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "40", low: "70", high: "100", highCritical: "400", unit: "mg/dL", deltaThresholdPct: "30" },
+  );
+
+  const bspp = testMap.get("Blood Sugar PP")!;
+  refRanges.push(
+    { testId: bspp.id, parameter: "Postprandial Blood Sugar", gender: "all", ageMin: 0, ageMax: 150, lowCritical: "40", low: null, high: "140", highCritical: "400", unit: "mg/dL", deltaThresholdPct: "30" },
+  );
+
+  const troponin = testMap.get("Troponin I")!;
+  refRanges.push(
+    { testId: troponin.id, parameter: "Troponin I", gender: "all", ageMin: 0, ageMax: 150, lowCritical: null, low: null, high: "0.04", highCritical: "0.4", unit: "ng/mL", deltaThresholdPct: "50" },
+  );
+
+  if (refRanges.length > 0) {
+    await db.insert(pathReferenceRangesTable).values(refRanges);
+  }
+
+  console.log(`Done! Seeded ${inserted.length} tests, TAT configs, and ${refRanges.length} reference ranges.`);
   process.exit(0);
 }
 

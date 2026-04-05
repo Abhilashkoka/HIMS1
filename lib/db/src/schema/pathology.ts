@@ -86,6 +86,24 @@ export const pathSamplesTable = pgTable("path_samples", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const pathReferenceRangesTable = pgTable("path_reference_ranges", {
+  id: serial("id").primaryKey(),
+  testId: integer("test_id")
+    .notNull()
+    .references(() => pathTestMasterTable.id),
+  parameter: varchar("parameter", { length: 200 }).notNull(),
+  gender: varchar("gender", { length: 10 }).notNull().default("all"),
+  ageMin: integer("age_min").notNull().default(0),
+  ageMax: integer("age_max").notNull().default(150),
+  lowCritical: numeric("low_critical", { precision: 12, scale: 4 }),
+  low: numeric("low", { precision: 12, scale: 4 }),
+  high: numeric("high", { precision: 12, scale: 4 }),
+  highCritical: numeric("high_critical", { precision: 12, scale: 4 }),
+  unit: varchar("unit", { length: 50 }),
+  deltaThresholdPct: numeric("delta_threshold_pct", { precision: 5, scale: 2 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const pathResultsTable = pgTable("path_results", {
   id: serial("id").primaryKey(),
   sampleId: integer("sample_id")
@@ -99,9 +117,14 @@ export const pathResultsTable = pgTable("path_results", {
   unit: varchar("unit", { length: 50 }),
   normalRange: varchar("normal_range", { length: 100 }),
   flag: varchar("flag", { length: 20 }),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
   enteredBy: varchar("entered_by", { length: 100 }),
+  submittedBy: varchar("submitted_by", { length: 100 }),
   approvedBy: varchar("approved_by", { length: 100 }),
+  rejectedReason: text("rejected_reason"),
+  rerunOf: integer("rerun_of"),
   enteredAt: timestamp("entered_at", { withTimezone: true }),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }),
   approvedAt: timestamp("approved_at", { withTimezone: true }),
 });
 
@@ -135,7 +158,12 @@ export const pathQcLogTable = pgTable("path_qc_log", {
   testId: integer("test_id")
     .notNull()
     .references(() => pathTestMasterTable.id),
+  batchId: varchar("batch_id", { length: 50 }),
+  controlLevel: varchar("control_level", { length: 20 }),
   controlLot: varchar("control_lot", { length: 100 }),
+  parameter: varchar("parameter", { length: 200 }),
+  expectedMean: numeric("expected_mean", { precision: 12, scale: 4 }),
+  expectedSd: numeric("expected_sd", { precision: 12, scale: 4 }),
   expectedRange: varchar("expected_range", { length: 100 }),
   actualValue: varchar("actual_value", { length: 100 }),
   passFail: varchar("pass_fail", { length: 10 }),

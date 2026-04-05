@@ -8,7 +8,12 @@
 
 export interface CreatePathQcLogBody {
   testId: number;
+  batchId?: string;
+  controlLevel?: string;
   controlLot?: string;
+  parameter?: string;
+  expectedMean?: number;
+  expectedSd?: number;
   expectedRange?: string;
   actualValue?: string;
   passFail?: string;

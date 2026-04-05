@@ -19,12 +19,21 @@ export interface PathResult {
   normalRange?: string | null;
   /** @nullable */
   flag?: string | null;
+  status: string;
   /** @nullable */
   enteredBy?: string | null;
   /** @nullable */
+  submittedBy?: string | null;
+  /** @nullable */
   approvedBy?: string | null;
   /** @nullable */
+  rejectedReason?: string | null;
+  /** @nullable */
+  rerunOf?: number | null;
+  /** @nullable */
   enteredAt?: Date | null;
+  /** @nullable */
+  submittedAt?: Date | null;
   /** @nullable */
   approvedAt?: Date | null;
 }

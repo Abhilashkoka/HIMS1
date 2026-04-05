@@ -13,7 +13,12 @@ import {
   useListPathWorkQueue,
   useListPathResults,
   useCreatePathResults,
+  useListPathReferenceRanges,
+  useGetPathDeltaCheck,
+  useSubmitPathResult,
   useApprovePathResult,
+  useRejectPathResult,
+  useRerunPathResult,
   useListPathBilling,
   useCreatePathBill,
   useUpdatePathBill,
@@ -896,25 +901,78 @@ function WorkQueueTab({ toast, qc }: any) {
   );
 }
 
+const FLAG_STYLES: Record<string, { bg: string; text: string; label: string }> = {
+  normal: { bg: "bg-emerald-50", text: "text-emerald-700", label: "Normal" },
+  low: { bg: "bg-blue-50", text: "text-blue-700", label: "L" },
+  high: { bg: "bg-red-50", text: "text-red-700", label: "H" },
+  critical_low: { bg: "bg-red-100", text: "text-red-800", label: "C" },
+  critical_high: { bg: "bg-red-100", text: "text-red-800", label: "C" },
+  L: { bg: "bg-blue-50", text: "text-blue-700", label: "L" },
+  H: { bg: "bg-red-50", text: "text-red-700", label: "H" },
+  LL: { bg: "bg-red-100", text: "text-red-800", label: "C" },
+  HH: { bg: "bg-red-100", text: "text-red-800", label: "C" },
+};
+
+const STATUS_FLOW: Record<string, { bg: string; text: string; label: string }> = {
+  pending: { bg: "bg-amber-50", text: "text-amber-700", label: "Pending" },
+  submitted: { bg: "bg-blue-50", text: "text-blue-700", label: "Submitted" },
+  approved: { bg: "bg-emerald-50", text: "text-emerald-700", label: "Approved" },
+  rejected: { bg: "bg-red-50", text: "text-red-700", label: "Rejected" },
+};
+
+function clientComputeFlag(value: string, refRange: any): string {
+  if (!refRange || !value) return "";
+  const v = parseFloat(value);
+  if (isNaN(v)) return "";
+  const lc = refRange.lowCritical ? parseFloat(refRange.lowCritical) : null;
+  const lo = refRange.low ? parseFloat(refRange.low) : null;
+  const hi = refRange.high ? parseFloat(refRange.high) : null;
+  const hc = refRange.highCritical ? parseFloat(refRange.highCritical) : null;
+  if (lc !== null && v < lc) return "critical_low";
+  if (hc !== null && v > hc) return "critical_high";
+  if (lo !== null && v < lo) return "low";
+  if (hi !== null && v > hi) return "high";
+  return "normal";
+}
+
 function ResultsTab({ toast, qc, orders, tests }: any) {
   const [selectedOrderId, setSelectedOrderId] = useState<string>("");
   const [showEntry, setShowEntry] = useState(false);
   const [entrySampleId, setEntrySampleId] = useState<number | null>(null);
   const [entryTestId, setEntryTestId] = useState<number | null>(null);
   const [entryValues, setEntryValues] = useState<{ parameter: string; value: string; unit: string; normalRange: string; flag: string }[]>([]);
+  const [showRejectDialog, setShowRejectDialog] = useState<number | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
 
   const { data: orderDetail } = useGetPathOrder(Number(selectedOrderId) || 0, {
     query: { enabled: !!selectedOrderId && selectedOrderId !== "0" },
   });
 
+  const patientId = orderDetail?.patientId;
+
   const { data: sampleResults } = useListPathResults(
     entrySampleId ? { sampleId: entrySampleId } : { sampleId: 0 },
     { query: { enabled: !!entrySampleId } }
   );
-  const createResults = useCreatePathResults();
-  const approveResult = useApprovePathResult();
 
-  const processingOrders = orders?.filter((o: any) => ["sample_collected", "processing"].includes(o.status)) || [];
+  const { data: refRanges } = useListPathReferenceRanges(
+    { testId: entryTestId || 0 },
+    { query: { enabled: !!entryTestId } }
+  );
+
+  const { data: deltaData } = useGetPathDeltaCheck(
+    entryTestId || 0,
+    { patientId: patientId || 0 },
+    { query: { enabled: !!entryTestId && !!patientId } }
+  );
+
+  const createResults = useCreatePathResults();
+  const submitResult = useSubmitPathResult();
+  const approveResult = useApprovePathResult();
+  const rejectResult = useRejectPathResult();
+  const rerunResult = useRerunPathResult();
+
+  const processingOrders = orders?.filter((o: any) => ["sample_collected", "processing", "result_entered"].includes(o.status)) || [];
 
   function openEntry(sampleId: number, testId: number) {
     setEntrySampleId(sampleId);
@@ -936,6 +994,23 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
     setShowEntry(true);
   }
 
+  function handleValueChange(index: number, newValue: string) {
+    const arr = [...entryValues];
+    const ev = arr[index];
+    const range = refRanges?.find((r: any) => r.parameter === ev.parameter);
+    const flag = range ? clientComputeFlag(newValue, range) : ev.flag;
+    let normalRange = ev.normalRange;
+    if (range) {
+      const lo = range.low;
+      const hi = range.high;
+      if (lo && hi) normalRange = `${lo}-${hi}`;
+      else if (lo) normalRange = `>${lo}`;
+      else if (hi) normalRange = `<${hi}`;
+    }
+    arr[index] = { ...ev, value: newValue, flag, normalRange, unit: range?.unit || ev.unit };
+    setEntryValues(arr);
+  }
+
   function handleSaveResults() {
     if (!entrySampleId || !entryTestId) return;
     createResults.mutate(
@@ -943,6 +1018,7 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
         data: {
           sampleId: entrySampleId,
           testId: entryTestId,
+          patientId: patientId || undefined,
           results: entryValues.map((v) => ({
             parameter: v.parameter,
             value: v.value,
@@ -957,8 +1033,20 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
           qc.invalidateQueries({ queryKey: ["/api/pathology/orders"] });
-          toast({ title: "Results saved" });
+          toast({ title: "Results saved (pending review)" });
           setShowEntry(false);
+        },
+      }
+    );
+  }
+
+  function handleSubmit(id: number) {
+    submitResult.mutate(
+      { id, data: { submittedBy: "Lab Tech" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
+          toast({ title: "Results submitted for pathologist review" });
         },
       }
     );
@@ -971,6 +1059,33 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
           toast({ title: "Result approved" });
+        },
+      }
+    );
+  }
+
+  function handleReject() {
+    if (!showRejectDialog || !rejectReason.trim()) return;
+    rejectResult.mutate(
+      { id: showRejectDialog, data: { rejectedReason: rejectReason } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
+          toast({ title: "Result rejected" });
+          setShowRejectDialog(null);
+          setRejectReason("");
+        },
+      }
+    );
+  }
+
+  function handleRerun(id: number) {
+    rerunResult.mutate(
+      { id },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/results"] });
+          toast({ title: "Re-run created" });
         },
       }
     );
@@ -1008,9 +1123,14 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
                     {t.status?.replace(/_/g, " ") || "pending"}
                   </Badge>
                 </div>
-                {sample && t.status !== "result_entered" && (
+                {sample && !["result_entered"].includes(t.status) && (
                   <Button size="sm" onClick={() => openEntry(sample.id, t.testId)}>
                     Enter Results
+                  </Button>
+                )}
+                {sample && t.status === "result_entered" && (
+                  <Button variant="outline" size="sm" onClick={() => { setEntrySampleId(sample.id); setEntryTestId(t.testId); }}>
+                    View Results
                   </Button>
                 )}
               </div>
@@ -1025,7 +1145,15 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
 
       {entrySampleId && sampleResults && sampleResults.length > 0 && (
         <div>
-          <p className="text-xs font-medium text-muted-foreground mb-2">Entered Results for Sample</p>
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-xs font-medium text-muted-foreground">Result Entry -- Two-Level Authorization</p>
+            <div className="flex gap-2 text-[10px]">
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> Pending</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-500" /> Submitted</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Approved</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-500" /> Rejected</span>
+            </div>
+          </div>
           <div className="border rounded-lg overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -1033,36 +1161,88 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
                   <th className="text-left py-2 px-3 font-medium">Parameter</th>
                   <th className="text-left py-2 px-3 font-medium">Value</th>
                   <th className="text-left py-2 px-3 font-medium">Unit</th>
-                  <th className="text-left py-2 px-3 font-medium">Normal Range</th>
+                  <th className="text-left py-2 px-3 font-medium">Range</th>
                   <th className="text-left py-2 px-3 font-medium">Flag</th>
-                  <th className="text-left py-2 px-3 font-medium">Approved</th>
-                  <th className="text-left py-2 px-3 font-medium">Action</th>
+                  <th className="text-left py-2 px-3 font-medium">Delta Check</th>
+                  <th className="text-left py-2 px-3 font-medium">Status</th>
+                  <th className="text-left py-2 px-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {sampleResults.map((r: any) => (
-                  <tr key={r.id} className="border-t">
-                    <td className="py-2 px-3 font-medium">{r.parameter}</td>
-                    <td className="py-2 px-3">{r.value || "--"}</td>
-                    <td className="py-2 px-3 text-xs">{r.unit || "--"}</td>
-                    <td className="py-2 px-3 text-xs">{r.normalRange || "--"}</td>
-                    <td className="py-2 px-3">
-                      {r.flag && (
-                        <Badge variant="outline" className={`text-[10px] ${r.flag === "H" || r.flag === "HH" ? "bg-red-50 text-red-700" : r.flag === "L" || r.flag === "LL" ? "bg-blue-50 text-blue-700" : ""}`}>
-                          {r.flag}
+                {sampleResults.map((r: any) => {
+                  const flagStyle = FLAG_STYLES[r.flag] || {};
+                  const statusStyle = STATUS_FLOW[r.status] || STATUS_FLOW.pending;
+                  const delta = deltaData?.find((d: any) => d.parameter === r.parameter);
+                  let deltaDisplay = "--";
+                  let deltaWarning = false;
+                  if (delta?.previousValue && r.value) {
+                    const prev = parseFloat(delta.previousValue);
+                    const curr = parseFloat(r.value);
+                    if (!isNaN(prev) && !isNaN(curr) && prev !== 0) {
+                      const pct = Math.abs(((curr - prev) / prev) * 100);
+                      deltaDisplay = `${delta.previousValue} (${pct > 0 ? (curr > prev ? "+" : "") : ""}${pct.toFixed(1)}%)`;
+                      if (delta.thresholdPct && pct > delta.thresholdPct) deltaWarning = true;
+                    }
+                  } else if (delta?.previousValue) {
+                    deltaDisplay = `prev: ${delta.previousValue}`;
+                  }
+                  return (
+                    <tr key={r.id} className={`border-t ${r.status === "rejected" ? "bg-red-50/30" : ""} ${r.rerunOf ? "bg-amber-50/30" : ""}`}>
+                      <td className="py-2 px-3 font-medium">
+                        {r.parameter}
+                        {r.rerunOf && <span className="text-[10px] text-amber-600 ml-1">(re-run)</span>}
+                      </td>
+                      <td className="py-2 px-3 font-mono">{r.value || "--"}</td>
+                      <td className="py-2 px-3 text-xs text-muted-foreground">{r.unit || "--"}</td>
+                      <td className="py-2 px-3 text-xs text-muted-foreground">{r.normalRange || "--"}</td>
+                      <td className="py-2 px-3">
+                        {r.flag && flagStyle.label && (
+                          <Badge variant="outline" className={`text-[10px] font-semibold ${flagStyle.bg} ${flagStyle.text} border-0`}>
+                            {flagStyle.label}
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="py-2 px-3">
+                        <span className={`text-xs ${deltaWarning ? "text-red-600 font-semibold" : "text-muted-foreground"}`}>
+                          {deltaDisplay}
+                          {deltaWarning && " !"}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3">
+                        <Badge variant="outline" className={`text-[10px] border-0 ${statusStyle.bg} ${statusStyle.text}`}>
+                          {statusStyle.label}
                         </Badge>
-                      )}
-                    </td>
-                    <td className="py-2 px-3 text-xs">{r.approvedBy || "--"}</td>
-                    <td className="py-2 px-3">
-                      {!r.approvedBy && (
-                        <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleApprove(r.id)}>
-                          Approve
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                        {r.rejectedReason && (
+                          <p className="text-[10px] text-red-600 mt-0.5 truncate max-w-[120px]" title={r.rejectedReason}>{r.rejectedReason}</p>
+                        )}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="flex gap-1">
+                          {r.status === "pending" && (
+                            <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleSubmit(r.id)}>
+                              Submit
+                            </Button>
+                          )}
+                          {r.status === "submitted" && (
+                            <>
+                              <Button variant="default" size="sm" className="text-xs h-7 bg-emerald-600 hover:bg-emerald-700" onClick={() => handleApprove(r.id)}>
+                                Approve
+                              </Button>
+                              <Button variant="outline" size="sm" className="text-xs h-7 text-red-600 border-red-200 hover:bg-red-50" onClick={() => setShowRejectDialog(r.id)}>
+                                Reject
+                              </Button>
+                            </>
+                          )}
+                          {r.status === "rejected" && (
+                            <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleRerun(r.id)}>
+                              Re-run
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1070,63 +1250,81 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
       )}
 
       <Dialog open={showEntry} onOpenChange={setShowEntry}>
-        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Enter Results</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 pt-2">
-            {entryValues.map((ev, i) => (
-              <div key={i} className="grid grid-cols-5 gap-2 items-end">
-                <div>
-                  <Label className="text-[10px]">Parameter</Label>
-                  <Input value={ev.parameter} disabled className="text-xs h-8" />
+            {entryValues.map((ev, i) => {
+              const range = refRanges?.find((r: any) => r.parameter === ev.parameter);
+              const flagStyle = FLAG_STYLES[ev.flag] || {};
+              const delta = deltaData?.find((d: any) => d.parameter === ev.parameter);
+              return (
+                <div key={i} className="grid grid-cols-6 gap-2 items-end">
+                  <div>
+                    <Label className="text-[10px]">Parameter</Label>
+                    <Input value={ev.parameter} disabled className="text-xs h-8" />
+                  </div>
+                  <div>
+                    <Label className="text-[10px]">Value</Label>
+                    <Input
+                      value={ev.value}
+                      onChange={(e) => handleValueChange(i, e.target.value)}
+                      className={`text-xs h-8 font-mono ${ev.flag && ev.flag !== "normal" ? "border-red-300 bg-red-50/50" : ""}`}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[10px]">Unit</Label>
+                    <Input value={ev.unit} disabled className="text-xs h-8" />
+                  </div>
+                  <div>
+                    <Label className="text-[10px]">Range</Label>
+                    <Input value={ev.normalRange} disabled className="text-xs h-8" />
+                  </div>
+                  <div>
+                    <Label className="text-[10px]">Flag</Label>
+                    <div className={`h-8 flex items-center px-2 rounded-md border text-xs font-semibold ${flagStyle.bg || "bg-gray-50"} ${flagStyle.text || "text-gray-500"}`}>
+                      {flagStyle.label || "--"}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-[10px]">Previous</Label>
+                    <div className="h-8 flex items-center px-2 rounded-md border bg-gray-50 text-xs text-muted-foreground">
+                      {delta?.previousValue || "--"}
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <Label className="text-[10px]">Value</Label>
-                  <Input
-                    value={ev.value}
-                    onChange={(e) => {
-                      const arr = [...entryValues];
-                      arr[i] = { ...arr[i], value: e.target.value };
-                      setEntryValues(arr);
-                    }}
-                    className="text-xs h-8"
-                  />
-                </div>
-                <div>
-                  <Label className="text-[10px]">Unit</Label>
-                  <Input value={ev.unit} disabled className="text-xs h-8" />
-                </div>
-                <div>
-                  <Label className="text-[10px]">Normal Range</Label>
-                  <Input value={ev.normalRange} disabled className="text-xs h-8" />
-                </div>
-                <div>
-                  <Label className="text-[10px]">Flag</Label>
-                  <Select
-                    value={ev.flag}
-                    onValueChange={(v) => {
-                      const arr = [...entryValues];
-                      arr[i] = { ...arr[i], flag: v };
-                      setEntryValues(arr);
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="--" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="normal">Normal</SelectItem>
-                      <SelectItem value="L">Low</SelectItem>
-                      <SelectItem value="H">High</SelectItem>
-                      <SelectItem value="LL">Critical Low</SelectItem>
-                      <SelectItem value="HH">Critical High</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            ))}
+              );
+            })}
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setShowEntry(false)}>Cancel</Button>
               <Button onClick={handleSaveResults} disabled={createResults.isPending}>
                 {createResults.isPending ? "Saving..." : "Save Results"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!showRejectDialog} onOpenChange={() => { setShowRejectDialog(null); setRejectReason(""); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reject Result</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div>
+              <Label>Reason for Rejection</Label>
+              <Textarea
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Enter reason for rejecting this result..."
+                className="mt-1"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => { setShowRejectDialog(null); setRejectReason(""); }}>Cancel</Button>
+              <Button variant="destructive" onClick={handleReject} disabled={!rejectReason.trim()}>
+                Reject
               </Button>
             </div>
           </div>
@@ -1552,15 +1750,43 @@ function ReportsTab({ toast, qc, reports, orders }: any) {
   );
 }
 
+function autoQcResult(mean: string, sd: string, actual: string): string {
+  const m = parseFloat(mean);
+  const s = parseFloat(sd);
+  const a = parseFloat(actual);
+  if (isNaN(m) || isNaN(s) || isNaN(a) || s <= 0) return "";
+  const z = Math.abs((a - m) / s);
+  if (z <= 2) return "pass";
+  return "fail";
+}
+
 function QcTab({ toast, qc, qcLog, tests }: any) {
   const [showAdd, setShowAdd] = useState(false);
   const [qcTestId, setQcTestId] = useState("");
+  const [qcBatchId, setQcBatchId] = useState("");
+  const [qcLevel, setQcLevel] = useState("");
+  const [qcParameter, setQcParameter] = useState("");
   const [qcLot, setQcLot] = useState("");
+  const [qcMean, setQcMean] = useState("");
+  const [qcSd, setQcSd] = useState("");
   const [qcExpected, setQcExpected] = useState("");
   const [qcActual, setQcActual] = useState("");
-  const [qcPass, setQcPass] = useState("pass");
+  const [qcPass, setQcPass] = useState("");
 
   const createQc = useCreatePathQcLog();
+
+  function handleActualChange(val: string) {
+    setQcActual(val);
+    const result = autoQcResult(qcMean, qcSd, val);
+    if (result) {
+      setQcPass(result);
+      if (qcMean && qcSd) {
+        const m = parseFloat(qcMean);
+        const s = parseFloat(qcSd);
+        setQcExpected(`${(m - 2 * s).toFixed(2)} - ${(m + 2 * s).toFixed(2)}`);
+      }
+    }
+  }
 
   function handleAdd() {
     if (!qcTestId) {
@@ -1571,10 +1797,15 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
       {
         data: {
           testId: Number(qcTestId),
-          controlLot: qcLot,
-          expectedRange: qcExpected,
-          actualValue: qcActual,
-          passFail: qcPass,
+          batchId: qcBatchId || undefined,
+          controlLevel: qcLevel || undefined,
+          controlLot: qcLot || undefined,
+          parameter: qcParameter || undefined,
+          expectedMean: qcMean ? Number(qcMean) : undefined,
+          expectedSd: qcSd ? Number(qcSd) : undefined,
+          expectedRange: qcExpected || undefined,
+          actualValue: qcActual || undefined,
+          passFail: qcPass || undefined,
           loggedBy: "QC Supervisor",
         },
       },
@@ -1583,6 +1814,8 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
           qc.invalidateQueries({ queryKey: ["/api/pathology/qc-log"] });
           toast({ title: "QC entry logged" });
           setShowAdd(false);
+          setQcBatchId(""); setQcLevel(""); setQcParameter(""); setQcLot("");
+          setQcMean(""); setQcSd(""); setQcExpected(""); setQcActual(""); setQcPass("");
         },
       }
     );
@@ -1604,8 +1837,11 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2.5 px-3 font-medium">Batch</th>
                 <th className="text-left py-2.5 px-3 font-medium">Test</th>
-                <th className="text-left py-2.5 px-3 font-medium">Control Lot</th>
+                <th className="text-left py-2.5 px-3 font-medium">Parameter</th>
+                <th className="text-left py-2.5 px-3 font-medium">Level</th>
+                <th className="text-left py-2.5 px-3 font-medium">Lot</th>
                 <th className="text-left py-2.5 px-3 font-medium">Expected</th>
                 <th className="text-left py-2.5 px-3 font-medium">Actual</th>
                 <th className="text-left py-2.5 px-3 font-medium">Result</th>
@@ -1615,17 +1851,20 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
             </thead>
             <tbody>
               {qcLog.map((entry: any) => (
-                <tr key={entry.id} className="border-t hover:bg-muted/20">
+                <tr key={entry.id} className={`border-t hover:bg-muted/20 ${entry.passFail === "fail" ? "bg-red-50/30" : ""}`}>
+                  <td className="py-2.5 px-3 text-xs font-mono">{entry.batchId || "--"}</td>
                   <td className="py-2.5 px-3 font-medium">{entry.testName || `Test #${entry.testId}`}</td>
-                  <td className="py-2.5 px-3">{entry.controlLot || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.parameter || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.controlLevel || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.controlLot || "--"}</td>
                   <td className="py-2.5 px-3 text-xs">{entry.expectedRange || "--"}</td>
-                  <td className="py-2.5 px-3 text-xs">{entry.actualValue || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs font-mono">{entry.actualValue || "--"}</td>
                   <td className="py-2.5 px-3">
-                    <Badge variant="outline" className={`text-[10px] ${statusColors[entry.passFail] || ""}`}>
+                    <Badge variant="outline" className={`text-[10px] border-0 ${entry.passFail === "pass" ? "bg-emerald-50 text-emerald-700" : entry.passFail === "fail" ? "bg-red-50 text-red-700" : ""}`}>
                       {entry.passFail || "--"}
                     </Badge>
                   </td>
-                  <td className="py-2.5 px-3">{entry.loggedBy || "--"}</td>
+                  <td className="py-2.5 px-3 text-xs">{entry.loggedBy || "--"}</td>
                   <td className="py-2.5 px-3 text-xs">{fmt(entry.loggedAt)}</td>
                 </tr>
               ))}
@@ -1635,48 +1874,74 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
       )}
 
       <Dialog open={showAdd} onOpenChange={setShowAdd}>
-        <DialogContent>
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Log QC Entry</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 pt-2">
-            <div className="space-y-1">
-              <Label className="text-xs">Test</Label>
-              <Select value={qcTestId} onValueChange={setQcTestId}>
-                <SelectTrigger><SelectValue placeholder="Select test" /></SelectTrigger>
-                <SelectContent>
-                  {tests?.map((t: any) => (
-                    <SelectItem key={t.id} value={t.id.toString()}>{t.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
             <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Test</Label>
+                <Select value={qcTestId} onValueChange={setQcTestId}>
+                  <SelectTrigger><SelectValue placeholder="Select test" /></SelectTrigger>
+                  <SelectContent>
+                    {tests?.map((t: any) => (
+                      <SelectItem key={t.id} value={t.id.toString()}>{t.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Batch ID</Label>
+                <Input value={qcBatchId} onChange={(e) => setQcBatchId(e.target.value)} placeholder="e.g. B-2026-0405" />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Control Level</Label>
+                <Select value={qcLevel} onValueChange={setQcLevel}>
+                  <SelectTrigger><SelectValue placeholder="Level" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Level 1">Level 1 (Low)</SelectItem>
+                    <SelectItem value="Level 2">Level 2 (Normal)</SelectItem>
+                    <SelectItem value="Level 3">Level 3 (High)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Parameter</Label>
+                <Input value={qcParameter} onChange={(e) => setQcParameter(e.target.value)} placeholder="e.g. Hemoglobin" />
+              </div>
               <div className="space-y-1">
                 <Label className="text-xs">Control Lot #</Label>
                 <Input value={qcLot} onChange={(e) => setQcLot(e.target.value)} />
               </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Pass/Fail</Label>
-                <Select value={qcPass} onValueChange={setQcPass}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="pass">Pass</SelectItem>
-                    <SelectItem value="fail">Fail</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Label className="text-xs">Expected Mean</Label>
+                <Input type="number" step="0.01" value={qcMean} onChange={(e) => setQcMean(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Expected SD</Label>
+                <Input type="number" step="0.01" value={qcSd} onChange={(e) => setQcSd(e.target.value)} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Expected Range</Label>
-                <Input value={qcExpected} onChange={(e) => setQcExpected(e.target.value)} />
+                <Label className="text-xs">Actual Value</Label>
+                <Input type="number" step="0.01" value={qcActual} onChange={(e) => handleActualChange(e.target.value)} />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Actual Value</Label>
-                <Input value={qcActual} onChange={(e) => setQcActual(e.target.value)} />
+                <Label className="text-xs">Result</Label>
+                <div className={`h-9 flex items-center px-3 rounded-md border text-sm font-semibold ${qcPass === "pass" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : qcPass === "fail" ? "bg-red-50 text-red-700 border-red-200" : "bg-gray-50 text-gray-400"}`}>
+                  {qcPass ? qcPass.toUpperCase() : "Enter values"}
+                </div>
               </div>
             </div>
+            {qcExpected && (
+              <p className="text-[10px] text-muted-foreground">Acceptable range (Mean +/- 2SD): {qcExpected}</p>
+            )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setShowAdd(false)}>Cancel</Button>
               <Button onClick={handleAdd} disabled={createQc.isPending}>Log Entry</Button>
