@@ -1828,6 +1828,123 @@ paths:
                 items:
                   $ref: "#/components/schemas/PathSampleEvent"
 
+  /pathology/tat-summary:
+    get:
+      operationId: getPathTatSummary
+      tags: [pathology]
+      summary: TAT summary report with breakdowns by test, technician, department
+      responses:
+        "200":
+          description: TAT summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  overview:
+                    type: object
+                    properties:
+                      totalSamples:
+                        type: integer
+                      onTime:
+                        type: integer
+                      atRisk:
+                        type: integer
+                      breached:
+                        type: integer
+                  byTest:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        testName:
+                          type: string
+                        department:
+                          type: string
+                        tatTarget:
+                          type: integer
+                        avgTat:
+                          type: integer
+                        breached:
+                          type: integer
+                        total:
+                          type: integer
+                        compliancePct:
+                          type: integer
+                  byTechnician:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        technician:
+                          type: string
+                        avgTat:
+                          type: integer
+                        breached:
+                          type: integer
+                        total:
+                          type: integer
+                        compliancePct:
+                          type: integer
+                  byDepartment:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        department:
+                          type: string
+                        avgTat:
+                          type: integer
+                        breached:
+                          type: integer
+                        total:
+                          type: integer
+                        compliancePct:
+                          type: integer
+
+  /pathology/tat-breach-check:
+    post:
+      operationId: checkPathTatBreaches
+      tags: [pathology]
+      summary: Check for TAT breaches and log alerts
+      responses:
+        "200":
+          description: Breach check results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  breachedCount:
+                    type: integer
+                  breached:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sampleId:
+                          type: integer
+                        sampleNumber:
+                          type: string
+                        orderId:
+                          type: integer
+                        orderNumber:
+                          type: string
+                        patientName:
+                          type: string
+                        testName:
+                          type: string
+                        department:
+                          type: string
+                        priority:
+                          type: string
+                        tatTarget:
+                          type: integer
+                        tatElapsed:
+                          type: integer
+                        overdueMins:
+                          type: integer
+
   /pathology/tat-config:
     get:
       operationId: listPathTatConfig

@@ -270,6 +270,23 @@ router.get("/pathology/samples", async (req, res): Promise<void> => {
   res.json(samples);
 });
 
+function getTatForPriority(priority: string, tatConfig: any, fallback: number): number {
+  if (!tatConfig) return fallback;
+  if (priority === "stat") return tatConfig.statTat || fallback;
+  if (priority === "urgent") return tatConfig.urgentTat || fallback;
+  return tatConfig.routineTat || fallback;
+}
+
+function computeTatStatus(startTime: Date | string, tatMinutes: number): { elapsed: number; remaining: number; pct: number; status: "on_time" | "at_risk" | "breached" } {
+  const elapsed = Math.floor((Date.now() - new Date(startTime).getTime()) / 60000);
+  const remaining = tatMinutes - elapsed;
+  const pct = Math.round((elapsed / tatMinutes) * 100);
+  let status: "on_time" | "at_risk" | "breached" = "on_time";
+  if (pct >= 100) status = "breached";
+  else if (pct >= 75) status = "at_risk";
+  return { elapsed, remaining, pct, status };
+}
+
 router.get("/pathology/work-queue", async (req, res): Promise<void> => {
   const department = req.query.department as string | undefined;
   const status = req.query.status as string | undefined;
@@ -277,6 +294,10 @@ router.get("/pathology/work-queue", async (req, res): Promise<void> => {
   const conditions: any[] = [];
   if (department) conditions.push(eq(pathTestMasterTable.department, department));
   if (status) conditions.push(eq(pathOrdersTable.status, status));
+
+  const tatConfigs = await db.select().from(pathTatConfigTable);
+  const tatMap = new Map<number, any>();
+  for (const c of tatConfigs) tatMap.set(c.testId, c);
 
   const rows = await db
     .select({
@@ -288,6 +309,7 @@ router.get("/pathology/work-queue", async (req, res): Promise<void> => {
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
       department: pathTestMasterTable.department,
       testName: pathTestMasterTable.name,
+      testId: pathTestMasterTable.id,
       priority: pathOrdersTable.priority,
       orderStatus: pathOrdersTable.status,
       tubeColour: pathSamplesTable.tubeColour,
@@ -309,6 +331,11 @@ router.get("/pathology/work-queue", async (req, res): Promise<void> => {
   const grouped = new Map<string, any>();
   for (const row of rows) {
     const key = `${row.sampleId}-${row.department}`;
+    const tatConfig = tatMap.get(row.testId);
+    const effectiveTat = getTatForPriority(row.priority, tatConfig, row.tatMinutes);
+    const startTime = row.collectedAt || row.sampleCreatedAt;
+    const tatStatus = computeTatStatus(startTime, effectiveTat);
+
     if (!grouped.has(key)) {
       grouped.set(key, {
         id: row.sampleId,
@@ -325,17 +352,28 @@ router.get("/pathology/work-queue", async (req, res): Promise<void> => {
         collectedBy: row.collectedBy,
         collectedAt: row.collectedAt,
         assignedTechnician: row.assignedTechnician,
-        tatMinutes: row.tatMinutes,
+        tatMinutes: effectiveTat,
         accepted: row.accepted,
         createdAt: row.sampleCreatedAt,
+        tatElapsed: tatStatus.elapsed,
+        tatRemaining: tatStatus.remaining,
+        tatPct: tatStatus.pct,
+        tatStatus: tatStatus.status,
       });
     } else {
       const existing = grouped.get(key);
       if (!existing.testNames.includes(row.testName)) {
         existing.testNames.push(row.testName);
       }
-      if (row.tatMinutes && (!existing.tatMinutes || row.tatMinutes > existing.tatMinutes)) {
-        existing.tatMinutes = row.tatMinutes;
+      const statusPriority = { breached: 2, at_risk: 1, on_time: 0 } as const;
+      const existingPrio = statusPriority[existing.tatStatus as keyof typeof statusPriority] ?? 0;
+      const newPrio = statusPriority[tatStatus.status] ?? 0;
+      if (newPrio > existingPrio || (newPrio === existingPrio && tatStatus.pct > existing.tatPct)) {
+        existing.tatMinutes = effectiveTat;
+        existing.tatElapsed = tatStatus.elapsed;
+        existing.tatRemaining = tatStatus.remaining;
+        existing.tatPct = tatStatus.pct;
+        existing.tatStatus = tatStatus.status;
       }
     }
   }
@@ -1149,6 +1187,224 @@ router.get("/pathology/sample-events", async (req, res): Promise<void> => {
     .where(eq(pathSampleEventsTable.sampleId, sampleId))
     .orderBy(desc(pathSampleEventsTable.timestamp));
   res.json(events);
+});
+
+router.get("/pathology/tat-summary", async (_req, res): Promise<void> => {
+  const tatConfigs = await db.select().from(pathTatConfigTable);
+  const tatMap = new Map<number, any>();
+  for (const c of tatConfigs) tatMap.set(c.testId, c);
+
+  const rows = await db
+    .select({
+      sampleId: pathSamplesTable.id,
+      orderId: pathSamplesTable.orderId,
+      collectedAt: pathSamplesTable.collectedAt,
+      sampleCreatedAt: pathSamplesTable.createdAt,
+      assignedTechnician: pathSamplesTable.assignedTechnician,
+      testId: pathOrderTestsTable.testId,
+      testName: pathTestMasterTable.name,
+      department: pathTestMasterTable.department,
+      tatMinutes: pathTestMasterTable.tatMinutes,
+      priority: pathOrdersTable.priority,
+      orderStatus: pathOrdersTable.status,
+      reportDispatchedAt: pathReportsTable.dispatchedAt,
+    })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(pathOrderTestsTable, eq(pathOrderTestsTable.orderId, pathOrdersTable.id))
+    .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+    .leftJoin(pathReportsTable, eq(pathReportsTable.orderId, pathOrdersTable.id))
+    .orderBy(desc(pathSamplesTable.createdAt));
+
+  const byTest = new Map<string, { testName: string; department: string; tatTarget: number; actualTats: number[]; breached: number; total: number }>();
+  const byTech = new Map<string, { technician: string; actualTats: number[]; breached: number; total: number }>();
+  const byDept = new Map<string, { department: string; actualTats: number[]; breached: number; total: number }>();
+
+  let totalOnTime = 0;
+  let totalAtRisk = 0;
+  let totalBreached = 0;
+  let totalSamples = 0;
+
+  const seen = new Set<string>();
+
+  for (const row of rows) {
+    const key = `${row.sampleId}-${row.testId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const tatConfig = tatMap.get(row.testId);
+    const tatTarget = getTatForPriority(row.priority, tatConfig, row.tatMinutes);
+    const startTime = row.collectedAt || row.sampleCreatedAt;
+    const isCompleted = row.orderStatus === "completed" || row.orderStatus === "dispatched";
+    const endTime = row.reportDispatchedAt;
+
+    let actualTat: number;
+    if (endTime) {
+      actualTat = Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 60000);
+    } else {
+      actualTat = Math.floor((Date.now() - new Date(startTime).getTime()) / 60000);
+    }
+
+    let sampleStatus: "on_time" | "at_risk" | "breached";
+    if (isCompleted && endTime) {
+      sampleStatus = actualTat >= tatTarget ? "breached" : (actualTat >= tatTarget * 0.75 ? "at_risk" : "on_time");
+    } else {
+      const live = computeTatStatus(startTime, tatTarget);
+      sampleStatus = live.status;
+    }
+
+    if (sampleStatus === "breached") totalBreached++;
+    else if (sampleStatus === "at_risk") totalAtRisk++;
+    else totalOnTime++;
+    totalSamples++;
+
+    const testKey = row.testName;
+    if (!byTest.has(testKey)) {
+      byTest.set(testKey, { testName: row.testName, department: row.department, tatTarget, actualTats: [], breached: 0, total: 0 });
+    }
+    const t = byTest.get(testKey)!;
+    t.actualTats.push(actualTat);
+    if (sampleStatus === "breached") t.breached++;
+    t.total++;
+
+    const tech = row.assignedTechnician || "Unassigned";
+    if (!byTech.has(tech)) {
+      byTech.set(tech, { technician: tech, actualTats: [], breached: 0, total: 0 });
+    }
+    const tc = byTech.get(tech)!;
+    tc.actualTats.push(actualTat);
+    if (sampleStatus === "breached") tc.breached++;
+    tc.total++;
+
+    const dept = row.department;
+    if (!byDept.has(dept)) {
+      byDept.set(dept, { department: dept, actualTats: [], breached: 0, total: 0 });
+    }
+    const d = byDept.get(dept)!;
+    d.actualTats.push(actualTat);
+    if (sampleStatus === "breached") d.breached++;
+    d.total++;
+  }
+
+  function avg(arr: number[]): number {
+    if (arr.length === 0) return 0;
+    return Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+  }
+
+  res.json({
+    overview: { totalSamples, onTime: totalOnTime, atRisk: totalAtRisk, breached: totalBreached },
+    byTest: Array.from(byTest.values()).map(t => ({
+      testName: t.testName,
+      department: t.department,
+      tatTarget: t.tatTarget,
+      avgTat: avg(t.actualTats),
+      breached: t.breached,
+      total: t.total,
+      compliancePct: t.total > 0 ? Math.round(((t.total - t.breached) / t.total) * 100) : 100,
+    })),
+    byTechnician: Array.from(byTech.values()).map(t => ({
+      technician: t.technician,
+      avgTat: avg(t.actualTats),
+      breached: t.breached,
+      total: t.total,
+      compliancePct: t.total > 0 ? Math.round(((t.total - t.breached) / t.total) * 100) : 100,
+    })),
+    byDepartment: Array.from(byDept.values()).map(d => ({
+      department: d.department,
+      avgTat: avg(d.actualTats),
+      breached: d.breached,
+      total: d.total,
+      compliancePct: d.total > 0 ? Math.round(((d.total - d.breached) / d.total) * 100) : 100,
+    })),
+  });
+});
+
+router.post("/pathology/tat-breach-check", async (_req, res): Promise<void> => {
+  const tatConfigs = await db.select().from(pathTatConfigTable);
+  const tatMap = new Map<number, any>();
+  for (const c of tatConfigs) tatMap.set(c.testId, c);
+
+  const activeSamples = await db
+    .select({
+      sampleId: pathSamplesTable.id,
+      sampleNumber: pathSamplesTable.sampleNumber,
+      collectedAt: pathSamplesTable.collectedAt,
+      sampleCreatedAt: pathSamplesTable.createdAt,
+      orderId: pathOrdersTable.id,
+      orderNumber: pathOrdersTable.orderNumber,
+      priority: pathOrdersTable.priority,
+      orderStatus: pathOrdersTable.status,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      testId: pathOrderTestsTable.testId,
+      testName: pathTestMasterTable.name,
+      tatMinutes: pathTestMasterTable.tatMinutes,
+      department: pathTestMasterTable.department,
+    })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .innerJoin(pathOrderTestsTable, eq(pathOrderTestsTable.orderId, pathOrdersTable.id))
+    .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+    .where(
+      and(
+        inArray(pathOrdersTable.status, ["pending", "sample_collected", "processing", "result_entered"])
+      )
+    );
+
+  const breached: any[] = [];
+  const seen = new Set<string>();
+
+  for (const row of activeSamples) {
+    const key = `${row.sampleId}-${row.testId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const tatConfig = tatMap.get(row.testId);
+    const tatTarget = getTatForPriority(row.priority, tatConfig, row.tatMinutes);
+    const startTime = row.collectedAt || row.sampleCreatedAt;
+    const tatStatus = computeTatStatus(startTime, tatTarget);
+
+    if (tatStatus.status === "breached") {
+      breached.push({
+        sampleId: row.sampleId,
+        sampleNumber: row.sampleNumber,
+        orderId: row.orderId,
+        orderNumber: row.orderNumber,
+        patientName: row.patientName,
+        testName: row.testName,
+        department: row.department,
+        priority: row.priority,
+        tatTarget,
+        tatElapsed: tatStatus.elapsed,
+        overdueMins: tatStatus.elapsed - tatTarget,
+      });
+    }
+  }
+
+  let newlyLogged = 0;
+  if (breached.length > 0) {
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const recentLogs = await db
+      .select({ description: activityLogTable.description })
+      .from(activityLogTable)
+      .where(
+        and(
+          eq(activityLogTable.type, "tat_breach"),
+          gte(activityLogTable.createdAt, oneHourAgo)
+        )
+      );
+    const recentDescs = new Set(recentLogs.map(l => l.description));
+
+    for (const b of breached) {
+      const desc = `TAT BREACHED: ${b.testName} for ${b.patientName} (${b.orderNumber}) - ${b.tatElapsed}min elapsed vs ${b.tatTarget}min target. Overdue by ${b.overdueMins}min.`;
+      if (!recentDescs.has(desc)) {
+        await db.insert(activityLogTable).values({ type: "tat_breach", description: desc });
+        newlyLogged++;
+      }
+    }
+  }
+
+  res.json({ breachedCount: breached.length, newlyLogged, breached });
 });
 
 router.get("/pathology/tat-config", async (_req, res): Promise<void> => {

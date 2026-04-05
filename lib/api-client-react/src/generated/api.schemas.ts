@@ -1945,6 +1945,65 @@ export type ListPathSampleEventsParams = {
   sampleId: number;
 };
 
+export type GetPathTatSummary200Overview = {
+  totalSamples?: number;
+  onTime?: number;
+  atRisk?: number;
+  breached?: number;
+};
+
+export type GetPathTatSummary200ByTestItem = {
+  testName?: string;
+  department?: string;
+  tatTarget?: number;
+  avgTat?: number;
+  breached?: number;
+  total?: number;
+  compliancePct?: number;
+};
+
+export type GetPathTatSummary200ByTechnicianItem = {
+  technician?: string;
+  avgTat?: number;
+  breached?: number;
+  total?: number;
+  compliancePct?: number;
+};
+
+export type GetPathTatSummary200ByDepartmentItem = {
+  department?: string;
+  avgTat?: number;
+  breached?: number;
+  total?: number;
+  compliancePct?: number;
+};
+
+export type GetPathTatSummary200 = {
+  overview?: GetPathTatSummary200Overview;
+  byTest?: GetPathTatSummary200ByTestItem[];
+  byTechnician?: GetPathTatSummary200ByTechnicianItem[];
+  byDepartment?: GetPathTatSummary200ByDepartmentItem[];
+};
+
+export type CheckPathTatBreaches200BreachedItem = {
+  sampleId?: number;
+  sampleNumber?: string;
+  orderId?: number;
+  orderNumber?: string;
+  patientName?: string;
+  testName?: string;
+  department?: string;
+  priority?: string;
+  tatTarget?: number;
+  tatElapsed?: number;
+  overdueMins?: number;
+};
+
+export type CheckPathTatBreaches200 = {
+  breachedCount?: number;
+  breached?: CheckPathTatBreaches200BreachedItem[];
+};
+
 export type ListRadiologyReportsParams = {
   patientId?: number;
   status?: ListRadiologyReportsStatus;

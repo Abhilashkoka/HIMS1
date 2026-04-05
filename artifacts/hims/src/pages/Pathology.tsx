@@ -29,6 +29,8 @@ import {
   useListPathCriticalAlerts,
   useAcknowledgePathCriticalAlert,
   useRegeneratePathReport,
+  useGetPathTatSummary,
+  useCheckPathTatBreaches,
   useListPatients,
   useListDoctors,
 } from "@workspace/api-client-react";
@@ -74,6 +76,8 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  BarChart3,
+  TrendingUp,
 } from "lucide-react";
 
 const statusColors: Record<string, string> = {
@@ -216,6 +220,10 @@ export default function Pathology() {
             <Shield className="h-3.5 w-3.5" />
             QC Log
           </TabsTrigger>
+          <TabsTrigger value="tat-report" className="gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5" />
+            TAT Report
+          </TabsTrigger>
           <TabsTrigger value="alerts" className="gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5" />
             Critical Alerts
@@ -250,6 +258,9 @@ export default function Pathology() {
         </TabsContent>
         <TabsContent value="qc" className="mt-4">
           <QcTab toast={toast} qc={qc} qcLog={qcLog} tests={tests} />
+        </TabsContent>
+        <TabsContent value="tat-report" className="mt-4">
+          <TatReportTab toast={toast} qc={qc} />
         </TabsContent>
         <TabsContent value="alerts" className="mt-4">
           <AlertsTab toast={toast} qc={qc} alerts={alerts} />
@@ -866,14 +877,21 @@ function WorkQueueTab({ toast, qc }: any) {
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-1.5">
                         <Timer className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span className={`text-xs ${tat.color}`}>{tat.label}</span>
+                        <span className={`text-xs ${item.tatStatus === "breached" ? "text-red-600 font-semibold" : item.tatStatus === "at_risk" ? "text-amber-600" : "text-emerald-600"}`}>
+                          {item.tatElapsed != null ? `${item.tatElapsed}m / ${item.tatMinutes}m${item.tatStatus === "breached" ? " (overdue)" : ""}` : tat.label}
+                        </span>
                       </div>
                       {item.tatMinutes && (
-                        <div className="mt-1 h-1 w-20 bg-gray-200 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${tat.pct >= 100 ? "bg-red-500" : tat.pct >= 75 ? "bg-amber-500" : "bg-emerald-500"}`}
-                            style={{ width: `${Math.min(tat.pct, 100)}%` }}
-                          />
+                        <div className="flex items-center gap-2 mt-1">
+                          <div className="h-1 w-20 bg-gray-200 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${(item.tatPct ?? tat.pct) >= 100 ? "bg-red-500" : (item.tatPct ?? tat.pct) >= 75 ? "bg-amber-500" : "bg-emerald-500"}`}
+                              style={{ width: `${Math.min(item.tatPct ?? tat.pct, 100)}%` }}
+                            />
+                          </div>
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded font-medium ${item.tatStatus === "breached" ? "bg-red-100 text-red-700" : item.tatStatus === "at_risk" ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>
+                            {item.tatStatus === "breached" ? "BREACHED" : item.tatStatus === "at_risk" ? "AT RISK" : "ON TIME"}
+                          </span>
                         </div>
                       )}
                     </td>
@@ -2059,6 +2077,224 @@ function QcTab({ toast, qc, qcLog, tests }: any) {
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function TatReportTab({ toast, qc }: any) {
+  const { data: summary, isLoading } = useGetPathTatSummary();
+  const breachCheck = useCheckPathTatBreaches();
+  const [activeView, setActiveView] = useState<"overview" | "byTest" | "byTechnician" | "byDepartment">("overview");
+
+  const handleBreachCheck = () => {
+    breachCheck.mutate(undefined as any, {
+      onSuccess: (data: any) => {
+        qc.invalidateQueries({ queryKey: ["/api/pathology/tat-summary"] });
+        qc.invalidateQueries({ queryKey: ["/api/dashboard/activity-log"] });
+        toast({
+          title: data.breachedCount > 0
+            ? `${data.breachedCount} TAT breach(es) detected and logged`
+            : "No TAT breaches detected",
+        });
+      },
+      onError: () => {
+        toast({ title: "Failed to run breach check", variant: "destructive" });
+      },
+    });
+  };
+
+  if (isLoading) return <p className="text-center py-12 text-muted-foreground">Loading TAT report...</p>;
+
+  const ov = summary?.overview || { totalSamples: 0, onTime: 0, atRisk: 0, breached: 0 };
+  const compliancePct = ov.totalSamples > 0 ? Math.round(((ov.onTime || 0) / ov.totalSamples) * 100) : 100;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Turnaround Time Report</h3>
+        <Button size="sm" variant="outline" onClick={handleBreachCheck} disabled={breachCheck.isPending}>
+          <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
+          {breachCheck.isPending ? "Checking..." : "Run Breach Check"}
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <Card className="border-l-4 border-l-blue-500">
+          <CardContent className="p-4">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Total Samples</p>
+            <p className="text-2xl font-bold mt-1">{ov.totalSamples}</p>
+          </CardContent>
+        </Card>
+        <Card className="border-l-4 border-l-emerald-500">
+          <CardContent className="p-4">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">On Time</p>
+            <p className="text-2xl font-bold mt-1 text-emerald-600">{ov.onTime}</p>
+          </CardContent>
+        </Card>
+        <Card className="border-l-4 border-l-amber-500">
+          <CardContent className="p-4">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">At Risk</p>
+            <p className="text-2xl font-bold mt-1 text-amber-600">{ov.atRisk}</p>
+          </CardContent>
+        </Card>
+        <Card className="border-l-4 border-l-red-500">
+          <CardContent className="p-4">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Breached</p>
+            <p className="text-2xl font-bold mt-1 text-red-600">{ov.breached}</p>
+          </CardContent>
+        </Card>
+        <Card className="border-l-4 border-l-indigo-500">
+          <CardContent className="p-4">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Compliance</p>
+            <div className="flex items-baseline gap-1 mt-1">
+              <p className={`text-2xl font-bold ${compliancePct >= 90 ? "text-emerald-600" : compliancePct >= 70 ? "text-amber-600" : "text-red-600"}`}>{compliancePct}%</p>
+              <TrendingUp className="h-3.5 w-3.5 text-muted-foreground" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="flex gap-2 border-b">
+        {(["overview", "byTest", "byTechnician", "byDepartment"] as const).map((v) => (
+          <button
+            key={v}
+            onClick={() => setActiveView(v)}
+            className={`px-3 py-2 text-sm font-medium border-b-2 transition-colors ${activeView === v ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          >
+            {v === "overview" ? "Overview" : v === "byTest" ? "By Test" : v === "byTechnician" ? "By Technician" : "By Department"}
+          </button>
+        ))}
+      </div>
+
+      {activeView === "overview" && (
+        <div className="space-y-3">
+          <div className="h-8 w-full bg-gray-100 rounded-full overflow-hidden flex">
+            {ov.totalSamples > 0 && (
+              <>
+                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${((ov.onTime || 0) / ov.totalSamples) * 100}%` }} />
+                <div className="h-full bg-amber-400 transition-all" style={{ width: `${((ov.atRisk || 0) / ov.totalSamples) * 100}%` }} />
+                <div className="h-full bg-red-500 transition-all" style={{ width: `${((ov.breached || 0) / ov.totalSamples) * 100}%` }} />
+              </>
+            )}
+          </div>
+          <div className="flex gap-6 text-xs">
+            <div className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> On Time ({ov.onTime})</div>
+            <div className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> At Risk ({ov.atRisk})</div>
+            <div className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Breached ({ov.breached})</div>
+          </div>
+        </div>
+      )}
+
+      {activeView === "byTest" && (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/50 border-b">
+                <th className="text-left px-3 py-2.5 font-medium">Test</th>
+                <th className="text-left px-3 py-2.5 font-medium">Department</th>
+                <th className="text-right px-3 py-2.5 font-medium">Target (min)</th>
+                <th className="text-right px-3 py-2.5 font-medium">Avg TAT (min)</th>
+                <th className="text-right px-3 py-2.5 font-medium">Total</th>
+                <th className="text-right px-3 py-2.5 font-medium">Breached</th>
+                <th className="text-right px-3 py-2.5 font-medium">Compliance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(summary?.byTest || []).map((row: any, i: number) => (
+                <tr key={i} className="border-b last:border-0 hover:bg-muted/30">
+                  <td className="px-3 py-2.5 font-medium">{row.testName}</td>
+                  <td className="px-3 py-2.5 text-muted-foreground">{row.department}</td>
+                  <td className="px-3 py-2.5 text-right">{row.tatTarget}</td>
+                  <td className={`px-3 py-2.5 text-right font-mono ${row.avgTat > row.tatTarget ? "text-red-600 font-semibold" : "text-emerald-600"}`}>{row.avgTat}</td>
+                  <td className="px-3 py-2.5 text-right">{row.total}</td>
+                  <td className="px-3 py-2.5 text-right">{row.breached > 0 ? <span className="text-red-600 font-semibold">{row.breached}</span> : "0"}</td>
+                  <td className="px-3 py-2.5 text-right">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.compliancePct >= 90 ? "bg-emerald-100 text-emerald-700" : row.compliancePct >= 70 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>
+                      {row.compliancePct}%
+                    </span>
+                  </td>
+                </tr>
+              ))}
+              {(summary?.byTest || []).length === 0 && (
+                <tr><td colSpan={7} className="text-center py-8 text-muted-foreground">No data available</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {activeView === "byTechnician" && (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/50 border-b">
+                <th className="text-left px-3 py-2.5 font-medium">Technician</th>
+                <th className="text-right px-3 py-2.5 font-medium">Avg TAT (min)</th>
+                <th className="text-right px-3 py-2.5 font-medium">Total</th>
+                <th className="text-right px-3 py-2.5 font-medium">Breached</th>
+                <th className="text-right px-3 py-2.5 font-medium">Compliance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(summary?.byTechnician || []).map((row: any, i: number) => (
+                <tr key={i} className="border-b last:border-0 hover:bg-muted/30">
+                  <td className="px-3 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <User className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="font-medium">{row.technician}</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono">{row.avgTat}</td>
+                  <td className="px-3 py-2.5 text-right">{row.total}</td>
+                  <td className="px-3 py-2.5 text-right">{row.breached > 0 ? <span className="text-red-600 font-semibold">{row.breached}</span> : "0"}</td>
+                  <td className="px-3 py-2.5 text-right">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.compliancePct >= 90 ? "bg-emerald-100 text-emerald-700" : row.compliancePct >= 70 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>
+                      {row.compliancePct}%
+                    </span>
+                  </td>
+                </tr>
+              ))}
+              {(summary?.byTechnician || []).length === 0 && (
+                <tr><td colSpan={5} className="text-center py-8 text-muted-foreground">No data available</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {activeView === "byDepartment" && (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/50 border-b">
+                <th className="text-left px-3 py-2.5 font-medium">Department</th>
+                <th className="text-right px-3 py-2.5 font-medium">Avg TAT (min)</th>
+                <th className="text-right px-3 py-2.5 font-medium">Total</th>
+                <th className="text-right px-3 py-2.5 font-medium">Breached</th>
+                <th className="text-right px-3 py-2.5 font-medium">Compliance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(summary?.byDepartment || []).map((row: any, i: number) => (
+                <tr key={i} className="border-b last:border-0 hover:bg-muted/30">
+                  <td className="px-3 py-2.5 font-medium">{row.department}</td>
+                  <td className="px-3 py-2.5 text-right font-mono">{row.avgTat}</td>
+                  <td className="px-3 py-2.5 text-right">{row.total}</td>
+                  <td className="px-3 py-2.5 text-right">{row.breached > 0 ? <span className="text-red-600 font-semibold">{row.breached}</span> : "0"}</td>
+                  <td className="px-3 py-2.5 text-right">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.compliancePct >= 90 ? "bg-emerald-100 text-emerald-700" : row.compliancePct >= 70 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>
+                      {row.compliancePct}%
+                    </span>
+                  </td>
+                </tr>
+              ))}
+              {(summary?.byDepartment || []).length === 0 && (
+                <tr><td colSpan={5} className="text-center py-8 text-muted-foreground">No data available</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

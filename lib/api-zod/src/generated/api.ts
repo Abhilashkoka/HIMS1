@@ -2146,6 +2146,79 @@ export const ListPathSampleEventsResponse = zod.array(
 );
 
 /**
+ * @summary TAT summary report with breakdowns by test, technician, department
+ */
+export const GetPathTatSummaryResponse = zod.object({
+  overview: zod
+    .object({
+      totalSamples: zod.number().optional(),
+      onTime: zod.number().optional(),
+      atRisk: zod.number().optional(),
+      breached: zod.number().optional(),
+    })
+    .optional(),
+  byTest: zod
+    .array(
+      zod.object({
+        testName: zod.string().optional(),
+        department: zod.string().optional(),
+        tatTarget: zod.number().optional(),
+        avgTat: zod.number().optional(),
+        breached: zod.number().optional(),
+        total: zod.number().optional(),
+        compliancePct: zod.number().optional(),
+      }),
+    )
+    .optional(),
+  byTechnician: zod
+    .array(
+      zod.object({
+        technician: zod.string().optional(),
+        avgTat: zod.number().optional(),
+        breached: zod.number().optional(),
+        total: zod.number().optional(),
+        compliancePct: zod.number().optional(),
+      }),
+    )
+    .optional(),
+  byDepartment: zod
+    .array(
+      zod.object({
+        department: zod.string().optional(),
+        avgTat: zod.number().optional(),
+        breached: zod.number().optional(),
+        total: zod.number().optional(),
+        compliancePct: zod.number().optional(),
+      }),
+    )
+    .optional(),
+});
+
+/**
+ * @summary Check for TAT breaches and log alerts
+ */
+export const CheckPathTatBreachesResponse = zod.object({
+  breachedCount: zod.number().optional(),
+  breached: zod
+    .array(
+      zod.object({
+        sampleId: zod.number().optional(),
+        sampleNumber: zod.string().optional(),
+        orderId: zod.number().optional(),
+        orderNumber: zod.string().optional(),
+        patientName: zod.string().optional(),
+        testName: zod.string().optional(),
+        department: zod.string().optional(),
+        priority: zod.string().optional(),
+        tatTarget: zod.number().optional(),
+        tatElapsed: zod.number().optional(),
+        overdueMins: zod.number().optional(),
+      }),
+    )
+    .optional(),
+});
+
+/**
  * @summary List TAT configurations
  */
 export const ListPathTatConfigResponseItem = zod.object({

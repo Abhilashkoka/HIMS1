@@ -25,6 +25,7 @@ import type {
   Bed,
   Bill,
   Case,
+  CheckPathTatBreaches200,
   CreateAppointmentBody,
   CreateBedBody,
   CreateBillBody,
@@ -54,6 +55,7 @@ import type {
   DepartmentStat,
   Doctor,
   GetPathDeltaCheckParams,
+  GetPathTatSummary200,
   GetRecentActivityParams,
   HealthStatus,
   IpdAdmission,
@@ -7689,6 +7691,162 @@ export function useListPathSampleEvents<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary TAT summary report with breakdowns by test, technician, department
+ */
+export const getGetPathTatSummaryUrl = () => {
+  return `/api/pathology/tat-summary`;
+};
+
+export const getPathTatSummary = async (
+  options?: RequestInit,
+): Promise<GetPathTatSummary200> => {
+  return customFetch<GetPathTatSummary200>(getGetPathTatSummaryUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPathTatSummaryQueryKey = () => {
+  return [`/api/pathology/tat-summary`] as const;
+};
+
+export const getGetPathTatSummaryQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPathTatSummary>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPathTatSummary>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPathTatSummaryQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPathTatSummary>>
+  > = ({ signal }) => getPathTatSummary({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPathTatSummary>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPathTatSummaryQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPathTatSummary>>
+>;
+export type GetPathTatSummaryQueryError = ErrorType<unknown>;
+
+/**
+ * @summary TAT summary report with breakdowns by test, technician, department
+ */
+
+export function useGetPathTatSummary<
+  TData = Awaited<ReturnType<typeof getPathTatSummary>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPathTatSummary>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPathTatSummaryQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Check for TAT breaches and log alerts
+ */
+export const getCheckPathTatBreachesUrl = () => {
+  return `/api/pathology/tat-breach-check`;
+};
+
+export const checkPathTatBreaches = async (
+  options?: RequestInit,
+): Promise<CheckPathTatBreaches200> => {
+  return customFetch<CheckPathTatBreaches200>(getCheckPathTatBreachesUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getCheckPathTatBreachesMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof checkPathTatBreaches>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof checkPathTatBreaches>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = ["checkPathTatBreaches"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof checkPathTatBreaches>>,
+    void
+  > = () => {
+    return checkPathTatBreaches(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CheckPathTatBreachesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof checkPathTatBreaches>>
+>;
+
+export type CheckPathTatBreachesMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Check for TAT breaches and log alerts
+ */
+export const useCheckPathTatBreaches = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof checkPathTatBreaches>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof checkPathTatBreaches>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getCheckPathTatBreachesMutationOptions(options));
+};
 
 /**
  * @summary List TAT configurations
