@@ -114,7 +114,8 @@ Express backend proxies AI requests to FastAPI:
 - **Delta Check**: GET /pathology/results/:testId/delta-check?patientId=X returns previous values + threshold percentage for delta comparison
 - **Two-Level Authorization**: Pending (tech enters) -> Submit (tech submits) -> Approve (pathologist approves) or Reject (pathologist rejects with reason) -> Re-run (creates new linked result)
 - **QC Log Enhanced**: batchId, controlLevel (Level 1/2/3), parameter, expectedMean, expectedSd fields. Server-side Westgard 2SD auto pass/fail computation
-- **API Routes**: GET /pathology/reference-ranges, PATCH /pathology/results/:id/submit, PATCH /pathology/results/:id/approve, PATCH /pathology/results/:id/reject, POST /pathology/results/:id/rerun, GET /pathology/results/:testId/delta-check
+- **Critical Value Alerts**: Auto-triggered on critical_low/critical_high/LL/HH flags during submit or approve. Stores orderId, patientId, patientName, testName, parameter, criticalValue, unit, flag, normalRange, doctorName, smsStatus, smsPatientPhone, smsDoctorPhone. Idempotent (checks for existing alert). Dashboard shows real-time popup banners with 30s polling. Pathology Alerts tab shows rich card layout for unacknowledged + table for acknowledged. SMS integration ready (smsStatus="not_configured" until Twilio secrets added: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)
+- **API Routes**: GET /pathology/reference-ranges, PATCH /pathology/results/:id/submit, PATCH /pathology/results/:id/approve, PATCH /pathology/results/:id/reject, POST /pathology/results/:id/rerun, GET /pathology/results/:testId/delta-check, GET /dashboard/critical-alerts
 
 ## Database Schema
 

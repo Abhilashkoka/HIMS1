@@ -1962,51 +1962,109 @@ function AlertsTab({ toast, qc, alerts }: any) {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: ["/api/pathology/critical-alerts"] });
+          qc.invalidateQueries({ queryKey: ["/api/dashboard/critical-alerts"] });
           toast({ title: "Alert acknowledged" });
         },
       }
     );
   }
 
+  const unacknowledged = alerts?.filter((a: any) => !a.acknowledgedBy) || [];
+  const acknowledged = alerts?.filter((a: any) => a.acknowledgedBy) || [];
+
   return (
     <div className="space-y-4">
       {!alerts || alerts.length === 0 ? (
-        <EmptyState icon={AlertTriangle} text="No critical alerts" sub="Critical value alerts will appear here when flagged" />
+        <EmptyState icon={AlertTriangle} text="No critical alerts" sub="Critical value alerts will appear here automatically when a result with critical flags is submitted" />
       ) : (
-        <div className="border rounded-lg overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-muted/40 text-xs text-muted-foreground">
-                <th className="text-left py-2.5 px-3 font-medium">Alert ID</th>
-                <th className="text-left py-2.5 px-3 font-medium">Result ID</th>
-                <th className="text-left py-2.5 px-3 font-medium">Sent To</th>
-                <th className="text-left py-2.5 px-3 font-medium">Sent At</th>
-                <th className="text-left py-2.5 px-3 font-medium">Acknowledged By</th>
-                <th className="text-left py-2.5 px-3 font-medium">Acknowledged At</th>
-                <th className="text-left py-2.5 px-3 font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {alerts.map((a: any) => (
-                <tr key={a.id} className={`border-t hover:bg-muted/20 ${!a.acknowledgedBy ? "bg-red-50/50" : ""}`}>
-                  <td className="py-2.5 px-3 font-mono text-xs">CA-{String(a.id).padStart(4, "0")}</td>
-                  <td className="py-2.5 px-3">Result #{a.resultId}</td>
-                  <td className="py-2.5 px-3">{a.sentTo || "--"}</td>
-                  <td className="py-2.5 px-3 text-xs">{fmt(a.sentAt)}</td>
-                  <td className="py-2.5 px-3">{a.acknowledgedBy || "--"}</td>
-                  <td className="py-2.5 px-3 text-xs">{fmt(a.acknowledgedAt)}</td>
-                  <td className="py-2.5 px-3">
-                    {!a.acknowledgedBy && (
-                      <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleAcknowledge(a.id)}>
-                        Acknowledge
-                      </Button>
-                    )}
-                  </td>
-                </tr>
+        <>
+          {unacknowledged.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-red-700 flex items-center gap-1">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {unacknowledged.length} Unacknowledged Alert{unacknowledged.length > 1 ? "s" : ""}
+              </p>
+              {unacknowledged.map((a: any) => (
+                <div key={a.id} className="bg-red-50 border border-red-200 rounded-lg p-4">
+                  <div className="flex items-start justify-between">
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="font-mono text-xs text-red-600">CA-{String(a.id).padStart(4, "0")}</span>
+                        <Badge variant="outline" className="text-[10px] bg-red-100 text-red-700 border-0">
+                          {a.flag === "critical_high" || a.flag === "HH" ? "Critical High" : a.flag === "critical_low" || a.flag === "LL" ? "Critical Low" : "Critical"}
+                        </Badge>
+                        <span className="text-[10px] text-red-500">{fmt(a.sentAt)}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-red-800">
+                        {a.testName || "Lab Test"} -- {a.parameter}
+                      </p>
+                      <p className="text-sm text-red-700 font-mono mt-0.5">
+                        Value: <span className="font-bold">{a.criticalValue}</span> {a.unit || ""}
+                        {a.normalRange && <span className="text-red-500 ml-2">(range: {a.normalRange})</span>}
+                      </p>
+                      <div className="flex items-center gap-4 mt-1.5 text-xs text-red-600">
+                        <span>Patient: {a.patientName || "--"}</span>
+                        <span>Doctor: {a.doctorName || "--"}</span>
+                        <span>Notified: {a.sentTo || "--"}</span>
+                      </div>
+                      <div className="flex items-center gap-3 mt-1 text-[10px] text-red-400">
+                        {a.smsPatientPhone && <span>Patient phone: {a.smsPatientPhone}</span>}
+                        {a.smsDoctorPhone && <span>Doctor phone: {a.smsDoctorPhone}</span>}
+                        <span>SMS: {a.smsStatus === "sent" ? "Sent" : a.smsStatus === "failed" ? "Failed" : "Not configured"}</span>
+                      </div>
+                    </div>
+                    <Button size="sm" className="bg-red-600 hover:bg-red-700 text-white text-xs h-8" onClick={() => handleAcknowledge(a.id)}>
+                      Acknowledge
+                    </Button>
+                  </div>
+                </div>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+
+          {acknowledged.length > 0 && (
+            <div>
+              <p className="text-xs font-medium text-muted-foreground mb-2">
+                Previously Acknowledged ({acknowledged.length})
+              </p>
+              <div className="border rounded-lg overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-muted/40 text-xs text-muted-foreground">
+                      <th className="text-left py-2 px-3 font-medium">Alert</th>
+                      <th className="text-left py-2 px-3 font-medium">Test / Parameter</th>
+                      <th className="text-left py-2 px-3 font-medium">Critical Value</th>
+                      <th className="text-left py-2 px-3 font-medium">Patient</th>
+                      <th className="text-left py-2 px-3 font-medium">Notified</th>
+                      <th className="text-left py-2 px-3 font-medium">Alert Time</th>
+                      <th className="text-left py-2 px-3 font-medium">Acknowledged</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {acknowledged.map((a: any) => (
+                      <tr key={a.id} className="border-t hover:bg-muted/20">
+                        <td className="py-2 px-3 font-mono text-xs">CA-{String(a.id).padStart(4, "0")}</td>
+                        <td className="py-2 px-3 text-xs">{a.testName} / {a.parameter}</td>
+                        <td className="py-2 px-3 font-mono text-xs">
+                          {a.criticalValue} {a.unit}
+                          <Badge variant="outline" className="ml-1 text-[9px] bg-red-50 text-red-600 border-0">
+                            {a.flag === "critical_high" || a.flag === "HH" ? "H" : "L"}
+                          </Badge>
+                        </td>
+                        <td className="py-2 px-3 text-xs">{a.patientName || "--"}</td>
+                        <td className="py-2 px-3 text-xs">{a.sentTo || "--"}</td>
+                        <td className="py-2 px-3 text-xs">{fmt(a.sentAt)}</td>
+                        <td className="py-2 px-3 text-xs">
+                          {a.acknowledgedBy} at {fmt(a.acknowledgedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

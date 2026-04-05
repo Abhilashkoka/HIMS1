@@ -4465,6 +4465,82 @@ export function useGetOpdTrends<
 }
 
 /**
+ * @summary Get unacknowledged critical lab value alerts for dashboard
+ */
+export const getGetDashboardCriticalAlertsUrl = () => {
+  return `/api/dashboard/critical-alerts`;
+};
+
+export const getDashboardCriticalAlerts = async (
+  options?: RequestInit,
+): Promise<PathCriticalAlert[]> => {
+  return customFetch<PathCriticalAlert[]>(getGetDashboardCriticalAlertsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetDashboardCriticalAlertsQueryKey = () => {
+  return [`/api/dashboard/critical-alerts`] as const;
+};
+
+export const getGetDashboardCriticalAlertsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getDashboardCriticalAlerts>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getDashboardCriticalAlerts>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetDashboardCriticalAlertsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getDashboardCriticalAlerts>>
+  > = ({ signal }) => getDashboardCriticalAlerts({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getDashboardCriticalAlerts>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetDashboardCriticalAlertsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getDashboardCriticalAlerts>>
+>;
+export type GetDashboardCriticalAlertsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get unacknowledged critical lab value alerts for dashboard
+ */
+
+export function useGetDashboardCriticalAlerts<
+  TData = Awaited<ReturnType<typeof getDashboardCriticalAlerts>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getDashboardCriticalAlerts>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetDashboardCriticalAlertsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
  * @summary List bills
  */
 export const getListBillsUrl = (params?: ListBillsParams) => {

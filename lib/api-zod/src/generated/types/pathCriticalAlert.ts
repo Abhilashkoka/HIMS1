@@ -10,8 +10,34 @@ export interface PathCriticalAlert {
   id: number;
   resultId: number;
   /** @nullable */
+  orderId?: number | null;
+  /** @nullable */
+  patientId?: number | null;
+  /** @nullable */
+  patientName?: string | null;
+  /** @nullable */
+  testName?: string | null;
+  /** @nullable */
+  parameter?: string | null;
+  /** @nullable */
+  criticalValue?: string | null;
+  /** @nullable */
+  unit?: string | null;
+  /** @nullable */
+  flag?: string | null;
+  /** @nullable */
+  normalRange?: string | null;
+  /** @nullable */
+  doctorName?: string | null;
+  /** @nullable */
   sentTo?: string | null;
   sentAt: Date;
+  /** @nullable */
+  smsStatus?: string | null;
+  /** @nullable */
+  smsPatientPhone?: string | null;
+  /** @nullable */
+  smsDoctorPhone?: string | null;
   /** @nullable */
   acknowledgedBy?: string | null;
   /** @nullable */

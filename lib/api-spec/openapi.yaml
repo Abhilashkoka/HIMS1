@@ -1062,6 +1062,21 @@ paths:
                 items:
                   $ref: "#/components/schemas/OpdTrend"
 
+  /dashboard/critical-alerts:
+    get:
+      operationId: getDashboardCriticalAlerts
+      tags: [dashboard]
+      summary: Get unacknowledged critical lab value alerts for dashboard
+      responses:
+        "200":
+          description: Critical alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PathCriticalAlert"
+
   # ── Billing ──
   /bills:
     get:
@@ -4053,11 +4068,37 @@ components:
           type: integer
         resultId:
           type: integer
+        orderId:
+          type: ["integer", "null"]
+        patientId:
+          type: ["integer", "null"]
+        patientName:
+          type: ["string", "null"]
+        testName:
+          type: ["string", "null"]
+        parameter:
+          type: ["string", "null"]
+        criticalValue:
+          type: ["string", "null"]
+        unit:
+          type: ["string", "null"]
+        flag:
+          type: ["string", "null"]
+        normalRange:
+          type: ["string", "null"]
+        doctorName:
+          type: ["string", "null"]
         sentTo:
           type: ["string", "null"]
         sentAt:
           type: string
           format: date-time
+        smsStatus:
+          type: ["string", "null"]
+        smsPatientPhone:
+          type: ["string", "null"]
+        smsDoctorPhone:
+          type: ["string", "null"]
         acknowledgedBy:
           type: ["string", "null"]
         acknowledgedAt:

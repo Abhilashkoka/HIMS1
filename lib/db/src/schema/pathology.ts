@@ -176,8 +176,21 @@ export const pathCriticalAlertsTable = pgTable("path_critical_alerts", {
   resultId: integer("result_id")
     .notNull()
     .references(() => pathResultsTable.id),
+  orderId: integer("order_id").references(() => pathOrdersTable.id),
+  patientId: integer("patient_id").references(() => patientsTable.id),
+  patientName: varchar("patient_name", { length: 200 }),
+  testName: varchar("test_name", { length: 200 }),
+  parameter: varchar("parameter", { length: 200 }),
+  criticalValue: varchar("critical_value", { length: 100 }),
+  unit: varchar("unit", { length: 50 }),
+  flag: varchar("flag", { length: 20 }),
+  normalRange: varchar("normal_range", { length: 100 }),
+  doctorName: varchar("doctor_name", { length: 200 }),
   sentTo: varchar("sent_to", { length: 200 }),
   sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+  smsStatus: varchar("sms_status", { length: 30 }).default("not_configured"),
+  smsPatientPhone: varchar("sms_patient_phone", { length: 20 }),
+  smsDoctorPhone: varchar("sms_doctor_phone", { length: 20 }),
   acknowledgedBy: varchar("acknowledged_by", { length: 100 }),
   acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
 });

@@ -1,8 +1,12 @@
-import { useGetDashboardStats, useGetOpdTrends, useGetRecentActivity, useGetDepartmentStats } from "@workspace/api-client-react";
+import { useGetDashboardStats, useGetOpdTrends, useGetRecentActivity, useGetDepartmentStats, useGetDashboardCriticalAlerts, useAcknowledgePathCriticalAlert } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Users, Stethoscope, Bed, FlaskConical, Calendar, Activity, Clock } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Users, Stethoscope, Bed, FlaskConical, Calendar, Activity, Clock, AlertTriangle, X, Bell } from "lucide-react";
 import { format } from "date-fns";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
 
 export default function Dashboard() {
@@ -10,14 +14,109 @@ export default function Dashboard() {
   const { data: opdTrends, isLoading: trendsLoading } = useGetOpdTrends();
   const { data: recentActivity, isLoading: activityLoading } = useGetRecentActivity({ limit: 10 });
   const { data: deptStats, isLoading: deptStatsLoading } = useGetDepartmentStats();
+  const { data: criticalAlerts } = useGetDashboardCriticalAlerts({ query: { refetchInterval: 30000 } });
+  const [dismissedAlerts, setDismissedAlerts] = useState<Set<number>>(new Set());
+  const [showAlertPanel, setShowAlertPanel] = useState(false);
+  const qc = useQueryClient();
+  const ackMutation = useAcknowledgePathCriticalAlert();
+
+  const activeAlerts = criticalAlerts?.filter((a: any) => !dismissedAlerts.has(a.id)) || [];
+
+  function handleDismiss(id: number) {
+    setDismissedAlerts(prev => new Set([...prev, id]));
+  }
+
+  function handleAcknowledge(id: number) {
+    ackMutation.mutate(
+      { id, data: { acknowledgedBy: "Admin" } },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/dashboard/critical-alerts"] });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/critical-alerts"] });
+          handleDismiss(id);
+        },
+      }
+    );
+  }
 
   return (
     <div className="flex-1 space-y-6 p-8">
+      {activeAlerts.length > 0 && (
+        <div className="space-y-2">
+          {activeAlerts.slice(0, 3).map((alert: any) => (
+            <div key={alert.id} className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-3 animate-in fade-in slide-in-from-top-1 duration-300">
+              <div className="h-8 w-8 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0 mt-0.5">
+                <AlertTriangle className="h-4 w-4 text-red-600" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-red-800">CRITICAL VALUE ALERT</span>
+                  <Badge variant="outline" className="text-[10px] bg-red-100 text-red-700 border-0">
+                    {alert.flag === "critical_high" || alert.flag === "HH" ? "Critical High" : "Critical Low"}
+                  </Badge>
+                </div>
+                <p className="text-sm text-red-700 mt-0.5">
+                  <span className="font-medium">{alert.testName}</span> -- {alert.parameter}: <span className="font-mono font-semibold">{alert.criticalValue} {alert.unit}</span>
+                  {alert.normalRange && <span className="text-red-500 ml-1">(range: {alert.normalRange})</span>}
+                </p>
+                <p className="text-xs text-red-500 mt-0.5">
+                  Patient: {alert.patientName || "Unknown"} | Doctor: {alert.doctorName || "Not assigned"} | {format(new Date(alert.sentAt), "MMM d, h:mm a")}
+                  {alert.smsStatus === "not_configured" && <span className="ml-2">[SMS: not configured]</span>}
+                  {alert.smsStatus === "sent" && <span className="ml-2 text-emerald-600">[SMS sent]</span>}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <Button size="sm" variant="outline" className="h-7 text-xs border-red-200 text-red-700 hover:bg-red-100" onClick={() => handleAcknowledge(alert.id)}>
+                  Acknowledge
+                </Button>
+                <button className="p-1 hover:bg-red-100 rounded" onClick={() => handleDismiss(alert.id)}>
+                  <X className="h-3.5 w-3.5 text-red-400" />
+                </button>
+              </div>
+            </div>
+          ))}
+          {activeAlerts.length > 3 && (
+            <button
+              className="text-xs text-red-600 hover:underline pl-11"
+              onClick={() => setShowAlertPanel(!showAlertPanel)}
+            >
+              {showAlertPanel ? "Hide" : `Show ${activeAlerts.length - 3} more critical alerts`}
+            </button>
+          )}
+          {showAlertPanel && activeAlerts.slice(3).map((alert: any) => (
+            <div key={alert.id} className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-3">
+              <div className="h-8 w-8 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0 mt-0.5">
+                <AlertTriangle className="h-4 w-4 text-red-600" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-red-700">
+                  <span className="font-medium">{alert.testName}</span> -- {alert.parameter}: <span className="font-mono font-semibold">{alert.criticalValue} {alert.unit}</span>
+                  | Patient: {alert.patientName || "Unknown"}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <Button size="sm" variant="outline" className="h-7 text-xs border-red-200 text-red-700 hover:bg-red-100" onClick={() => handleAcknowledge(alert.id)}>
+                  Acknowledge
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="flex items-center justify-between">
         <h2 className="text-3xl font-bold tracking-tight text-foreground">Dashboard</h2>
-        <div className="text-sm text-muted-foreground flex items-center">
-          <Calendar className="mr-2 h-4 w-4" />
-          {format(new Date(), "EEEE, MMMM d, yyyy")}
+        <div className="flex items-center gap-4">
+          {criticalAlerts && criticalAlerts.length > 0 && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 border border-red-200 rounded-full">
+              <Bell className="h-3.5 w-3.5 text-red-600" />
+              <span className="text-xs font-semibold text-red-700">{criticalAlerts.length} Critical</span>
+            </div>
+          )}
+          <div className="text-sm text-muted-foreground flex items-center">
+            <Calendar className="mr-2 h-4 w-4" />
+            {format(new Date(), "EEEE, MMMM d, yyyy")}
+          </div>
         </div>
       </div>
 

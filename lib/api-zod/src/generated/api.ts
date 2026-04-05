@@ -1280,6 +1280,34 @@ export const GetOpdTrendsResponseItem = zod.object({
 export const GetOpdTrendsResponse = zod.array(GetOpdTrendsResponseItem);
 
 /**
+ * @summary Get unacknowledged critical lab value alerts for dashboard
+ */
+export const GetDashboardCriticalAlertsResponseItem = zod.object({
+  id: zod.number(),
+  resultId: zod.number(),
+  orderId: zod.number().nullish(),
+  patientId: zod.number().nullish(),
+  patientName: zod.string().nullish(),
+  testName: zod.string().nullish(),
+  parameter: zod.string().nullish(),
+  criticalValue: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  doctorName: zod.string().nullish(),
+  sentTo: zod.string().nullish(),
+  sentAt: zod.coerce.date(),
+  smsStatus: zod.string().nullish(),
+  smsPatientPhone: zod.string().nullish(),
+  smsDoctorPhone: zod.string().nullish(),
+  acknowledgedBy: zod.string().nullish(),
+  acknowledgedAt: zod.coerce.date().nullish(),
+});
+export const GetDashboardCriticalAlertsResponse = zod.array(
+  GetDashboardCriticalAlertsResponseItem,
+);
+
+/**
  * @summary List bills
  */
 export const ListBillsQueryParams = zod.object({
@@ -2020,8 +2048,21 @@ export const CreatePathQcLogBody = zod.object({
 export const ListPathCriticalAlertsResponseItem = zod.object({
   id: zod.number(),
   resultId: zod.number(),
+  orderId: zod.number().nullish(),
+  patientId: zod.number().nullish(),
+  patientName: zod.string().nullish(),
+  testName: zod.string().nullish(),
+  parameter: zod.string().nullish(),
+  criticalValue: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  doctorName: zod.string().nullish(),
   sentTo: zod.string().nullish(),
   sentAt: zod.coerce.date(),
+  smsStatus: zod.string().nullish(),
+  smsPatientPhone: zod.string().nullish(),
+  smsDoctorPhone: zod.string().nullish(),
   acknowledgedBy: zod.string().nullish(),
   acknowledgedAt: zod.coerce.date().nullish(),
 });
@@ -2051,8 +2092,21 @@ export const AcknowledgePathCriticalAlertBody = zod.object({
 export const AcknowledgePathCriticalAlertResponse = zod.object({
   id: zod.number(),
   resultId: zod.number(),
+  orderId: zod.number().nullish(),
+  patientId: zod.number().nullish(),
+  patientName: zod.string().nullish(),
+  testName: zod.string().nullish(),
+  parameter: zod.string().nullish(),
+  criticalValue: zod.string().nullish(),
+  unit: zod.string().nullish(),
+  flag: zod.string().nullish(),
+  normalRange: zod.string().nullish(),
+  doctorName: zod.string().nullish(),
   sentTo: zod.string().nullish(),
   sentAt: zod.coerce.date(),
+  smsStatus: zod.string().nullish(),
+  smsPatientPhone: zod.string().nullish(),
+  smsDoctorPhone: zod.string().nullish(),
   acknowledgedBy: zod.string().nullish(),
   acknowledgedAt: zod.coerce.date().nullish(),
 });

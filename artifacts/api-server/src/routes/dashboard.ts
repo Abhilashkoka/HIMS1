@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
-import { sql, eq, desc } from "drizzle-orm";
+import { sql, eq, desc, isNull } from "drizzle-orm";
 import { db, patientsTable, doctorsTable, opdVisitsTable, ipdAdmissionsTable, bedsTable, labReportsTable, appointmentsTable, opdQueueTable, activityLogTable, departmentsTable } from "@workspace/db";
+import { pathCriticalAlertsTable } from "@workspace/db/schema";
 import {
   GetDashboardStatsResponse,
   GetRecentActivityQueryParams,
@@ -118,6 +119,16 @@ router.get("/dashboard/opd-trends", async (_req, res): Promise<void> => {
   }
 
   res.json(GetOpdTrendsResponse.parse(trends));
+});
+
+router.get("/dashboard/critical-alerts", async (_req, res): Promise<void> => {
+  const alerts = await db
+    .select()
+    .from(pathCriticalAlertsTable)
+    .where(isNull(pathCriticalAlertsTable.acknowledgedBy))
+    .orderBy(desc(pathCriticalAlertsTable.sentAt))
+    .limit(20);
+  res.json(alerts);
 });
 
 export default router;

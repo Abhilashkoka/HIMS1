@@ -617,6 +617,90 @@ router.post("/pathology/results", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
+async function createCriticalAlertForResult(resultId: number) {
+  const [r] = await db.select().from(pathResultsTable).where(eq(pathResultsTable.id, resultId));
+  if (!r || !r.flag) return;
+  const isCritical = ["critical_low", "critical_high", "LL", "HH"].includes(r.flag);
+  if (!isCritical) return;
+
+  const [existing] = await db
+    .select({ id: pathCriticalAlertsTable.id })
+    .from(pathCriticalAlertsTable)
+    .where(eq(pathCriticalAlertsTable.resultId, resultId))
+    .limit(1);
+  if (existing) return;
+
+  const [sample] = await db
+    .select({ orderId: pathSamplesTable.orderId })
+    .from(pathSamplesTable)
+    .where(eq(pathSamplesTable.id, r.sampleId!))
+    .limit(1);
+
+  let orderRow: any = null;
+  let patientRow: any = null;
+  let testRow: any = null;
+  let doctorRow: any = null;
+
+  if (sample?.orderId) {
+    [orderRow] = await db
+      .select({
+        id: pathOrdersTable.id,
+        patientId: pathOrdersTable.patientId,
+        patientName: pathOrdersTable.patientName,
+        doctorName: pathOrdersTable.doctorName,
+        doctorId: pathOrdersTable.doctorId,
+      })
+      .from(pathOrdersTable)
+      .where(eq(pathOrdersTable.id, sample.orderId));
+  }
+
+  if (r.testId) {
+    [testRow] = await db
+      .select({ name: pathTestMasterTable.name })
+      .from(pathTestMasterTable)
+      .where(eq(pathTestMasterTable.id, r.testId));
+  }
+
+  if (orderRow?.patientId) {
+    [patientRow] = await db
+      .select({ phone: patientsTable.phone })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, orderRow.patientId));
+  }
+
+  if (orderRow?.doctorId) {
+    [doctorRow] = await db
+      .select({ phone: doctorsTable.phone })
+      .from(doctorsTable)
+      .where(eq(doctorsTable.id, orderRow.doctorId));
+  }
+
+  const sentTo = [orderRow?.doctorName, orderRow?.patientName].filter(Boolean).join(", ");
+
+  await db.insert(pathCriticalAlertsTable).values({
+    resultId,
+    orderId: sample?.orderId || null,
+    patientId: orderRow?.patientId || null,
+    patientName: orderRow?.patientName || null,
+    testName: testRow?.name || null,
+    parameter: r.parameter || null,
+    criticalValue: r.value || null,
+    unit: r.unit || null,
+    flag: r.flag,
+    normalRange: r.normalRange || null,
+    doctorName: orderRow?.doctorName || null,
+    sentTo,
+    smsPatientPhone: patientRow?.phone || null,
+    smsDoctorPhone: doctorRow?.phone || null,
+    smsStatus: "not_configured",
+  });
+
+  await db.insert(activityLogTable).values({
+    type: "critical_alert",
+    description: `CRITICAL: ${testRow?.name || "Lab"} - ${r.parameter} = ${r.value} ${r.unit || ""} (${r.flag}) for patient ${orderRow?.patientName || "Unknown"}`,
+  });
+}
+
 router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
@@ -629,6 +713,9 @@ router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> =>
     .where(and(eq(pathResultsTable.id, id), eq(pathResultsTable.status, "pending")))
     .returning();
   if (!result) { res.status(404).json({ error: "Result not found or not in pending status" }); return; }
+
+  try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
+
   res.json(result);
 });
 
@@ -644,6 +731,9 @@ router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> =
     .where(and(eq(pathResultsTable.id, id), eq(pathResultsTable.status, "submitted")))
     .returning();
   if (!result) { res.status(404).json({ error: "Result not found or not in submitted status" }); return; }
+
+  try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
+
   res.json(result);
 });
 
