@@ -1043,19 +1043,39 @@ const STATUS_FLOW: Record<string, { bg: string; text: string; label: string }> =
   rejected: { bg: "bg-red-50", text: "text-red-700", label: "Rejected" },
 };
 
-function clientComputeFlag(value: string, refRange: any): string {
-  if (!refRange || !value) return "";
+function parseNormalRangeString(rangeStr: string): { low: number | null; high: number | null } {
+  if (!rangeStr) return { low: null, high: null };
+  const dashMatch = rangeStr.match(/^(\d+\.?\d*)\s*[-\u2013]\s*(\d+\.?\d*)$/);
+  if (dashMatch) return { low: parseFloat(dashMatch[1]), high: parseFloat(dashMatch[2]) };
+  const ltMatch = rangeStr.match(/^[<]\s*(\d+\.?\d*)$/);
+  if (ltMatch) return { low: null, high: parseFloat(ltMatch[1]) };
+  const gtMatch = rangeStr.match(/^[>]\s*(\d+\.?\d*)$/);
+  if (gtMatch) return { low: parseFloat(gtMatch[1]), high: null };
+  return { low: null, high: null };
+}
+
+function clientComputeFlag(value: string, refRange: any, fallbackNormalRange?: string): string {
+  if (!value) return "";
   const v = parseFloat(value);
   if (isNaN(v)) return "";
-  const lc = refRange.lowCritical ? parseFloat(refRange.lowCritical) : null;
-  const lo = refRange.low ? parseFloat(refRange.low) : null;
-  const hi = refRange.high ? parseFloat(refRange.high) : null;
-  const hc = refRange.highCritical ? parseFloat(refRange.highCritical) : null;
-  if (lc !== null && v < lc) return "critical_low";
-  if (hc !== null && v > hc) return "critical_high";
-  if (lo !== null && v < lo) return "low";
-  if (hi !== null && v > hi) return "high";
-  return "normal";
+  if (refRange) {
+    const lc = refRange.lowCritical ? parseFloat(refRange.lowCritical) : null;
+    const lo = refRange.low ? parseFloat(refRange.low) : null;
+    const hi = refRange.high ? parseFloat(refRange.high) : null;
+    const hc = refRange.highCritical ? parseFloat(refRange.highCritical) : null;
+    if (lc !== null && v < lc) return "critical_low";
+    if (hc !== null && v > hc) return "critical_high";
+    if (lo !== null && v < lo) return "low";
+    if (hi !== null && v > hi) return "high";
+    return "normal";
+  }
+  if (fallbackNormalRange) {
+    const parsed = parseNormalRangeString(fallbackNormalRange);
+    if (parsed.low !== null && v < parsed.low) return "low";
+    if (parsed.high !== null && v > parsed.high) return "high";
+    if (parsed.low !== null || parsed.high !== null) return "normal";
+  }
+  return "";
 }
 
 function ResultsTab({ toast, qc, orders, tests }: any) {
@@ -1121,7 +1141,7 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
     const arr = [...entryValues];
     const ev = arr[index];
     const range = refRanges?.find((r: any) => r.parameter === ev.parameter);
-    const flag = range ? clientComputeFlag(newValue, range) : ev.flag;
+    const flag = clientComputeFlag(newValue, range, ev.normalRange);
     let normalRange = ev.normalRange;
     if (range) {
       const lo = range.low;

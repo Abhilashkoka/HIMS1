@@ -679,6 +679,16 @@ router.post("/pathology/results", async (req, res): Promise<void> => {
       if (range && r.value) {
         flag = computeFlag(r.value, range);
         normalRange = formatRange(range);
+      } else if (!range && r.value && normalRange) {
+        const dashM = normalRange.match(/^(\d+\.?\d*)\s*[-\u2013]\s*(\d+\.?\d*)$/);
+        if (dashM) {
+          flag = computeFlag(r.value, { lowCritical: null, low: dashM[1], high: dashM[2], highCritical: null });
+        } else {
+          const ltM = normalRange.match(/^[<]\s*(\d+\.?\d*)$/);
+          const gtM = normalRange.match(/^[>]\s*(\d+\.?\d*)$/);
+          if (ltM) flag = computeFlag(r.value, { lowCritical: null, low: null, high: ltM[1], highCritical: null });
+          else if (gtM) flag = computeFlag(r.value, { lowCritical: null, low: gtM[1], high: null, highCritical: null });
+        }
       }
 
       return {
