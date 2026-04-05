@@ -14,10 +14,10 @@ import {
 
 const router: IRouter = Router();
 
-function generateCaseNumber(): string {
-  const timestamp = Date.now().toString(36).toUpperCase();
-  const random = Math.random().toString(36).substring(2, 5).toUpperCase();
-  return `CASE-${timestamp}${random}`;
+async function generateCaseNumber(): Promise<string> {
+  const result = await db.execute(sql`SELECT nextval('case_number_seq') as seq`);
+  const next = Number(result.rows[0].seq);
+  return `CASE-${String(next).padStart(5, "0")}`;
 }
 
 router.get("/cases", async (req, res): Promise<void> => {
@@ -67,7 +67,7 @@ router.post("/cases", async (req, res): Promise<void> => {
     .insert(casesTable)
     .values({
       ...parsed.data,
-      caseNumber: generateCaseNumber(),
+      caseNumber: await generateCaseNumber(),
     })
     .returning();
 

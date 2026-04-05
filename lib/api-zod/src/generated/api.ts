@@ -131,6 +131,9 @@ export const ListPatientsResponse = zod.array(ListPatientsResponseItem);
 /**
  * @summary Register a new patient
  */
+export const createPatientBodyAadhaarNumberRegExp = new RegExp("^\\d{12}$");
+export const createPatientBodyAbhaIdMax = 30;
+
 export const CreatePatientBody = zod.object({
   firstName: zod.string(),
   lastName: zod.string(),
@@ -144,8 +147,16 @@ export const CreatePatientBody = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
-  aadhaarNumber: zod.string().nullish(),
-  abhaId: zod.string().nullish(),
+  aadhaarNumber: zod
+    .string()
+    .regex(createPatientBodyAadhaarNumberRegExp)
+    .nullish()
+    .describe("12-digit Aadhaar number"),
+  abhaId: zod
+    .string()
+    .max(createPatientBodyAbhaIdMax)
+    .nullish()
+    .describe("ABHA Health ID"),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
 });
@@ -188,6 +199,9 @@ export const UpdatePatientParams = zod.object({
   id: zod.coerce.number(),
 });
 
+export const updatePatientBodyAadhaarNumberRegExp = new RegExp("^\\d{12}$");
+export const updatePatientBodyAbhaIdMax = 30;
+
 export const UpdatePatientBody = zod.object({
   firstName: zod.string().optional(),
   lastName: zod.string().optional(),
@@ -199,8 +213,16 @@ export const UpdatePatientBody = zod.object({
   emergencyPhone: zod.string().nullish(),
   allergies: zod.string().nullish(),
   medicalHistory: zod.string().nullish(),
-  aadhaarNumber: zod.string().nullish(),
-  abhaId: zod.string().nullish(),
+  aadhaarNumber: zod
+    .string()
+    .regex(updatePatientBodyAadhaarNumberRegExp)
+    .nullish()
+    .describe("12-digit Aadhaar number"),
+  abhaId: zod
+    .string()
+    .max(updatePatientBodyAbhaIdMax)
+    .nullish()
+    .describe("ABHA Health ID"),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]).optional(),

@@ -288,6 +288,14 @@ export default function PatientDetail() {
                 </div>
                 <div className="space-y-3">
                   <div>
+                    <p className="text-xs text-muted-foreground">Aadhaar Number</p>
+                    <p className="text-sm">{patient.aadhaarNumber || "N/A"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">ABHA ID</p>
+                    <p className="text-sm">{patient.abhaId || "N/A"}</p>
+                  </div>
+                  <div>
                     <p className="text-xs text-muted-foreground">Medical History</p>
                     <p className="text-sm">{patient.medicalHistory || "N/A"}</p>
                   </div>

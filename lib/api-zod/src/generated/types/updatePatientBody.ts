@@ -25,9 +25,17 @@ export interface UpdatePatientBody {
   allergies?: string | null;
   /** @nullable */
   medicalHistory?: string | null;
-  /** @nullable */
+  /**
+   * 12-digit Aadhaar number
+   * @nullable
+   * @pattern ^\d{12}$
+   */
   aadhaarNumber?: string | null;
-  /** @nullable */
+  /**
+   * ABHA Health ID
+   * @maxLength 30
+   * @nullable
+   */
   abhaId?: string | null;
   /** @nullable */
   insuranceProvider?: string | null;

@@ -84,13 +84,14 @@ Express backend proxies AI requests to FastAPI:
 
 ## Government ID & Case System
 
-- **Government IDs**: `aadhaarNumber` (12 chars) and `abhaId` (30 chars) on patients table
-  - Displayed in Patient Detail subtitle, OPD Consultation patient info, IPD Patient info
-  - Passed as null during quick registration (Appointments page)
-- **Case System**: `cases` table with auto-generated `CASE-XXXXX` numbers (timestamp+random)
-  - Cases auto-created when adding patient to OPD queue or creating IPD admission
+- **Government IDs**: `aadhaarNumber` (12-digit, regex-validated `^\d{12}$`) and `abhaId` (max 30 chars) on patients table
+  - Server-side validation rejects invalid Aadhaar in both create and update
+  - Displayed in Patient Detail header + Details tab, OPD Consultation sidebar, IPD Patient sidebar
+  - Input fields in Quick Patient Registration form (Appointments page) with digit-only masking
+- **Case System**: `cases` table with sequential `CASE-00001` numbers via PostgreSQL `case_number_seq` sequence
+  - Cases auto-created when adding patient to OPD queue (type: "opd") or creating IPD admission (type: "ipd")
   - `caseId` FK on `opd_queue`, `opd_visits`, `ipd_admissions`, `prescriptions`
-  - Case ID displayed in OPD Consultation header/info grid, IPD Patient header/info grid, OPD Queue detail panel
+  - Case ID displayed in OPD Queue detail panel, Consultation header, IPD Patient header
   - API routes: `GET/POST /api/cases`, `GET/PATCH /api/cases/:id`
 
 ## Operation Theater Module

@@ -64,11 +64,24 @@ export const pathSamplesTable = pgTable("path_samples", {
     .notNull()
     .references(() => pathOrdersTable.id),
   barcode: varchar("barcode", { length: 50 }),
+  sampleType: varchar("sample_type", { length: 50 }),
   tubeColour: varchar("tube_colour", { length: 50 }),
   collectedBy: varchar("collected_by", { length: 100 }),
+  collectorId: varchar("collector_id", { length: 50 }),
   collectedAt: timestamp("collected_at", { withTimezone: true }),
   accepted: boolean("accepted"),
   rejectionReason: text("rejection_reason"),
+  rejectionChecklist: jsonb("rejection_checklist").$type<{
+    hemolysis: boolean;
+    insufficientVolume: boolean;
+    wrongTube: boolean;
+    clotted: boolean;
+  }>(),
+  isHomeCollection: boolean("is_home_collection").notNull().default(false),
+  phlebotomistName: varchar("phlebotomist_name", { length: 100 }),
+  homeAddress: text("home_address"),
+  scheduledTime: timestamp("scheduled_time", { withTimezone: true }),
+  homeCollectionStatus: varchar("home_collection_status", { length: 30 }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -1987,8 +1987,12 @@ components:
           type: ["string", "null"]
         aadhaarNumber:
           type: ["string", "null"]
+          pattern: '^\d{12}$'
+          description: 12-digit Aadhaar number
         abhaId:
           type: ["string", "null"]
+          maxLength: 30
+          description: ABHA Health ID
         insuranceProvider:
           type: ["string", "null"]
         insuranceId:
@@ -2025,8 +2029,12 @@ components:
           type: ["string", "null"]
         aadhaarNumber:
           type: ["string", "null"]
+          pattern: '^\d{12}$'
+          description: 12-digit Aadhaar number
         abhaId:
           type: ["string", "null"]
+          maxLength: 30
+          description: ABHA Health ID
         insuranceProvider:
           type: ["string", "null"]
         insuranceId:

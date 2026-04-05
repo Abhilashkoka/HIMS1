@@ -92,10 +92,10 @@ router.post("/opd/queue", async (req, res): Promise<void> => {
 
   const tokenNumber = (maxToken?.max ?? 0) + 1;
 
-  const caseTimestamp = Date.now().toString(36).toUpperCase();
-  const caseRandom = Math.random().toString(36).substring(2, 5).toUpperCase();
+  const seqResult = await db.execute(sql`SELECT nextval('case_number_seq') as seq`);
+  const nextCaseNum = `CASE-${String(Number(seqResult.rows[0].seq)).padStart(5, "0")}`;
   const [newCase] = await db.insert(casesTable).values({
-    caseNumber: `CASE-${caseTimestamp}${caseRandom}`,
+    caseNumber: nextCaseNum,
     patientId: parsed.data.patientId,
     type: "opd",
   }).returning();

@@ -44,6 +44,8 @@ const initialNewPatient = {
   dateOfBirth: "",
   gender: "male" as "male" | "female" | "other",
   phone: "",
+  aadhaarNumber: "",
+  abhaId: "",
 };
 
 export default function Appointments() {
@@ -98,8 +100,8 @@ export default function Appointments() {
           medicalHistory: null,
           emergencyContact: null,
           emergencyPhone: null,
-          aadhaarNumber: null,
-          abhaId: null,
+          aadhaarNumber: newPatient.aadhaarNumber.trim() || null,
+          abhaId: newPatient.abhaId.trim() || null,
           insuranceProvider: null,
           insuranceId: null,
         },
@@ -302,6 +304,27 @@ export default function Appointments() {
                         placeholder="+91-XXXXXXXXXX"
                       />
                       {newPatientErrors.phone && <p className="text-xs text-destructive">{newPatientErrors.phone}</p>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-xs">Aadhaar Number</Label>
+                        <Input
+                          data-testid="input-new-patient-aadhaar"
+                          value={newPatient.aadhaarNumber}
+                          onChange={(e) => setNewPatient((p) => ({ ...p, aadhaarNumber: e.target.value.replace(/\D/g, "").slice(0, 12) }))}
+                          placeholder="12-digit Aadhaar"
+                          maxLength={12}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">ABHA ID</Label>
+                        <Input
+                          data-testid="input-new-patient-abha"
+                          value={newPatient.abhaId}
+                          onChange={(e) => setNewPatient((p) => ({ ...p, abhaId: e.target.value }))}
+                          placeholder="ABHA Health ID"
+                        />
+                      </div>
                     </div>
                     <Button
                       type="button"
