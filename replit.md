@@ -68,6 +68,7 @@ Express backend proxies AI requests to FastAPI:
   - Barrel export via `index.ts`
 - Digital and manual prescription types
 - Medication table: category, name, dosage, frequency, duration, route, instructions
+- **OPD/IPD to Pathology bridge**: When a prescription includes pathology tests, `POST /prescriptions` also creates a `pathOrdersTable` entry with linked `pathOrderTestsTable` entries (matched by test name to `pathTestMasterTable`). The entire flow runs in a single DB transaction. visitType is determined by presence of visitId (opd) or absence (ipd).
 - Pathology and radiology test ordering (checkboxes from test catalogs)
 - Notification roles: Admin, Accountant, Doctor, Pharmacist, Pathologist, Radiologist, Receptionist, Nurse
 - Header/footer notes, diagnosis, surgery recommendations

@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql } from "drizzle-orm";
+import { eq, desc, sql, max, inArray } from "drizzle-orm";
 import { db, prescriptionsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import { pathOrdersTable, pathOrderTestsTable, pathTestMasterTable } from "@workspace/db";
 import {
   ListPrescriptionsQueryParams,
   ListPrescriptionsResponse,
@@ -63,53 +64,107 @@ router.post("/prescriptions", async (req, res): Promise<void> => {
     return;
   }
 
-  const [prescription] = await db.insert(prescriptionsTable).values({
-    patientId: parsed.data.patientId,
-    doctorId: parsed.data.doctorId,
-    visitId: parsed.data.visitId,
-    prescriptionType: parsed.data.prescriptionType || "digital",
-    medications: parsed.data.medications,
-    headerNote: parsed.data.headerNote,
-    footerNote: parsed.data.footerNote,
-    instructions: parsed.data.instructions,
-    diagnosis: parsed.data.diagnosis,
-    surgeryRecommendation: parsed.data.surgeryRecommendation,
-    pathologyTests: parsed.data.pathologyTests,
-    radiologyTests: parsed.data.radiologyTests,
-    notifyTo: parsed.data.notifyTo,
-  }).returning();
-
-  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
-  await db.insert(activityLogTable).values({
-    type: "prescription",
-    description: `${parsed.data.prescriptionType === "manual" ? "Manual" : "Digital"} prescription created for ${patient?.firstName} ${patient?.lastName}`,
-    patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
-  });
-
-  if (parsed.data.pathologyTests && parsed.data.pathologyTests.length > 0) {
+  try {
     const { labReportsTable } = await import("@workspace/db");
-    for (const testName of parsed.data.pathologyTests) {
-      await db.insert(labReportsTable).values({
+
+    const result = await db.transaction(async (tx) => {
+      const [prescription] = await tx.insert(prescriptionsTable).values({
         patientId: parsed.data.patientId,
         doctorId: parsed.data.doctorId,
-        testName,
-        testCategory: "pathology",
-      });
-    }
-  }
-  if (parsed.data.radiologyTests && parsed.data.radiologyTests.length > 0) {
-    const { labReportsTable } = await import("@workspace/db");
-    for (const testName of parsed.data.radiologyTests) {
-      await db.insert(labReportsTable).values({
-        patientId: parsed.data.patientId,
-        doctorId: parsed.data.doctorId,
-        testName,
-        testCategory: "radiology",
-      });
-    }
-  }
+        visitId: parsed.data.visitId,
+        prescriptionType: parsed.data.prescriptionType || "digital",
+        medications: parsed.data.medications,
+        headerNote: parsed.data.headerNote,
+        footerNote: parsed.data.footerNote,
+        instructions: parsed.data.instructions,
+        diagnosis: parsed.data.diagnosis,
+        surgeryRecommendation: parsed.data.surgeryRecommendation,
+        pathologyTests: parsed.data.pathologyTests,
+        radiologyTests: parsed.data.radiologyTests,
+        notifyTo: parsed.data.notifyTo,
+      }).returning();
 
-  res.status(201).json(prescription);
+      const [patient] = await tx.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+      const patientName = patient ? `${patient.firstName} ${patient.lastName}` : null;
+
+      await tx.insert(activityLogTable).values({
+        type: "prescription",
+        description: `${parsed.data.prescriptionType === "manual" ? "Manual" : "Digital"} prescription created for ${patientName}`,
+        patientName,
+      });
+
+      if (parsed.data.pathologyTests && parsed.data.pathologyTests.length > 0) {
+        for (const testName of parsed.data.pathologyTests) {
+          await tx.insert(labReportsTable).values({
+            patientId: parsed.data.patientId,
+            doctorId: parsed.data.doctorId,
+            testName,
+            testCategory: "pathology",
+          });
+        }
+
+        const matchedTests = await tx
+          .select({ id: pathTestMasterTable.id, name: pathTestMasterTable.name })
+          .from(pathTestMasterTable)
+          .where(inArray(pathTestMasterTable.name, parsed.data.pathologyTests));
+
+        if (matchedTests.length > 0) {
+          const [maxRow] = await tx
+            .select({ maxNum: max(pathOrdersTable.orderNumber) })
+            .from(pathOrdersTable);
+          let nextNum = 1;
+          if (maxRow?.maxNum) {
+            const m = maxRow.maxNum.match(/(\d+)$/);
+            if (m) nextNum = parseInt(m[1], 10) + 1;
+          }
+          const orderNumber = `LO-${String(nextNum).padStart(5, "0")}`;
+
+          const visitType = parsed.data.visitId ? "opd" : "ipd";
+
+          const [pathOrder] = await tx
+            .insert(pathOrdersTable)
+            .values({
+              orderNumber,
+              patientId: parsed.data.patientId,
+              doctorId: parsed.data.doctorId,
+              visitType,
+              priority: "routine",
+            })
+            .returning();
+
+          await tx.insert(pathOrderTestsTable).values(
+            matchedTests.map((t) => ({
+              orderId: pathOrder.id,
+              testId: t.id,
+            }))
+          );
+
+          await tx.insert(activityLogTable).values({
+            type: "path_order_created",
+            description: `Lab order ${orderNumber} created with ${matchedTests.length} tests`,
+            patientName,
+          });
+        }
+      }
+
+      if (parsed.data.radiologyTests && parsed.data.radiologyTests.length > 0) {
+        for (const testName of parsed.data.radiologyTests) {
+          await tx.insert(labReportsTable).values({
+            patientId: parsed.data.patientId,
+            doctorId: parsed.data.doctorId,
+            testName,
+            testCategory: "radiology",
+          });
+        }
+      }
+
+      return prescription;
+    });
+
+    res.status(201).json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to create prescription" });
+  }
 });
 
 router.get("/prescriptions/:id", async (req, res): Promise<void> => {
