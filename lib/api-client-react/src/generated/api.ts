@@ -7073,6 +7073,90 @@ export const useCreatePathReport = <
 };
 
 /**
+ * @summary Regenerate PDF for an existing report
+ */
+export const getRegeneratePathReportUrl = (id: number) => {
+  return `/api/pathology/reports/${id}/regenerate`;
+};
+
+export const regeneratePathReport = async (
+  id: number,
+  options?: RequestInit,
+): Promise<PathReport> => {
+  return customFetch<PathReport>(getRegeneratePathReportUrl(id), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getRegeneratePathReportMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof regeneratePathReport>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof regeneratePathReport>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  const mutationKey = ["regeneratePathReport"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof regeneratePathReport>>,
+    { id: number }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return regeneratePathReport(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RegeneratePathReportMutationResult = NonNullable<
+  Awaited<ReturnType<typeof regeneratePathReport>>
+>;
+
+export type RegeneratePathReportMutationError = ErrorType<void>;
+
+/**
+ * @summary Regenerate PDF for an existing report
+ */
+export const useRegeneratePathReport = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof regeneratePathReport>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof regeneratePathReport>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  return useMutation(getRegeneratePathReportMutationOptions(options));
+};
+
+/**
  * @summary List QC log entries
  */
 export const getListPathQcLogUrl = (params?: ListPathQcLogParams) => {

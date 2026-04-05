@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and, count, max, lte, gte, inArray } from "drizzle-orm";
+import { generateLabReportPdf } from "../services/labReportPdf";
 import { db } from "@workspace/db";
 import {
   pathTestMasterTable,
@@ -701,6 +702,140 @@ async function createCriticalAlertForResult(resultId: number) {
   });
 }
 
+async function autoGenerateReport(approvedResult: any) {
+  const [sample] = await db
+    .select()
+    .from(pathSamplesTable)
+    .where(eq(pathSamplesTable.id, approvedResult.sampleId))
+    .limit(1);
+  if (!sample?.orderId) return;
+
+  const allResults = await db
+    .select()
+    .from(pathResultsTable)
+    .where(
+      and(
+        eq(pathResultsTable.sampleId, approvedResult.sampleId),
+        eq(pathResultsTable.testId, approvedResult.testId)
+      )
+    );
+
+  const allApproved = allResults.every((r) => r.status === "approved");
+  if (!allApproved) return;
+
+  const [order] = await db
+    .select()
+    .from(pathOrdersTable)
+    .where(eq(pathOrdersTable.id, sample.orderId));
+  if (!order) return;
+
+  const [patient] = await db
+    .select()
+    .from(patientsTable)
+    .where(eq(patientsTable.id, order.patientId));
+  if (!patient) return;
+
+  const [test] = await db
+    .select()
+    .from(pathTestMasterTable)
+    .where(eq(pathTestMasterTable.id, approvedResult.testId));
+
+  const pdfBuf = await generateLabReportPdf({
+    patient: {
+      mrn: patient.mrn,
+      firstName: patient.firstName,
+      lastName: patient.lastName,
+      dateOfBirth: patient.dateOfBirth,
+      gender: patient.gender,
+      phone: patient.phone,
+      aadhaarNumber: patient.aadhaarNumber,
+    },
+    order: {
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      priority: order.priority,
+    },
+    sample: {
+      sampleNumber: sample.sampleNumber,
+      sampleType: sample.sampleType,
+      barcode: sample.barcode,
+      collectedAt: sample.collectedAt,
+    },
+    test: {
+      name: test?.name || "Laboratory Test",
+      department: test?.department || "General",
+    },
+    results: allResults.map((r) => ({
+      parameter: r.parameter,
+      value: r.value,
+      unit: r.unit,
+      normalRange: r.normalRange,
+      flag: r.flag,
+    })),
+    approvedBy: approvedResult.approvedBy || "Pathologist",
+    approvedAt: approvedResult.approvedAt || new Date(),
+    reportDate: new Date(),
+  });
+
+  const fs = await import("fs");
+  const path = await import("path");
+  const reportsDir = path.join(process.cwd(), "reports");
+  if (!fs.existsSync(reportsDir)) fs.mkdirSync(reportsDir, { recursive: true });
+
+  const fileName = `${order.orderNumber}_${test?.name?.replace(/[^a-zA-Z0-9]/g, "_") || "test"}_${Date.now()}.pdf`;
+  const filePath = path.join(reportsDir, fileName);
+  fs.writeFileSync(filePath, pdfBuf);
+
+  const pdfUrl = `/api/pathology/reports/pdf/${fileName}`;
+
+  const [existing] = await db
+    .select({ id: pathReportsTable.id })
+    .from(pathReportsTable)
+    .where(eq(pathReportsTable.orderId, sample.orderId))
+    .limit(1);
+
+  if (!existing) {
+    await db.insert(pathReportsTable).values({
+      orderId: sample.orderId,
+      pdfUrl,
+      dispatchedVia: "auto",
+      dispatchedAt: new Date(),
+    });
+  } else {
+    await db
+      .update(pathReportsTable)
+      .set({ pdfUrl, dispatchedAt: new Date() })
+      .where(eq(pathReportsTable.id, existing.id));
+  }
+
+  await db.insert(activityLogTable).values({
+    type: "report_generated",
+    description: `PDF report auto-generated for ${test?.name || "Lab Test"} - ${order.orderNumber} (Patient: ${patient.firstName} ${patient.lastName})`,
+  });
+}
+
+router.get("/pathology/reports/pdf/:filename", async (req, res): Promise<void> => {
+  const fs = await import("fs");
+  const path = await import("path");
+  const fileName = req.params.filename;
+
+  if (fileName.includes("..") || fileName.includes("/")) {
+    res.status(400).json({ error: "Invalid filename" });
+    return;
+  }
+
+  const filePath = path.join(process.cwd(), "reports", fileName);
+  if (!fs.existsSync(filePath)) {
+    res.status(404).json({ error: "Report not found" });
+    return;
+  }
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename="${fileName}"`);
+  const stream = fs.createReadStream(filePath);
+  stream.pipe(res);
+});
+
 router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
@@ -733,6 +868,8 @@ router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> =
   if (!result) { res.status(404).json({ error: "Result not found or not in submitted status" }); return; }
 
   try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
+
+  try { await autoGenerateReport(result); } catch (e) { console.error("Auto report generation failed:", e); }
 
   res.json(result);
 });
@@ -867,6 +1004,50 @@ router.post("/pathology/reports", async (req, res): Promise<void> => {
 
     res.status(201).json(result);
   } catch (err: any) { dbError(res, err); }
+});
+
+router.post("/pathology/reports/:id/regenerate", async (req, res): Promise<void> => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid report ID" }); return; }
+
+  const [report] = await db.select().from(pathReportsTable).where(eq(pathReportsTable.id, id));
+  if (!report) { res.status(404).json({ error: "Report not found" }); return; }
+
+  const [order] = await db.select().from(pathOrdersTable).where(eq(pathOrdersTable.id, report.orderId));
+  if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+
+  const results = await db
+    .select()
+    .from(pathResultsTable)
+    .innerJoin(pathSamplesTable, eq(pathResultsTable.sampleId, pathSamplesTable.id))
+    .where(
+      and(
+        eq(pathSamplesTable.orderId, report.orderId),
+        eq(pathResultsTable.status, "approved")
+      )
+    );
+
+  if (results.length === 0) {
+    res.status(400).json({ error: "No approved results found for this order" });
+    return;
+  }
+
+  const firstResult = results[0];
+  const fakeApproved = {
+    ...firstResult.path_results,
+    sampleId: firstResult.path_results.sampleId,
+    testId: firstResult.path_results.testId,
+    approvedBy: firstResult.path_results.approvedBy || "Pathologist",
+    approvedAt: firstResult.path_results.approvedAt || new Date(),
+  };
+
+  try {
+    await autoGenerateReport(fakeApproved);
+    const [updated] = await db.select().from(pathReportsTable).where(eq(pathReportsTable.id, id));
+    res.json(updated);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to regenerate report" });
+  }
 });
 
 router.get("/pathology/qc-log", async (req, res): Promise<void> => {

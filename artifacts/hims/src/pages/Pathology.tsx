@@ -28,6 +28,7 @@ import {
   useCreatePathQcLog,
   useListPathCriticalAlerts,
   useAcknowledgePathCriticalAlert,
+  useRegeneratePathReport,
   useListPatients,
   useListDoctors,
 } from "@workspace/api-client-react";
@@ -70,6 +71,9 @@ import {
   Layers,
   User,
   Timer,
+  Download,
+  ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 
 const statusColors: Record<string, string> = {
@@ -1651,6 +1655,7 @@ function ReportsTab({ toast, qc, reports, orders }: any) {
   const [dispatchVia, setDispatchVia] = useState("print");
 
   const createReport = useCreatePathReport();
+  const regenerate = useRegeneratePathReport();
 
   function handleCreate() {
     if (!reportOrderId) {
@@ -1670,9 +1675,34 @@ function ReportsTab({ toast, qc, reports, orders }: any) {
     );
   }
 
+  function handleRegenerate(id: number) {
+    regenerate.mutate(
+      { id },
+      {
+        onSuccess: () => {
+          qc.invalidateQueries({ queryKey: ["/api/pathology/reports"] });
+          toast({ title: "Report regenerated" });
+        },
+        onError: () => {
+          toast({ title: "Failed to regenerate report", variant: "destructive" });
+        },
+      }
+    );
+  }
+
+  function openPdf(url: string) {
+    window.open(url, "_blank");
+  }
+
+  const autoReports = reports?.filter((r: any) => r.pdfUrl) || [];
+  const manualReports = reports?.filter((r: any) => !r.pdfUrl) || [];
+
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between">
+        <p className="text-xs text-muted-foreground">
+          PDF reports are auto-generated when all parameters of a test are approved by a pathologist.
+        </p>
         <Button size="sm" onClick={() => setShowCreate(true)}>
           <Plus className="h-4 w-4 mr-1" />
           Dispatch Report
@@ -1680,32 +1710,112 @@ function ReportsTab({ toast, qc, reports, orders }: any) {
       </div>
 
       {!reports || reports.length === 0 ? (
-        <EmptyState icon={FileText} text="No reports dispatched" sub="Dispatch reports once results are approved" />
+        <EmptyState icon={FileText} text="No reports yet" sub="PDF reports are auto-generated after pathologist approval of all parameters in a test" />
       ) : (
-        <div className="border rounded-lg overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-muted/40 text-xs text-muted-foreground">
-                <th className="text-left py-2.5 px-3 font-medium">Report ID</th>
-                <th className="text-left py-2.5 px-3 font-medium">Order</th>
-                <th className="text-left py-2.5 px-3 font-medium">Dispatched Via</th>
-                <th className="text-left py-2.5 px-3 font-medium">Dispatched At</th>
-                <th className="text-left py-2.5 px-3 font-medium">Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reports.map((r: any) => (
-                <tr key={r.id} className="border-t hover:bg-muted/20">
-                  <td className="py-2.5 px-3 font-mono text-xs">RPT-{String(r.id).padStart(5, "0")}</td>
-                  <td className="py-2.5 px-3 text-xs">Order #{r.orderId}</td>
-                  <td className="py-2.5 px-3">{r.dispatchedVia || "--"}</td>
-                  <td className="py-2.5 px-3 text-xs">{fmt(r.dispatchedAt)}</td>
-                  <td className="py-2.5 px-3 text-xs">{fmt(r.createdAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          {autoReports.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-foreground mb-2 flex items-center gap-1">
+                <FileText className="h-3.5 w-3.5" />
+                Generated Reports ({autoReports.length})
+              </p>
+              <div className="border rounded-lg overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-muted/40 text-xs text-muted-foreground">
+                      <th className="text-left py-2.5 px-3 font-medium">Report ID</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Order</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Method</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Generated</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {autoReports.map((r: any) => (
+                      <tr key={r.id} className="border-t hover:bg-muted/20">
+                        <td className="py-2.5 px-3 font-mono text-xs">RPT-{String(r.id).padStart(5, "0")}</td>
+                        <td className="py-2.5 px-3 text-xs">
+                          {orders?.find((o: any) => o.id === r.orderId)?.orderNumber || `Order #${r.orderId}`}
+                          <span className="ml-1.5 text-muted-foreground">
+                            {orders?.find((o: any) => o.id === r.orderId)?.patientName || ""}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <Badge variant="outline" className="text-[10px]">
+                            {r.dispatchedVia === "auto" ? "Auto-generated" : r.dispatchedVia || "--"}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs">{fmt(r.dispatchedAt)}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => openPdf(r.pdfUrl)}
+                            >
+                              <ExternalLink className="h-3 w-3 mr-1" />
+                              View PDF
+                            </Button>
+                            <a
+                              href={r.pdfUrl}
+                              download
+                              className="inline-flex items-center justify-center h-7 px-2 text-xs border rounded-md hover:bg-muted/40"
+                            >
+                              <Download className="h-3 w-3" />
+                            </a>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0"
+                              onClick={() => handleRegenerate(r.id)}
+                              disabled={regenerate.isPending}
+                              title="Regenerate PDF"
+                            >
+                              <RefreshCw className={`h-3 w-3 ${regenerate.isPending ? "animate-spin" : ""}`} />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {manualReports.length > 0 && (
+            <div>
+              <p className="text-xs font-medium text-muted-foreground mb-2">
+                Dispatched Reports ({manualReports.length})
+              </p>
+              <div className="border rounded-lg overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-muted/40 text-xs text-muted-foreground">
+                      <th className="text-left py-2.5 px-3 font-medium">Report ID</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Order</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Dispatched Via</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Dispatched At</th>
+                      <th className="text-left py-2.5 px-3 font-medium">Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {manualReports.map((r: any) => (
+                      <tr key={r.id} className="border-t hover:bg-muted/20">
+                        <td className="py-2.5 px-3 font-mono text-xs">RPT-{String(r.id).padStart(5, "0")}</td>
+                        <td className="py-2.5 px-3 text-xs">Order #{r.orderId}</td>
+                        <td className="py-2.5 px-3">{r.dispatchedVia || "--"}</td>
+                        <td className="py-2.5 px-3 text-xs">{fmt(r.dispatchedAt)}</td>
+                        <td className="py-2.5 px-3 text-xs">{fmt(r.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <Dialog open={showCreate} onOpenChange={setShowCreate}>

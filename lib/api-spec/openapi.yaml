@@ -1692,6 +1692,27 @@ paths:
               schema:
                 $ref: "#/components/schemas/PathReport"
 
+  /pathology/reports/{id}/regenerate:
+    post:
+      operationId: regeneratePathReport
+      tags: [pathology]
+      summary: Regenerate PDF for an existing report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Report regenerated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathReport"
+        "404":
+          description: Report not found
+
   /pathology/qc-log:
     get:
       operationId: listPathQcLog

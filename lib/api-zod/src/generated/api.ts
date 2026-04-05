@@ -2006,6 +2006,22 @@ export const CreatePathReportBody = zod.object({
 });
 
 /**
+ * @summary Regenerate PDF for an existing report
+ */
+export const RegeneratePathReportParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const RegeneratePathReportResponse = zod.object({
+  id: zod.number(),
+  orderId: zod.number(),
+  pdfUrl: zod.string().nullish(),
+  dispatchedVia: zod.string().nullish(),
+  dispatchedAt: zod.coerce.date().nullish(),
+  createdAt: zod.coerce.date(),
+});
+
+/**
  * @summary List QC log entries
  */
 export const ListPathQcLogQueryParams = zod.object({
