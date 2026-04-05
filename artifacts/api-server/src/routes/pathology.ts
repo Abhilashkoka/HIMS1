@@ -18,6 +18,7 @@ import {
   patientsTable,
   doctorsTable,
   casesTable,
+  labReportsTable,
   activityLogTable,
 } from "@workspace/db/schema";
 import {
@@ -466,6 +467,20 @@ router.post("/pathology/samples", async (req, res): Promise<void> => {
       return samples.length === 1 ? samples[0] : samples;
     });
 
+    try {
+      const [order] = await db.select({ patientId: pathOrdersTable.patientId }).from(pathOrdersTable).where(eq(pathOrdersTable.id, body.data.orderId));
+      if (order) {
+        const orderTestNames = await db
+          .select({ name: pathTestMasterTable.name })
+          .from(pathOrderTestsTable)
+          .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+          .where(eq(pathOrderTestsTable.orderId, body.data.orderId));
+        for (const t of orderTestNames) {
+          await syncLabReportStatus(order.patientId, t.name, "processing");
+        }
+      }
+    } catch (e) { console.error("Lab report sync on collection failed:", e); }
+
     res.status(201).json(result);
   } catch (err: any) { dbError(res, err); }
 });
@@ -902,6 +917,75 @@ async function autoGenerateReport(approvedResult: any) {
     type: "report_generated",
     description: `PDF report auto-generated for ${test?.name || "Lab Test"} - ${order.orderNumber} (Patient: ${patient.firstName} ${patient.lastName})`,
   });
+
+  await syncLabReportStatus(order.patientId, test?.name || "", "completed", allResults, pdfUrl);
+}
+
+async function syncLabReportStatus(
+  patientId: number,
+  testName: string,
+  status: string,
+  results?: Array<{ parameter: string; value: string | null; unit: string | null; normalRange: string | null; flag: string | null }>,
+  pdfUrl?: string
+) {
+  try {
+    const validPriorStates =
+      status === "processing" ? ["pending"] :
+      status === "completed" ? ["pending", "processing"] :
+      ["pending"];
+
+    const matchingReports = await db
+      .select({ id: labReportsTable.id })
+      .from(labReportsTable)
+      .where(
+        and(
+          eq(labReportsTable.patientId, patientId),
+          eq(labReportsTable.testName, testName),
+          eq(labReportsTable.testCategory, "pathology"),
+          inArray(labReportsTable.status, validPriorStates)
+        )
+      )
+      .orderBy(desc(labReportsTable.createdAt))
+      .limit(1);
+
+    if (matchingReports.length === 0) return;
+
+    const updates: Record<string, unknown> = { status };
+
+    if (status === "completed") {
+      updates.completedAt = new Date();
+    }
+
+    if (results && results.length > 0) {
+      const formatted = results
+        .map((r) => {
+          let line = `${r.parameter}: ${r.value || "--"}`;
+          if (r.unit) line += ` ${r.unit}`;
+          if (r.normalRange) line += ` (Ref: ${r.normalRange})`;
+          if (r.flag && r.flag !== "normal") line += ` [${r.flag.toUpperCase()}]`;
+          return line;
+        })
+        .join("\n");
+      updates.results = formatted;
+
+      const ranges = results
+        .filter((r) => r.normalRange)
+        .map((r) => `${r.parameter}: ${r.normalRange}`)
+        .join("; ");
+      if (ranges) updates.normalRange = ranges;
+    }
+
+    if (pdfUrl) {
+      updates.remarks = `PDF Report: ${pdfUrl}`;
+    }
+
+    await db
+      .update(labReportsTable)
+      .set(updates)
+      .where(eq(labReportsTable.id, matchingReports[0].id));
+  } catch (e) {
+    console.error("Failed to sync lab report status:", e);
+  }
 }
 
 router.get("/pathology/reports/pdf/:filename", async (req, res): Promise<void> => {

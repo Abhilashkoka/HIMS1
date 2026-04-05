@@ -740,26 +740,68 @@ export default function IpdPatient() {
               </CardHeader>
               <CardContent>
                 {labReports && labReports.length > 0 ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Test</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Result</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {labReports.map((lr: any) => (
-                        <TableRow key={lr.id}>
-                          <TableCell className="text-xs">{format(new Date(lr.createdAt), "MMM d, yyyy")}</TableCell>
-                          <TableCell className="text-xs">{lr.testName || "--"}</TableCell>
-                          <TableCell><Badge variant="outline" className="text-xs capitalize">{lr.status}</Badge></TableCell>
-                          <TableCell className="text-xs">{lr.result || "--"}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                  <div className="space-y-3">
+                    {labReports.map((lr: any) => {
+                      const statusStyle = lr.status === "completed"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : lr.status === "processing"
+                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        : "bg-amber-50 text-amber-700 border-amber-200";
+                      const pdfUrl = lr.remarks?.startsWith("PDF Report: ") ? lr.remarks.replace("PDF Report: ", "") : null;
+
+                      return (
+                        <div key={lr.id} className="border rounded-lg p-3">
+                          <div className="flex items-center justify-between mb-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium">{lr.testName}</span>
+                              <Badge variant="outline" className={`text-[10px] ${lr.testCategory === "pathology" ? "bg-violet-50 text-violet-700" : "bg-sky-50 text-sky-700"}`}>
+                                {lr.testCategory}
+                              </Badge>
+                              <Badge variant="outline" className={`text-[10px] ${statusStyle}`}>
+                                {lr.status}
+                              </Badge>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] text-muted-foreground">
+                                Ordered: {format(new Date(lr.orderedAt || lr.createdAt), "MMM d, yyyy HH:mm")}
+                                {lr.completedAt && ` | Completed: ${format(new Date(lr.completedAt), "MMM d, yyyy HH:mm")}`}
+                              </span>
+                              {pdfUrl && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 text-[10px] gap-1"
+                                  onClick={() => window.open(`/api${pdfUrl.startsWith("/api") ? pdfUrl.slice(4) : pdfUrl}`, "_blank")}
+                                >
+                                  <Printer className="h-3 w-3" />
+                                  Print Report
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                          {lr.results ? (
+                            <div className="mt-2 bg-muted/30 rounded p-2">
+                              <p className="text-[10px] font-medium text-muted-foreground mb-1">Results</p>
+                              <div className="text-xs font-mono whitespace-pre-wrap">{lr.results}</div>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground mt-1">
+                              {lr.status === "pending" ? "Awaiting sample collection" : lr.status === "processing" ? "Sample being processed in lab" : "No results available"}
+                            </p>
+                          )}
+                          {lr.normalRange && (
+                            <p className="text-[10px] text-muted-foreground mt-1">Reference: {lr.normalRange}</p>
+                          )}
+                          {lr.remarks && !lr.remarks.startsWith("PDF Report: ") && (
+                            <div className="mt-1">
+                              <span className="text-[10px] text-muted-foreground">Remarks: </span>
+                              <span className="text-xs text-muted-foreground">{lr.remarks}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 ) : (
                   <p className="text-sm text-muted-foreground text-center py-8">No lab investigations</p>
                 )}

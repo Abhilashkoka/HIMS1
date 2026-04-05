@@ -75,6 +75,8 @@ Express backend proxies AI requests to FastAPI:
 - Header/footer notes, diagnosis, surgery recommendations
 - Save & Print with formatted print layout (XSS-safe HTML escaping)
 - Creating a prescription with pathology/radiology tests auto-creates lab_reports entries
+- **Lab Report Sync**: `syncLabReportStatus()` in `pathology.ts` syncs pathology order status changes back to `lab_reports` table. On sample collection updates status to "processing"; on result approval/PDF generation updates to "completed" with formatted results, normal ranges, and PDF URL in remarks. State-guarded: only transitions pending->processing or pending/processing->completed to avoid overwriting unrelated records. Matched by patientId + testName + testCategory="pathology" + valid prior state.
+- **IPD/OPD Lab Investigation tabs**: Both show rich lab report cards with status badges (emerald=completed, blue=processing, amber=pending), category badges, results display, reference ranges, remarks, and "Print Report" button for completed tests with PDF reports
 
 ## Billing System
 

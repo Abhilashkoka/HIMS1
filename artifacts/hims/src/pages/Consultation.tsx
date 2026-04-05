@@ -1098,9 +1098,25 @@ function LabInvestigationTab({ labReports }: { labReports: Array<{ id: number; t
                       <p className="text-xs text-muted-foreground">{report.testCategory}</p>
                     </div>
                   </div>
-                  <Badge variant="outline" className={`text-xs ${getStatusColor(report.status)}`}>
-                    {report.status}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    {report.remarks?.startsWith("PDF Report: ") && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[10px] gap-1"
+                        onClick={() => {
+                          const url = report.remarks!.replace("PDF Report: ", "");
+                          window.open(`/api${url.startsWith("/api") ? url.slice(4) : url}`, "_blank");
+                        }}
+                      >
+                        <Printer className="h-3 w-3" />
+                        Print Report
+                      </Button>
+                    )}
+                    <Badge variant="outline" className={`text-xs ${getStatusColor(report.status)}`}>
+                      {report.status}
+                    </Badge>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 mt-3 text-sm">
                   <div>
@@ -1132,7 +1148,7 @@ function LabInvestigationTab({ labReports }: { labReports: Array<{ id: number; t
                     <p className="text-sm whitespace-pre-wrap">{report.results}</p>
                   </div>
                 )}
-                {report.remarks && (
+                {report.remarks && !report.remarks.startsWith("PDF Report: ") && (
                   <div className="mt-2">
                     <span className="text-xs text-muted-foreground block mb-0.5">Remarks</span>
                     <p className="text-sm text-muted-foreground">{report.remarks}</p>
