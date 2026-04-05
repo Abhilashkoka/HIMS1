@@ -14,6 +14,7 @@ import {
   Microscope,
   ScanLine,
   Scissors,
+  Building2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +33,7 @@ const navigation = [
   { name: "Radiology", href: "/radiology", icon: ScanLine },
   { name: "Lab Reports", href: "/lab-reports", icon: FlaskConical },
   { name: "Doctors", href: "/doctors", icon: UserRound },
+  { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
 

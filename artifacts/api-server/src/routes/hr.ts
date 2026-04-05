@@ -1,0 +1,639 @@
+import { Router } from "express";
+import { z } from "zod";
+import { db } from "@workspace/db";
+import { eq, desc, and, gte, lte, sql, ilike, or } from "drizzle-orm";
+import {
+  hrEmployeesTable, hrDesignationsTable, hrRolesTable,
+  hrShiftsTable, hrAttendanceTable,
+  hrLeaveTypesTable, hrLeavesTable,
+  hrDutyRosterTable,
+  hrPayrollTable, hrPayslipsTable,
+  hrRecruitmentTable, hrApplicantsTable,
+  hrTrainingProgramsTable, hrCertificationsTable, hrTrainingAssignmentsTable,
+  hrComplianceRecordsTable,
+  departmentsTable,
+} from "@workspace/db";
+
+const router = Router();
+const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
+const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
+const emptyToNull = (v: string | undefined | null) => (v === "" || v === undefined) ? null : v;
+const optDate = z.string().optional().transform(v => emptyToNull(v));
+const optStr = z.string().optional().transform(v => emptyToNull(v));
+const stripNulls = (obj: Record<string, any>) => Object.fromEntries(Object.entries(obj).filter(([_, v]) => v !== null && v !== undefined));
+
+// ─── HR Dashboard Stats ───
+router.get("/hr/stats", async (_req, res) => {
+  try {
+    const [empCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
+    const [leaveCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrLeavesTable).where(eq(hrLeavesTable.status, "pending"));
+    const [openJobs] = await db.select({ count: sql<number>`count(*)::int` }).from(hrRecruitmentTable).where(eq(hrRecruitmentTable.status, "open"));
+    const [compPending] = await db.select({ count: sql<number>`count(*)::int` }).from(hrComplianceRecordsTable).where(eq(hrComplianceRecordsTable.status, "pending"));
+    const [todayAttendance] = await db.select({ count: sql<number>`count(*)::int` }).from(hrAttendanceTable).where(eq(hrAttendanceTable.date, sql`CURRENT_DATE`));
+    res.json({
+      totalEmployees: empCount.count,
+      pendingLeaves: leaveCount.count,
+      openPositions: openJobs.count,
+      pendingCompliance: compPending.count,
+      todayAttendance: todayAttendance.count,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Designations ───
+router.get("/hr/designations", async (_req, res) => {
+  try {
+    const rows = await db.select().from(hrDesignationsTable).orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/designations", async (req, res) => {
+  try {
+    const body = z.object({ title: z.string().min(1), category: z.string().optional(), level: z.number().optional() }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const [row] = await db.insert(hrDesignationsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Employees ───
+router.get("/hr/employees", async (req, res) => {
+  try {
+    const search = req.query.search as string | undefined;
+    const status = req.query.status as string | undefined;
+    const deptId = req.query.departmentId ? parseInt(req.query.departmentId as string) : undefined;
+    const empType = req.query.employmentType as string | undefined;
+
+    let query = db
+      .select({
+        employee: hrEmployeesTable,
+        department: departmentsTable.name,
+        designation: hrDesignationsTable.title,
+      })
+      .from(hrEmployeesTable)
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
+      .orderBy(desc(hrEmployeesTable.createdAt))
+      .$dynamic();
+
+    const conditions = [];
+    if (status) conditions.push(eq(hrEmployeesTable.status, status));
+    if (deptId) conditions.push(eq(hrEmployeesTable.departmentId, deptId));
+    if (empType) conditions.push(eq(hrEmployeesTable.employmentType, empType));
+    if (search) conditions.push(or(
+      ilike(hrEmployeesTable.firstName, `%${search}%`),
+      ilike(hrEmployeesTable.lastName, `%${search}%`),
+      ilike(hrEmployeesTable.employeeCode, `%${search}%`)
+    ));
+    if (conditions.length > 0) query = query.where(and(...conditions));
+
+    const rows = await query;
+    res.json(rows.map((r) => ({ ...r.employee, departmentName: r.department, designationTitle: r.designation })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/hr/employees/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db
+      .select({
+        employee: hrEmployeesTable,
+        department: departmentsTable.name,
+        designation: hrDesignationsTable.title,
+      })
+      .from(hrEmployeesTable)
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
+      .where(eq(hrEmployeesTable.id, id));
+    if (!row) { res.status(404).json({ error: "Employee not found" }); return; }
+    res.json({ ...row.employee, departmentName: row.department, designationTitle: row.designation });
+  } catch (err) { dbError(res, err); }
+});
+
+const EmployeeBody = z.object({
+  firstName: z.string().min(1),
+  lastName: z.string().min(1),
+  email: optStr,
+  phone: optStr,
+  gender: optStr,
+  dateOfBirth: optDate,
+  dateOfJoining: z.string(),
+  departmentId: z.number().optional(),
+  designationId: z.number().optional(),
+  specialization: optStr,
+  employmentType: optStr,
+  reportingTo: z.number().optional(),
+  doctorId: z.number().optional(),
+  aadhaarNumber: optStr,
+  panNumber: optStr,
+  bankAccountNumber: optStr,
+  bankName: optStr,
+  ifscCode: optStr,
+  pfNumber: optStr,
+  esiNumber: optStr,
+  uanNumber: optStr,
+  baseSalary: optStr,
+  address: optStr,
+  emergencyContact: optStr,
+  emergencyPhone: optStr,
+  bloodGroup: optStr,
+});
+
+router.post("/hr/employees", async (req, res) => {
+  const body = EmployeeBody.safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [maxCode] = await db.select({ max: sql<string>`MAX(employee_code)` }).from(hrEmployeesTable);
+    const nextNum = maxCode?.max ? parseInt(maxCode.max.replace("EMP-", "")) + 1 : 1;
+    const employeeCode = `EMP-${String(nextNum).padStart(5, "0")}`;
+    const [row] = await db.insert(hrEmployeesTable).values({ ...stripNulls(body.data), employeeCode } as any).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/employees/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const allowedFields = ["firstName","lastName","email","phone","gender","dateOfBirth","dateOfJoining","dateOfLeaving","departmentId","designationId","specialization","employmentType","reportingTo","aadhaarNumber","panNumber","bankAccountNumber","bankName","ifscCode","pfNumber","esiNumber","uanNumber","baseSalary","address","emergencyContact","emergencyPhone","bloodGroup","status","photo"];
+    const updates = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowedFields.includes(k)));
+    const [row] = await db.update(hrEmployeesTable).set(updates).where(eq(hrEmployeesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Employee not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── HR Roles ───
+router.get("/hr/roles", async (req, res) => {
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  try {
+    let q = db.select().from(hrRolesTable).$dynamic();
+    if (empId) q = q.where(eq(hrRolesTable.employeeId, empId));
+    res.json(await q);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/roles", async (req, res) => {
+  const body = z.object({ employeeId: z.number(), role: z.string(), permissions: z.array(z.string()).optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrRolesTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Shifts ───
+router.get("/hr/shifts", async (_req, res) => {
+  try { res.json(await db.select().from(hrShiftsTable).orderBy(hrShiftsTable.startTime)); } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/shifts", async (req, res) => {
+  const body = z.object({ name: z.string().min(1), startTime: z.string(), endTime: z.string(), breakMinutes: z.number().optional(), isNightShift: z.boolean().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrShiftsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Attendance ───
+router.get("/hr/attendance", async (req, res) => {
+  const dateStr = req.query.date as string | undefined;
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  try {
+    let q = db
+      .select({ attendance: hrAttendanceTable, employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`, employeeCode: hrEmployeesTable.employeeCode, shiftName: hrShiftsTable.name })
+      .from(hrAttendanceTable)
+      .leftJoin(hrEmployeesTable, eq(hrAttendanceTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
+      .orderBy(desc(hrAttendanceTable.date))
+      .$dynamic();
+    const conds = [];
+    if (dateStr) conds.push(eq(hrAttendanceTable.date, dateStr));
+    if (empId) conds.push(eq(hrAttendanceTable.employeeId, empId));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({ ...r.attendance, employeeName: r.employeeName, employeeCode: r.employeeCode, shiftName: r.shiftName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/attendance", async (req, res) => {
+  const body = z.object({
+    employeeId: z.number(), date: z.string(), shiftId: z.number().optional(),
+    checkIn: z.string().optional(), checkOut: z.string().optional(),
+    status: z.string().optional(), source: z.string().optional(), remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrAttendanceTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/attendance/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(hrAttendanceTable).set(req.body).where(eq(hrAttendanceTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Leave Types ───
+router.get("/hr/leave-types", async (_req, res) => {
+  try { res.json(await db.select().from(hrLeaveTypesTable)); } catch (err) { dbError(res, err); }
+});
+
+// ─── Leaves ───
+router.get("/hr/leaves", async (req, res) => {
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const status = req.query.status as string | undefined;
+  try {
+    let q = db
+      .select({
+        leave: hrLeavesTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        employeeCode: hrEmployeesTable.employeeCode,
+        leaveTypeName: hrLeaveTypesTable.name,
+      })
+      .from(hrLeavesTable)
+      .leftJoin(hrEmployeesTable, eq(hrLeavesTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrLeaveTypesTable, eq(hrLeavesTable.leaveTypeId, hrLeaveTypesTable.id))
+      .orderBy(desc(hrLeavesTable.appliedAt))
+      .$dynamic();
+    const conds = [];
+    if (empId) conds.push(eq(hrLeavesTable.employeeId, empId));
+    if (status) conds.push(eq(hrLeavesTable.status, status));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({ ...r.leave, employeeName: r.employeeName, employeeCode: r.employeeCode, leaveTypeName: r.leaveTypeName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/leaves", async (req, res) => {
+  const body = z.object({
+    employeeId: z.number(), leaveTypeId: z.number(), fromDate: z.string(), toDate: z.string(),
+    days: z.string(), reason: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrLeavesTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/leaves/:id/approve", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ approvedBy: z.number() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.update(hrLeavesTable).set({ status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date() })
+      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"))).returning();
+    if (!row) { res.status(404).json({ error: "Leave not found or not pending" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/leaves/:id/reject", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ rejectionReason: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.update(hrLeavesTable).set({ status: "rejected", rejectionReason: body.data.rejectionReason })
+      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"))).returning();
+    if (!row) { res.status(404).json({ error: "Leave not found or not pending" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Duty Roster ───
+router.get("/hr/duty-roster", async (req, res) => {
+  const dateFrom = req.query.from as string | undefined;
+  const dateTo = req.query.to as string | undefined;
+  const deptId = req.query.departmentId ? parseInt(req.query.departmentId as string) : undefined;
+  try {
+    let q = db
+      .select({
+        roster: hrDutyRosterTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        shiftName: hrShiftsTable.name,
+        shiftStart: hrShiftsTable.startTime,
+        shiftEnd: hrShiftsTable.endTime,
+        departmentName: departmentsTable.name,
+      })
+      .from(hrDutyRosterTable)
+      .leftJoin(hrEmployeesTable, eq(hrDutyRosterTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrShiftsTable, eq(hrDutyRosterTable.shiftId, hrShiftsTable.id))
+      .leftJoin(departmentsTable, eq(hrDutyRosterTable.departmentId, departmentsTable.id))
+      .orderBy(hrDutyRosterTable.date)
+      .$dynamic();
+    const conds = [];
+    if (dateFrom) conds.push(gte(hrDutyRosterTable.date, dateFrom));
+    if (dateTo) conds.push(lte(hrDutyRosterTable.date, dateTo));
+    if (deptId) conds.push(eq(hrDutyRosterTable.departmentId, deptId));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({
+      ...r.roster, employeeName: r.employeeName, shiftName: r.shiftName,
+      shiftStart: r.shiftStart, shiftEnd: r.shiftEnd, departmentName: r.departmentName,
+    })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/duty-roster", async (req, res) => {
+  const body = z.object({
+    employeeId: z.number(), shiftId: z.number(), date: z.string(),
+    departmentId: z.number().optional(), createdBy: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrDutyRosterTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Payroll ───
+router.get("/hr/payroll", async (_req, res) => {
+  try { res.json(await db.select().from(hrPayrollTable).orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month))); } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/payroll", async (req, res) => {
+  const body = z.object({ month: z.number(), year: z.number() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrPayrollTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/payroll/:id/process", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [payroll] = await db.select().from(hrPayrollTable).where(eq(hrPayrollTable.id, id));
+    if (!payroll) { res.status(404).json({ error: "Payroll not found" }); return; }
+    if (payroll.status !== "draft") { res.status(400).json({ error: "Only draft payrolls can be processed" }); return; }
+
+    const existingSlips = await db.select({ id: hrPayslipsTable.id }).from(hrPayslipsTable).where(eq(hrPayslipsTable.payrollId, id));
+    if (existingSlips.length > 0) { res.status(400).json({ error: "Payslips already exist for this payroll" }); return; }
+
+    const employees = await db.select().from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
+    let totalGross = 0, totalDed = 0, totalNet = 0;
+    for (const emp of employees) {
+      const basic = parseFloat(emp.baseSalary || "0");
+      const hra = basic * 0.4;
+      const conveyance = 1600;
+      const medical = 1250;
+      const gross = basic + hra + conveyance + medical;
+      const pf = basic * 0.12;
+      const esi = gross <= 21000 ? gross * 0.0075 : 0;
+      const pt = gross > 15000 ? 200 : 0;
+      const tds = gross > 50000 ? (gross - 50000) * 0.1 : 0;
+      const totalDeductions = pf + esi + pt + tds;
+      const net = gross - totalDeductions;
+
+      await db.insert(hrPayslipsTable).values({
+        payrollId: id, employeeId: emp.id, month: payroll.month, year: payroll.year,
+        basicPay: basic.toFixed(2), hra: hra.toFixed(2), conveyance: conveyance.toFixed(2),
+        medicalAllowance: medical.toFixed(2), grossPay: gross.toFixed(2),
+        pfDeduction: pf.toFixed(2), esiDeduction: esi.toFixed(2),
+        tds: tds.toFixed(2), professionalTax: pt.toFixed(2),
+        totalDeductions: totalDeductions.toFixed(2), netPay: net.toFixed(2),
+      });
+      totalGross += gross; totalDed += totalDeductions; totalNet += net;
+    }
+
+    const [updated] = await db.update(hrPayrollTable).set({
+      status: "processed", totalEmployees: employees.length,
+      totalGross: totalGross.toFixed(2), totalDeductions: totalDed.toFixed(2), totalNet: totalNet.toFixed(2),
+      processedBy: req.body.processedBy || "System", processedAt: new Date(),
+    }).where(eq(hrPayrollTable.id, id)).returning();
+
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Payslips ───
+router.get("/hr/payslips", async (req, res) => {
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const payrollId = req.query.payrollId ? parseInt(req.query.payrollId as string) : undefined;
+  try {
+    let q = db
+      .select({
+        payslip: hrPayslipsTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        employeeCode: hrEmployeesTable.employeeCode,
+      })
+      .from(hrPayslipsTable)
+      .leftJoin(hrEmployeesTable, eq(hrPayslipsTable.employeeId, hrEmployeesTable.id))
+      .orderBy(desc(hrPayslipsTable.createdAt))
+      .$dynamic();
+    const conds = [];
+    if (empId) conds.push(eq(hrPayslipsTable.employeeId, empId));
+    if (payrollId) conds.push(eq(hrPayslipsTable.payrollId, payrollId));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({ ...r.payslip, employeeName: r.employeeName, employeeCode: r.employeeCode })));
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Recruitment ───
+router.get("/hr/recruitment", async (_req, res) => {
+  try {
+    const rows = await db
+      .select({ job: hrRecruitmentTable, departmentName: departmentsTable.name, designationTitle: hrDesignationsTable.title })
+      .from(hrRecruitmentTable)
+      .leftJoin(departmentsTable, eq(hrRecruitmentTable.departmentId, departmentsTable.id))
+      .leftJoin(hrDesignationsTable, eq(hrRecruitmentTable.designationId, hrDesignationsTable.id))
+      .orderBy(desc(hrRecruitmentTable.createdAt));
+    res.json(rows.map((r) => ({ ...r.job, departmentName: r.departmentName, designationTitle: r.designationTitle })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/recruitment", async (req, res) => {
+  const body = z.object({
+    title: z.string().min(1), departmentId: z.number().optional(), designationId: z.number().optional(),
+    positions: z.number().optional(), employmentType: z.string().optional(),
+    description: optStr, requirements: optStr,
+    salaryRange: optStr, postedBy: optStr, closingDate: optDate,
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrRecruitmentTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/recruitment/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(hrRecruitmentTable).set(req.body).where(eq(hrRecruitmentTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Applicants ───
+router.get("/hr/applicants", async (req, res) => {
+  const jobId = req.query.recruitmentId ? parseInt(req.query.recruitmentId as string) : undefined;
+  try {
+    let q = db.select().from(hrApplicantsTable).orderBy(desc(hrApplicantsTable.createdAt)).$dynamic();
+    if (jobId) q = q.where(eq(hrApplicantsTable.recruitmentId, jobId));
+    res.json(await q);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/applicants", async (req, res) => {
+  const body = z.object({
+    recruitmentId: z.number(), name: z.string().min(1), email: z.string().optional(),
+    phone: z.string().optional(), experience: z.string().optional(), qualification: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrApplicantsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/applicants/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(hrApplicantsTable).set(req.body).where(eq(hrApplicantsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Training Programs ───
+router.get("/hr/training", async (_req, res) => {
+  try {
+    const rows = await db
+      .select({ program: hrTrainingProgramsTable, departmentName: departmentsTable.name })
+      .from(hrTrainingProgramsTable)
+      .leftJoin(departmentsTable, eq(hrTrainingProgramsTable.departmentId, departmentsTable.id))
+      .orderBy(desc(hrTrainingProgramsTable.createdAt));
+    res.json(rows.map((r) => ({ ...r.program, departmentName: r.departmentName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/training", async (req, res) => {
+  const body = z.object({
+    title: z.string().min(1), description: optStr, trainer: optStr,
+    departmentId: z.number().optional(), startDate: optDate, endDate: optDate,
+    maxParticipants: z.number().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrTrainingProgramsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Training Assignments ───
+router.get("/hr/training-assignments", async (req, res) => {
+  const progId = req.query.programId ? parseInt(req.query.programId as string) : undefined;
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  try {
+    let q = db
+      .select({
+        assignment: hrTrainingAssignmentsTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        programTitle: hrTrainingProgramsTable.title,
+      })
+      .from(hrTrainingAssignmentsTable)
+      .leftJoin(hrEmployeesTable, eq(hrTrainingAssignmentsTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrTrainingProgramsTable, eq(hrTrainingAssignmentsTable.programId, hrTrainingProgramsTable.id))
+      .$dynamic();
+    const conds = [];
+    if (progId) conds.push(eq(hrTrainingAssignmentsTable.programId, progId));
+    if (empId) conds.push(eq(hrTrainingAssignmentsTable.employeeId, empId));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({ ...r.assignment, employeeName: r.employeeName, programTitle: r.programTitle })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/training-assignments", async (req, res) => {
+  const body = z.object({ programId: z.number(), employeeId: z.number() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrTrainingAssignmentsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Certifications ───
+router.get("/hr/certifications", async (req, res) => {
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  try {
+    let q = db
+      .select({
+        cert: hrCertificationsTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+      })
+      .from(hrCertificationsTable)
+      .leftJoin(hrEmployeesTable, eq(hrCertificationsTable.employeeId, hrEmployeesTable.id))
+      .orderBy(desc(hrCertificationsTable.createdAt))
+      .$dynamic();
+    if (empId) q = q.where(eq(hrCertificationsTable.employeeId, empId));
+    const rows = await q;
+    res.json(rows.map((r) => ({ ...r.cert, employeeName: r.employeeName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/certifications", async (req, res) => {
+  const body = z.object({
+    employeeId: z.number(), name: z.string().min(1), issuingAuthority: z.string().optional(),
+    certificateNumber: optStr, issueDate: optDate, expiryDate: optDate,
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrCertificationsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Compliance ───
+router.get("/hr/compliance", async (req, res) => {
+  const status = req.query.status as string | undefined;
+  const type = req.query.type as string | undefined;
+  try {
+    let q = db.select().from(hrComplianceRecordsTable).orderBy(desc(hrComplianceRecordsTable.createdAt)).$dynamic();
+    const conds = [];
+    if (status) conds.push(eq(hrComplianceRecordsTable.status, status));
+    if (type) conds.push(eq(hrComplianceRecordsTable.type, type));
+    if (conds.length) q = q.where(and(...conds));
+    res.json(await q);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/compliance", async (req, res) => {
+  const body = z.object({
+    type: z.string(), title: z.string().min(1), description: optStr,
+    dueDate: optDate, assignedTo: optStr,
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrComplianceRecordsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/compliance/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(hrComplianceRecordsTable).set(req.body).where(eq(hrComplianceRecordsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+export default router;

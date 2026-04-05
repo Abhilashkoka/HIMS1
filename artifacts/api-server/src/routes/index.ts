@@ -17,6 +17,7 @@ import dashboardRouter from "./dashboard";
 import aiRouter from "./ai";
 import casesRouter from "./cases";
 import otRouter from "./operation-theater";
+import hrRouter from "./hr";
 
 const router: IRouter = Router();
 
@@ -38,5 +39,6 @@ router.use(appointmentsRouter);
 router.use(settingsRouter);
 router.use(dashboardRouter);
 router.use(aiRouter);
+router.use(hrRouter);
 
 export default router;

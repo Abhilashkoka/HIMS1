@@ -1,0 +1,23 @@
+All Users & Their HR Module Roles
+User	HR Module Role	Key Permissions
+User	HR Module Role	Key Permissions
+Super Admin / IT Admin	System-wide user management, role assignment, access control	Create/delete users, assign roles, audit logs 
+HR Manager	Core HR operations owner	Full access to employee records, payroll, recruitment, compliance 
+HR Executive / Staff	Day-to-day HR operations	Add/edit employee profiles, process leaves, manage attendance 
+Hospital Director / CEO	Strategic workforce oversight	View-only dashboards, approve senior hiring, appraisal sign-off 
+Department Head (HOD)	Team-level workforce management	Approve leaves, submit duty rosters, initiate performance reviews 
+Finance / Payroll Officer	Salary and statutory compliance	Access payroll module, process PF/ESI/TDS, generate payslips 
+Doctors (Consultants/Residents)	Self-service HR access	View own schedule, apply leave, access payslips 
+Nurses / Ward Staff	Shift and attendance management	Mark attendance, apply leave, view duty roster 
+Lab / Radiology Technicians	Departmental scheduling	View shifts, apply leave, access training records 
+Pharmacists	Self-service access	Attendance, leave, payslip access 
+Front Desk / Reception Staff	Administrative HR access	Attendance, leave requests, view payslips
+Security / Housekeeping / Support Staff	Basic self-service	Biometric-linked attendance, leave applications 
+Recruitment Officer	Talent acquisition	Post jobs, screen applicants, manage onboarding workflow 
+Training & Development Officer	L&D management	Assign training programs, track certifications, renewal alerts 
+Compliance Officer	Statutory and legal oversight	Monitor ESIC, PF, labor law compliance reports 
+Auditor (Internal/External)	HR audit trails	Read-only access to payroll, attendance, and compliance logs 
+Core HR Module Sub-Modules to Build
+Based on the user roles above, your HR module should cover these functional areas:
+
+Employee Master — Department, designation, specialization, employment type (full-time/consultant/locum/casual)

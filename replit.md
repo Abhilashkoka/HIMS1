@@ -97,8 +97,22 @@ The system includes comprehensive modules for:
 - IPD/OPD Lab Investigation tabs show rich cards with status badges (emerald=completed, blue=processing, amber=pending), results, reference ranges, and "Print Report" button for completed tests.
 - Work Queue uses composite key `${item.id}-${item.department}-${idx}` to prevent React duplicate key issues.
 
+### Human Resources Module
+Full HR management system with 8 sub-modules:
+- **Employee Master**: Employee directory with auto-generated codes (EMP-XXXXX), 16 employment types, department/designation assignment, salary, identity documents (Aadhaar/PAN), and bank details.
+- **Attendance**: Daily attendance with biometric/manual/app sources, shift assignment, check-in/out tracking.
+- **Leave Management**: Leave application workflow with 7 leave types (CL/EL/SL/ML/PL/CO/LWP), approval/rejection actions.
+- **Payroll**: Monthly payroll batch processing with auto-computed payslips (basic + HRA 40% + conveyance + medical; deductions: PF 12%, ESI 0.75%, PT, TDS). Idempotent processing guards.
+- **Duty Roster**: Shift-based duty assignments with 4 predefined shifts (Morning/General/Evening/Night).
+- **Recruitment**: Job posting and applicant tracking with stage progression (applied -> shortlisted -> interviewed -> selected/rejected).
+- **Training & Certifications**: Training program management, employee certifications with expiry alerts (90-day warning).
+- **Compliance**: Statutory compliance tracking (ESIC, PF, TDS, Professional Tax, Labor Law, POSH, etc.) with status management.
+
+Key files: `lib/db/src/schema/hr.ts` (16 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend).
+API base: `/api/hr/*`. Frontend route: `/hr`.
+
 ### Database Schema
-Comprises 32 tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, and AI-related embeddings.
+Comprises 48+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, and AI-related embeddings.
 
 # External Dependencies
 
