@@ -933,12 +933,12 @@ function WorkQueueTab({ toast, qc }: any) {
               </tr>
             </thead>
             <tbody>
-              {items.map((item: any) => {
+              {items.map((item: any, idx: number) => {
                 const dc = DEPT_COLORS[item.department] || DEFAULT_DEPT_COLOR;
                 const tat = getTatStatus(item.createdAt, item.tatMinutes);
                 const isUrgent = item.priority === "stat" || item.priority === "urgent";
                 return (
-                  <tr key={item.id} className={`border-b last:border-0 hover:bg-muted/30 ${isUrgent ? "bg-red-50/40" : ""}`}>
+                  <tr key={`${item.id}-${item.department}-${idx}`} className={`border-b last:border-0 hover:bg-muted/30 ${isUrgent ? "bg-red-50/40" : ""}`}>
                     <td className="px-3 py-2.5">
                       <div className="font-mono text-xs">{item.sampleNumber}</div>
                       <div className="text-[10px] text-muted-foreground">{item.orderNumber}</div>
