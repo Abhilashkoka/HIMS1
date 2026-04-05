@@ -388,45 +388,61 @@ router.post("/pathology/samples", async (req, res): Promise<void> => {
 
   try {
     const result = await db.transaction(async (tx) => {
-      const sampleNumber = await nextSeqNumber(pathSamplesTable, pathSamplesTable.sampleNumber, "SMP-", 5);
+      const orderTests = await tx
+        .select({ tubeColour: pathTestMasterTable.tubeColour })
+        .from(pathOrderTestsTable)
+        .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+        .where(eq(pathOrderTestsTable.orderId, body.data.orderId));
 
-      let tubeColour = body.data.tubeColour || null;
-      if (!tubeColour) {
-        const orderTests = await tx
-          .select({ tubeColour: pathTestMasterTable.tubeColour })
-          .from(pathOrderTestsTable)
-          .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
-          .where(eq(pathOrderTestsTable.orderId, body.data.orderId))
-          .limit(1);
-        if (orderTests.length > 0 && orderTests[0].tubeColour) {
-          tubeColour = orderTests[0].tubeColour;
+      const uniqueTubes: string[] = [];
+      if (body.data.tubeColour) {
+        uniqueTubes.push(body.data.tubeColour);
+      } else {
+        const seen = new Set<string>();
+        for (const t of orderTests) {
+          const tube = t.tubeColour || "Unknown";
+          if (!seen.has(tube)) {
+            seen.add(tube);
+            uniqueTubes.push(tube);
+          }
         }
+        if (uniqueTubes.length === 0) uniqueTubes.push("Unknown");
       }
 
-      const [sample] = await tx
-        .insert(pathSamplesTable)
-        .values({
-          sampleNumber,
-          orderId: body.data.orderId,
-          tubeColour,
-          collectedBy: body.data.collectedBy,
-          collectedAt: new Date(),
-          barcode: sampleNumber,
-        })
-        .returning();
+      const samples: any[] = [];
+      const baseSampleNum = await nextSeqNumber(pathSamplesTable, pathSamplesTable.sampleNumber, "SMP-", 5);
+      const baseNum = parseInt(baseSampleNum.replace("SMP-", ""), 10);
+      let offset = 0;
+      for (const tube of uniqueTubes) {
+        const sampleNumber = `SMP-${String(baseNum + offset).padStart(5, "0")}`;
+        offset++;
+        const [sample] = await tx
+          .insert(pathSamplesTable)
+          .values({
+            sampleNumber,
+            orderId: body.data.orderId,
+            tubeColour: tube === "Unknown" ? null : tube,
+            collectedBy: body.data.collectedBy,
+            collectedAt: new Date(),
+            barcode: sampleNumber,
+          })
+          .returning();
 
-      await tx.insert(pathSampleEventsTable).values({
-        sampleId: sample.id,
-        eventName: "collected",
-        actorId: body.data.collectedBy,
-      });
+        await tx.insert(pathSampleEventsTable).values({
+          sampleId: sample.id,
+          eventName: "collected",
+          actorId: body.data.collectedBy,
+        });
+
+        samples.push(sample);
+      }
 
       await tx
         .update(pathOrdersTable)
         .set({ status: "sample_collected" })
         .where(eq(pathOrdersTable.id, body.data.orderId));
 
-      return sample;
+      return samples.length === 1 ? samples[0] : samples;
     });
 
     res.status(201).json(result);
