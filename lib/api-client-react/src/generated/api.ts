@@ -56,6 +56,8 @@ import type {
   Doctor,
   GetPathDeltaCheckParams,
   GetPathTatSummary200,
+  GetPathologyAnalytics200,
+  GetPathologyAnalyticsParams,
   GetRecentActivityParams,
   HealthStatus,
   IpdAdmission,
@@ -4534,6 +4536,112 @@ export function useGetDashboardCriticalAlerts<
   request?: SecondParameter<typeof customFetch>;
 }): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetDashboardCriticalAlertsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Comprehensive pathology analytics for admin dashboard
+ */
+export const getGetPathologyAnalyticsUrl = (
+  params?: GetPathologyAnalyticsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/dashboard/pathology-analytics?${stringifiedParams}`
+    : `/api/dashboard/pathology-analytics`;
+};
+
+export const getPathologyAnalytics = async (
+  params?: GetPathologyAnalyticsParams,
+  options?: RequestInit,
+): Promise<GetPathologyAnalytics200> => {
+  return customFetch<GetPathologyAnalytics200>(
+    getGetPathologyAnalyticsUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetPathologyAnalyticsQueryKey = (
+  params?: GetPathologyAnalyticsParams,
+) => {
+  return [
+    `/api/dashboard/pathology-analytics`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getGetPathologyAnalyticsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPathologyAnalytics>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: GetPathologyAnalyticsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathologyAnalytics>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetPathologyAnalyticsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPathologyAnalytics>>
+  > = ({ signal }) =>
+    getPathologyAnalytics(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPathologyAnalytics>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPathologyAnalyticsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPathologyAnalytics>>
+>;
+export type GetPathologyAnalyticsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Comprehensive pathology analytics for admin dashboard
+ */
+
+export function useGetPathologyAnalytics<
+  TData = Awaited<ReturnType<typeof getPathologyAnalytics>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: GetPathologyAnalyticsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPathologyAnalytics>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPathologyAnalyticsQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

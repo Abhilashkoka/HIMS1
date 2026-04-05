@@ -1308,6 +1308,110 @@ export const GetDashboardCriticalAlertsResponse = zod.array(
 );
 
 /**
+ * @summary Comprehensive pathology analytics for admin dashboard
+ */
+export const getPathologyAnalyticsQueryRangeDefault = `daily`;
+
+export const GetPathologyAnalyticsQueryParams = zod.object({
+  range: zod
+    .enum(["daily", "weekly", "monthly"])
+    .default(getPathologyAnalyticsQueryRangeDefault),
+});
+
+export const GetPathologyAnalyticsResponse = zod.object({
+  summary: zod
+    .object({
+      totalSamples: zod.number().optional(),
+      pending: zod.number().optional(),
+      completed: zod.number().optional(),
+      rejected: zod.number().optional(),
+    })
+    .optional(),
+  revenue: zod
+    .object({
+      totalRevenue: zod.number().optional(),
+      collected: zod.number().optional(),
+      pending: zod.number().optional(),
+      dailyTrend: zod
+        .array(
+          zod.object({
+            date: zod.string().optional(),
+            collected: zod.number().optional(),
+            total: zod.number().optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+  testVolume: zod
+    .array(
+      zod.object({
+        testName: zod.string().optional(),
+        department: zod.string().optional(),
+        count: zod.number().optional(),
+      }),
+    )
+    .optional(),
+  departmentVolume: zod
+    .array(
+      zod.object({
+        department: zod.string().optional(),
+        count: zod.number().optional(),
+      }),
+    )
+    .optional(),
+  tatCompliance: zod
+    .array(
+      zod.object({
+        department: zod.string().optional(),
+        total: zod.number().optional(),
+        compliant: zod.number().optional(),
+        compliancePct: zod.number().optional(),
+      }),
+    )
+    .optional(),
+  qc: zod
+    .object({
+      pass: zod.number().optional(),
+      fail: zod.number().optional(),
+      passPct: zod.number().optional(),
+      trends: zod
+        .array(
+          zod.object({
+            date: zod.string().optional(),
+            pass: zod.number().optional(),
+            fail: zod.number().optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+  sampleRejection: zod
+    .object({
+      total: zod.number().optional(),
+      rate: zod.number().optional(),
+      reasons: zod
+        .array(
+          zod.object({
+            reason: zod.string().optional(),
+            count: zod.number().optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+  dailySampleTrend: zod
+    .array(
+      zod.object({
+        date: zod.string().optional(),
+        received: zod.number().optional(),
+        completed: zod.number().optional(),
+      }),
+    )
+    .optional(),
+});
+
+/**
  * @summary List bills
  */
 export const ListBillsQueryParams = zod.object({

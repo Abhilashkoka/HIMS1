@@ -41,7 +41,7 @@ Express backend proxies AI requests to FastAPI:
 
 ## Frontend Pages
 
-- **Dashboard** (`/`) - Stats cards, OPD trends chart, department breakdown, recent activity, live queue status
+- **Dashboard** (`/`) - Stats cards (patients, OPD, beds, labs), OPD trends chart, Department Breakdown (merged OPD/IPD/Lab Tests with "View Pathology" link), Pathology Analytics section (Daily/Weekly/Monthly toggle): summary cards (samples received/revenue collected/QC pass rate/rejection rate), 7-day trend charts (samples, revenue, QC pass/fail), TAT compliance by department, most ordered tests, sample rejection reasons, lab volume donut chart, daily/weekly/monthly summary card. Recent activity feed (including tat_breach entries), live queue status
 - **Patients** (`/patients`) - Patient list with search, add patient dialog
 - **Patient Detail** (`/patients/:id`) - Patient overview with vitals, timeline, prescriptions, lab reports
 - **OPD Queue** (`/opd`) - Queue management with waiting/active/appointments tabs, consultation workspace

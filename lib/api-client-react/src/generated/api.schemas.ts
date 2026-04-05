@@ -1879,6 +1879,98 @@ export type GetRecentActivityParams = {
   limit?: number;
 };
 
+export type GetPathologyAnalyticsParams = {
+  range?: GetPathologyAnalyticsRange;
+};
+
+export type GetPathologyAnalyticsRange =
+  (typeof GetPathologyAnalyticsRange)[keyof typeof GetPathologyAnalyticsRange];
+
+export const GetPathologyAnalyticsRange = {
+  daily: "daily",
+  weekly: "weekly",
+  monthly: "monthly",
+} as const;
+
+export type GetPathologyAnalytics200Summary = {
+  totalSamples?: number;
+  pending?: number;
+  completed?: number;
+  rejected?: number;
+};
+
+export type GetPathologyAnalytics200RevenueDailyTrendItem = {
+  date?: string;
+  collected?: number;
+  total?: number;
+};
+
+export type GetPathologyAnalytics200Revenue = {
+  totalRevenue?: number;
+  collected?: number;
+  pending?: number;
+  dailyTrend?: GetPathologyAnalytics200RevenueDailyTrendItem[];
+};
+
+export type GetPathologyAnalytics200TestVolumeItem = {
+  testName?: string;
+  department?: string;
+  count?: number;
+};
+
+export type GetPathologyAnalytics200DepartmentVolumeItem = {
+  department?: string;
+  count?: number;
+};
+
+export type GetPathologyAnalytics200TatComplianceItem = {
+  department?: string;
+  total?: number;
+  compliant?: number;
+  compliancePct?: number;
+};
+
+export type GetPathologyAnalytics200QcTrendsItem = {
+  date?: string;
+  pass?: number;
+  fail?: number;
+};
+
+export type GetPathologyAnalytics200Qc = {
+  pass?: number;
+  fail?: number;
+  passPct?: number;
+  trends?: GetPathologyAnalytics200QcTrendsItem[];
+};
+
+export type GetPathologyAnalytics200SampleRejectionReasonsItem = {
+  reason?: string;
+  count?: number;
+};
+
+export type GetPathologyAnalytics200SampleRejection = {
+  total?: number;
+  rate?: number;
+  reasons?: GetPathologyAnalytics200SampleRejectionReasonsItem[];
+};
+
+export type GetPathologyAnalytics200DailySampleTrendItem = {
+  date?: string;
+  received?: number;
+  completed?: number;
+};
+
+export type GetPathologyAnalytics200 = {
+  summary?: GetPathologyAnalytics200Summary;
+  revenue?: GetPathologyAnalytics200Revenue;
+  testVolume?: GetPathologyAnalytics200TestVolumeItem[];
+  departmentVolume?: GetPathologyAnalytics200DepartmentVolumeItem[];
+  tatCompliance?: GetPathologyAnalytics200TatComplianceItem[];
+  qc?: GetPathologyAnalytics200Qc;
+  sampleRejection?: GetPathologyAnalytics200SampleRejection;
+  dailySampleTrend?: GetPathologyAnalytics200DailySampleTrendItem[];
+};
+
 export type ListBillsParams = {
   patientId?: number;
   paymentStatus?: ListBillsPaymentStatus;

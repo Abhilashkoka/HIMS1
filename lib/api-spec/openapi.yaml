@@ -1077,6 +1077,138 @@ paths:
                 items:
                   $ref: "#/components/schemas/PathCriticalAlert"
 
+  /dashboard/pathology-analytics:
+    get:
+      operationId: getPathologyAnalytics
+      tags: [dashboard]
+      summary: Comprehensive pathology analytics for admin dashboard
+      parameters:
+        - name: range
+          in: query
+          schema:
+            type: string
+            enum: [daily, weekly, monthly]
+            default: daily
+      responses:
+        "200":
+          description: Pathology analytics data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  summary:
+                    type: object
+                    properties:
+                      totalSamples:
+                        type: integer
+                      pending:
+                        type: integer
+                      completed:
+                        type: integer
+                      rejected:
+                        type: integer
+                  revenue:
+                    type: object
+                    properties:
+                      totalRevenue:
+                        type: number
+                      collected:
+                        type: number
+                      pending:
+                        type: number
+                      dailyTrend:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            date:
+                              type: string
+                            collected:
+                              type: number
+                            total:
+                              type: number
+                  testVolume:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        testName:
+                          type: string
+                        department:
+                          type: string
+                        count:
+                          type: integer
+                  departmentVolume:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        department:
+                          type: string
+                        count:
+                          type: integer
+                  tatCompliance:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        department:
+                          type: string
+                        total:
+                          type: integer
+                        compliant:
+                          type: integer
+                        compliancePct:
+                          type: integer
+                  qc:
+                    type: object
+                    properties:
+                      pass:
+                        type: integer
+                      fail:
+                        type: integer
+                      passPct:
+                        type: integer
+                      trends:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            date:
+                              type: string
+                            pass:
+                              type: integer
+                            fail:
+                              type: integer
+                  sampleRejection:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                      rate:
+                        type: integer
+                      reasons:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            reason:
+                              type: string
+                            count:
+                              type: integer
+                  dailySampleTrend:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date:
+                          type: string
+                        received:
+                          type: integer
+                        completed:
+                          type: integer
+
   # ── Billing ──
   /bills:
     get:
