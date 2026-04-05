@@ -14,4 +14,6 @@ export interface UpdatePathSampleBody {
   collectedBy?: string | null;
   /** @nullable */
   collectedAt?: Date | null;
+  /** @nullable */
+  assignedTechnician?: string | null;
 }

@@ -1167,6 +1167,8 @@ export interface PathSample {
   accepted?: boolean | null;
   /** @nullable */
   rejectionReason?: string | null;
+  /** @nullable */
+  assignedTechnician?: string | null;
   createdAt: string;
 }
 
@@ -1198,6 +1200,33 @@ export interface UpdatePathOrderBody {
   priority?: string;
 }
 
+export interface PathWorkQueueItem {
+  id: number;
+  sampleNumber: string;
+  /** @nullable */
+  barcode?: string | null;
+  orderId: number;
+  orderNumber: string;
+  patientName: string;
+  department: string;
+  testNames: string[];
+  priority: string;
+  status: string;
+  /** @nullable */
+  tubeColour?: string | null;
+  /** @nullable */
+  collectedBy?: string | null;
+  /** @nullable */
+  collectedAt?: string | null;
+  /** @nullable */
+  assignedTechnician?: string | null;
+  /** @nullable */
+  tatMinutes?: number | null;
+  /** @nullable */
+  accepted?: boolean | null;
+  createdAt: string;
+}
+
 export interface CreatePathSampleBody {
   orderId: number;
   /** @nullable */
@@ -1214,6 +1243,8 @@ export interface UpdatePathSampleBody {
   collectedBy?: string | null;
   /** @nullable */
   collectedAt?: string | null;
+  /** @nullable */
+  assignedTechnician?: string | null;
 }
 
 export interface PathResult {
@@ -1790,6 +1821,11 @@ export type ListPathOrdersParams = {
 
 export type ListPathSamplesParams = {
   orderId?: number;
+};
+
+export type ListPathWorkQueueParams = {
+  department?: string;
+  status?: string;
 };
 
 export type ListPathResultsParams = {

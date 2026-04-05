@@ -1571,6 +1571,7 @@ export const GetPathOrderResponse = zod.object({
       collectedAt: zod.coerce.date().nullish(),
       accepted: zod.boolean().nullish(),
       rejectionReason: zod.string().nullish(),
+      assignedTechnician: zod.string().nullish(),
       createdAt: zod.coerce.date(),
     }),
   ),
@@ -1619,6 +1620,7 @@ export const ListPathSamplesResponseItem = zod.object({
   collectedAt: zod.coerce.date().nullish(),
   accepted: zod.boolean().nullish(),
   rejectionReason: zod.string().nullish(),
+  assignedTechnician: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
 export const ListPathSamplesResponse = zod.array(ListPathSamplesResponseItem);
@@ -1633,6 +1635,37 @@ export const CreatePathSampleBody = zod.object({
 });
 
 /**
+ * @summary Department-wise work queue with TAT info
+ */
+export const ListPathWorkQueueQueryParams = zod.object({
+  department: zod.coerce.string().optional(),
+  status: zod.coerce.string().optional(),
+});
+
+export const ListPathWorkQueueResponseItem = zod.object({
+  id: zod.number(),
+  sampleNumber: zod.string(),
+  barcode: zod.string().nullish(),
+  orderId: zod.number(),
+  orderNumber: zod.string(),
+  patientName: zod.string(),
+  department: zod.string(),
+  testNames: zod.array(zod.string()),
+  priority: zod.string(),
+  status: zod.string(),
+  tubeColour: zod.string().nullish(),
+  collectedBy: zod.string().nullish(),
+  collectedAt: zod.coerce.date().nullish(),
+  assignedTechnician: zod.string().nullish(),
+  tatMinutes: zod.number().nullish(),
+  accepted: zod.boolean().nullish(),
+  createdAt: zod.coerce.date(),
+});
+export const ListPathWorkQueueResponse = zod.array(
+  ListPathWorkQueueResponseItem,
+);
+
+/**
  * @summary Update sample (accept/reject)
  */
 export const UpdatePathSampleParams = zod.object({
@@ -1644,6 +1677,7 @@ export const UpdatePathSampleBody = zod.object({
   rejectionReason: zod.string().nullish(),
   collectedBy: zod.string().nullish(),
   collectedAt: zod.coerce.date().nullish(),
+  assignedTechnician: zod.string().nullish(),
 });
 
 export const UpdatePathSampleResponse = zod.object({
@@ -1656,6 +1690,7 @@ export const UpdatePathSampleResponse = zod.object({
   collectedAt: zod.coerce.date().nullish(),
   accepted: zod.boolean().nullish(),
   rejectionReason: zod.string().nullish(),
+  assignedTechnician: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
 

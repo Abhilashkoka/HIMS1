@@ -266,6 +266,79 @@ router.get("/pathology/samples", async (req, res): Promise<void> => {
   res.json(samples);
 });
 
+router.get("/pathology/work-queue", async (req, res): Promise<void> => {
+  const department = req.query.department as string | undefined;
+  const status = req.query.status as string | undefined;
+
+  const conditions: any[] = [];
+  if (department) conditions.push(eq(pathTestMasterTable.department, department));
+  if (status) conditions.push(eq(pathOrdersTable.status, status));
+
+  const rows = await db
+    .select({
+      sampleId: pathSamplesTable.id,
+      sampleNumber: pathSamplesTable.sampleNumber,
+      barcode: pathSamplesTable.barcode,
+      orderId: pathOrdersTable.id,
+      orderNumber: pathOrdersTable.orderNumber,
+      patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      department: pathTestMasterTable.department,
+      testName: pathTestMasterTable.name,
+      priority: pathOrdersTable.priority,
+      orderStatus: pathOrdersTable.status,
+      tubeColour: pathSamplesTable.tubeColour,
+      collectedBy: pathSamplesTable.collectedBy,
+      collectedAt: pathSamplesTable.collectedAt,
+      assignedTechnician: pathSamplesTable.assignedTechnician,
+      tatMinutes: pathTestMasterTable.tatMinutes,
+      accepted: pathSamplesTable.accepted,
+      sampleCreatedAt: pathSamplesTable.createdAt,
+    })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .innerJoin(pathOrderTestsTable, eq(pathOrderTestsTable.orderId, pathOrdersTable.id))
+    .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(pathSamplesTable.createdAt));
+
+  const grouped = new Map<string, any>();
+  for (const row of rows) {
+    const key = `${row.sampleId}-${row.department}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        id: row.sampleId,
+        sampleNumber: row.sampleNumber,
+        barcode: row.barcode,
+        orderId: row.orderId,
+        orderNumber: row.orderNumber,
+        patientName: row.patientName,
+        department: row.department,
+        testNames: [row.testName],
+        priority: row.priority,
+        status: row.orderStatus,
+        tubeColour: row.tubeColour,
+        collectedBy: row.collectedBy,
+        collectedAt: row.collectedAt,
+        assignedTechnician: row.assignedTechnician,
+        tatMinutes: row.tatMinutes,
+        accepted: row.accepted,
+        createdAt: row.sampleCreatedAt,
+      });
+    } else {
+      const existing = grouped.get(key);
+      if (!existing.testNames.includes(row.testName)) {
+        existing.testNames.push(row.testName);
+      }
+      if (row.tatMinutes && (!existing.tatMinutes || row.tatMinutes > existing.tatMinutes)) {
+        existing.tatMinutes = row.tatMinutes;
+      }
+    }
+  }
+
+  res.json(Array.from(grouped.values()));
+});
+
 router.post("/pathology/samples", async (req, res): Promise<void> => {
   const body = CreatePathSampleBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }

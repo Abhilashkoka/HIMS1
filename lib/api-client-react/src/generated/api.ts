@@ -75,6 +75,7 @@ import type {
   ListPathSampleEventsParams,
   ListPathSamplesParams,
   ListPathTestMasterParams,
+  ListPathWorkQueueParams,
   ListPatientsParams,
   ListPrescriptionsParams,
   ListRadiologyReportsParams,
@@ -93,6 +94,7 @@ import type {
   PathSampleEvent,
   PathTatConfig,
   PathTestMaster,
+  PathWorkQueueItem,
   Patient,
   Prescription,
   QueueEntry,
@@ -5605,6 +5607,103 @@ export const useCreatePathSample = <
 > => {
   return useMutation(getCreatePathSampleMutationOptions(options));
 };
+
+/**
+ * @summary Department-wise work queue with TAT info
+ */
+export const getListPathWorkQueueUrl = (params?: ListPathWorkQueueParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/pathology/work-queue?${stringifiedParams}`
+    : `/api/pathology/work-queue`;
+};
+
+export const listPathWorkQueue = async (
+  params?: ListPathWorkQueueParams,
+  options?: RequestInit,
+): Promise<PathWorkQueueItem[]> => {
+  return customFetch<PathWorkQueueItem[]>(getListPathWorkQueueUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPathWorkQueueQueryKey = (
+  params?: ListPathWorkQueueParams,
+) => {
+  return [`/api/pathology/work-queue`, ...(params ? [params] : [])] as const;
+};
+
+export const getListPathWorkQueueQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPathWorkQueue>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathWorkQueueParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathWorkQueue>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPathWorkQueueQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPathWorkQueue>>
+  > = ({ signal }) => listPathWorkQueue(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPathWorkQueue>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPathWorkQueueQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPathWorkQueue>>
+>;
+export type ListPathWorkQueueQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Department-wise work queue with TAT info
+ */
+
+export function useListPathWorkQueue<
+  TData = Awaited<ReturnType<typeof listPathWorkQueue>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPathWorkQueueParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPathWorkQueue>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPathWorkQueueQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
 
 /**
  * @summary Update sample (accept/reject)

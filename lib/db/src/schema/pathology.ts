@@ -82,6 +82,7 @@ export const pathSamplesTable = pgTable("path_samples", {
   homeAddress: text("home_address"),
   scheduledTime: timestamp("scheduled_time", { withTimezone: true }),
   homeCollectionStatus: varchar("home_collection_status", { length: 30 }),
+  assignedTechnician: varchar("assigned_technician", { length: 100 }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -22,5 +22,7 @@ export interface PathSample {
   accepted?: boolean | null;
   /** @nullable */
   rejectionReason?: string | null;
+  /** @nullable */
+  assignedTechnician?: string | null;
   createdAt: Date;
 }

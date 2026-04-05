@@ -10,6 +10,7 @@ import {
   useListPathSamples,
   useCreatePathSample,
   useUpdatePathSample,
+  useListPathWorkQueue,
   useListPathResults,
   useCreatePathResults,
   useApprovePathResult,
@@ -61,6 +62,9 @@ import {
   Receipt,
   Shield,
   Activity,
+  Layers,
+  User,
+  Timer,
 } from "lucide-react";
 
 const statusColors: Record<string, string> = {
@@ -179,6 +183,10 @@ export default function Pathology() {
             <TestTubes className="h-3.5 w-3.5" />
             Samples
           </TabsTrigger>
+          <TabsTrigger value="workqueue" className="gap-1.5">
+            <Layers className="h-3.5 w-3.5" />
+            Work Queue
+          </TabsTrigger>
           <TabsTrigger value="results" className="gap-1.5">
             <Activity className="h-3.5 w-3.5" />
             Results
@@ -215,6 +223,9 @@ export default function Pathology() {
         </TabsContent>
         <TabsContent value="samples" className="mt-4">
           <SamplesTab toast={toast} qc={qc} orders={orders} />
+        </TabsContent>
+        <TabsContent value="workqueue" className="mt-4">
+          <WorkQueueTab toast={toast} qc={qc} />
         </TabsContent>
         <TabsContent value="results" className="mt-4">
           <ResultsTab toast={toast} qc={qc} orders={orders} tests={tests} />
@@ -665,6 +676,218 @@ function SamplesTab({ toast, qc, orders }: any) {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const DEPT_COLORS: Record<string, { bg: string; border: string; text: string; dot: string }> = {
+  Biochemistry: { bg: "bg-emerald-50", border: "border-emerald-300", text: "text-emerald-800", dot: "bg-emerald-500" },
+  Hematology: { bg: "bg-blue-50", border: "border-blue-300", text: "text-blue-800", dot: "bg-blue-500" },
+  Microbiology: { bg: "bg-amber-50", border: "border-amber-300", text: "text-amber-800", dot: "bg-amber-500" },
+  Histopathology: { bg: "bg-purple-50", border: "border-purple-300", text: "text-purple-800", dot: "bg-purple-500" },
+  Serology: { bg: "bg-teal-50", border: "border-teal-300", text: "text-teal-800", dot: "bg-teal-500" },
+  Cytology: { bg: "bg-pink-50", border: "border-pink-300", text: "text-pink-800", dot: "bg-pink-500" },
+  "Clinical Pathology": { bg: "bg-indigo-50", border: "border-indigo-300", text: "text-indigo-800", dot: "bg-indigo-500" },
+  Immunology: { bg: "bg-orange-50", border: "border-orange-300", text: "text-orange-800", dot: "bg-orange-500" },
+};
+const DEFAULT_DEPT_COLOR = { bg: "bg-gray-50", border: "border-gray-300", text: "text-gray-800", dot: "bg-gray-500" };
+
+function getTatStatus(createdAt: string, tatMinutes: number | null | undefined) {
+  if (!tatMinutes) return { label: "--", color: "text-muted-foreground", pct: 0 };
+  const elapsed = Math.floor((Date.now() - new Date(createdAt).getTime()) / 60000);
+  const pct = Math.round((elapsed / tatMinutes) * 100);
+  if (pct >= 100) return { label: `${elapsed}m / ${tatMinutes}m (overdue)`, color: "text-red-600 font-semibold", pct };
+  if (pct >= 75) return { label: `${elapsed}m / ${tatMinutes}m`, color: "text-amber-600", pct };
+  return { label: `${elapsed}m / ${tatMinutes}m`, color: "text-emerald-600", pct };
+}
+
+function WorkQueueTab({ toast, qc }: any) {
+  const [deptFilter, setDeptFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const isStatFilter = deptFilter === "__stat";
+  const { data: items = [], isLoading } = useListPathWorkQueue({
+    department: deptFilter !== "all" && !isStatFilter ? deptFilter : undefined,
+    status: statusFilter !== "all" ? statusFilter : undefined,
+  });
+  const updateSample = useUpdatePathSample();
+
+  const departments = Object.keys(DEPT_COLORS);
+  const deptCounts = items.reduce<Record<string, number>>((acc, item: any) => {
+    acc[item.department] = (acc[item.department] || 0) + 1;
+    return acc;
+  }, {});
+  const statItems = items.filter((i: any) => i.priority === "stat" || i.priority === "urgent");
+
+  const handleAssignTechnician = (sampleId: number, tech: string) => {
+    updateSample.mutate(
+      { id: sampleId, data: { assignedTechnician: tech || null } },
+      {
+        onSuccess: () => {
+          toast({ title: "Technician assigned" });
+          qc.invalidateQueries({ queryKey: ["/api/pathology/work-queue"] });
+        },
+      }
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
+        {departments.map((dept) => {
+          const c = DEPT_COLORS[dept] || DEFAULT_DEPT_COLOR;
+          const count = deptCounts[dept] || 0;
+          return (
+            <button
+              key={dept}
+              onClick={() => setDeptFilter(deptFilter === dept ? "all" : dept)}
+              className={`rounded-lg border p-3 text-left transition-all ${c.border} ${deptFilter === dept ? `${c.bg} ring-2 ring-offset-1 ring-${c.dot.replace("bg-", "")}` : "bg-white hover:shadow-sm"}`}
+            >
+              <div className="flex items-center gap-2 mb-1">
+                <span className={`h-2.5 w-2.5 rounded-full ${c.dot}`} />
+                <span className={`text-xs font-medium ${c.text}`}>{dept}</span>
+              </div>
+              <p className="text-lg font-bold">{count}</p>
+              <p className="text-[10px] text-muted-foreground">pending samples</p>
+            </button>
+          );
+        })}
+        <button
+          onClick={() => setDeptFilter(deptFilter === "__stat" ? "all" : "__stat")}
+          className={`rounded-lg border p-3 text-left transition-all border-red-300 ${deptFilter === "__stat" ? "bg-red-50 ring-2 ring-offset-1 ring-red-400" : "bg-white hover:shadow-sm"}`}
+        >
+          <div className="flex items-center gap-2 mb-1">
+            <span className="h-2.5 w-2.5 rounded-full bg-red-500" />
+            <span className="text-xs font-medium text-red-800">STAT / Urgent</span>
+          </div>
+          <p className="text-lg font-bold">{statItems.length}</p>
+          <p className="text-[10px] text-muted-foreground">priority samples</p>
+        </button>
+      </div>
+
+      <div className="flex items-center gap-3 flex-wrap">
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-[180px]">
+            <SelectValue placeholder="All statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            <SelectItem value="pending">Pending</SelectItem>
+            <SelectItem value="sample_collected">Sample Collected</SelectItem>
+            <SelectItem value="processing">Processing</SelectItem>
+            <SelectItem value="result_entered">Result Entered</SelectItem>
+            <SelectItem value="completed">Completed</SelectItem>
+          </SelectContent>
+        </Select>
+        {deptFilter !== "all" && (
+          <Badge variant="secondary" className="gap-1">
+            {deptFilter === "__stat" ? "STAT/Urgent" : deptFilter}
+            <button onClick={() => setDeptFilter("all")} className="ml-1 hover:text-foreground">x</button>
+          </Badge>
+        )}
+        <span className="text-sm text-muted-foreground ml-auto">{items.length} items</span>
+      </div>
+
+      {isLoading ? (
+        <p className="text-center py-12 text-muted-foreground">Loading work queue...</p>
+      ) : items.length === 0 ? (
+        <div className="text-center py-16 text-muted-foreground">
+          <Layers className="h-10 w-10 mx-auto mb-3 opacity-40" />
+          <p>No samples in queue</p>
+          <p className="text-xs mt-1">Create orders and collect samples to populate the work queue</p>
+        </div>
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-muted/50 border-b">
+                <th className="text-left px-3 py-2.5 font-medium">Sample</th>
+                <th className="text-left px-3 py-2.5 font-medium">Patient</th>
+                <th className="text-left px-3 py-2.5 font-medium">Department</th>
+                <th className="text-left px-3 py-2.5 font-medium">Tests</th>
+                <th className="text-left px-3 py-2.5 font-medium">Priority</th>
+                <th className="text-left px-3 py-2.5 font-medium">TAT Elapsed</th>
+                <th className="text-left px-3 py-2.5 font-medium">Technician</th>
+                <th className="text-left px-3 py-2.5 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(deptFilter === "__stat" ? statItems : items).map((item: any) => {
+                const dc = DEPT_COLORS[item.department] || DEFAULT_DEPT_COLOR;
+                const tat = getTatStatus(item.createdAt, item.tatMinutes);
+                const isUrgent = item.priority === "stat" || item.priority === "urgent";
+                return (
+                  <tr key={item.id} className={`border-b last:border-0 hover:bg-muted/30 ${isUrgent ? "bg-red-50/40" : ""}`}>
+                    <td className="px-3 py-2.5">
+                      <div className="font-mono text-xs">{item.sampleNumber}</div>
+                      <div className="text-[10px] text-muted-foreground">{item.orderNumber}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <User className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{item.patientName}</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium ${dc.bg} ${dc.text} border ${dc.border}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${dc.dot}`} />
+                        {item.department}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="max-w-[200px]">
+                        {item.testNames.slice(0, 2).map((t: string, i: number) => (
+                          <span key={i} className="block text-xs truncate">{t}</span>
+                        ))}
+                        {item.testNames.length > 2 && (
+                          <span className="text-[10px] text-muted-foreground">+{item.testNames.length - 2} more</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {isUrgent ? (
+                        <Badge variant="destructive" className="text-[10px] uppercase">{item.priority}</Badge>
+                      ) : (
+                        <span className="text-xs capitalize">{item.priority}</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <Timer className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span className={`text-xs ${tat.color}`}>{tat.label}</span>
+                      </div>
+                      {item.tatMinutes && (
+                        <div className="mt-1 h-1 w-20 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${tat.pct >= 100 ? "bg-red-500" : tat.pct >= 75 ? "bg-amber-500" : "bg-emerald-500"}`}
+                            style={{ width: `${Math.min(tat.pct, 100)}%` }}
+                          />
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <Input
+                        placeholder="Assign..."
+                        className="h-7 text-xs w-28"
+                        defaultValue={item.assignedTechnician || ""}
+                        onBlur={(e) => {
+                          if (e.target.value !== (item.assignedTechnician || "")) {
+                            handleAssignTechnician(item.id, e.target.value);
+                          }
+                        }}
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <Badge variant="outline" className={`text-[10px] ${statusColors[item.status] || ""}`}>
+                        {item.status?.replace(/_/g, " ")}
+                      </Badge>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
