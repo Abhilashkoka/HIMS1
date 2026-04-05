@@ -770,18 +770,26 @@ function WorkQueueTab({ toast, qc }: any) {
   const [deptFilter, setDeptFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const isStatFilter = deptFilter === "__stat";
-  const { data: items = [], isLoading } = useListPathWorkQueue({
-    department: deptFilter !== "all" && !isStatFilter ? deptFilter : undefined,
-    status: statusFilter !== "all" ? statusFilter : undefined,
-  });
+
+  const { data: allItems = [], isLoading } = useListPathWorkQueue({});
   const updateSample = useUpdatePathSample();
 
   const departments = Object.keys(DEPT_COLORS);
-  const deptCounts = items.reduce<Record<string, number>>((acc, item: any) => {
+  const deptCounts = allItems.reduce<Record<string, number>>((acc, item: any) => {
     acc[item.department] = (acc[item.department] || 0) + 1;
     return acc;
   }, {});
-  const statItems = items.filter((i: any) => i.priority === "stat" || i.priority === "urgent");
+  const statItems = allItems.filter((i: any) => i.priority === "stat" || i.priority === "urgent");
+
+  const items = allItems.filter((item: any) => {
+    if (isStatFilter) {
+      if (item.priority !== "stat" && item.priority !== "urgent") return false;
+    } else if (deptFilter !== "all") {
+      if (item.department !== deptFilter) return false;
+    }
+    if (statusFilter !== "all" && item.status !== statusFilter) return false;
+    return true;
+  });
 
   const handleAssignTechnician = (sampleId: number, tech: string) => {
     updateSample.mutate(
@@ -877,7 +885,7 @@ function WorkQueueTab({ toast, qc }: any) {
               </tr>
             </thead>
             <tbody>
-              {(deptFilter === "__stat" ? statItems : items).map((item: any) => {
+              {items.map((item: any) => {
                 const dc = DEPT_COLORS[item.department] || DEFAULT_DEPT_COLOR;
                 const tat = getTatStatus(item.createdAt, item.tatMinutes);
                 const isUrgent = item.priority === "stat" || item.priority === "urgent";
