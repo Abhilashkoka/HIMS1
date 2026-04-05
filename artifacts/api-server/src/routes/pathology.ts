@@ -835,7 +835,8 @@ async function autoGenerateReport(approvedResult: any) {
       )
     );
 
-  const allApproved = allResults.every((r) => r.status === "approved");
+  const activeResults = allResults.filter((r) => r.status !== "rejected");
+  const allApproved = activeResults.length > 0 && activeResults.every((r) => r.status === "approved");
   if (!allApproved) return;
 
   const [order] = await db
@@ -855,80 +856,91 @@ async function autoGenerateReport(approvedResult: any) {
     .from(pathTestMasterTable)
     .where(eq(pathTestMasterTable.id, approvedResult.testId));
 
-  const pdfBuf = await generateLabReportPdf({
-    patient: {
-      mrn: patient.mrn,
-      firstName: patient.firstName,
-      lastName: patient.lastName,
-      dateOfBirth: patient.dateOfBirth,
-      gender: patient.gender,
-      phone: patient.phone,
-      aadhaarNumber: patient.aadhaarNumber,
-    },
-    order: {
-      orderNumber: order.orderNumber,
-      createdAt: order.createdAt,
-      priority: order.priority,
-    },
-    sample: {
-      sampleNumber: sample.sampleNumber,
-      sampleType: sample.sampleType,
-      barcode: sample.barcode,
-      collectedAt: sample.collectedAt,
-    },
-    test: {
-      name: test?.name || "Laboratory Test",
-      department: test?.department || "General",
-    },
-    results: allResults.map((r) => ({
-      parameter: r.parameter,
-      value: r.value,
-      unit: r.unit,
-      normalRange: r.normalRange,
-      flag: r.flag,
-    })),
-    approvedBy: approvedResult.approvedBy || "Pathologist",
-    approvedAt: approvedResult.approvedAt || new Date(),
-    reportDate: new Date(),
-  });
-
-  const fs = await import("fs");
-  const path = await import("path");
-  const reportsDir = path.join(process.cwd(), "reports");
-  if (!fs.existsSync(reportsDir)) fs.mkdirSync(reportsDir, { recursive: true });
-
-  const fileName = `${order.orderNumber}_${test?.name?.replace(/[^a-zA-Z0-9]/g, "_") || "test"}_${Date.now()}.pdf`;
-  const filePath = path.join(reportsDir, fileName);
-  fs.writeFileSync(filePath, pdfBuf);
-
-  const pdfUrl = `/api/pathology/reports/pdf/${fileName}`;
-
-  const [existing] = await db
-    .select({ id: pathReportsTable.id })
-    .from(pathReportsTable)
-    .where(eq(pathReportsTable.orderId, sample.orderId))
-    .limit(1);
-
-  if (!existing) {
-    await db.insert(pathReportsTable).values({
-      orderId: sample.orderId,
-      pdfUrl,
-      dispatchedVia: "auto",
-      dispatchedAt: new Date(),
+  let pdfUrl: string | undefined;
+  try {
+    const pdfBuf = await generateLabReportPdf({
+      patient: {
+        mrn: patient.mrn,
+        firstName: patient.firstName,
+        lastName: patient.lastName,
+        dateOfBirth: patient.dateOfBirth,
+        gender: patient.gender,
+        phone: patient.phone,
+        aadhaarNumber: patient.aadhaarNumber,
+      },
+      order: {
+        orderNumber: order.orderNumber,
+        createdAt: order.createdAt,
+        priority: order.priority,
+      },
+      sample: {
+        sampleNumber: sample.sampleNumber,
+        sampleType: sample.sampleType,
+        barcode: sample.barcode,
+        collectedAt: sample.collectedAt,
+      },
+      test: {
+        name: test?.name || "Laboratory Test",
+        department: test?.department || "General",
+      },
+      results: activeResults.map((r) => ({
+        parameter: r.parameter,
+        value: r.value,
+        unit: r.unit,
+        normalRange: r.normalRange,
+        flag: r.flag,
+      })),
+      approvedBy: approvedResult.approvedBy || "Pathologist",
+      approvedAt: approvedResult.approvedAt || new Date(),
+      reportDate: new Date(),
     });
-  } else {
-    await db
-      .update(pathReportsTable)
-      .set({ pdfUrl, dispatchedAt: new Date() })
-      .where(eq(pathReportsTable.id, existing.id));
+
+    const fs = await import("fs");
+    const path = await import("path");
+    const reportsDir = path.join(process.cwd(), "reports");
+    if (!fs.existsSync(reportsDir)) fs.mkdirSync(reportsDir, { recursive: true });
+
+    const fileName = `${order.orderNumber}_${test?.name?.replace(/[^a-zA-Z0-9]/g, "_") || "test"}_${Date.now()}.pdf`;
+    const filePath = path.join(reportsDir, fileName);
+    fs.writeFileSync(filePath, pdfBuf);
+
+    pdfUrl = `/api/pathology/reports/pdf/${fileName}`;
+  } catch (pdfErr) {
+    console.error("PDF file generation failed:", pdfErr);
   }
 
-  await db.insert(activityLogTable).values({
-    type: "report_generated",
-    description: `PDF report auto-generated for ${test?.name || "Lab Test"} - ${order.orderNumber} (Patient: ${patient.firstName} ${patient.lastName})`,
-  });
+  if (pdfUrl) {
+    try {
+      const [existing] = await db
+        .select({ id: pathReportsTable.id })
+        .from(pathReportsTable)
+        .where(eq(pathReportsTable.orderId, sample.orderId))
+        .limit(1);
 
-  await syncLabReportStatus(order.patientId, test?.name || "", "completed", allResults, pdfUrl);
+      if (!existing) {
+        await db.insert(pathReportsTable).values({
+          orderId: sample.orderId,
+          pdfUrl,
+          dispatchedVia: "auto",
+          dispatchedAt: new Date(),
+        });
+      } else {
+        await db
+          .update(pathReportsTable)
+          .set({ pdfUrl, dispatchedAt: new Date() })
+          .where(eq(pathReportsTable.id, existing.id));
+      }
+
+      await db.insert(activityLogTable).values({
+        type: "report_generated",
+        description: `PDF report auto-generated for ${test?.name || "Lab Test"} - ${order.orderNumber} (Patient: ${patient.firstName} ${patient.lastName})`,
+      });
+    } catch (dbErr) {
+      console.error("Failed to persist report record:", dbErr);
+    }
+  }
+
+  await syncLabReportStatus(order.patientId, test?.name || "", "completed", activeResults, pdfUrl);
 }
 
 async function syncLabReportStatus(
@@ -940,7 +952,7 @@ async function syncLabReportStatus(
 ) {
   try {
     const validPriorStates =
-      status === "processing" ? ["pending"] :
+      status === "processing" ? ["pending", "processing"] :
       status === "completed" ? ["pending", "processing"] :
       ["pending"];
 
@@ -1035,6 +1047,17 @@ router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> =>
 
   try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
 
+  try {
+    const [sample] = await db.select().from(pathSamplesTable).where(eq(pathSamplesTable.id, result.sampleId)).limit(1);
+    if (sample?.orderId) {
+      const [order] = await db.select().from(pathOrdersTable).where(eq(pathOrdersTable.id, sample.orderId));
+      const [test] = await db.select().from(pathTestMasterTable).where(eq(pathTestMasterTable.id, result.testId));
+      if (order && test) {
+        await syncLabReportStatus(order.patientId, test.name, "processing");
+      }
+    }
+  } catch (e) { console.error("Lab report sync on submit failed:", e); }
+
   res.json(result);
 });
 
@@ -1054,6 +1077,23 @@ router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> =
   try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
 
   try { await autoGenerateReport(result); } catch (e) { console.error("Auto report generation failed:", e); }
+
+  try {
+    const [sample] = await db.select().from(pathSamplesTable).where(eq(pathSamplesTable.id, result.sampleId)).limit(1);
+    if (sample?.orderId) {
+      const [order] = await db.select().from(pathOrdersTable).where(eq(pathOrdersTable.id, sample.orderId));
+      const [test] = await db.select().from(pathTestMasterTable).where(eq(pathTestMasterTable.id, result.testId));
+      if (order && test) {
+        const allTestResults = await db.select().from(pathResultsTable)
+          .where(and(eq(pathResultsTable.sampleId, result.sampleId), eq(pathResultsTable.testId, result.testId)));
+        const active = allTestResults.filter((r) => r.status !== "rejected");
+        const allDone = active.length > 0 && active.every((r) => r.status === "approved");
+        if (!allDone) {
+          await syncLabReportStatus(order.patientId, test.name, "processing", active.filter(r => r.status === "approved"));
+        }
+      }
+    }
+  } catch (e) { console.error("Partial lab report sync failed:", e); }
 
   res.json(result);
 });

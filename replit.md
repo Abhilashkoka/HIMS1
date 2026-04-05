@@ -80,11 +80,22 @@ The system includes comprehensive modules for:
 
 ### Pathology LIS - Result Entry & QC
 - Features age/gender-adjusted reference ranges with server-side auto-flagging (Normal, Low, High, Critical Low/High).
+- `clientComputeFlag()` uses `parseNormalRangeString()` as fallback when no DB reference range entry exists, supporting "X-Y", "<X", ">X" formats.
 - Implements delta checks against previous patient values.
 - Utilizes a two-level authorization workflow for result approval.
 - Enhanced QC Log with batching, control levels, and Westgard 2SD auto pass/fail computation.
 - Critical Value Alerts trigger real-time popups and notifications.
 - Auto-generates PDF reports upon pathologist approval, including lab headers, patient details, results, and barcodes.
+- Build copies pdfkit `.afm` font files to `dist/data/` for bundled runtime compatibility.
+
+### Lab Report Sync (Pathology -> IPD/OPD)
+- `syncLabReportStatus()` syncs pathology results to `lab_reports` table for IPD/OPD visibility.
+- Matches by `patientId` + `testName` + `testCategory="pathology"` + `validPriorStates`.
+- State transitions: `pending` -> `processing` (on sample collection or result submit), `processing` -> `completed` (on all results approved via `autoGenerateReport`).
+- `autoGenerateReport` fires when ALL non-rejected results for a sampleId+testId are approved. Rejected results are excluded from PDF content, flag computation, and sync payload.
+- PDF generation failures are caught separately; lab report sync to "completed" still fires even without PDF.
+- IPD/OPD Lab Investigation tabs show rich cards with status badges (emerald=completed, blue=processing, amber=pending), results, reference ranges, and "Print Report" button for completed tests.
+- Work Queue uses composite key `${item.id}-${item.department}-${idx}` to prevent React duplicate key issues.
 
 ### Database Schema
 Comprises 32 tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, and AI-related embeddings.
