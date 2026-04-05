@@ -530,7 +530,7 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
                     {orderDetail.samples.map((s: any) => (
                       <div key={s.id} className="flex items-center justify-between px-3 py-1.5 border-b last:border-0 text-sm">
                         <span className="font-mono text-xs">{s.sampleNumber}</span>
-                        <span className="text-xs">{s.tubeColour || "--"}</span>
+                        <TubeIndicator colour={s.tubeColour} />
                         <span className="text-xs">{s.accepted === true ? "Accepted" : s.accepted === false ? "Rejected" : "Pending"}</span>
                       </div>
                     ))}
@@ -633,12 +633,21 @@ function SamplesTab({ toast, qc, orders }: any) {
           <div className="grid gap-2">
             {pendingOrders.map((o: any) => (
               <div key={o.id} className="border rounded-lg p-3 flex items-center justify-between">
-                <div>
-                  <span className="font-mono text-xs">{o.orderNumber}</span>
-                  <span className="ml-2 text-sm font-medium">{o.patientName}</span>
-                  <Badge variant="outline" className="ml-2 text-[10px]">
-                    {o.priority}
-                  </Badge>
+                <div className="flex items-center gap-3">
+                  <div>
+                    <span className="font-mono text-xs">{o.orderNumber}</span>
+                    <span className="ml-2 text-sm font-medium">{o.patientName}</span>
+                    <Badge variant="outline" className="ml-2 text-[10px]">
+                      {o.priority}
+                    </Badge>
+                  </div>
+                  {o.tubeColours && o.tubeColours.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      {o.tubeColours.map((tc: string, i: number) => (
+                        <TubeIndicator key={i} colour={tc} />
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <Button size="sm" onClick={() => handleCollect(o.id)} disabled={createSample.isPending}>
                   Collect Sample
@@ -670,7 +679,7 @@ function SamplesTab({ toast, qc, orders }: any) {
                 <tr key={s.id} className="border-t hover:bg-muted/20">
                   <td className="py-2.5 px-3 font-mono text-xs">{s.sampleNumber}</td>
                   <td className="py-2.5 px-3 font-mono text-xs">{s.barcode || "--"}</td>
-                  <td className="py-2.5 px-3">{s.tubeColour || "--"}</td>
+                  <td className="py-2.5 px-3"><TubeIndicator colour={s.tubeColour} /></td>
                   <td className="py-2.5 px-3">{s.collectedBy || "--"}</td>
                   <td className="py-2.5 px-3 text-xs">{fmt(s.collectedAt)}</td>
                   <td className="py-2.5 px-3">
@@ -701,6 +710,38 @@ function SamplesTab({ toast, qc, orders }: any) {
         </div>
       )}
     </div>
+  );
+}
+
+const TUBE_COLORS: Record<string, string> = {
+  red: "#dc2626",
+  purple: "#9333ea",
+  blue: "#2563eb",
+  green: "#16a34a",
+  grey: "#6b7280",
+  gray: "#6b7280",
+  yellow: "#ca8a04",
+  black: "#1f2937",
+};
+
+function TubeIndicator({ colour }: { colour: string | null | undefined }) {
+  if (!colour || colour === "--") return <span className="text-muted-foreground">--</span>;
+  const lower = colour.toLowerCase();
+  const colorKey = Object.keys(TUBE_COLORS).find((k) => lower.startsWith(k));
+  const hex = colorKey ? TUBE_COLORS[colorKey] : undefined;
+  const isNA = lower.startsWith("n/a");
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {hex ? (
+        <span
+          className="inline-block h-3.5 w-3.5 rounded-sm border border-black/15 shrink-0"
+          style={{ backgroundColor: hex }}
+        />
+      ) : isNA ? (
+        <span className="inline-block h-3.5 w-3.5 rounded-sm border border-dashed border-gray-400 shrink-0" />
+      ) : null}
+      <span className="text-xs">{colour}</span>
+    </span>
   );
 }
 
@@ -827,6 +868,7 @@ function WorkQueueTab({ toast, qc }: any) {
                 <th className="text-left px-3 py-2.5 font-medium">Sample</th>
                 <th className="text-left px-3 py-2.5 font-medium">Patient</th>
                 <th className="text-left px-3 py-2.5 font-medium">Department</th>
+                <th className="text-left px-3 py-2.5 font-medium">Tube</th>
                 <th className="text-left px-3 py-2.5 font-medium">Tests</th>
                 <th className="text-left px-3 py-2.5 font-medium">Priority</th>
                 <th className="text-left px-3 py-2.5 font-medium">TAT Elapsed</th>
@@ -856,6 +898,9 @@ function WorkQueueTab({ toast, qc }: any) {
                         <span className={`h-1.5 w-1.5 rounded-full ${dc.dot}`} />
                         {item.department}
                       </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <TubeIndicator colour={item.tubeColour} />
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="max-w-[200px]">
@@ -1458,7 +1503,7 @@ function CatalogTab({ toast, qc, tests }: any) {
                   {deptTests.map((test: any) => (
                     <tr key={test.id} className="border-t hover:bg-muted/20">
                       <td className="py-2 px-3 font-medium">{test.name}</td>
-                      <td className="py-2 px-3 text-xs">{test.tubeColour || "--"}</td>
+                      <td className="py-2 px-3"><TubeIndicator colour={test.tubeColour} /></td>
                       <td className="py-2 px-3">{test.tatMinutes}</td>
                       <td className="py-2 px-3 text-xs">{test.parameters?.length || 0}</td>
                       <td className="py-2 px-3 text-right font-medium">{test.price}</td>

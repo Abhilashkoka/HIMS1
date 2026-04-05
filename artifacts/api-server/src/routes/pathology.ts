@@ -148,6 +148,7 @@ router.get("/pathology/orders", async (req, res): Promise<void> => {
       priority: pathOrdersTable.priority,
       status: pathOrdersTable.status,
       testCount: sql<number>`(SELECT count(*) FROM path_order_tests WHERE order_id = ${pathOrdersTable.id})::int`,
+      tubeColours: sql<string[]>`(SELECT COALESCE(array_agg(DISTINCT tm.tube_colour) FILTER (WHERE tm.tube_colour IS NOT NULL), '{}') FROM path_order_tests ot JOIN path_test_master tm ON tm.id = ot.test_id WHERE ot.order_id = ${pathOrdersTable.id})`,
       createdAt: pathOrdersTable.createdAt,
     })
     .from(pathOrdersTable)
@@ -388,12 +389,26 @@ router.post("/pathology/samples", async (req, res): Promise<void> => {
   try {
     const result = await db.transaction(async (tx) => {
       const sampleNumber = await nextSeqNumber(pathSamplesTable, pathSamplesTable.sampleNumber, "SMP-", 5);
+
+      let tubeColour = body.data.tubeColour || null;
+      if (!tubeColour) {
+        const orderTests = await tx
+          .select({ tubeColour: pathTestMasterTable.tubeColour })
+          .from(pathOrderTestsTable)
+          .innerJoin(pathTestMasterTable, eq(pathOrderTestsTable.testId, pathTestMasterTable.id))
+          .where(eq(pathOrderTestsTable.orderId, body.data.orderId))
+          .limit(1);
+        if (orderTests.length > 0 && orderTests[0].tubeColour) {
+          tubeColour = orderTests[0].tubeColour;
+        }
+      }
+
       const [sample] = await tx
         .insert(pathSamplesTable)
         .values({
           sampleNumber,
           orderId: body.data.orderId,
-          tubeColour: body.data.tubeColour,
+          tubeColour,
           collectedBy: body.data.collectedBy,
           collectedAt: new Date(),
           barcode: sampleNumber,
