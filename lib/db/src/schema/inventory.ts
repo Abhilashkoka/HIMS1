@@ -79,7 +79,7 @@ export const invVendorItemsTable = pgTable("inv_vendor_items", {
 
 export const invRateContractsTable = pgTable("inv_rate_contracts", {
   id: serial("id").primaryKey(),
-  contractNumber: varchar("contract_number", { length: 30 }).notNull().unique(),
+  contractNumber: varchar("contract_number", { length: 30 }).notNull(),
   vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
   itemId: integer("item_id").notNull().references(() => invItemsTable.id),
   contractRate: numeric("contract_rate", { precision: 12, scale: 2 }).notNull(),
@@ -89,7 +89,9 @@ export const invRateContractsTable = pgTable("inv_rate_contracts", {
   validFrom: date("valid_from").notNull(),
   validTo: date("valid_to").notNull(),
   status: varchar("status", { length: 20 }).notNull().default("active"),
+  title: varchar("title", { length: 300 }),
   termsConditions: text("terms_conditions"),
+  createdBy: varchar("created_by", { length: 150 }),
   approvedBy: varchar("approved_by", { length: 150 }),
   approvedAt: timestamp("approved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -441,3 +443,40 @@ export const insertInvStockTransferSchema = createInsertSchema(invStockTransfers
 export const insertInvIssueNoteSchema = createInsertSchema(invIssueNotesTable).omit({ id: true, createdAt: true });
 export const insertInvDisposalNoteSchema = createInsertSchema(invDisposalNotesTable).omit({ id: true, createdAt: true });
 export const insertInvDepartmentReturnSchema = createInsertSchema(invDepartmentReturnsTable).omit({ id: true, createdAt: true });
+
+export const invQuotationsTable = pgTable("inv_quotations", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").default(1),
+  rfqNumber: varchar("rfq_number", { length: 30 }).notNull().unique(),
+  title: varchar("title", { length: 500 }).notNull(),
+  items: jsonb("items").notNull().default([]),
+  invitedVendors: jsonb("invited_vendors").notNull().default([]),
+  submissionDeadline: date("submission_deadline"),
+  status: varchar("status", { length: 20 }).notNull().default("draft"),
+  remarks: text("remarks"),
+  createdBy: varchar("created_by", { length: 150 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invQuotationResponsesTable = pgTable("inv_quotation_responses", {
+  id: serial("id").primaryKey(),
+  quotationId: integer("quotation_id").notNull().references(() => invQuotationsTable.id),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  items: jsonb("items").notNull().default([]),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).default("0"),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  remarks: text("remarks"),
+});
+
+export const invComparativeStatementsTable = pgTable("inv_comparative_statements", {
+  id: serial("id").primaryKey(),
+  quotationId: integer("quotation_id").notNull().references(() => invQuotationsTable.id),
+  generatedBy: varchar("generated_by", { length: 150 }),
+  l1VendorId: integer("l1_vendor_id").references(() => invVendorsTable.id),
+  csData: jsonb("cs_data").notNull().default({}),
+  remarks: text("remarks"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

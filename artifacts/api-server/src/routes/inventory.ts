@@ -11,6 +11,7 @@ import {
   invStockLedgerTable, invStockBalanceTable, invStockAdjustmentsTable,
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable, invDepartmentReturnsTable,
   invHsnCodesTable, invNotificationsTable,
+  invQuotationsTable, invQuotationResponsesTable, invComparativeStatementsTable,
   departmentsTable,
   authBranchesTable, authUsersTable,
   patientsTable,
@@ -568,55 +569,7 @@ router.delete("/inventory/vendor-items/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Rate Contracts ───
-router.get("/inventory/rate-contracts", async (req, res) => {
-  const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
-  const status = req.query.status as string | undefined;
-  try {
-    const conds = [];
-    if (vendorId) conds.push(eq(invRateContractsTable.vendorId, vendorId));
-    if (status) conds.push(eq(invRateContractsTable.status, status));
-    const rows = await db.select({
-      contract: invRateContractsTable,
-      vendorName: invVendorsTable.name,
-      itemCode: invItemsTable.itemCode,
-      itemName: invItemsTable.name,
-    }).from(invRateContractsTable)
-      .innerJoin(invVendorsTable, eq(invRateContractsTable.vendorId, invVendorsTable.id))
-      .innerJoin(invItemsTable, eq(invRateContractsTable.itemId, invItemsTable.id))
-      .where(conds.length ? and(...conds) : undefined)
-      .orderBy(desc(invRateContractsTable.createdAt));
-    res.json(rows.map(r => ({ ...r.contract, vendorName: r.vendorName, itemCode: r.itemCode, itemName: r.itemName })));
-  } catch (err) { dbError(res, err); }
-});
-
-router.post("/inventory/rate-contracts", async (req, res) => {
-  const body = z.object({
-    contractNumber: z.string(), vendorId: z.number(), itemId: z.number(),
-    contractRate: z.string(), gstRate: z.string().optional(),
-    minOrderQty: z.number().optional(), maxOrderQty: z.number().optional(),
-    validFrom: z.string(), validTo: z.string(),
-    termsConditions: z.string().optional(),
-    approvedBy: z.string().optional(),
-  }).safeParse(req.body);
-  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-  try {
-    const vals: any = { ...body.data };
-    if (body.data.approvedBy) vals.approvedAt = new Date();
-    const [row] = await db.insert(invRateContractsTable).values(vals).returning();
-    res.status(201).json(row);
-  } catch (err) { dbError(res, err); }
-});
-
-router.patch("/inventory/rate-contracts/:id", async (req, res) => {
-  const id = validId(req.params.id);
-  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-  try {
-    const [row] = await db.update(invRateContractsTable).set(req.body).where(eq(invRateContractsTable.id, id)).returning();
-    if (!row) { res.status(404).json({ error: "Not found" }); return; }
-    res.json(row);
-  } catch (err) { dbError(res, err); }
-});
+// ─── Rate Contracts (old single-item routes removed; grouped versions below) ───
 
 // ─── Vendor Performance ───
 router.get("/inventory/vendors/:id/performance", async (req, res) => {
@@ -4270,6 +4223,396 @@ router.get("/inventory/gst/hsn-items", async (_req, res) => {
     const mapped = allRows.filter((r: any) => r.hsn_mapped).length;
     const unmapped = allRows.filter((r: any) => !r.hsn_mapped).length;
     res.json({ rows: allRows, summary: { total: allRows.length, mapped, unmapped } });
+  } catch (err) { dbError(res, err); }
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// RATE CONTRACTS & TENDER MANAGEMENT
+// ══════════════════════════════════════════════════════════════════════
+
+router.get("/inventory/rate-contracts", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT rc.*, v.name as vendor_name, i.name as item_name, i.item_code,
+        i.unit_of_measure, i.hsn_code as item_hsn
+      FROM inv_rate_contracts rc
+      JOIN inv_vendors v ON v.id = rc.vendor_id
+      JOIN inv_items i ON i.id = rc.item_id
+      ORDER BY rc.contract_number, i.name
+    `);
+    const grouped: Record<string, any> = {};
+    for (const r of rows.rows as any[]) {
+      const key = r.contract_number;
+      if (!grouped[key]) {
+        grouped[key] = {
+          contractNumber: r.contract_number, vendorId: r.vendor_id, vendorName: r.vendor_name,
+          title: r.title, validFrom: r.valid_from, validTo: r.valid_to,
+          status: r.status, createdBy: r.created_by, approvedBy: r.approved_by,
+          approvedAt: r.approved_at, createdAt: r.created_at, items: [],
+        };
+      }
+      grouped[key].items.push({
+        id: r.id, itemId: r.item_id, itemName: r.item_name, itemCode: r.item_code,
+        contractRate: r.contract_rate, gstRate: r.gst_rate, unitOfMeasure: r.unit_of_measure,
+        minOrderQty: r.min_order_qty, maxOrderQty: r.max_order_qty,
+      });
+    }
+    res.json(Object.values(grouped));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/rate-contracts", async (req, res) => {
+  const body = z.object({
+    vendorId: z.number(),
+    title: z.string().optional(),
+    validFrom: z.string(),
+    validTo: z.string(),
+    termsConditions: z.string().optional(),
+    createdBy: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(),
+      contractRate: z.string(),
+      gstRate: z.string().optional(),
+      minOrderQty: z.number().optional(),
+      maxOrderQty: z.number().optional(),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { vendorId, title, validFrom, validTo, termsConditions, createdBy, items } = body.data;
+    const cnRes = await db.execute(sql`SELECT coalesce(max(id),0)+1 as next FROM inv_rate_contracts`);
+    const seq = (cnRes.rows[0] as any).next;
+    const contractNumber = `ARC-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+    for (const it of items) {
+      await db.execute(sql`
+        INSERT INTO inv_rate_contracts (contract_number, vendor_id, item_id, contract_rate, gst_rate,
+          min_order_qty, max_order_qty, valid_from, valid_to, status, title, terms_conditions, created_by)
+        VALUES (${contractNumber}, ${vendorId}, ${it.itemId}, ${it.contractRate}, ${it.gstRate || "18"},
+          ${it.minOrderQty || 1}, ${it.maxOrderQty || null}, ${validFrom}, ${validTo}, 'draft', ${title || null},
+          ${termsConditions || null}, ${createdBy || null})
+      `);
+    }
+    res.json({ success: true, contractNumber, itemCount: items.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/rate-contracts/:contractNumber/activate", async (req, res) => {
+  try {
+    const { contractNumber } = req.params;
+    const { approvedBy } = req.body || {};
+    await db.execute(sql`
+      UPDATE inv_rate_contracts SET status = 'active', approved_by = ${approvedBy || null}, approved_at = now()
+      WHERE contract_number = ${contractNumber} AND status = 'draft'
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/rate-contracts/:contractNumber/terminate", async (req, res) => {
+  try {
+    const { contractNumber } = req.params;
+    await db.execute(sql`
+      UPDATE inv_rate_contracts SET status = 'terminated' WHERE contract_number = ${contractNumber}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/rate-contracts/lookup/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
+    const conds = [sql`rc.item_id = ${itemId}`, sql`rc.status = 'active'`, sql`rc.valid_from <= CURRENT_DATE`, sql`rc.valid_to >= CURRENT_DATE`];
+    if (vendorId) conds.push(sql`rc.vendor_id = ${vendorId}`);
+    const rows = await db.execute(sql`
+      SELECT rc.contract_number, rc.contract_rate, rc.gst_rate, rc.valid_to, rc.max_order_qty,
+        v.name as vendor_name, v.id as vendor_id
+      FROM inv_rate_contracts rc
+      JOIN inv_vendors v ON v.id = rc.vendor_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY rc.contract_rate ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/rate-contracts/expiry-alerts", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT DISTINCT rc.contract_number, rc.valid_to, rc.vendor_id, v.name as vendor_name,
+        rc.title, rc.status,
+        (rc.valid_to::date - CURRENT_DATE) as days_to_expiry,
+        count(*) OVER (PARTITION BY rc.contract_number) as item_count
+      FROM inv_rate_contracts rc
+      JOIN inv_vendors v ON v.id = rc.vendor_id
+      WHERE rc.status = 'active' AND rc.valid_to <= (CURRENT_DATE + 30)
+      ORDER BY rc.valid_to ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/rate-contracts/report", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT rc.contract_number, rc.valid_from, rc.valid_to, rc.status, rc.title,
+        v.name as vendor_name, i.name as item_name, i.item_code,
+        rc.contract_rate, rc.gst_rate, i.unit_of_measure,
+        rc.min_order_qty, rc.max_order_qty,
+        (rc.valid_to::date - CURRENT_DATE) as days_remaining
+      FROM inv_rate_contracts rc
+      JOIN inv_vendors v ON v.id = rc.vendor_id
+      JOIN inv_items i ON i.id = rc.item_id
+      WHERE rc.status IN ('active', 'draft')
+      ORDER BY i.name, rc.contract_rate ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/quotations", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT q.*,
+        (SELECT count(*) FROM inv_quotation_responses qr WHERE qr.quotation_id = q.id) as response_count,
+        (SELECT count(*) FROM inv_quotation_responses qr WHERE qr.quotation_id = q.id AND qr.status = 'submitted') as submitted_count
+      FROM inv_quotations q ORDER BY q.created_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/quotations/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const qRes = await db.execute(sql`SELECT * FROM inv_quotations WHERE id = ${id}`);
+    if (!qRes.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    const rfq = qRes.rows[0] as any;
+    const responses = await db.execute(sql`
+      SELECT qr.*, v.name as vendor_name FROM inv_quotation_responses qr
+      JOIN inv_vendors v ON v.id = qr.vendor_id WHERE qr.quotation_id = ${id}
+      ORDER BY qr.total_amount ASC
+    `);
+    const cs = await db.execute(sql`
+      SELECT cs.*, v.name as l1_vendor_name FROM inv_comparative_statements cs
+      LEFT JOIN inv_vendors v ON v.id = cs.l1_vendor_id WHERE cs.quotation_id = ${id}
+      ORDER BY cs.created_at DESC LIMIT 1
+    `);
+    res.json({ ...rfq, responses: responses.rows, comparativeStatement: cs.rows[0] || null });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/quotations", async (req, res) => {
+  const body = z.object({
+    title: z.string().min(1),
+    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), quantity: z.number(), unitOfMeasure: z.string().optional() })).min(1),
+    invitedVendors: z.array(z.number()).min(1),
+    submissionDeadline: z.string().optional(),
+    remarks: z.string().optional(),
+    createdBy: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { title, items, invitedVendors, submissionDeadline, remarks, createdBy } = body.data;
+    const seqRes = await db.execute(sql`SELECT coalesce(max(id),0)+1 as next FROM inv_quotations`);
+    const seq = (seqRes.rows[0] as any).next;
+    const rfqNumber = `RFQ-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+    const [rfq] = await db.insert(invQuotationsTable).values({
+      rfqNumber, title, items: JSON.stringify(items), invitedVendors: JSON.stringify(invitedVendors),
+      submissionDeadline: submissionDeadline || null, remarks: remarks || null, createdBy: createdBy || null,
+    }).returning();
+    for (const vendorId of invitedVendors) {
+      await db.insert(invQuotationResponsesTable).values({
+        quotationId: rfq.id, vendorId, items: JSON.stringify([]), status: "pending",
+      });
+    }
+    res.json({ success: true, id: rfq.id, rfqNumber });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/quotations/:id/send", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    await db.update(invQuotationsTable).set({ status: "sent" }).where(eq(invQuotationsTable.id, id));
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/quotations/:id/close", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    await db.update(invQuotationsTable).set({ status: "closed" }).where(eq(invQuotationsTable.id, id));
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/quotation-responses/:id", async (req, res) => {
+  const body = z.object({
+    items: z.array(z.object({ itemId: z.number(), quotedRate: z.string(), remarks: z.string().optional() })),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { items, remarks } = body.data;
+    const respRow = await db.execute(sql`SELECT quotation_id FROM inv_quotation_responses WHERE id = ${id}`);
+    if (!respRow.rows[0]) { res.status(404).json({ error: "Response not found" }); return; }
+    const qRow = await db.execute(sql`SELECT items FROM inv_quotations WHERE id = ${(respRow.rows[0] as any).quotation_id}`);
+    const rfqItems = qRow.rows[0] ? (typeof (qRow.rows[0] as any).items === "string" ? JSON.parse((qRow.rows[0] as any).items) : (qRow.rows[0] as any).items) : [];
+    const totalAmount = items.reduce((s, i) => {
+      const rfqItem = rfqItems.find((ri: any) => ri.itemId === i.itemId);
+      const qty = rfqItem?.quantity || 1;
+      return s + qty * parseFloat(i.quotedRate || "0");
+    }, 0);
+    await db.update(invQuotationResponsesTable).set({
+      items: JSON.stringify(items), totalAmount: String(totalAmount),
+      submittedAt: new Date(), status: "submitted", remarks: remarks || null,
+    }).where(eq(invQuotationResponsesTable.id, id));
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/quotations/:id/generate-cs", async (req, res) => {
+  try {
+    const quotationId = parseInt(req.params.id);
+    const { generatedBy } = req.body || {};
+    const qRes = await db.execute(sql`SELECT * FROM inv_quotations WHERE id = ${quotationId}`);
+    if (!qRes.rows[0]) { res.status(404).json({ error: "RFQ not found" }); return; }
+    const rfq = qRes.rows[0] as any;
+    const rfqItems = typeof rfq.items === "string" ? JSON.parse(rfq.items) : rfq.items;
+    const responses = await db.execute(sql`
+      SELECT qr.*, v.name as vendor_name FROM inv_quotation_responses qr
+      JOIN inv_vendors v ON v.id = qr.vendor_id
+      WHERE qr.quotation_id = ${quotationId} AND qr.status = 'submitted'
+    `);
+    if (responses.rows.length === 0) { res.status(400).json({ error: "No submitted responses" }); return; }
+    const itemComparisons: any[] = [];
+    for (const rfqItem of rfqItems) {
+      const vendorQuotes: any[] = [];
+      for (const resp of responses.rows as any[]) {
+        const respItems = typeof resp.items === "string" ? JSON.parse(resp.items) : resp.items;
+        const quote = respItems.find((ri: any) => ri.itemId === rfqItem.itemId);
+        if (quote) {
+          vendorQuotes.push({
+            vendorId: resp.vendor_id, vendorName: resp.vendor_name,
+            quotedRate: parseFloat(quote.quotedRate), remarks: quote.remarks || "",
+          });
+        }
+      }
+      vendorQuotes.sort((a, b) => a.quotedRate - b.quotedRate);
+      vendorQuotes.forEach((vq, idx) => { vq.rank = idx + 1; vq.rankLabel = idx === 0 ? "L1" : idx === 1 ? "L2" : `L${idx + 1}`; });
+      itemComparisons.push({
+        itemId: rfqItem.itemId, itemName: rfqItem.itemName, quantity: rfqItem.quantity,
+        vendorQuotes, l1VendorId: vendorQuotes[0]?.vendorId, l1Rate: vendorQuotes[0]?.quotedRate,
+      });
+    }
+    const l1Counts: Record<number, number> = {};
+    itemComparisons.forEach(ic => { if (ic.l1VendorId) l1Counts[ic.l1VendorId] = (l1Counts[ic.l1VendorId] || 0) + 1; });
+    const overallL1 = Object.entries(l1Counts).sort((a, b) => b[1] - a[1])[0];
+    const l1VendorId = overallL1 ? parseInt(overallL1[0]) : null;
+    const [cs] = await db.insert(invComparativeStatementsTable).values({
+      quotationId, generatedBy: generatedBy || null, l1VendorId,
+      csData: JSON.stringify({ items: itemComparisons, generatedAt: new Date().toISOString() }),
+    }).returning();
+    res.json({ success: true, csId: cs.id, l1VendorId, itemComparisons });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/quotations/:id/award", async (req, res) => {
+  const body = z.object({
+    vendorId: z.number(),
+    approvedBy: z.string().optional(),
+    convertTo: z.enum(["rate_contract", "po"]).default("rate_contract"),
+    validFrom: z.string().optional(),
+    validTo: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const quotationId = parseInt(req.params.id);
+    if (isNaN(quotationId)) { res.status(400).json({ error: "Invalid quotation ID" }); return; }
+    const { vendorId, approvedBy, convertTo, validFrom, validTo } = body.data;
+    const qRes = await db.execute(sql`SELECT * FROM inv_quotations WHERE id = ${quotationId}`);
+    const rfq = qRes.rows[0] as any;
+    if (!rfq) { res.status(404).json({ error: "Quotation not found" }); return; }
+    if (rfq.status === "awarded") { res.status(400).json({ error: "Already awarded" }); return; }
+    const rfqItems = typeof rfq.items === "string" ? JSON.parse(rfq.items) : rfq.items;
+    const respRes = await db.execute(sql`
+      SELECT * FROM inv_quotation_responses WHERE quotation_id = ${quotationId} AND vendor_id = ${vendorId} AND status = 'submitted'
+    `);
+    const resp = respRes.rows[0] as any;
+    if (!resp) { res.status(400).json({ error: "No submitted response from this vendor" }); return; }
+    await db.update(invQuotationsTable).set({ status: "awarded" }).where(eq(invQuotationsTable.id, quotationId));
+    const respItems = typeof resp.items === "string" ? JSON.parse(resp.items) : resp.items;
+    await db.execute(sql`
+      UPDATE inv_quotation_responses SET status = 'shortlisted' WHERE id = ${resp.id}
+    `);
+    const otherConds = [sql`quotation_id = ${quotationId}`, sql`vendor_id != ${vendorId}`, sql`status = 'submitted'`];
+    await db.execute(sql`
+      UPDATE inv_quotation_responses SET status = 'rejected' WHERE ${sql.join(otherConds, sql` AND `)}
+    `);
+    if (convertTo === "rate_contract") {
+      const seqRes = await db.execute(sql`SELECT coalesce(max(id),0)+1 as next FROM inv_rate_contracts`);
+      const seq = (seqRes.rows[0] as any).next;
+      const cn = `ARC-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+      const vf = validFrom || new Date().toISOString().split("T")[0];
+      const vt = validTo || new Date(Date.now() + 365 * 86400000).toISOString().split("T")[0];
+      for (const ri of respItems) {
+        const rfqItem = rfqItems.find((i: any) => i.itemId === ri.itemId);
+        await db.execute(sql`
+          INSERT INTO inv_rate_contracts (contract_number, vendor_id, item_id, contract_rate, gst_rate,
+            valid_from, valid_to, status, title, created_by, approved_by, approved_at)
+          VALUES (${cn}, ${vendorId}, ${ri.itemId}, ${ri.quotedRate}, '18',
+            ${vf}, ${vt}, 'active', ${`From RFQ: ${rfq.rfq_number}`},
+            ${rfq.created_by || null}, ${approvedBy || null}, now())
+        `);
+      }
+      res.json({ success: true, convertedTo: "rate_contract", contractNumber: cn });
+    } else {
+      const seqRes = await db.execute(sql`SELECT coalesce(max(id),0)+1 as next FROM inv_purchase_orders`);
+      const seq = (seqRes.rows[0] as any).next;
+      const poNum = `PO-${new Date().getFullYear()}-${String(seq).padStart(5, "0")}`;
+      let totalAmt = 0, gstAmt = 0;
+      for (const ri of respItems) {
+        const rfqItem = rfqItems.find((i: any) => i.itemId === ri.itemId);
+        const qty = rfqItem?.quantity || 1;
+        const rate = parseFloat(ri.quotedRate);
+        const lineTotal = qty * rate;
+        const gst = lineTotal * 0.18;
+        totalAmt += lineTotal;
+        gstAmt += gst;
+      }
+      const [po] = await db.insert(invPurchaseOrdersTable).values({
+        poNumber: poNum, vendorId, orderDate: new Date().toISOString().split("T")[0],
+        status: "draft", totalAmount: String(totalAmt), gstAmount: String(gstAmt),
+        grandTotal: String(totalAmt + gstAmt), remarks: `From RFQ: ${rfq.rfq_number}`,
+        createdBy: approvedBy || null,
+      }).returning();
+      for (const ri of respItems) {
+        const rfqItem = rfqItems.find((i: any) => i.itemId === ri.itemId);
+        const qty = rfqItem?.quantity || 1;
+        const rate = parseFloat(ri.quotedRate);
+        const lineGst = qty * rate * 0.18;
+        await db.insert(invPoItemsTable).values({
+          poId: po.id, itemId: ri.itemId, quantity: qty, unitRate: ri.quotedRate,
+          gstRate: "18", gstAmount: String(lineGst), totalAmount: String(qty * rate + lineGst),
+          receivedQty: 0, pendingQty: qty,
+        });
+      }
+      res.json({ success: true, convertedTo: "po", poNumber: poNum, poId: po.id });
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/comparative-statements/:id/approve", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const { approvedBy } = req.body || {};
+    await db.execute(sql`
+      UPDATE inv_comparative_statements SET approved_by = ${approvedBy || null}, approved_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
   } catch (err) { dbError(res, err); }
 });
 

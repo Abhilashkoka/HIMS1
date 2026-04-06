@@ -84,6 +84,17 @@ Camera-based barcode and QR code scanning integrated across all item-search cont
 - **Scan behavior**: On scan, matches scanned code against item `barcode` or `itemCode` fields. If exact match found, auto-adds the item to the form. If no match, populates the search field with the scanned code for manual selection.
 - **Backend**: Item listing API (`GET /inventory/items`) search also matches on `barcode` column in addition to name, itemCode, genericName.
 
+### Rate Contract & Tender Management
+Full procurement lifecycle management in the Procurement tab:
+- **Rate Contracts**: Per-item design (one row per vendor-item pair, grouped by `contract_number`). CRUD with multi-item contract creation, activate/terminate workflows. Auto-numbering: `ARC-YYYY-NNNN` (from RFQ awards) or `RC-YYYY-NNN` (manual). Tables: `inv_rate_contracts` with `title`, `created_by` columns.
+- **RFQ / Tender Management**: 3-step wizard (Items, Vendors, Review). Auto-numbering `RFQ-YYYY-NNNN`. Status flow: draft -> sent -> closed -> awarded. Tables: `inv_quotations` (JSONB items/vendors), `inv_quotation_responses` (per-vendor quotes).
+- **Comparative Statement (CS)**: Auto-generated from vendor responses with L1/L2/L3 ranking per item. Overall L1 vendor by total amount. Color-coded display (green=L1, yellow=L2, red=L3). Table: `inv_comparative_statements` (cs_data JSONB).
+- **Award & Convert**: Award to L1 vendor, auto-convert to Rate Contract (ARC) or Purchase Order.
+- **Expiry Alerts**: Contracts expiring within 30 days surfaced in alerts panel.
+- **Rate Report**: Item-wise contracted rates with days remaining and status.
+- **PO Rate Lookup**: When adding items to a Purchase Order, auto-fetches active contract rate for the selected vendor via `/api/inventory/rate-contracts/lookup/:itemId`. Shows green badge with contract number on PO line items.
+- **API Endpoints**: `/api/inventory/rate-contracts` (grouped CRUD), `/api/inventory/quotations` (RFQ CRUD), `/api/inventory/quotation-responses/:id` (submit quotes), `/api/inventory/quotations/:id/generate-cs`, `/api/inventory/quotations/:id/award`, `/api/inventory/rate-contracts/expiry-alerts`, `/api/inventory/rate-contracts/report`.
+
 ### Authentication & Authorization Module
 JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 
