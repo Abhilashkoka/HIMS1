@@ -25,7 +25,7 @@ function useFetch<T>(key: string[], url: string) {
   return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
 
-const COLORS = ["#0f172a", "#334155", "#64748b", "#94a3b8", "#cbd5e1", "#475569", "#1e293b", "#e2e8f0"];
+const COLORS = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#ea580c", "#4f46e5"];
 const fmtCurrency = (v: string | number) => {
   const n = typeof v === "string" ? parseFloat(v) : v;
   if (n >= 10000000) return `${(n / 10000000).toFixed(2)} Cr`;
@@ -220,7 +220,7 @@ function DashboardTab() {
                     <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                     <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => fmtCurrency(v)} />
                     <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
-                    <Bar dataKey="value" fill="#334155" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="value" fill="#2563eb" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
@@ -4495,7 +4495,7 @@ function ReportsTab() {
                 <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={v => fmtCurrency(v)} />
                 <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={120} />
                 <Tooltip formatter={(v: number) => `Rs ${v.toLocaleString()}`} />
-                <Bar dataKey="value" fill="#475569" radius={[0, 4, 4, 0]} />
+                <Bar dataKey="value" fill="#2563eb" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
