@@ -1,0 +1,36 @@
+Demand Forecasting & Auto-Indent
+
+DATABASE TABLES:
+- consumption_history (id, branch_id, item_id, period_month, period_year, 
+  total_issued_qty, total_issued_value, avg_daily_consumption)
+- par_levels (id, branch_id, item_id, min_level, max_level, reorder_level, 
+  reorder_qty, lead_time_days, last_revised_at, revision_basis: manual | system)
+- auto_indents (id, branch_id, generated_at, items JSON, status: draft | submitted | 
+  approved | converted_to_po, generated_by: system | user)
+- dead_stock_flags (id, branch_id, item_id, last_movement_date, days_no_movement, 
+  current_qty, current_value, flagged_at, status: active | resolved)
+
+FEATURES:
+- Monthly auto-compute of avg_daily_consumption per item per branch from issue records
+- Moving Average Consumption (MAC) = average of last 3 months consumption
+- Auto-PAR level revision: reorder_level = MAC × lead_time_days × 1.25 (safety buffer)
+  Branch manager can override with manual PAR levels; system shows recommendation
+- Auto-indent generation: daily job checks stock vs reorder_level; 
+  if current_stock < reorder_level → auto-create draft indent with 
+  reorder_qty = (max_level − current_stock)
+- Seasonal multiplier: allow setting a seasonal factor per item per month 
+  (e.g., ORS ×2.5 in April–June) applied to MAC calculation
+- Dead stock detection: flag items with zero movement for 60/90/120 days 
+  (configurable threshold); show current qty and estimated value locked
+- Forecasting dashboard: next 30/60/90 day projected consumption per item with 
+  recommended purchase quantity
+- Reports: 
+  * Slow-moving & Non-moving Stock Report
+  * PAR Level Review Report (items where system recommendation differs from current PAR by >20%)
+  * Auto-indent history log
+
+UI:
+- Forecasting dashboard with sparkline trend charts per item
+- PAR level management screen with system recommendation vs current value side-by-side
+- Dead stock list with value at risk highlighted
+- Auto-indent review screen (draft indents awaiting branch manager confirmation)

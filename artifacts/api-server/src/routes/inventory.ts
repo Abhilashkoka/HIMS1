@@ -4986,4 +4986,558 @@ router.get("/inventory/stock-counts/barcode-lookup/:code", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ===== DEMAND FORECASTING & AUTO-INDENT =====
+
+router.post("/inventory/consumption-history/compute", async (req, res) => {
+  try {
+    const { branchId, month, year } = req.body;
+    const m = month || new Date().getMonth(); // previous month (0-indexed gives last month)
+    const y = year || (m === 0 ? new Date().getFullYear() - 1 : new Date().getFullYear());
+    const pm = m === 0 ? 12 : m;
+    const py = m === 0 ? y : y;
+    const daysInMonth = new Date(py, pm, 0).getDate();
+
+    const branchCond = branchId ? sql`AND sl.branch_id = ${branchId}` : sql``;
+    const issued = await db.execute(sql`
+      INSERT INTO consumption_history (branch_id, item_id, period_month, period_year, total_issued_qty, total_issued_value, avg_daily_consumption, computed_at)
+      SELECT sl.branch_id, sl.item_id, ${pm}, ${py},
+        COALESCE(SUM(sl.quantity_out), 0),
+        COALESCE(SUM(sl.quantity_out * sl.unit_cost), 0),
+        COALESCE(SUM(sl.quantity_out), 0) / ${daysInMonth},
+        now()
+      FROM inv_stock_ledger sl
+      WHERE sl.transaction_type IN ('issue', 'issuance')
+        AND EXTRACT(MONTH FROM sl.transaction_date) = ${pm}
+        AND EXTRACT(YEAR FROM sl.transaction_date) = ${py}
+        ${branchCond}
+      GROUP BY sl.branch_id, sl.item_id
+      ON CONFLICT (branch_id, item_id, period_month, period_year)
+      DO UPDATE SET total_issued_qty = EXCLUDED.total_issued_qty,
+        total_issued_value = EXCLUDED.total_issued_value,
+        avg_daily_consumption = EXCLUDED.avg_daily_consumption,
+        computed_at = now()
+      RETURNING id
+    `);
+    res.json({ success: true, recordsComputed: issued.rows.length, period: `${py}-${String(pm).padStart(2,"0")}` });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/consumption-history", async (req, res) => {
+  try {
+    const { branchId, itemId, months } = req.query;
+    const limit = parseInt(months as string) || 12;
+    let conds = [sql`1=1`];
+    if (branchId) conds.push(sql`ch.branch_id = ${branchId}`);
+    if (itemId) conds.push(sql`ch.item_id = ${itemId}`);
+    const where = sql.join(conds, sql` AND `);
+    const rows = await db.execute(sql`
+      SELECT ch.*, i.item_code, i.name as item_name, i.unit_of_measure
+      FROM consumption_history ch
+      JOIN inv_items i ON i.id = ch.item_id
+      WHERE ${where}
+      ORDER BY ch.period_year DESC, ch.period_month DESC
+      LIMIT ${limit}
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/consumption-history/mac/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+    const now = new Date();
+    const periods: { m: number; y: number }[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      periods.push({ m: d.getMonth() + 1, y: d.getFullYear() });
+    }
+    const periodConds = periods.map(p => sql`(ch.period_month = ${p.m} AND ch.period_year = ${p.y})`);
+    const branchCond = branchId ? sql`AND ch.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ch.period_month, ch.period_year, ch.total_issued_qty, ch.avg_daily_consumption
+      FROM consumption_history ch
+      WHERE ch.item_id = ${itemId} ${branchCond}
+        AND (${sql.join(periodConds, sql` OR `)})
+      ORDER BY ch.period_year DESC, ch.period_month DESC
+    `);
+    const data = rows.rows as any[];
+    const totalQty = data.reduce((s, r) => s + parseFloat(r.total_issued_qty || "0"), 0);
+    const totalAdc = data.reduce((s, r) => s + parseFloat(r.avg_daily_consumption || "0"), 0);
+    const mac = data.length > 0 ? totalQty / data.length : 0;
+    const avgAdc = data.length > 0 ? totalAdc / data.length : 0;
+    res.json({ itemId, mac, avgDailyConsumption: avgAdc, monthsUsed: data.length, periods: data });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/par-levels", async (req, res) => {
+  try {
+    const { branchId, search } = req.query;
+    let conds = [sql`1=1`];
+    if (branchId) conds.push(sql`p.branch_id = ${branchId}`);
+    const where = sql.join(conds, sql` AND `);
+    const searchCond = search ? sql`AND (i.name ILIKE ${"%" + search + "%"} OR i.item_code ILIKE ${"%" + search + "%"})` : sql``;
+    const rows = await db.execute(sql`
+      SELECT p.*, i.item_code, i.name as item_name, i.unit_of_measure, i.item_type,
+        COALESCE(agg_sb.total_qty, 0) as current_stock,
+        COALESCE(agg_sb.avg_cost, 0) as unit_cost
+      FROM par_levels p
+      JOIN inv_items i ON i.id = p.item_id
+      LEFT JOIN (
+        SELECT item_id, branch_id, SUM(current_qty) as total_qty, AVG(NULLIF(wac_value,0)) as avg_cost
+        FROM inv_stock_balance GROUP BY item_id, branch_id
+      ) agg_sb ON agg_sb.item_id = p.item_id AND (p.branch_id IS NULL OR agg_sb.branch_id = p.branch_id)
+      WHERE ${where} ${searchCond}
+      ORDER BY i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/par-levels/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    const body = z.object({
+      branchId: z.number().nullable().optional(),
+      minLevel: z.number().optional(),
+      maxLevel: z.number().optional(),
+      reorderLevel: z.number().optional(),
+      reorderQty: z.number().optional(),
+      leadTimeDays: z.number().optional(),
+      seasonalMultipliers: z.record(z.number()).optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const branchId = d.branchId || null;
+    await db.execute(sql`
+      INSERT INTO par_levels (branch_id, item_id, min_level, max_level, reorder_level, reorder_qty, lead_time_days, seasonal_multipliers, revision_basis, last_revised_at)
+      VALUES (${branchId}, ${itemId}, ${d.minLevel || 0}, ${d.maxLevel || 0}, ${d.reorderLevel || 0}, ${d.reorderQty || 0}, ${d.leadTimeDays || 7}, ${JSON.stringify(d.seasonalMultipliers || {})}::jsonb, 'manual', now())
+      ON CONFLICT (branch_id, item_id) DO UPDATE SET
+        min_level = COALESCE(${d.minLevel}, par_levels.min_level),
+        max_level = COALESCE(${d.maxLevel}, par_levels.max_level),
+        reorder_level = COALESCE(${d.reorderLevel}, par_levels.reorder_level),
+        reorder_qty = COALESCE(${d.reorderQty}, par_levels.reorder_qty),
+        lead_time_days = COALESCE(${d.leadTimeDays}, par_levels.lead_time_days),
+        seasonal_multipliers = COALESCE(${d.seasonalMultipliers ? JSON.stringify(d.seasonalMultipliers) : null}::jsonb, par_levels.seasonal_multipliers),
+        revision_basis = 'manual',
+        last_revised_at = now()
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/par-levels/auto-revise", async (req, res) => {
+  try {
+    const { branchId } = req.body;
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const periods: { m: number; y: number }[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      periods.push({ m: d.getMonth() + 1, y: d.getFullYear() });
+    }
+    const periodConds = periods.map(p => sql`(ch.period_month = ${p.m} AND ch.period_year = ${p.y})`);
+    const branchCond = branchId ? sql`AND ch.branch_id = ${branchId}` : sql``;
+
+    const macData = await db.execute(sql`
+      SELECT ch.branch_id, ch.item_id,
+        AVG(ch.avg_daily_consumption) as avg_adc,
+        AVG(ch.total_issued_qty) as avg_monthly_qty
+      FROM consumption_history ch
+      WHERE (${sql.join(periodConds, sql` OR `)}) ${branchCond}
+      GROUP BY ch.branch_id, ch.item_id
+    `);
+
+    let revised = 0;
+    for (const row of macData.rows as any[]) {
+      const adc = parseFloat(row.avg_adc || "0");
+      if (adc === 0) continue;
+
+      const existing = await db.execute(sql`
+        SELECT lead_time_days, seasonal_multipliers FROM par_levels
+        WHERE branch_id IS NOT DISTINCT FROM ${row.branch_id} AND item_id = ${row.item_id}
+      `);
+      const leadTime = existing.rows[0] ? parseInt((existing.rows[0] as any).lead_time_days) || 7 : 7;
+      const seasonals = existing.rows[0] ? ((existing.rows[0] as any).seasonal_multipliers || {}) : {};
+      const seasonalFactor = seasonals[String(currentMonth)] || 1;
+
+      const adjustedAdc = adc * seasonalFactor;
+      const reorderLevel = Math.ceil(adjustedAdc * leadTime * 1.25);
+      const maxLevel = Math.ceil(adjustedAdc * leadTime * 2);
+      const minLevel = Math.ceil(adjustedAdc * leadTime * 0.5);
+      const reorderQty = maxLevel - Math.ceil(adjustedAdc * leadTime * 0.75);
+
+      await db.execute(sql`
+        INSERT INTO par_levels (branch_id, item_id, min_level, max_level, reorder_level, reorder_qty, lead_time_days, revision_basis, last_revised_at)
+        VALUES (${row.branch_id}, ${row.item_id}, ${minLevel}, ${maxLevel}, ${reorderLevel}, ${reorderQty}, ${leadTime}, 'system', now())
+        ON CONFLICT (branch_id, item_id) DO UPDATE SET
+          min_level = ${minLevel}, max_level = ${maxLevel},
+          reorder_level = ${reorderLevel}, reorder_qty = ${reorderQty},
+          revision_basis = 'system', last_revised_at = now()
+      `);
+      revised++;
+    }
+    res.json({ success: true, itemsRevised: revised });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/par-levels/recommendations", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const periods: { m: number; y: number }[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      periods.push({ m: d.getMonth() + 1, y: d.getFullYear() });
+    }
+    const periodConds = periods.map(p => sql`(ch.period_month = ${p.m} AND ch.period_year = ${p.y})`);
+    const branchCond = branchId ? sql`AND ch.branch_id = ${branchId}` : sql``;
+
+    const rows = await db.execute(sql`
+      SELECT p.*, i.item_code, i.name as item_name, i.unit_of_measure,
+        COALESCE(sb.current_qty, 0) as current_stock,
+        mac.avg_adc, mac.avg_monthly_qty
+      FROM par_levels p
+      JOIN inv_items i ON i.id = p.item_id
+      LEFT JOIN inv_stock_balance sb ON sb.item_id = p.item_id AND (p.branch_id IS NULL OR sb.branch_id = p.branch_id)
+      LEFT JOIN (
+        SELECT ch.branch_id, ch.item_id,
+          AVG(ch.avg_daily_consumption) as avg_adc,
+          AVG(ch.total_issued_qty) as avg_monthly_qty
+        FROM consumption_history ch
+        WHERE (${sql.join(periodConds, sql` OR `)}) ${branchCond}
+        GROUP BY ch.branch_id, ch.item_id
+      ) mac ON mac.item_id = p.item_id AND mac.branch_id IS NOT DISTINCT FROM p.branch_id
+      WHERE p.revision_basis = 'manual' ${branchCond ? sql`AND p.branch_id = ${branchId}` : sql``}
+      ORDER BY i.name
+    `);
+
+    const recommendations = (rows.rows as any[]).map(r => {
+      const adc = parseFloat(r.avg_adc || "0");
+      const seasonals = r.seasonal_multipliers || {};
+      const factor = seasonals[String(currentMonth)] || 1;
+      const adjustedAdc = adc * factor;
+      const lt = parseInt(r.lead_time_days) || 7;
+      const recReorder = Math.ceil(adjustedAdc * lt * 1.25);
+      const recMax = Math.ceil(adjustedAdc * lt * 2);
+      const currentReorder = parseFloat(r.reorder_level);
+      const diff = currentReorder > 0 ? Math.abs(recReorder - currentReorder) / currentReorder * 100 : (recReorder > 0 ? 100 : 0);
+      return { ...r, recommended_reorder: recReorder, recommended_max: recMax, avg_daily_consumption: adjustedAdc, diff_pct: diff.toFixed(1) };
+    }).filter(r => parseFloat(r.diff_pct) > 20);
+
+    res.json(recommendations);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/auto-indents/generate", async (req, res) => {
+  try {
+    const { branchId } = req.body;
+    const branchCond = branchId ? sql`AND p.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT p.item_id, p.branch_id, p.reorder_level, p.max_level, p.reorder_qty,
+        i.item_code, i.name as item_name, i.unit_of_measure,
+        COALESCE(agg_sb.total_qty, 0) as current_stock,
+        COALESCE(agg_sb.avg_cost, 0) as unit_cost
+      FROM par_levels p
+      JOIN inv_items i ON i.id = p.item_id
+      LEFT JOIN (
+        SELECT item_id, branch_id, SUM(current_qty) as total_qty, AVG(NULLIF(wac_value,0)) as avg_cost
+        FROM inv_stock_balance GROUP BY item_id, branch_id
+      ) agg_sb ON agg_sb.item_id = p.item_id AND (p.branch_id IS NULL OR agg_sb.branch_id = p.branch_id)
+      WHERE COALESCE(agg_sb.total_qty, 0) < p.reorder_level
+        AND p.reorder_level > 0
+        ${branchCond}
+      ORDER BY i.name
+    `);
+
+    if (rows.rows.length === 0) {
+      res.json({ success: true, message: "No items below reorder level", itemCount: 0 }); return;
+    }
+
+    const groupedByBranch: Record<string, any[]> = {};
+    for (const row of rows.rows as any[]) {
+      const bId = row.branch_id || "null";
+      if (!groupedByBranch[bId]) groupedByBranch[bId] = [];
+      const currentStock = parseFloat(row.current_stock);
+      const maxLevel = parseFloat(row.max_level);
+      const orderQty = Math.max(maxLevel - currentStock, parseFloat(row.reorder_qty));
+      groupedByBranch[bId].push({
+        itemId: row.item_id, itemCode: row.item_code, itemName: row.item_name,
+        unitOfMeasure: row.unit_of_measure, currentStock, reorderLevel: parseFloat(row.reorder_level),
+        maxLevel, orderQty, unitCost: parseFloat(row.unit_cost),
+        estimatedValue: orderQty * parseFloat(row.unit_cost),
+      });
+    }
+
+    const indentIds: number[] = [];
+    for (const [bId, items] of Object.entries(groupedByBranch)) {
+      const brId = bId === "null" ? null : parseInt(bId);
+      const result = await db.execute(sql`
+        INSERT INTO auto_indents (branch_id, items, status, generated_by)
+        VALUES (${brId}, ${JSON.stringify(items)}::jsonb, 'draft', 'system')
+        RETURNING id
+      `);
+      if (result.rows[0]) indentIds.push((result.rows[0] as any).id);
+    }
+
+    res.json({ success: true, indentsCreated: indentIds.length, indentIds, totalItems: rows.rows.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/auto-indents", async (req, res) => {
+  try {
+    const { status, branchId } = req.query;
+    let conds = [sql`1=1`];
+    if (status && status !== "all") conds.push(sql`ai.status = ${status}`);
+    if (branchId) conds.push(sql`ai.branch_id = ${branchId}`);
+    const where = sql.join(conds, sql` AND `);
+    const rows = await db.execute(sql`
+      SELECT ai.*, b.name as branch_name,
+        jsonb_array_length(ai.items) as item_count
+      FROM auto_indents ai
+      LEFT JOIN auth_branches b ON b.id = ai.branch_id
+      WHERE ${where}
+      ORDER BY ai.generated_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/auto-indents/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const rows = await db.execute(sql`
+      SELECT ai.*, b.name as branch_name FROM auto_indents ai
+      LEFT JOIN auth_branches b ON b.id = ai.branch_id
+      WHERE ai.id = ${id}
+    `);
+    if (!rows.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(rows.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/auto-indents/:id/submit", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "draft") {
+      res.status(400).json({ error: "Only draft indents can be submitted" }); return;
+    }
+    await db.execute(sql`
+      UPDATE auto_indents SET status = 'submitted', submitted_by = ${req.body.submittedBy || null}, submitted_at = now() WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/auto-indents/:id/approve", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "submitted") {
+      res.status(400).json({ error: "Only submitted indents can be approved" }); return;
+    }
+    await db.execute(sql`
+      UPDATE auto_indents SET status = 'approved', approved_by = ${req.body.approvedBy || null}, approved_at = now() WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/inventory/auto-indents/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "draft") {
+      res.status(400).json({ error: "Only draft indents can be deleted" }); return;
+    }
+    await db.execute(sql`DELETE FROM auto_indents WHERE id = ${id}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/dead-stock/detect", async (req, res) => {
+  try {
+    const threshold = parseInt(req.body.threshold as string) || 90;
+    const branchId = req.body.branchId ? parseInt(req.body.branchId) : null;
+    const branchCond = branchId ? sql`AND sb.branch_id = ${branchId}` : sql``;
+
+    const rows = await db.execute(sql`
+      INSERT INTO dead_stock_flags (branch_id, item_id, last_movement_date, days_no_movement, current_qty, current_value, flagged_at, status)
+      SELECT sb.branch_id, sb.item_id,
+        (SELECT MAX(sl.transaction_date) FROM inv_stock_ledger sl WHERE sl.item_id = sb.item_id AND (sb.branch_id IS NULL OR sl.branch_id = sb.branch_id)),
+        EXTRACT(DAY FROM now() - COALESCE(
+          (SELECT MAX(sl.transaction_date) FROM inv_stock_ledger sl WHERE sl.item_id = sb.item_id AND (sb.branch_id IS NULL OR sl.branch_id = sb.branch_id)),
+          sb.last_updated
+        ))::int,
+        sb.current_qty,
+        sb.current_qty * COALESCE(sb.wac_value, 0),
+        now(),
+        'active'
+      FROM inv_stock_balance sb
+      WHERE sb.current_qty > 0
+        AND EXTRACT(DAY FROM now() - COALESCE(
+          (SELECT MAX(sl.transaction_date) FROM inv_stock_ledger sl WHERE sl.item_id = sb.item_id AND (sb.branch_id IS NULL OR sl.branch_id = sb.branch_id)),
+          sb.last_updated
+        )) >= ${threshold}
+        ${branchCond}
+      ON CONFLICT (branch_id, item_id) DO UPDATE SET
+        last_movement_date = EXCLUDED.last_movement_date,
+        days_no_movement = EXCLUDED.days_no_movement,
+        current_qty = EXCLUDED.current_qty,
+        current_value = EXCLUDED.current_value,
+        flagged_at = now(),
+        status = 'active'
+      RETURNING id
+    `);
+    res.json({ success: true, itemsFlagged: rows.rows.length, threshold });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/dead-stock", async (req, res) => {
+  try {
+    const { branchId, status, minDays } = req.query;
+    let conds = [sql`1=1`];
+    if (branchId) conds.push(sql`ds.branch_id = ${branchId}`);
+    if (status && status !== "all") conds.push(sql`ds.status = ${status}`);
+    if (minDays) conds.push(sql`ds.days_no_movement >= ${parseInt(minDays as string)}`);
+    const where = sql.join(conds, sql` AND `);
+    const rows = await db.execute(sql`
+      SELECT ds.*, i.item_code, i.name as item_name, i.unit_of_measure, i.item_type,
+        b.name as branch_name
+      FROM dead_stock_flags ds
+      JOIN inv_items i ON i.id = ds.item_id
+      LEFT JOIN auth_branches b ON b.id = ds.branch_id
+      WHERE ${where}
+      ORDER BY ds.current_value DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/dead-stock/:id/resolve", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    await db.execute(sql`
+      UPDATE dead_stock_flags SET status = 'resolved', resolved_at = now(), resolved_by = ${req.body.resolvedBy || null}
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/forecasting/projections", async (req, res) => {
+  try {
+    const { branchId, days } = req.query;
+    const projDays = parseInt(days as string) || 30;
+    const branchCond = branchId ? sql`AND ch.branch_id = ${branchId}` : sql``;
+
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const periods: { m: number; y: number }[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      periods.push({ m: d.getMonth() + 1, y: d.getFullYear() });
+    }
+    const periodConds = periods.map(p => sql`(ch.period_month = ${p.m} AND ch.period_year = ${p.y})`);
+
+    const rows = await db.execute(sql`
+      SELECT i.id as item_id, i.item_code, i.name as item_name, i.unit_of_measure, i.item_type,
+        COALESCE(agg_sb.total_qty, 0) as current_stock,
+        COALESCE(agg_sb.avg_cost, 0) as unit_cost,
+        COALESCE(mac.avg_adc, 0) as avg_daily_consumption,
+        COALESCE(mac.avg_monthly_qty, 0) as avg_monthly_consumption,
+        p.reorder_level, p.max_level, p.lead_time_days, p.seasonal_multipliers
+      FROM inv_items i
+      LEFT JOIN (
+        SELECT item_id, ${branchId ? sql`branch_id,` : sql``} SUM(current_qty) as total_qty, AVG(NULLIF(wac_value,0)) as avg_cost
+        FROM inv_stock_balance ${branchId ? sql`WHERE branch_id = ${branchId}` : sql``}
+        GROUP BY item_id ${branchId ? sql`, branch_id` : sql``}
+      ) agg_sb ON agg_sb.item_id = i.id
+      LEFT JOIN (
+        SELECT ch.item_id,
+          AVG(ch.avg_daily_consumption) as avg_adc,
+          AVG(ch.total_issued_qty) as avg_monthly_qty
+        FROM consumption_history ch
+        WHERE (${sql.join(periodConds, sql` OR `)}) ${branchCond}
+        GROUP BY ch.item_id
+      ) mac ON mac.item_id = i.id
+      LEFT JOIN par_levels p ON p.item_id = i.id ${branchId ? sql`AND p.branch_id = ${branchId}` : sql``}
+      WHERE i.is_active = true AND COALESCE(mac.avg_adc, 0) > 0
+      ORDER BY mac.avg_adc DESC
+    `);
+
+    const projections = (rows.rows as any[]).map(r => {
+      const adc = parseFloat(r.avg_daily_consumption);
+      const seasonals = r.seasonal_multipliers || {};
+      const factor = seasonals[String(currentMonth)] || 1;
+      const adjustedAdc = adc * factor;
+      const projectedConsumption = adjustedAdc * projDays;
+      const currentStock = parseFloat(r.current_stock);
+      const daysOfStock = adjustedAdc > 0 ? Math.floor(currentStock / adjustedAdc) : 999;
+      const reorderLevel = parseFloat(r.reorder_level || "0");
+      const maxLevel = parseFloat(r.max_level || "0");
+      const recommendedPurchase = Math.max(0, maxLevel - currentStock + projectedConsumption);
+      return {
+        ...r,
+        adjusted_daily_consumption: adjustedAdc.toFixed(4),
+        projected_consumption: projectedConsumption.toFixed(2),
+        days_of_stock: daysOfStock,
+        recommended_purchase_qty: recommendedPurchase.toFixed(2),
+        estimated_purchase_value: (recommendedPurchase * parseFloat(r.unit_cost)).toFixed(2),
+        stock_status: daysOfStock < 7 ? "critical" : daysOfStock < 14 ? "low" : daysOfStock < 30 ? "adequate" : "surplus",
+        seasonal_factor: factor,
+      };
+    });
+
+    res.json(projections);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/forecasting/trends/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+    const branchCond = branchId ? sql`AND ch.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ch.period_month, ch.period_year, ch.total_issued_qty, ch.total_issued_value, ch.avg_daily_consumption
+      FROM consumption_history ch
+      WHERE ch.item_id = ${itemId} ${branchCond}
+      ORDER BY ch.period_year ASC, ch.period_month ASC
+      LIMIT 12
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/forecasting/dashboard-stats", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const branchCond = branchId ? sql`AND branch_id = ${branchId}` : sql``;
+
+    const deadCount = await db.execute(sql`SELECT count(*)::int as cnt, COALESCE(SUM(current_value),0) as total_value FROM dead_stock_flags WHERE status = 'active' ${branchCond}`);
+    const draftIndents = await db.execute(sql`SELECT count(*)::int as cnt FROM auto_indents WHERE status = 'draft' ${branchCond}`);
+    const belowReorder = await db.execute(sql`
+      SELECT count(*)::int as cnt FROM par_levels p
+      LEFT JOIN inv_stock_balance sb ON sb.item_id = p.item_id AND (p.branch_id IS NULL OR sb.branch_id = p.branch_id)
+      WHERE COALESCE(sb.current_qty, 0) < p.reorder_level AND p.reorder_level > 0 ${branchCond}
+    `);
+    const parReviewNeeded = await db.execute(sql`
+      SELECT count(*)::int as cnt FROM par_levels WHERE revision_basis = 'manual' ${branchCond}
+    `);
+
+    const ds = deadCount.rows[0] as any;
+    const di = draftIndents.rows[0] as any;
+    const br = belowReorder.rows[0] as any;
+    const pr = parReviewNeeded.rows[0] as any;
+    res.json({
+      deadStockCount: ds.cnt, deadStockValue: parseFloat(ds.total_value),
+      draftIndentCount: di.cnt,
+      belowReorderCount: br.cnt,
+      parReviewCount: pr.cnt,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
