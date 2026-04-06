@@ -402,7 +402,7 @@ router.get("/inventory/items", async (req, res) => {
       .orderBy(invItemsTable.name)
       .$dynamic();
     const conds = [];
-    if (search) conds.push(sql`(${invItemsTable.name} ILIKE ${'%' + search + '%'} OR ${invItemsTable.itemCode} ILIKE ${'%' + search + '%'} OR ${invItemsTable.genericName} ILIKE ${'%' + search + '%'})`);
+    if (search) conds.push(sql`(${invItemsTable.name} ILIKE ${'%' + search + '%'} OR ${invItemsTable.itemCode} ILIKE ${'%' + search + '%'} OR ${invItemsTable.genericName} ILIKE ${'%' + search + '%'} OR ${invItemsTable.barcode} ILIKE ${'%' + search + '%'})`);
     if (categoryId) conds.push(eq(invItemsTable.categoryId, categoryId));
     if (subCategoryId) conds.push(eq(invItemsTable.subCategoryId, subCategoryId));
     if (itemType) conds.push(eq(invItemsTable.itemType, itemType));

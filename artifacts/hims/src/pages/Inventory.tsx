@@ -13,8 +13,9 @@ import {
   Plus, Search, AlertTriangle, TrendingUp, TrendingDown,
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
-  X, Printer, Bell, ShieldAlert, FileSpreadsheet,
+  X, Printer, Bell, ShieldAlert, FileSpreadsheet, ScanLine,
 } from "lucide-react";
+import { BarcodeScanner } from "@/components/BarcodeScanner";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import { jsPDF } from "jspdf";
@@ -553,6 +554,7 @@ function ItemsTab() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input placeholder="Search by name, code, or generic name..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
           </div>
+          <BarcodeScanner onScan={(code) => setSearch(code)} buttonSize="sm" buttonVariant="outline" label="Scan" />
           <Button variant="outline" size="sm" onClick={() => setShowFilters(!showFilters)} className={activeFilterCount > 0 ? "border-blue-400 text-blue-700" : ""}>
             <Filter className="h-3.5 w-3.5 mr-1" />Filters{activeFilterCount > 0 && ` (${activeFilterCount})`}
           </Button>
@@ -1290,7 +1292,7 @@ function IndentsTab() {
   };
 
   const filteredSearchItems = allItems.filter((it: any) =>
-    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
+    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase()) || it.barcode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
     !indentItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
@@ -1372,8 +1374,17 @@ function IndentsTab() {
           )}
 
           <div className="relative mb-3">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items by name or code..." className="pl-9 h-9 text-sm" />
+            <div className="flex gap-2 items-center">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items or scan barcode..." className="pl-9 h-9 text-sm" />
+              </div>
+              <BarcodeScanner onScan={(code) => {
+                const match = allItems.find((it: any) => it.barcode === code || it.itemCode === code);
+                if (match) { addItem(match); }
+                else { setItemSearch(code); }
+              }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+            </div>
             {itemSearch && filteredSearchItems.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredSearchItems.map((it: any) => (
@@ -1842,7 +1853,7 @@ function PurchaseOrdersTab() {
   };
 
   const filteredSearchItems = allItems.filter((it: any) =>
-    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
+    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase()) || it.barcode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
     !poLineItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
@@ -1887,8 +1898,17 @@ function PurchaseOrdersTab() {
           <h4 className="text-sm font-semibold mb-3">Line Items ({poLineItems.length})</h4>
 
           <div className="relative mb-3">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items by name or code..." className="pl-9 h-9 text-sm" />
+            <div className="flex gap-2 items-center">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items or scan barcode..." className="pl-9 h-9 text-sm" />
+              </div>
+              <BarcodeScanner onScan={(code) => {
+                const match = allItems.find((it: any) => it.barcode === code || it.itemCode === code);
+                if (match) { addLineItem(match); }
+                else { setItemSearch(code); }
+              }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+            </div>
             {itemSearch && filteredSearchItems.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredSearchItems.map((it: any) => (
@@ -2313,7 +2333,7 @@ function GrnTab() {
   const openDetail = (g: any) => { setDetailGrn(g); setSelectedId(g.id); setView("detail"); };
 
   const filteredSearchItems = allItems.filter((it: any) =>
-    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
+    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase()) || it.barcode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
     !lineItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
@@ -2402,8 +2422,17 @@ function GrnTab() {
 
           {grnType === "manual" && (
             <div className="relative mb-3">
-              <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-              <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items..." className="pl-9 h-9 text-sm" />
+              <div className="flex gap-2 items-center">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items or scan barcode..." className="pl-9 h-9 text-sm" />
+                </div>
+                <BarcodeScanner onScan={(code) => {
+                  const match = allItems.find((it: any) => it.barcode === code || it.itemCode === code);
+                  if (match) { addManualItem(match); }
+                  else { setItemSearch(code); }
+                }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+              </div>
               {itemSearch && filteredSearchItems.length > 0 && (
                 <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                   {filteredSearchItems.map((it: any) => (
@@ -2823,7 +2852,7 @@ function StockLedgerTab() {
   const openItemDetail = (itemId: number) => { setSelectedItemId(itemId); setView("item-detail"); };
 
   const filteredIssueItems = allItems.filter((it: any) =>
-    (it.name?.toLowerCase().includes(issueSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(issueSearch.toLowerCase())) &&
+    (it.name?.toLowerCase().includes(issueSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(issueSearch.toLowerCase()) || it.barcode?.toLowerCase().includes(issueSearch.toLowerCase())) &&
     !issueItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
@@ -2999,8 +3028,17 @@ function StockLedgerTab() {
         <div className="border-t pt-4">
           <h4 className="text-sm font-semibold mb-3">Items to Issue</h4>
           <div className="relative mb-3">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input value={issueSearch} onChange={e => setIssueSearch(e.target.value)} placeholder="Search items to issue..." className="pl-9 h-9 text-sm" />
+            <div className="flex gap-2 items-center">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input value={issueSearch} onChange={e => setIssueSearch(e.target.value)} placeholder="Search items or scan barcode..." className="pl-9 h-9 text-sm" />
+              </div>
+              <BarcodeScanner onScan={(code) => {
+                const match = allItems.find((it: any) => it.barcode === code || it.itemCode === code);
+                if (match) { setIssueItems([...issueItems, { itemId: match.id, itemName: match.name, qty: 1, batchNo: "" }]); }
+                else { setIssueSearch(code); }
+              }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+            </div>
             {issueSearch && filteredIssueItems.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredIssueItems.map((it: any) => (
@@ -3663,6 +3701,7 @@ function StockLedgerTab() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input placeholder="Search stock..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9 h-8 text-xs" />
             </div>
+            <BarcodeScanner onScan={(code) => setSearch(code)} buttonSize="sm" buttonVariant="outline" label="Scan" buttonClassName="h-8 text-xs" />
             <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />Low Stock</label>
             <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={expiringOnly} onChange={e => setExpiringOnly(e.target.checked)} />Expiring</label>
           </>
@@ -3834,7 +3873,7 @@ function TransfersTab() {
   };
 
   const filteredSearchItems = allItems.filter((it: any) =>
-    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
+    (it.name?.toLowerCase().includes(itemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(itemSearch.toLowerCase()) || it.barcode?.toLowerCase().includes(itemSearch.toLowerCase())) &&
     !lineItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
@@ -3911,8 +3950,17 @@ function TransfersTab() {
         <div className="border-t pt-4">
           <h4 className="text-sm font-semibold mb-3">Items to Transfer ({lineItems.length})</h4>
           <div className="relative mb-3">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items to add..." className="pl-9 h-9 text-sm" />
+            <div className="flex gap-2 items-center">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search items or scan barcode..." className="pl-9 h-9 text-sm" />
+              </div>
+              <BarcodeScanner onScan={(code) => {
+                const match = allItems.find((it: any) => it.barcode === code || it.itemCode === code);
+                if (match) { addItem(match); }
+                else { setItemSearch(code); }
+              }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+            </div>
             {itemSearch && filteredSearchItems.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredSearchItems.map((it: any) => (
@@ -4330,8 +4378,13 @@ function DisposalTab() {
         <div>
           <h4 className="text-sm font-semibold mb-3">Items for Disposal</h4>
           <div className="relative mb-3">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search stock items to add (by name or code)..." className="pl-9 h-9 text-sm" />
+            <div className="flex gap-2 items-center">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Search stock items or scan barcode..." className="pl-9 h-9 text-sm" />
+              </div>
+              <BarcodeScanner onScan={(code) => setItemSearch(code)} buttonSize="sm" buttonVariant="outline" label="Scan" />
+            </div>
             {itemSearch && filteredStock.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-56 overflow-y-auto">
                 {filteredStock.map((s: any) => (

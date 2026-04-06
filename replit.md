@@ -77,6 +77,13 @@ Ready-to-connect APIs under `/api/inventory/integration/` for linking inventory 
 - **Barcode/RFID** (`GET /barcode-lookup`, `POST /barcode-lookup-bulk`, `PUT /barcode-assign/:itemId`): Single/bulk item lookup by barcode or item_code with batch details; barcode assignment with uniqueness check. Column: `inv_items.barcode` (indexed).
 - **Schema**: `inv_items.barcode` (varchar(50), indexed); `inv_billing_queue`, `inv_accounts_payable`, `inv_pos_transactions` tables.
 
+### Barcode / QR Code Scanner (Frontend)
+Camera-based barcode and QR code scanning integrated across all item-search contexts using `html5-qrcode` library:
+- **Component**: `artifacts/hims/src/components/BarcodeScanner.tsx` -- reusable scanner dialog with camera access, supports 1D barcodes (Code 128, EAN, UPC) and 2D codes (QR, Data Matrix).
+- **Integrated screens** (8 total): Item Master search, Indent item add, Purchase Order item add, GRN manual entry item add, Issue Note item add, Stock Balance search, Transfer item add, Disposal item add.
+- **Scan behavior**: On scan, matches scanned code against item `barcode` or `itemCode` fields. If exact match found, auto-adds the item to the form. If no match, populates the search field with the scanned code for manual selection.
+- **Backend**: Item listing API (`GET /inventory/items`) search also matches on `barcode` column in addition to name, itemCode, genericName.
+
 ### Authentication & Authorization Module
 JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 
