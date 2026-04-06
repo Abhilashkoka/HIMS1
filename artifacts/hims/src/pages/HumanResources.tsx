@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import AnalyticsTab from "./hr/AnalyticsTab";
 import AppraisalTab from "./hr/AppraisalTab";
+import AttendanceBiometricsTab from "./hr/AttendanceBiometricsTab";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -24,7 +25,7 @@ function useFetch<T>(key: string[], url: string) {
 
 const tabs = [
   { value: "employees", label: "Employee Directory", icon: <Users className="h-3.5 w-3.5 mr-1" /> },
-  { value: "attendance", label: "Attendance", icon: <Clock className="h-3.5 w-3.5 mr-1" /> },
+  { value: "attendance", label: "Attendance & Biometrics", icon: <Clock className="h-3.5 w-3.5 mr-1" /> },
   { value: "leaves", label: "Leave Management", icon: <CalendarDays className="h-3.5 w-3.5 mr-1" /> },
   { value: "payroll", label: "Payroll", icon: <Wallet className="h-3.5 w-3.5 mr-1" /> },
   { value: "roster", label: "Duty Roster", icon: <ClipboardList className="h-3.5 w-3.5 mr-1" /> },
@@ -65,7 +66,7 @@ export default function HumanResources() {
       </div>
 
       {activeTab === "employees" && <EmployeesTab />}
-      {activeTab === "attendance" && <AttendanceTab />}
+      {activeTab === "attendance" && <AttendanceBiometricsTab />}
       {activeTab === "leaves" && <LeavesTab />}
       {activeTab === "payroll" && <PayrollTab />}
       {activeTab === "roster" && <DutyRosterTab />}

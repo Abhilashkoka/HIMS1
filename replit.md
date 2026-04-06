@@ -100,7 +100,7 @@ The system includes comprehensive modules for:
 ### Human Resources Module
 Full HR management system with 8 sub-modules:
 - **Employee Master**: Employee directory with auto-generated codes (EMP-XXXXX), 16 employment types, department/designation assignment, salary, identity documents (Aadhaar/PAN), and bank details.
-- **Attendance**: Daily attendance with biometric/manual/app sources, shift assignment, check-in/out tracking.
+- **Attendance & Biometrics**: Comprehensive attendance module with 4 views: (1) Real-time Dashboard with 6 KPI cards, attendance status/source pie charts, device status panel, 7-day trend line chart, shift-wise bar chart, department-wise stacked bar chart; (2) Shift-wise Tracking with collapsible shift cards showing per-employee check-in/out, department, source, overtime; (3) Biometric Logs viewer with device filter, showing punch time/type/device/location/verification mode/temperature/processed status; (4) Device Management for registering/syncing biometric devices (fingerprint/face/iris/RFID) with IP, serial number, location, department, online/offline status. Tables: `hr_biometric_devices` (6 seeded), `hr_biometric_logs`. API: `/hr/attendance-dashboard`, `/hr/attendance-by-shift`, `/hr/biometric-devices`, `/hr/biometric-logs`.
 - **Leave Management**: Leave application workflow with 7 leave types (CL/EL/SL/ML/PL/CO/LWP), approval/rejection actions.
 - **Payroll**: Monthly payroll batch processing with auto-computed payslips (basic + HRA 40% + conveyance + medical; deductions: PF 12%, ESI 0.75%, PT, TDS). Idempotent processing guards.
 - **Duty Roster**: Shift-based duty assignments with 4 predefined shifts (Morning/General/Evening/Night).
@@ -112,7 +112,7 @@ Full HR management system with 8 sub-modules:
 - **Analytics & Reports**: Management dashboard with KPI cards (headcount, attrition rate, payroll cost, pending leaves, open positions, compliance %) and 7 chart sections: headcount by department/type/gender, monthly joining vs attrition trends, separation breakdown, payroll cost analysis (area charts + summary table), leave utilization, compliance MIS with overdue alerts, training & recruitment pipeline. Uses Recharts.
 - **Performance Appraisal**: Full appraisal lifecycle with cycle management (annual/half-yearly/quarterly/probation), KRA tracking with weightage and targets, 4-step workflow (pending -> self-assessed -> peer-reviewed -> completed). Self-assessment with rating & comments, peer review with reviewer selection, HOD sign-off with final rating & recommendation (promotion/increment/retention/PIP/no-change). Bulk appraisal creation for all active employees. Unique constraint on (employee_id, cycle_id).
 
-Key files: `lib/db/src/schema/hr.ts` (22 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend), `artifacts/hims/src/pages/hr/AnalyticsTab.tsx` (analytics), `artifacts/hims/src/pages/hr/AppraisalTab.tsx` (appraisals).
+Key files: `lib/db/src/schema/hr.ts` (24 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend), `artifacts/hims/src/pages/hr/AttendanceBiometricsTab.tsx` (attendance & biometrics), `artifacts/hims/src/pages/hr/AnalyticsTab.tsx` (analytics), `artifacts/hims/src/pages/hr/AppraisalTab.tsx` (appraisals).
 API base: `/api/hr/*`. Frontend route: `/hr`.
 
 ### Database Schema

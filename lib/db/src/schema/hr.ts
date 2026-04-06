@@ -83,6 +83,34 @@ export const hrAttendanceTable = pgTable("hr_attendance", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const hrBiometricDevicesTable = pgTable("hr_biometric_devices", {
+  id: serial("id").primaryKey(),
+  deviceCode: varchar("device_code", { length: 50 }).notNull().unique(),
+  name: varchar("name", { length: 150 }).notNull(),
+  type: varchar("type", { length: 30 }).notNull().default("fingerprint"),
+  location: varchar("location", { length: 200 }),
+  departmentId: integer("department_id").references(() => departmentsTable.id),
+  ipAddress: varchar("ip_address", { length: 45 }),
+  serialNumber: varchar("serial_number", { length: 100 }),
+  status: varchar("status", { length: 20 }).notNull().default("active"),
+  lastSync: timestamp("last_sync", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hrBiometricLogsTable = pgTable("hr_biometric_logs", {
+  id: serial("id").primaryKey(),
+  deviceId: integer("device_id").notNull().references(() => hrBiometricDevicesTable.id),
+  employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
+  punchType: varchar("punch_type", { length: 10 }).notNull(),
+  punchTime: timestamp("punch_time", { withTimezone: true }).notNull(),
+  verificationMode: varchar("verification_mode", { length: 20 }).notNull().default("fingerprint"),
+  temperature: numeric("temperature", { precision: 4, scale: 1 }),
+  photoUrl: varchar("photo_url", { length: 500 }),
+  isProcessed: boolean("is_processed").notNull().default(false),
+  attendanceId: integer("attendance_id").references(() => hrAttendanceTable.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const hrLeaveTypesTable = pgTable("hr_leave_types", {
   id: serial("id").primaryKey(),
   name: varchar("name", { length: 100 }).notNull().unique(),
@@ -245,6 +273,8 @@ export const insertHrEmployeeSchema = createInsertSchema(hrEmployeesTable).omit(
 export const insertHrRoleSchema = createInsertSchema(hrRolesTable).omit({ id: true, assignedAt: true });
 export const insertHrShiftSchema = createInsertSchema(hrShiftsTable).omit({ id: true, createdAt: true });
 export const insertHrAttendanceSchema = createInsertSchema(hrAttendanceTable).omit({ id: true, createdAt: true });
+export const insertHrBiometricDeviceSchema = createInsertSchema(hrBiometricDevicesTable).omit({ id: true, createdAt: true });
+export const insertHrBiometricLogSchema = createInsertSchema(hrBiometricLogsTable).omit({ id: true, createdAt: true });
 export const insertHrLeaveTypeSchema = createInsertSchema(hrLeaveTypesTable).omit({ id: true, createdAt: true });
 export const insertHrLeaveSchema = createInsertSchema(hrLeavesTable).omit({ id: true, createdAt: true, appliedAt: true });
 export const insertHrDutyRosterSchema = createInsertSchema(hrDutyRosterTable).omit({ id: true, createdAt: true });
@@ -364,6 +394,8 @@ export type HrSeparation = typeof hrSeparationsTable.$inferSelect;
 export type HrClearanceItem = typeof hrClearanceItemsTable.$inferSelect;
 export type HrFnfSettlement = typeof hrFnfSettlementsTable.$inferSelect;
 
+export type HrBiometricDevice = typeof hrBiometricDevicesTable.$inferSelect;
+export type HrBiometricLog = typeof hrBiometricLogsTable.$inferSelect;
 export type HrEmployee = typeof hrEmployeesTable.$inferSelect;
 export type HrDesignation = typeof hrDesignationsTable.$inferSelect;
 export type HrShift = typeof hrShiftsTable.$inferSelect;

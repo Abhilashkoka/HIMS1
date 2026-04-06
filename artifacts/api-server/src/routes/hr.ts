@@ -5,6 +5,7 @@ import { eq, desc, and, gte, lte, sql, ilike, or } from "drizzle-orm";
 import {
   hrEmployeesTable, hrDesignationsTable, hrRolesTable,
   hrShiftsTable, hrAttendanceTable,
+  hrBiometricDevicesTable, hrBiometricLogsTable,
   hrLeaveTypesTable, hrLeavesTable,
   hrDutyRosterTable,
   hrPayrollTable, hrPayslipsTable,
@@ -1233,6 +1234,247 @@ router.delete("/hr/kras/:id", async (req, res) => {
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
     await db.delete(hrKrasTable).where(eq(hrKrasTable.id, id));
     res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Biometric Devices ───
+router.get("/hr/biometric-devices", async (_req, res) => {
+  try {
+    const rows = await db
+      .select({
+        device: hrBiometricDevicesTable,
+        departmentName: departmentsTable.name,
+      })
+      .from(hrBiometricDevicesTable)
+      .leftJoin(departmentsTable, eq(hrBiometricDevicesTable.departmentId, departmentsTable.id))
+      .orderBy(hrBiometricDevicesTable.name);
+    res.json(rows.map((r) => ({ ...r.device, departmentName: r.departmentName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/biometric-devices", async (req, res) => {
+  const body = z.object({
+    deviceCode: z.string(), name: z.string(), type: z.string().optional(),
+    location: z.string().optional(), departmentId: z.number().optional(),
+    ipAddress: z.string().optional(), serialNumber: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrBiometricDevicesTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/biometric-devices/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    name: z.string().optional(), status: z.string().optional(),
+    location: z.string().optional(), ipAddress: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.update(hrBiometricDevicesTable).set(body.data).where(eq(hrBiometricDevicesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Device not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/biometric-devices/:id/sync", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(hrBiometricDevicesTable)
+      .set({ lastSync: new Date(), status: "active" })
+      .where(eq(hrBiometricDevicesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Device not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Biometric Logs ───
+router.get("/hr/biometric-logs", async (req, res) => {
+  const dateStr = req.query.date as string | undefined;
+  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const deviceId = req.query.deviceId ? parseInt(req.query.deviceId as string) : undefined;
+  try {
+    let q = db
+      .select({
+        log: hrBiometricLogsTable,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        employeeCode: hrEmployeesTable.employeeCode,
+        deviceName: hrBiometricDevicesTable.name,
+        deviceLocation: hrBiometricDevicesTable.location,
+      })
+      .from(hrBiometricLogsTable)
+      .leftJoin(hrEmployeesTable, eq(hrBiometricLogsTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrBiometricDevicesTable, eq(hrBiometricLogsTable.deviceId, hrBiometricDevicesTable.id))
+      .orderBy(desc(hrBiometricLogsTable.punchTime))
+      .$dynamic();
+    const conds = [];
+    if (dateStr) {
+      conds.push(gte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T00:00:00")));
+      conds.push(lte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T23:59:59")));
+    }
+    if (empId) conds.push(eq(hrBiometricLogsTable.employeeId, empId));
+    if (deviceId) conds.push(eq(hrBiometricLogsTable.deviceId, deviceId));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map((r) => ({
+      ...r.log, employeeName: r.employeeName, employeeCode: r.employeeCode,
+      deviceName: r.deviceName, deviceLocation: r.deviceLocation,
+    })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/biometric-logs", async (req, res) => {
+  const body = z.object({
+    deviceId: z.number(), employeeId: z.number(),
+    punchType: z.enum(["in", "out"]),
+    punchTime: z.string(),
+    verificationMode: z.string().optional(),
+    temperature: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(hrBiometricLogsTable).values({
+      ...body.data,
+      punchTime: new Date(body.data.punchTime),
+    }).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Attendance Dashboard (real-time stats) ───
+router.get("/hr/attendance-dashboard", async (req, res) => {
+  const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
+  try {
+    const totalActive = await db.select({ count: sql<number>`count(*)::int` })
+      .from(hrEmployeesTable)
+      .where(eq(hrEmployeesTable.status, "active"));
+
+    const attendanceRows = await db
+      .select({
+        attendance: hrAttendanceTable,
+        shiftName: hrShiftsTable.name,
+        shiftStart: hrShiftsTable.startTime,
+        shiftEnd: hrShiftsTable.endTime,
+        departmentId: hrEmployeesTable.departmentId,
+      })
+      .from(hrAttendanceTable)
+      .leftJoin(hrEmployeesTable, eq(hrAttendanceTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
+      .where(eq(hrAttendanceTable.date, dateStr));
+
+    const present = attendanceRows.filter(r => r.attendance.status === "present").length;
+    const absent = attendanceRows.filter(r => r.attendance.status === "absent").length;
+    const late = attendanceRows.filter(r => r.attendance.status === "late").length;
+    const halfDay = attendanceRows.filter(r => r.attendance.status === "half-day").length;
+    const onLeave = attendanceRows.filter(r => r.attendance.status === "on-leave").length;
+    const totalEmp = totalActive[0]?.count ?? 0;
+    const notMarked = totalEmp - attendanceRows.length;
+
+    const shiftBreakdown: Record<string, { total: number; present: number; late: number; absent: number }> = {};
+    attendanceRows.forEach(r => {
+      const sn = r.shiftName || "Unassigned";
+      if (!shiftBreakdown[sn]) shiftBreakdown[sn] = { total: 0, present: 0, late: 0, absent: 0 };
+      shiftBreakdown[sn].total++;
+      if (r.attendance.status === "present") shiftBreakdown[sn].present++;
+      else if (r.attendance.status === "late") shiftBreakdown[sn].late++;
+      else if (r.attendance.status === "absent") shiftBreakdown[sn].absent++;
+    });
+
+    const deptBreakdown: Record<number, { present: number; absent: number; late: number }> = {};
+    attendanceRows.forEach(r => {
+      const did = r.departmentId ?? 0;
+      if (!deptBreakdown[did]) deptBreakdown[did] = { present: 0, absent: 0, late: 0 };
+      if (r.attendance.status === "present") deptBreakdown[did].present++;
+      else if (r.attendance.status === "absent") deptBreakdown[did].absent++;
+      else if (r.attendance.status === "late") deptBreakdown[did].late++;
+    });
+
+    const departments = await db.select().from(departmentsTable);
+    const deptMap = Object.fromEntries(departments.map(d => [d.id, d.name]));
+
+    const deptStats = Object.entries(deptBreakdown).map(([did, v]) => ({
+      departmentId: parseInt(did),
+      departmentName: deptMap[parseInt(did)] || "Unknown",
+      ...v,
+    }));
+
+    const biometricLogs = await db.select({ count: sql<number>`count(*)::int` })
+      .from(hrBiometricLogsTable)
+      .where(and(
+        gte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T00:00:00")),
+        lte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T23:59:59")),
+      ));
+
+    const devices = await db.select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) filter (where status = 'active')::int`,
+      offline: sql<number>`count(*) filter (where status = 'offline')::int`,
+    }).from(hrBiometricDevicesTable);
+
+    const sourceBreakdown = await db.select({
+      source: hrAttendanceTable.source,
+      count: sql<number>`count(*)::int`,
+    }).from(hrAttendanceTable)
+      .where(eq(hrAttendanceTable.date, dateStr))
+      .groupBy(hrAttendanceTable.source);
+
+    const weeklyTrend = await db.select({
+      date: hrAttendanceTable.date,
+      present: sql<number>`count(*) filter (where ${hrAttendanceTable.status} = 'present')::int`,
+      absent: sql<number>`count(*) filter (where ${hrAttendanceTable.status} = 'absent')::int`,
+      late: sql<number>`count(*) filter (where ${hrAttendanceTable.status} = 'late')::int`,
+    }).from(hrAttendanceTable)
+      .where(gte(hrAttendanceTable.date, sql`(${dateStr}::date - interval '6 days')::date`))
+      .groupBy(hrAttendanceTable.date)
+      .orderBy(hrAttendanceTable.date);
+
+    res.json({
+      date: dateStr,
+      totalEmployees: totalEmp,
+      present, absent, late, halfDay, onLeave, notMarked,
+      attendanceRate: totalEmp > 0 ? Math.round((present + late) / totalEmp * 100) : 0,
+      shiftBreakdown: Object.entries(shiftBreakdown).map(([name, data]) => ({ shiftName: name, ...data })),
+      departmentBreakdown: deptStats,
+      sourceBreakdown,
+      biometricPunches: biometricLogs[0]?.count ?? 0,
+      devices: devices[0] ?? { total: 0, active: 0, offline: 0 },
+      weeklyTrend,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Shift-wise attendance summary ───
+router.get("/hr/attendance-by-shift", async (req, res) => {
+  const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
+  try {
+    const rows = await db
+      .select({
+        shiftId: hrAttendanceTable.shiftId,
+        shiftName: hrShiftsTable.name,
+        shiftStart: hrShiftsTable.startTime,
+        shiftEnd: hrShiftsTable.endTime,
+        isNightShift: hrShiftsTable.isNightShift,
+        employeeId: hrAttendanceTable.employeeId,
+        employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`,
+        employeeCode: hrEmployeesTable.employeeCode,
+        departmentName: departmentsTable.name,
+        status: hrAttendanceTable.status,
+        checkIn: hrAttendanceTable.checkIn,
+        checkOut: hrAttendanceTable.checkOut,
+        overtime: hrAttendanceTable.overtime,
+        source: hrAttendanceTable.source,
+      })
+      .from(hrAttendanceTable)
+      .leftJoin(hrEmployeesTable, eq(hrAttendanceTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .where(eq(hrAttendanceTable.date, dateStr))
+      .orderBy(hrShiftsTable.startTime, hrAttendanceTable.employeeId);
+    res.json(rows);
   } catch (err) { dbError(res, err); }
 });
 
