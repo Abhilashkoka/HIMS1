@@ -8,24 +8,49 @@ import {
   FlaskConical, 
   UserRound, 
   Settings,
-  Pill,
-  ClipboardList,
   Activity,
   Microscope,
   ScanLine,
   Scissors,
   Building2,
   Package,
+  LogOut,
+  Shield,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/contexts/AuthContext";
+
+const ROLE_LABELS: Record<string, string> = {
+  org_admin: "Org Admin",
+  branch_admin: "Branch Admin",
+  doctor: "Doctor",
+  nurse: "Nurse",
+  receptionist: "Receptionist",
+  pharmacist: "Pharmacist",
+  lab_tech: "Lab Tech",
+  store_keeper: "Store Keeper",
+  accountant: "Accountant",
+};
+
+const MODULE_MAP: Record<string, string> = {
+  "/": "dashboard",
+  "/patients": "patients",
+  "/opd": "opd",
+  "/ipd": "ipd",
+  "/operation-theater": "ot",
+  "/appointments": "appointments",
+  "/pathology": "pathology",
+  "/radiology": "radiology",
+  "/lab-reports": "lab_reports",
+  "/doctors": "doctors",
+  "/inventory": "inventory",
+  "/hr": "hr",
+  "/settings": "settings",
+};
 
 const navigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard },
-  {
-    name: "Patients",
-    href: "/patients",
-    icon: Users,
-  },
+  { name: "Patients", href: "/patients", icon: Users },
   { name: "OPD", href: "/opd", icon: Stethoscope },
   { name: "IPD", href: "/ipd", icon: Bed },
   { name: "Operation Theater", href: "/operation-theater", icon: Scissors },
@@ -41,11 +66,18 @@ const navigation = [
 
 export function Sidebar() {
   const [location] = useLocation();
+  const { user, logout, hasPermission } = useAuth();
 
   const isActive = (path: string) => {
     if (path === "/" && location !== "/") return false;
     return location.startsWith(path);
   };
+
+  const visibleNav = navigation.filter(item => {
+    const mod = MODULE_MAP[item.href];
+    if (!mod) return true;
+    return hasPermission(mod);
+  });
 
   return (
     <div className="flex h-full w-64 flex-col bg-sidebar border-r border-sidebar-border">
@@ -57,58 +89,56 @@ export function Sidebar() {
       </div>
       <div className="flex flex-1 flex-col overflow-y-auto pt-4 pb-4">
         <nav className="flex-1 space-y-1 px-4">
-          {navigation.map((item) => {
-            if (item.children) {
-              return (
-                <div key={item.name} className="space-y-1 pb-2">
-                  <div className="flex items-center px-2 py-2 text-sm font-medium text-sidebar-foreground/70">
-                    <item.icon className="mr-3 h-5 w-5 flex-shrink-0" />
-                    {item.name}
-                  </div>
-                  <div className="space-y-1 pl-10">
-                    {item.children.map((subItem) => (
-                      <Link
-                        key={subItem.name}
-                        href={subItem.href}
-                        className={cn(
-                          isActive(subItem.href)
-                            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                            : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                          "group flex items-center rounded-md px-2 py-1.5 text-sm font-medium transition-colors"
-                        )}
-                      >
-                        {subItem.name}
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <Link
-                key={item.name}
-                href={item.href}
+          {visibleNav.map((item) => (
+            <Link
+              key={item.name}
+              href={item.href}
+              className={cn(
+                isActive(item.href)
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                "group flex items-center rounded-md px-2 py-2 text-sm font-medium transition-colors"
+              )}
+            >
+              <item.icon
                 className={cn(
-                  isActive(item.href)
-                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                  "group flex items-center rounded-md px-2 py-2 text-sm font-medium transition-colors"
+                  isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
+                  "mr-3 h-5 w-5 flex-shrink-0"
                 )}
-              >
-                <item.icon
-                  className={cn(
-                    isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
-                    "mr-3 h-5 w-5 flex-shrink-0"
-                  )}
-                  aria-hidden="true"
-                />
-                {item.name}
-              </Link>
-            );
-          })}
+                aria-hidden="true"
+              />
+              {item.name}
+            </Link>
+          ))}
         </nav>
       </div>
+
+      {user && (
+        <div className="border-t border-sidebar-border p-4">
+          <div className="flex items-center gap-3 mb-3">
+            <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center text-xs font-semibold text-primary">
+              {user.fullName.split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-sidebar-foreground truncate">{user.fullName}</p>
+              <div className="flex items-center gap-1.5">
+                <Shield className="h-3 w-3 text-muted-foreground" />
+                <span className="text-xs text-muted-foreground">{ROLE_LABELS[user.role] || user.role}</span>
+              </div>
+              {user.branchName && (
+                <p className="text-xs text-muted-foreground truncate">{user.branchName}</p>
+              )}
+            </div>
+          </div>
+          <button
+            onClick={logout}
+            className="flex items-center gap-2 w-full px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign Out
+          </button>
+        </div>
+      )}
     </div>
   );
 }

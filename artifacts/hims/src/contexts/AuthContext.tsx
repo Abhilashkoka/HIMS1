@@ -1,0 +1,195 @@
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+const INACTIVITY_TIMEOUT = 30 * 60 * 1000;
+const TOKEN_REFRESH_BUFFER = 2 * 60 * 1000;
+
+interface AuthUser {
+  id: number;
+  username: string;
+  fullName: string;
+  email: string | null;
+  role: string;
+  branchId: number | null;
+  branchName: string | null;
+  permissions: string[];
+}
+
+interface AuthState {
+  user: AuthUser | null;
+  accessToken: string | null;
+  refreshToken: string | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+}
+
+interface AuthContextType extends AuthState {
+  login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  hasPermission: (module: string) => boolean;
+  hasRole: (...roles: string[]) => boolean;
+}
+
+const AuthContext = createContext<AuthContextType | null>(null);
+
+function getStored(): { accessToken: string | null; refreshToken: string | null; user: AuthUser | null } {
+  try {
+    const accessToken = localStorage.getItem("hims_access_token");
+    const refreshToken = localStorage.getItem("hims_refresh_token");
+    const userStr = localStorage.getItem("hims_user");
+    const user = userStr ? JSON.parse(userStr) : null;
+    return { accessToken, refreshToken, user };
+  } catch {
+    return { accessToken: null, refreshToken: null, user: null };
+  }
+}
+
+function setStored(accessToken: string, refreshToken: string, user: AuthUser) {
+  localStorage.setItem("hims_access_token", accessToken);
+  localStorage.setItem("hims_refresh_token", refreshToken);
+  localStorage.setItem("hims_user", JSON.stringify(user));
+}
+
+function clearStored() {
+  localStorage.removeItem("hims_access_token");
+  localStorage.removeItem("hims_refresh_token");
+  localStorage.removeItem("hims_user");
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AuthState>({
+    user: null,
+    accessToken: null,
+    refreshToken: null,
+    isAuthenticated: false,
+    isLoading: true,
+  });
+
+  const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const logout = useCallback(async () => {
+    const token = localStorage.getItem("hims_access_token");
+    if (token) {
+      try {
+        await fetch(`${API}/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        });
+      } catch {}
+    }
+    clearStored();
+    setState({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, isLoading: false });
+    if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+  }, []);
+
+  const refreshAccessToken = useCallback(async () => {
+    const stored = getStored();
+    if (!stored.refreshToken) { await logout(); return; }
+
+    try {
+      const res = await fetch(`${API}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: stored.refreshToken }),
+      });
+      if (!res.ok) { await logout(); return; }
+      const data = await res.json();
+      localStorage.setItem("hims_access_token", data.accessToken);
+      localStorage.setItem("hims_refresh_token", data.refreshToken);
+      setState(prev => ({ ...prev, accessToken: data.accessToken, refreshToken: data.refreshToken }));
+      scheduleTokenRefresh();
+    } catch { await logout(); }
+  }, [logout]);
+
+  const scheduleTokenRefresh = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => { refreshAccessToken(); }, 13 * 60 * 1000);
+  }, [refreshAccessToken]);
+
+  const resetInactivityTimer = useCallback(() => {
+    if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    if (!state.isAuthenticated && !getStored().accessToken) return;
+    inactivityTimerRef.current = setTimeout(() => { logout(); }, INACTIVITY_TIMEOUT);
+  }, [state.isAuthenticated, logout]);
+
+  useEffect(() => {
+    const stored = getStored();
+    if (stored.accessToken && stored.user) {
+      setState({
+        user: stored.user,
+        accessToken: stored.accessToken,
+        refreshToken: stored.refreshToken,
+        isAuthenticated: true,
+        isLoading: false,
+      });
+    } else {
+      setState(prev => ({ ...prev, isLoading: false }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!state.isAuthenticated) return;
+    resetInactivityTimer();
+    scheduleTokenRefresh();
+    const events = ["mousedown", "keydown", "scroll", "touchstart"];
+    const handler = () => resetInactivityTimer();
+    events.forEach(e => window.addEventListener(e, handler));
+    return () => {
+      events.forEach(e => window.removeEventListener(e, handler));
+      if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, [state.isAuthenticated, resetInactivityTimer, scheduleTokenRefresh]);
+
+  const login = async (username: string, password: string) => {
+    try {
+      const res = await fetch(`${API}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: "Login failed" }));
+        return { success: false, error: err.error || "Login failed" };
+      }
+      const data = await res.json();
+      setStored(data.accessToken, data.refreshToken, data.user);
+      setState({
+        user: data.user,
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        isAuthenticated: true,
+        isLoading: false,
+      });
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || "Network error" };
+    }
+  };
+
+  const hasPermission = (module: string) => {
+    if (!state.user) return false;
+    if (state.user.permissions.includes("*")) return true;
+    return state.user.permissions.includes(module);
+  };
+
+  const hasRole = (...roles: string[]) => {
+    if (!state.user) return false;
+    if (state.user.role === "org_admin") return true;
+    return roles.includes(state.user.role);
+  };
+
+  return (
+    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
+  return ctx;
+}

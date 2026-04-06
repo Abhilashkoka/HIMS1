@@ -16,3 +16,4 @@ export * from "./operation-theater";
 export * from "./pathology";
 export * from "./hr";
 export * from "./inventory";
+export * from "./auth";

@@ -19,9 +19,11 @@ import casesRouter from "./cases";
 import otRouter from "./operation-theater";
 import hrRouter from "./hr";
 import inventoryRouter from "./inventory";
+import authRouter from "./auth";
 
 const router: IRouter = Router();
 
+router.use(authRouter);
 router.use(healthRouter);
 router.use(casesRouter);
 router.use(otRouter);

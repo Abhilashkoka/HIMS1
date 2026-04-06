@@ -1,0 +1,131 @@
+import { useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Activity, LogIn, AlertCircle, Eye, EyeOff } from "lucide-react";
+
+export default function Login() {
+  const { login } = useAuth();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    const result = await login(username, password);
+    setLoading(false);
+    if (!result.success) {
+      setError(result.error || "Login failed");
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50">
+      <div className="w-full max-w-md">
+        <div className="bg-white rounded-lg border shadow-sm p-8">
+          <div className="flex items-center justify-center mb-8">
+            <Activity className="h-8 w-8 text-primary mr-2" />
+            <span className="text-2xl font-bold text-gray-900">MedCore HIMS</span>
+          </div>
+
+          <div className="text-center mb-6">
+            <h1 className="text-xl font-semibold text-gray-900">Sign in to your account</h1>
+            <p className="text-sm text-muted-foreground mt-1">Hospital Information Management System</p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error && (
+              <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm">
+                <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                {error}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <Label htmlFor="username">Username</Label>
+              <Input
+                id="username"
+                type="text"
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                placeholder="Enter your username"
+                autoComplete="username"
+                autoFocus
+                required
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="password">Password</Label>
+              <div className="relative">
+                <Input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
+                  required
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  onClick={() => setShowPassword(!showPassword)}
+                  tabIndex={-1}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <Button type="submit" className="w-full" disabled={loading || !username || !password}>
+              {loading ? (
+                <span className="flex items-center gap-2">
+                  <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  Signing in...
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <LogIn className="h-4 w-4" />
+                  Sign In
+                </span>
+              )}
+            </Button>
+          </form>
+
+          <div className="mt-6 pt-6 border-t">
+            <p className="text-xs text-muted-foreground text-center mb-3">Demo Credentials</p>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Admin</p>
+                <p className="text-muted-foreground">admin / admin123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Doctor</p>
+                <p className="text-muted-foreground">dr.sharma / doctor123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Receptionist</p>
+                <p className="text-muted-foreground">reception.raj / reception123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Lab Tech</p>
+                <p className="text-muted-foreground">lab.anita / lab123</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p className="text-xs text-muted-foreground text-center mt-4">
+          Auto-logout after 30 minutes of inactivity
+        </p>
+      </div>
+    </div>
+  );
+}

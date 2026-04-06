@@ -132,11 +132,25 @@ Database: 14 tables (`inv_categories`, `inv_items`, `inv_vendors`, `inv_indents`
 Key files: `lib/db/src/schema/inventory.ts`, `artifacts/api-server/src/routes/inventory.ts`, `artifacts/hims/src/pages/Inventory.tsx`.
 API base: `/api/inventory/*`. Frontend route: `/inventory`.
 
+### Authentication & Authorization Module
+JWT-based authentication with role-based access control (RBAC):
+- **JWT Login/Logout**: Username + password authentication with bcryptjs hashing. Issues short-lived access tokens (15 min) and long-lived refresh tokens (7 days). Token refresh endpoint rotates both tokens.
+- **Role-Based Access Control (RBAC)**: 9 roles: org_admin, branch_admin, doctor, nurse, receptionist, pharmacist, lab_tech, store_keeper, accountant. Each role has a predefined permission set mapping to HIMS modules. Middleware: `requireAuth`, `requireRole(...)`, `requirePermission(...)`, `branchScope`.
+- **Branch Scoping**: Each user is scoped to a branch. `org_admin` sees all branches. Branch data stored in `auth_branches` table. 3 seeded branches (HQ, North Wing, South Center).
+- **Session Management**: Server-side session tracking with `auth_sessions` table. Auto-logout after 30 minutes of inactivity (checked both server-side and client-side). Client tracks mouse/keyboard/scroll activity to reset timer.
+- **Frontend Auth**: `AuthProvider` context wraps entire app. Login page with demo credentials. Sidebar dynamically filters navigation based on user permissions. User panel shows name, role badge, branch, and sign-out button.
+- **Seeded Users**: 9 demo users across all roles (admin/admin123, dr.sharma/doctor123, nurse.priya/nurse123, reception.raj/reception123, pharma.vikram/pharma123, lab.anita/lab123, store.mohan/store123, acc.deepa/account123, branch.admin/admin123).
+
+Database: 4 tables (`auth_branches`, `auth_users`, `auth_refresh_tokens`, `auth_sessions`).
+Key files: `lib/db/src/schema/auth.ts`, `artifacts/api-server/src/routes/auth.ts`, `artifacts/api-server/src/middleware/auth.ts`, `artifacts/hims/src/contexts/AuthContext.tsx`, `artifacts/hims/src/pages/Login.tsx`.
+API base: `/api/auth/*`. JWT secret: `SESSION_SECRET` env var.
+
 ### Database Schema
-Comprises 62+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, inventory management, and AI-related embeddings.
+Comprises 66+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, inventory management, authentication, and AI-related embeddings.
 
 # External Dependencies
 
 - **AI Provider**: OpenAI (accessed via Replit AI Integrations, no direct API key needed)
 - **PDF Generation**: `pdfkit`, `bwip-js` (for barcodes)
+- **Authentication**: `bcryptjs` (password hashing), `jsonwebtoken` (JWT tokens)
 - **SMS Integration**: Twilio (requires configuration with `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` for critical alerts)

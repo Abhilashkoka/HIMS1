@@ -1,0 +1,80 @@
+import { pgTable, serial, varchar, text, boolean, timestamp, integer } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+
+export const authBranchesTable = pgTable("auth_branches", {
+  id: serial("id").primaryKey(),
+  code: varchar("code", { length: 20 }).notNull().unique(),
+  name: varchar("name", { length: 200 }).notNull(),
+  address: text("address"),
+  city: varchar("city", { length: 100 }),
+  state: varchar("state", { length: 100 }),
+  phone: varchar("phone", { length: 20 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authUsersTable = pgTable("auth_users", {
+  id: serial("id").primaryKey(),
+  username: varchar("username", { length: 100 }).notNull().unique(),
+  passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  fullName: varchar("full_name", { length: 200 }).notNull(),
+  email: varchar("email", { length: 200 }),
+  phone: varchar("phone", { length: 20 }),
+  role: varchar("role", { length: 30 }).notNull().default("receptionist"),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  employeeId: integer("employee_id"),
+  isActive: boolean("is_active").notNull().default(true),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authRefreshTokensTable = pgTable("auth_refresh_tokens", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => authUsersTable.id),
+  token: varchar("token", { length: 500 }).notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  isRevoked: boolean("is_revoked").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authSessionsTable = pgTable("auth_sessions", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => authUsersTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  ipAddress: varchar("ip_address", { length: 50 }),
+  userAgent: text("user_agent"),
+  lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const ROLES = [
+  "org_admin",
+  "branch_admin",
+  "doctor",
+  "nurse",
+  "receptionist",
+  "pharmacist",
+  "lab_tech",
+  "store_keeper",
+  "accountant",
+] as const;
+
+export type UserRole = (typeof ROLES)[number];
+
+export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
+  org_admin: ["*"],
+  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "hr", "settings", "billing", "ot"],
+  doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "ot"],
+  nurse: ["dashboard", "patients", "ipd", "opd", "vitals", "appointments"],
+  receptionist: ["dashboard", "patients", "opd", "appointments", "billing"],
+  pharmacist: ["dashboard", "prescriptions", "inventory"],
+  lab_tech: ["dashboard", "pathology", "radiology", "lab_reports"],
+  store_keeper: ["dashboard", "inventory"],
+  accountant: ["dashboard", "billing", "hr"],
+};
+
+export const insertAuthBranchSchema = createInsertSchema(authBranchesTable).omit({ id: true, createdAt: true });
+export const insertAuthUserSchema = createInsertSchema(authUsersTable).omit({ id: true, createdAt: true, updatedAt: true, lastLoginAt: true });
