@@ -109,7 +109,9 @@ Full HR management system with 8 sub-modules:
 - **Compliance**: Statutory compliance tracking (ESIC, PF, TDS, Professional Tax, Labor Law, POSH, etc.) with status management.
 - **Separation / Exit Management**: Full resignation workflow with 5-step status pipeline (initiated -> approved -> clearance -> fnf -> completed). Auto-generates 12 clearance checklist items across 6 departments (IT, Finance, HR, Admin, Library, Reporting Manager). Full & Final settlement with earnings (salary, leave encashment, bonus, gratuity) and deductions (PF, tax, notice recovery). Completing separation auto-marks employee as inactive.
 
-Key files: `lib/db/src/schema/hr.ts` (19 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend).
+- **Analytics & Reports**: Management dashboard with KPI cards (headcount, attrition rate, payroll cost, pending leaves, open positions, compliance %) and 7 chart sections: headcount by department/type/gender, monthly joining vs attrition trends, separation breakdown, payroll cost analysis (area charts + summary table), leave utilization, compliance MIS with overdue alerts, training & recruitment pipeline. Uses Recharts.
+
+Key files: `lib/db/src/schema/hr.ts` (19 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend), `artifacts/hims/src/pages/hr/AnalyticsTab.tsx` (analytics dashboard).
 API base: `/api/hr/*`. Frontend route: `/hr`.
 
 ### Database Schema

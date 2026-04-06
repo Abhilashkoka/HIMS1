@@ -11,8 +11,9 @@ import {
   Briefcase, GraduationCap, Shield, Plus, Search,
   UserPlus, CheckCircle, XCircle, AlertTriangle, Building2,
   ArrowUpDown, FileText, BadgeCheck, TrendingUp,
-  LogOut, ChevronRight, DollarSign, ArrowLeft
+  LogOut, ChevronRight, DollarSign, ArrowLeft, BarChart3
 } from "lucide-react";
+import AnalyticsTab from "./hr/AnalyticsTab";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -30,6 +31,7 @@ const tabs = [
   { value: "training", label: "Training", icon: <GraduationCap className="h-3.5 w-3.5 mr-1" /> },
   { value: "compliance", label: "Compliance", icon: <Shield className="h-3.5 w-3.5 mr-1" /> },
   { value: "separation", label: "Separation / Exit", icon: <LogOut className="h-3.5 w-3.5 mr-1" /> },
+  { value: "analytics", label: "Analytics & Reports", icon: <BarChart3 className="h-3.5 w-3.5 mr-1" /> },
 ];
 
 export default function HumanResources() {
@@ -69,6 +71,7 @@ export default function HumanResources() {
       {activeTab === "training" && <TrainingTab />}
       {activeTab === "compliance" && <ComplianceTab />}
       {activeTab === "separation" && <SeparationTab />}
+      {activeTab === "analytics" && <AnalyticsTab />}
     </div>
   );
 }

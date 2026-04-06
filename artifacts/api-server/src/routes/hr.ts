@@ -41,6 +41,168 @@ router.get("/hr/stats", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── HR Analytics ───
+router.get("/hr/analytics", async (_req, res) => {
+  try {
+    const [totalActive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
+    const [totalInactive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "inactive"));
+
+    const deptBreakdown = await db.select({
+      department: sql<string>`COALESCE(${departmentsTable.name}, 'Unassigned')`,
+      count: sql<number>`count(*)::int`,
+    }).from(hrEmployeesTable)
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .where(eq(hrEmployeesTable.status, "active"))
+      .groupBy(departmentsTable.name);
+
+    const typeBreakdown = await db.select({
+      type: hrEmployeesTable.employmentType,
+      count: sql<number>`count(*)::int`,
+    }).from(hrEmployeesTable)
+      .where(eq(hrEmployeesTable.status, "active"))
+      .groupBy(hrEmployeesTable.employmentType);
+
+    const genderBreakdown = await db.select({
+      gender: sql<string>`COALESCE(gender, 'Not Specified')`,
+      count: sql<number>`count(*)::int`,
+    }).from(hrEmployeesTable)
+      .where(eq(hrEmployeesTable.status, "active"))
+      .groupBy(sql`gender`);
+
+    const monthlyJoining = await db.select({
+      month: sql<string>`TO_CHAR(date_of_joining, 'YYYY-MM')`,
+      count: sql<number>`count(*)::int`,
+    }).from(hrEmployeesTable)
+      .where(gte(hrEmployeesTable.dateOfJoining, sql`CURRENT_DATE - INTERVAL '12 months'`))
+      .groupBy(sql`TO_CHAR(date_of_joining, 'YYYY-MM')`)
+      .orderBy(sql`TO_CHAR(date_of_joining, 'YYYY-MM')`);
+
+    const monthlyAttrition = await db.select({
+      month: sql<string>`TO_CHAR(date_of_leaving, 'YYYY-MM')`,
+      count: sql<number>`count(*)::int`,
+    }).from(hrEmployeesTable)
+      .where(and(
+        eq(hrEmployeesTable.status, "inactive"),
+        gte(hrEmployeesTable.dateOfLeaving, sql`CURRENT_DATE - INTERVAL '12 months'`),
+      ))
+      .groupBy(sql`TO_CHAR(date_of_leaving, 'YYYY-MM')`)
+      .orderBy(sql`TO_CHAR(date_of_leaving, 'YYYY-MM')`);
+
+    const attritionRate = totalActive.count > 0
+      ? ((totalInactive.count / (totalActive.count + totalInactive.count)) * 100).toFixed(1)
+      : "0.0";
+
+    const avgTenure = await db.select({
+      avg: sql<number>`ROUND(AVG(EXTRACT(YEAR FROM AGE(COALESCE(date_of_leaving, CURRENT_DATE), date_of_joining)))::numeric, 1)`,
+    }).from(hrEmployeesTable);
+
+    const payrollSummary = await db.select({
+      month: sql<string>`TO_CHAR(MAKE_DATE(year, month, 1), 'YYYY-MM')`,
+      totalGross: sql<string>`COALESCE(total_gross, '0')`,
+      totalNet: sql<string>`COALESCE(total_net, '0')`,
+      totalDeductions: sql<string>`COALESCE(total_deductions, '0')`,
+      employees: hrPayrollTable.totalEmployees,
+      status: hrPayrollTable.status,
+    }).from(hrPayrollTable)
+      .orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month))
+      .limit(12);
+
+    const totalPayrollCost = await db.select({
+      total: sql<string>`COALESCE(SUM(total_gross::numeric), 0)::text`,
+    }).from(hrPayrollTable)
+      .where(eq(hrPayrollTable.status, "processed"));
+
+    const leaveStats = await db.select({
+      status: hrLeavesTable.status,
+      count: sql<number>`count(*)::int`,
+    }).from(hrLeavesTable).groupBy(hrLeavesTable.status);
+
+    const leaveByType = await db.select({
+      type: hrLeaveTypesTable.name,
+      count: sql<number>`count(*)::int`,
+      totalDays: sql<string>`COALESCE(SUM(hr_leaves.days), 0)::text`,
+    }).from(hrLeavesTable)
+      .leftJoin(hrLeaveTypesTable, eq(hrLeavesTable.leaveTypeId, hrLeaveTypesTable.id))
+      .groupBy(hrLeaveTypesTable.name);
+
+    const complianceByStatus = await db.select({
+      status: hrComplianceRecordsTable.status,
+      count: sql<number>`count(*)::int`,
+    }).from(hrComplianceRecordsTable).groupBy(hrComplianceRecordsTable.status);
+
+    const complianceByType = await db.select({
+      type: hrComplianceRecordsTable.type,
+      total: sql<number>`count(*)::int`,
+      pending: sql<number>`count(*) FILTER (WHERE status = 'pending')::int`,
+      completed: sql<number>`count(*) FILTER (WHERE status = 'completed')::int`,
+      overdue: sql<number>`count(*) FILTER (WHERE status = 'overdue')::int`,
+    }).from(hrComplianceRecordsTable).groupBy(hrComplianceRecordsTable.type);
+
+    const separationStats = await db.select({
+      status: hrSeparationsTable.status,
+      count: sql<number>`count(*)::int`,
+    }).from(hrSeparationsTable).groupBy(hrSeparationsTable.status);
+
+    const separationByType = await db.select({
+      type: hrSeparationsTable.type,
+      count: sql<number>`count(*)::int`,
+    }).from(hrSeparationsTable).groupBy(hrSeparationsTable.type);
+
+    const trainingStats = await db.select({
+      total: sql<number>`count(*)::int`,
+      upcoming: sql<number>`count(*) FILTER (WHERE status = 'upcoming')::int`,
+      ongoing: sql<number>`count(*) FILTER (WHERE status = 'ongoing')::int`,
+      completed: sql<number>`count(*) FILTER (WHERE status = 'completed')::int`,
+    }).from(hrTrainingProgramsTable);
+
+    const openPositions = await db.select({
+      count: sql<number>`count(*)::int`,
+      totalPositions: sql<number>`COALESCE(SUM(positions), 0)::int`,
+    }).from(hrRecruitmentTable).where(eq(hrRecruitmentTable.status, "open"));
+
+    const totalApplicants = await db.select({
+      count: sql<number>`count(*)::int`,
+    }).from(hrApplicantsTable);
+
+    res.json({
+      headcount: {
+        active: totalActive.count,
+        inactive: totalInactive.count,
+        total: totalActive.count + totalInactive.count,
+        byDepartment: deptBreakdown,
+        byType: typeBreakdown,
+        byGender: genderBreakdown,
+      },
+      attrition: {
+        rate: attritionRate,
+        avgTenureYears: avgTenure[0]?.avg || 0,
+        monthlyJoining,
+        monthlyAttrition,
+        separationStats,
+        separationByType,
+      },
+      payroll: {
+        totalCost: totalPayrollCost[0]?.total || "0",
+        monthlySummary: payrollSummary.reverse(),
+      },
+      leaves: {
+        byStatus: leaveStats,
+        byType: leaveByType,
+      },
+      compliance: {
+        byStatus: complianceByStatus,
+        byType: complianceByType,
+      },
+      training: trainingStats[0] || { total: 0, upcoming: 0, ongoing: 0, completed: 0 },
+      recruitment: {
+        openJobs: openPositions[0]?.count || 0,
+        totalPositions: openPositions[0]?.totalPositions || 0,
+        totalApplicants: totalApplicants[0]?.count || 0,
+      },
+    });
+  } catch (err) { dbError(res, err); }
+});
+
 // ─── Designations ───
 router.get("/hr/designations", async (_req, res) => {
   try {
