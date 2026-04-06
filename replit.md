@@ -115,8 +115,25 @@ Full HR management system with 8 sub-modules:
 Key files: `lib/db/src/schema/hr.ts` (24 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend), `artifacts/hims/src/pages/hr/AttendanceBiometricsTab.tsx` (attendance & biometrics), `artifacts/hims/src/pages/hr/AnalyticsTab.tsx` (analytics), `artifacts/hims/src/pages/hr/AppraisalTab.tsx` (appraisals).
 API base: `/api/hr/*`. Frontend route: `/hr`.
 
+### Inventory Management System
+Full inventory management module with 10 sub-tabs covering stock, procurement, and supply chain:
+- **Dashboard**: 8 KPI cards (total items, stock value, low stock, expiring items, active vendors, pending indents/POs/GRN), category pie chart, stock value by type bar chart, recent transactions table.
+- **Item Master**: Searchable/filterable item catalog with 20 seeded items across 10 categories (Pharmaceuticals, Surgical, Equipment, Reagents, Linen, General, Implants, IT, Housekeeping, Office). Type filter (medicine/surgical/equipment/reagent/general). Add new item dialog with full fields.
+- **Vendors**: 5 seeded vendors with contact/GSTIN/payment terms/rating. Card layout. Add vendor dialog.
+- **Indents**: Department purchase requisitions with priority and approval workflow.
+- **Purchase Orders**: PO creation with line items, auto-computed GST/totals. Expandable PO details.
+- **GRN (Goods Received Notes)**: Receipt recording with batch/expiry tracking. Auto-updates stock balance and stock ledger.
+- **Stock Ledger**: Dual view - Current Stock (with low stock/expiring filters) and Transaction Ledger (GRN/issue history).
+- **Transfers**: Inter-department stock transfer requests.
+- **Disposal**: Expired/damaged item disposal with approval workflow.
+- **Reports**: Stock valuation summary, value by category chart, low stock alerts, expiring items report.
+
+Database: 14 tables (`inv_categories`, `inv_items`, `inv_vendors`, `inv_indents`, `inv_indent_items`, `inv_purchase_orders`, `inv_po_items`, `inv_grn`, `inv_grn_items`, `inv_stock_ledger`, `inv_stock_balance`, `inv_stock_transfers`, `inv_issue_notes`, `inv_disposal_notes`).
+Key files: `lib/db/src/schema/inventory.ts`, `artifacts/api-server/src/routes/inventory.ts`, `artifacts/hims/src/pages/Inventory.tsx`.
+API base: `/api/inventory/*`. Frontend route: `/inventory`.
+
 ### Database Schema
-Comprises 48+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, and AI-related embeddings.
+Comprises 62+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, inventory management, and AI-related embeddings.
 
 # External Dependencies
 

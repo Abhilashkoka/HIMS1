@@ -22,6 +22,7 @@ import Radiology from "@/pages/Radiology";
 import IpdPatient from "@/pages/IpdPatient";
 import OperationTheater from "@/pages/OperationTheater";
 import HumanResources from "@/pages/HumanResources";
+import Inventory from "@/pages/Inventory";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -51,6 +52,7 @@ function Router() {
         <Route path="/ipd/admissions" component={IpdModule} />
         <Route path="/operation-theater" component={OperationTheater} />
         <Route path="/appointments" component={Appointments} />
+        <Route path="/inventory" component={Inventory} />
         <Route path="/hr" component={HumanResources} />
         <Route path="/settings" component={Settings} />
         <Route component={NotFound} />

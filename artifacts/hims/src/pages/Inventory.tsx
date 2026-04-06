@@ -1,0 +1,832 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Package, LayoutDashboard, Box, Truck, FileText, ClipboardList,
+  ReceiptText, BookOpen, ArrowLeftRight, Trash2, BarChart3,
+  Plus, Search, AlertTriangle, TrendingUp, TrendingDown,
+  IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
+} from "lucide-react";
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell,
+} from "recharts";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+function useFetch<T>(key: string[], url: string) {
+  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+}
+
+const COLORS = ["#0f172a", "#334155", "#64748b", "#94a3b8", "#cbd5e1", "#475569", "#1e293b", "#e2e8f0"];
+const fmtCurrency = (v: string | number) => {
+  const n = typeof v === "string" ? parseFloat(v) : v;
+  if (n >= 10000000) return `${(n / 10000000).toFixed(2)} Cr`;
+  if (n >= 100000) return `${(n / 100000).toFixed(2)} L`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return n.toFixed(2);
+};
+
+const tabs = [
+  { value: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-3.5 w-3.5 mr-1" /> },
+  { value: "items", label: "Item Master", icon: <Box className="h-3.5 w-3.5 mr-1" /> },
+  { value: "vendors", label: "Vendors", icon: <Truck className="h-3.5 w-3.5 mr-1" /> },
+  { value: "indents", label: "Indents", icon: <FileText className="h-3.5 w-3.5 mr-1" /> },
+  { value: "po", label: "Purchase Orders", icon: <ClipboardList className="h-3.5 w-3.5 mr-1" /> },
+  { value: "grn", label: "GRN", icon: <ReceiptText className="h-3.5 w-3.5 mr-1" /> },
+  { value: "stock", label: "Stock Ledger", icon: <BookOpen className="h-3.5 w-3.5 mr-1" /> },
+  { value: "transfers", label: "Transfers", icon: <ArrowLeftRight className="h-3.5 w-3.5 mr-1" /> },
+  { value: "disposal", label: "Disposal", icon: <Trash2 className="h-3.5 w-3.5 mr-1" /> },
+  { value: "reports", label: "Reports", icon: <BarChart3 className="h-3.5 w-3.5 mr-1" /> },
+];
+
+function StatCard({ label, value, icon, variant }: { label: string; value: string | number; icon: React.ReactNode; variant?: string }) {
+  return (
+    <div className={`rounded-lg border p-4 ${variant === "warning" ? "border-amber-300 bg-amber-50" : variant === "danger" ? "border-red-300 bg-red-50" : "bg-white"}`}>
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</span>
+        {icon}
+      </div>
+      <p className="text-2xl font-bold">{value}</p>
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const map: Record<string, string> = {
+    draft: "bg-gray-100 text-gray-700", submitted: "bg-blue-100 text-blue-700",
+    approved: "bg-green-100 text-green-700", rejected: "bg-red-100 text-red-700",
+    complete: "bg-emerald-100 text-emerald-700", partial: "bg-amber-100 text-amber-700",
+    pending: "bg-yellow-100 text-yellow-700", issued: "bg-indigo-100 text-indigo-700",
+    requested: "bg-sky-100 text-sky-700", cancelled: "bg-gray-200 text-gray-600",
+  };
+  return <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${map[status] || "bg-gray-100 text-gray-700"}`}>{status}</span>;
+}
+
+// ────────── Dashboard Tab ──────────
+function DashboardTab() {
+  const { data: d } = useFetch<any>(["inv-dashboard"], "/inventory/dashboard");
+  if (!d) return <div className="text-center py-12 text-muted-foreground">Loading dashboard...</div>;
+
+  const catData = (d.categoryBreakdown || []).map((c: any) => ({ name: c.categoryName, value: c.itemCount }));
+  const typeData = (d.stockByType || []).map((t: any) => ({ name: t.itemType, value: parseFloat(t.totalValue), qty: t.totalQty }));
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <StatCard label="Total Items" value={d.totalItems} icon={<Box className="h-4 w-4 text-muted-foreground" />} />
+        <StatCard label="Stock Value" value={`Rs ${fmtCurrency(d.totalStockValue)}`} icon={<IndianRupee className="h-4 w-4 text-muted-foreground" />} />
+        <StatCard label="Low Stock" value={d.lowStockItems} icon={<TrendingDown className="h-4 w-4 text-amber-500" />} variant={d.lowStockItems > 0 ? "warning" : undefined} />
+        <StatCard label="Expiring (90d)" value={d.expiringItems} icon={<AlertTriangle className="h-4 w-4 text-red-500" />} variant={d.expiringItems > 0 ? "danger" : undefined} />
+        <StatCard label="Active Vendors" value={d.totalVendors} icon={<Truck className="h-4 w-4 text-muted-foreground" />} />
+      </div>
+
+      <div className="grid grid-cols-3 gap-4">
+        <StatCard label="Pending Indents" value={d.pendingIndents} icon={<FileText className="h-4 w-4 text-blue-500" />} />
+        <StatCard label="Pending POs" value={d.pendingPOs} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
+        <StatCard label="Pending GRN" value={d.pendingGRN} icon={<ReceiptText className="h-4 w-4 text-purple-500" />} />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="border rounded-lg p-4">
+          <h3 className="text-sm font-semibold mb-4">Items by Category</h3>
+          {catData.length > 0 ? (
+            <ResponsiveContainer width="100%" height={250}>
+              <PieChart>
+                <Pie data={catData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={({ name, value }: any) => `${name}: ${value}`}>
+                  {catData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                </Pie>
+                <Tooltip />
+              </PieChart>
+            </ResponsiveContainer>
+          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+        </div>
+
+        <div className="border rounded-lg p-4">
+          <h3 className="text-sm font-semibold mb-4">Stock Value by Type</h3>
+          {typeData.length > 0 ? (
+            <ResponsiveContainer width="100%" height={250}>
+              <BarChart data={typeData}>
+                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => fmtCurrency(v)} />
+                <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
+                <Bar dataKey="value" fill="#334155" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+        </div>
+      </div>
+
+      <div className="border rounded-lg p-4">
+        <h3 className="text-sm font-semibold mb-3">Recent Transactions</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="pb-2 pr-4">Date</th><th className="pb-2 pr-4">Type</th><th className="pb-2 pr-4">Item</th><th className="pb-2 pr-4">In</th><th className="pb-2 pr-4">Out</th><th className="pb-2 pr-4">Balance</th><th className="pb-2">Remarks</th></tr></thead>
+            <tbody>
+              {(d.recentTransactions || []).map((t: any) => (
+                <tr key={t.id} className="border-b last:border-0">
+                  <td className="py-2 pr-4 whitespace-nowrap">{t.transactionDate}</td>
+                  <td className="py-2 pr-4"><StatusBadge status={t.transactionType} /></td>
+                  <td className="py-2 pr-4">Item #{t.itemId}</td>
+                  <td className="py-2 pr-4 text-green-600 font-medium">{t.quantityIn > 0 ? `+${t.quantityIn}` : "-"}</td>
+                  <td className="py-2 pr-4 text-red-600 font-medium">{t.quantityOut > 0 ? `-${t.quantityOut}` : "-"}</td>
+                  <td className="py-2 pr-4 font-medium">{t.balanceQty}</td>
+                  <td className="py-2 text-muted-foreground">{t.remarks || "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ────────── Items Tab ──────────
+function ItemsTab() {
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [showAdd, setShowAdd] = useState(false);
+  const qc = useQueryClient();
+  const params = new URLSearchParams();
+  if (search) params.set("search", search);
+  if (typeFilter !== "all") params.set("itemType", typeFilter);
+
+  const { data: items = [] } = useFetch<any[]>(["inv-items", search, typeFilter], `/inventory/items?${params}`);
+  const { data: categories = [] } = useFetch<any[]>(["inv-categories"], "/inventory/categories");
+
+  const addMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/inventory/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-items"] }); setShowAdd(false); },
+  });
+
+  const [form, setForm] = useState<any>({ itemCode: "", name: "", genericName: "", categoryId: "", unitOfMeasure: "Nos", itemType: "general", reorderLevel: 10, maxLevel: 500, minLevel: 5, unitCost: "", mrp: "", manufacturer: "", isExpiryTracked: false, isBatchTracked: false });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 flex-1">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input placeholder="Search items..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+          </div>
+          <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Types</SelectItem>
+              <SelectItem value="medicine">Medicine</SelectItem>
+              <SelectItem value="surgical">Surgical</SelectItem>
+              <SelectItem value="equipment">Equipment</SelectItem>
+              <SelectItem value="reagent">Reagent</SelectItem>
+              <SelectItem value="general">General</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Dialog open={showAdd} onOpenChange={setShowAdd}>
+          <DialogTrigger asChild><Button size="sm"><Plus className="h-4 w-4 mr-1" />Add Item</Button></DialogTrigger>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader><DialogTitle>Add New Item</DialogTitle></DialogHeader>
+            <div className="grid grid-cols-2 gap-4">
+              <div><Label>Item Code *</Label><Input value={form.itemCode} onChange={e => setForm({ ...form, itemCode: e.target.value })} /></div>
+              <div><Label>Name *</Label><Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
+              <div><Label>Generic Name</Label><Input value={form.genericName} onChange={e => setForm({ ...form, genericName: e.target.value })} /></div>
+              <div><Label>Category</Label>
+                <Select value={form.categoryId?.toString() || ""} onValueChange={v => setForm({ ...form, categoryId: parseInt(v) })}>
+                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>{categories.map((c: any) => <SelectItem key={c.id} value={c.id.toString()}>{c.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div><Label>Unit of Measure</Label><Input value={form.unitOfMeasure} onChange={e => setForm({ ...form, unitOfMeasure: e.target.value })} /></div>
+              <div><Label>Item Type</Label>
+                <Select value={form.itemType} onValueChange={v => setForm({ ...form, itemType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="medicine">Medicine</SelectItem>
+                    <SelectItem value="surgical">Surgical</SelectItem>
+                    <SelectItem value="equipment">Equipment</SelectItem>
+                    <SelectItem value="reagent">Reagent</SelectItem>
+                    <SelectItem value="general">General</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Manufacturer</Label><Input value={form.manufacturer} onChange={e => setForm({ ...form, manufacturer: e.target.value })} /></div>
+              <div><Label>Unit Cost</Label><Input value={form.unitCost} onChange={e => setForm({ ...form, unitCost: e.target.value })} /></div>
+              <div><Label>MRP</Label><Input value={form.mrp} onChange={e => setForm({ ...form, mrp: e.target.value })} /></div>
+              <div><Label>Reorder Level</Label><Input type="number" value={form.reorderLevel} onChange={e => setForm({ ...form, reorderLevel: parseInt(e.target.value) || 0 })} /></div>
+              <div><Label>Min Level</Label><Input type="number" value={form.minLevel} onChange={e => setForm({ ...form, minLevel: parseInt(e.target.value) || 0 })} /></div>
+              <div><Label>Max Level</Label><Input type="number" value={form.maxLevel} onChange={e => setForm({ ...form, maxLevel: parseInt(e.target.value) || 0 })} /></div>
+              <div className="flex items-center gap-4 col-span-2">
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isExpiryTracked} onChange={e => setForm({ ...form, isExpiryTracked: e.target.checked })} />Track Expiry</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isBatchTracked} onChange={e => setForm({ ...form, isBatchTracked: e.target.checked })} />Track Batch</label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 mt-4">
+              <Button variant="outline" onClick={() => setShowAdd(false)}>Cancel</Button>
+              <Button onClick={() => { const d = { ...form }; if (d.categoryId === "") delete d.categoryId; addMutation.mutate(d); }} disabled={!form.itemCode || !form.name || addMutation.isPending}>{addMutation.isPending ? "Saving..." : "Save Item"}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      <div className="border rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-3">Code</th><th className="p-3">Name</th><th className="p-3">Category</th>
+              <th className="p-3">Type</th><th className="p-3">UoM</th><th className="p-3 text-right">Unit Cost</th>
+              <th className="p-3 text-right">MRP</th><th className="p-3 text-right">Stock</th><th className="p-3 text-right">Reorder</th>
+            </tr></thead>
+            <tbody>
+              {items.map((it: any) => {
+                const isLow = it.stockQty <= it.reorderLevel;
+                return (
+                  <tr key={it.id} className={`border-b last:border-0 hover:bg-muted/30 ${isLow ? "bg-amber-50" : ""}`}>
+                    <td className="p-3 font-mono text-xs">{it.itemCode}</td>
+                    <td className="p-3 font-medium">{it.name}</td>
+                    <td className="p-3 text-muted-foreground">{it.categoryName || "-"}</td>
+                    <td className="p-3"><span className="px-1.5 py-0.5 rounded text-xs bg-gray-100">{it.itemType}</span></td>
+                    <td className="p-3">{it.unitOfMeasure}</td>
+                    <td className="p-3 text-right">{it.unitCost ? `Rs ${parseFloat(it.unitCost).toFixed(2)}` : "-"}</td>
+                    <td className="p-3 text-right">{it.mrp ? `Rs ${parseFloat(it.mrp).toFixed(2)}` : "-"}</td>
+                    <td className={`p-3 text-right font-medium ${isLow ? "text-amber-600" : ""}`}>{it.stockQty}{isLow && <AlertTriangle className="inline h-3 w-3 ml-1" />}</td>
+                    <td className="p-3 text-right text-muted-foreground">{it.reorderLevel}</td>
+                  </tr>
+                );
+              })}
+              {items.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No items found</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">{items.length} items</p>
+    </div>
+  );
+}
+
+// ────────── Vendors Tab ──────────
+function VendorsTab() {
+  const [showAdd, setShowAdd] = useState(false);
+  const qc = useQueryClient();
+  const { data: vendors = [] } = useFetch<any[]>(["inv-vendors"], "/inventory/vendors");
+
+  const addMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/inventory/vendors`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-vendors"] }); setShowAdd(false); },
+  });
+
+  const [form, setForm] = useState<any>({ name: "", contactPerson: "", phone: "", email: "", gstin: "", address: "", city: "", state: "", paymentTerms: "Net 30", leadTimeDays: 7, vendorType: "supplier" });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-muted-foreground">{vendors.length} vendors</p>
+        <Dialog open={showAdd} onOpenChange={setShowAdd}>
+          <DialogTrigger asChild><Button size="sm"><Plus className="h-4 w-4 mr-1" />Add Vendor</Button></DialogTrigger>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader><DialogTitle>Add New Vendor</DialogTitle></DialogHeader>
+            <div className="grid grid-cols-2 gap-4">
+              <div><Label>Company Name *</Label><Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
+              <div><Label>Contact Person</Label><Input value={form.contactPerson} onChange={e => setForm({ ...form, contactPerson: e.target.value })} /></div>
+              <div><Label>Phone</Label><Input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} /></div>
+              <div><Label>Email</Label><Input value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} /></div>
+              <div><Label>GSTIN</Label><Input value={form.gstin} onChange={e => setForm({ ...form, gstin: e.target.value })} /></div>
+              <div><Label>Payment Terms</Label>
+                <Select value={form.paymentTerms} onValueChange={v => setForm({ ...form, paymentTerms: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Net 15">Net 15</SelectItem>
+                    <SelectItem value="Net 30">Net 30</SelectItem>
+                    <SelectItem value="Net 45">Net 45</SelectItem>
+                    <SelectItem value="Net 60">Net 60</SelectItem>
+                    <SelectItem value="Advance">Advance</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="col-span-2"><Label>Address</Label><Textarea rows={2} value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} /></div>
+              <div><Label>City</Label><Input value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} /></div>
+              <div><Label>State</Label><Input value={form.state} onChange={e => setForm({ ...form, state: e.target.value })} /></div>
+            </div>
+            <div className="flex justify-end gap-2 mt-4">
+              <Button variant="outline" onClick={() => setShowAdd(false)}>Cancel</Button>
+              <Button onClick={() => addMutation.mutate(form)} disabled={!form.name || addMutation.isPending}>{addMutation.isPending ? "Saving..." : "Save Vendor"}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {vendors.map((v: any) => (
+          <div key={v.id} className="border rounded-lg p-4 hover:shadow-sm transition-shadow">
+            <div className="flex items-start justify-between mb-2">
+              <h4 className="font-medium text-sm">{v.name}</h4>
+              {v.rating > 0 && <span className="text-xs bg-gray-100 px-1.5 py-0.5 rounded">{parseFloat(v.rating).toFixed(1)}/5</span>}
+            </div>
+            <div className="space-y-1 text-xs text-muted-foreground">
+              {v.contactPerson && <p>{v.contactPerson}</p>}
+              {v.phone && <p>{v.phone}</p>}
+              {v.email && <p>{v.email}</p>}
+              {v.city && <p>{v.city}, {v.state}</p>}
+            </div>
+            <div className="flex gap-2 mt-3 text-xs">
+              <span className="bg-gray-100 px-1.5 py-0.5 rounded">{v.paymentTerms}</span>
+              <span className="bg-gray-100 px-1.5 py-0.5 rounded">{v.leadTimeDays}d lead</span>
+              <span className="bg-gray-100 px-1.5 py-0.5 rounded">{v.vendorType}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ────────── Indents Tab ──────────
+function IndentsTab() {
+  const { data: indents = [] } = useFetch<any[]>(["inv-indents"], "/inventory/indents");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const { data: items = [] } = useFetch<any[]>(["inv-indent-items", selectedId], selectedId ? `/inventory/indents/${selectedId}/items` : "");
+  const qc = useQueryClient();
+
+  const approveMutation = useMutation({
+    mutationFn: (id: number) => fetch(`${API}/inventory/indents/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "approved", approvedBy: "Admin" }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["inv-indents"] }),
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-muted-foreground">{indents.length} indents</p>
+      </div>
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+            <th className="p-3">Indent #</th><th className="p-3">Department</th><th className="p-3">Requested By</th>
+            <th className="p-3">Date</th><th className="p-3">Priority</th><th className="p-3">Status</th><th className="p-3">Actions</th>
+          </tr></thead>
+          <tbody>
+            {indents.map((ind: any) => (
+              <tr key={ind.id} className="border-b last:border-0 hover:bg-muted/30 cursor-pointer" onClick={() => setSelectedId(selectedId === ind.id ? null : ind.id)}>
+                <td className="p-3 font-mono text-xs">{ind.indentNumber}</td>
+                <td className="p-3">{ind.departmentName || "-"}</td>
+                <td className="p-3">{ind.requestedBy}</td>
+                <td className="p-3">{ind.requestDate}</td>
+                <td className="p-3"><span className={`text-xs px-1.5 py-0.5 rounded ${ind.priority === "urgent" ? "bg-red-100 text-red-700" : "bg-gray-100"}`}>{ind.priority}</span></td>
+                <td className="p-3"><StatusBadge status={ind.status} /></td>
+                <td className="p-3">
+                  {(ind.status === "submitted" || ind.status === "draft") && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={(e) => { e.stopPropagation(); approveMutation.mutate(ind.id); }}>
+                      <CheckCircle className="h-3 w-3 mr-1" />Approve
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {selectedId && items.length > 0 && (
+        <div className="border rounded-lg p-4">
+          <h4 className="text-sm font-semibold mb-3">Indent Items</h4>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-xs text-muted-foreground">
+              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2 text-right">Requested</th><th className="pb-2 text-right">Approved</th><th className="pb-2">UoM</th>
+            </tr></thead>
+            <tbody>
+              {items.map((it: any) => (
+                <tr key={it.id} className="border-b last:border-0">
+                  <td className="py-2 font-mono text-xs">{it.itemCode}</td>
+                  <td className="py-2">{it.itemName}</td>
+                  <td className="py-2 text-right">{it.requestedQty}</td>
+                  <td className="py-2 text-right">{it.approvedQty ?? "-"}</td>
+                  <td className="py-2 text-muted-foreground">{it.unitOfMeasure}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ────────── Purchase Orders Tab ──────────
+function PurchaseOrdersTab() {
+  const { data: pos = [] } = useFetch<any[]>(["inv-pos"], "/inventory/purchase-orders");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const { data: items = [] } = useFetch<any[]>(["inv-po-items", selectedId], selectedId ? `/inventory/purchase-orders/${selectedId}/items` : "");
+  const qc = useQueryClient();
+
+  const approveMutation = useMutation({
+    mutationFn: (id: number) => fetch(`${API}/inventory/purchase-orders/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "approved", approvedBy: "Admin" }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["inv-pos"] }),
+  });
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{pos.length} purchase orders</p>
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+            <th className="p-3">PO #</th><th className="p-3">Vendor</th><th className="p-3">Date</th>
+            <th className="p-3">Delivery</th><th className="p-3 text-right">Total</th><th className="p-3 text-right">GST</th>
+            <th className="p-3 text-right">Grand Total</th><th className="p-3">Status</th><th className="p-3">Actions</th>
+          </tr></thead>
+          <tbody>
+            {pos.map((po: any) => (
+              <tr key={po.id} className="border-b last:border-0 hover:bg-muted/30 cursor-pointer" onClick={() => setSelectedId(selectedId === po.id ? null : po.id)}>
+                <td className="p-3 font-mono text-xs">{po.poNumber}</td>
+                <td className="p-3">{po.vendorName}</td>
+                <td className="p-3">{po.orderDate}</td>
+                <td className="p-3">{po.expectedDeliveryDate || "-"}</td>
+                <td className="p-3 text-right">Rs {parseFloat(po.totalAmount).toLocaleString()}</td>
+                <td className="p-3 text-right">Rs {parseFloat(po.gstAmount).toLocaleString()}</td>
+                <td className="p-3 text-right font-medium">Rs {parseFloat(po.grandTotal).toLocaleString()}</td>
+                <td className="p-3"><StatusBadge status={po.status} /></td>
+                <td className="p-3">
+                  {po.status === "draft" && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={(e) => { e.stopPropagation(); approveMutation.mutate(po.id); }}>
+                      <CheckCircle className="h-3 w-3 mr-1" />Approve
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {selectedId && items.length > 0 && (
+        <div className="border rounded-lg p-4">
+          <h4 className="text-sm font-semibold mb-3">PO Line Items</h4>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-xs text-muted-foreground">
+              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2 text-right">Qty</th>
+              <th className="pb-2 text-right">Rate</th><th className="pb-2 text-right">GST</th><th className="pb-2 text-right">Total</th><th className="pb-2 text-right">Received</th>
+            </tr></thead>
+            <tbody>
+              {items.map((it: any) => (
+                <tr key={it.id} className="border-b last:border-0">
+                  <td className="py-2 font-mono text-xs">{it.itemCode}</td>
+                  <td className="py-2">{it.itemName}</td>
+                  <td className="py-2 text-right">{it.quantity}</td>
+                  <td className="py-2 text-right">Rs {parseFloat(it.unitRate).toFixed(2)}</td>
+                  <td className="py-2 text-right">Rs {parseFloat(it.gstAmount).toFixed(2)}</td>
+                  <td className="py-2 text-right font-medium">Rs {parseFloat(it.totalAmount).toFixed(2)}</td>
+                  <td className="py-2 text-right">{it.receivedQty}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ────────── GRN Tab ──────────
+function GrnTab() {
+  const { data: grns = [] } = useFetch<any[]>(["inv-grn"], "/inventory/grn");
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{grns.length} goods received notes</p>
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+            <th className="p-3">GRN #</th><th className="p-3">PO #</th><th className="p-3">Vendor</th>
+            <th className="p-3">Received By</th><th className="p-3">Date</th><th className="p-3">Invoice #</th>
+            <th className="p-3 text-right">Invoice Amt</th><th className="p-3">Status</th>
+          </tr></thead>
+          <tbody>
+            {grns.map((g: any) => (
+              <tr key={g.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="p-3 font-mono text-xs">{g.grnNumber}</td>
+                <td className="p-3 font-mono text-xs">{g.poNumber || "-"}</td>
+                <td className="p-3">{g.vendorName}</td>
+                <td className="p-3">{g.receivedBy}</td>
+                <td className="p-3">{g.receiveDate}</td>
+                <td className="p-3">{g.invoiceNumber || "-"}</td>
+                <td className="p-3 text-right">{g.invoiceAmount ? `Rs ${parseFloat(g.invoiceAmount).toLocaleString()}` : "-"}</td>
+                <td className="p-3"><StatusBadge status={g.status} /></td>
+              </tr>
+            ))}
+            {grns.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-muted-foreground">No GRN records</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ────────── Stock Ledger Tab ──────────
+function StockLedgerTab() {
+  const [view, setView] = useState<"balance" | "ledger">("balance");
+  const [search, setSearch] = useState("");
+  const [lowOnly, setLowOnly] = useState(false);
+  const [expiringOnly, setExpiringOnly] = useState(false);
+
+  const balanceParams = new URLSearchParams();
+  if (search) balanceParams.set("search", search);
+  if (lowOnly) balanceParams.set("lowStock", "true");
+  if (expiringOnly) balanceParams.set("expiring", "true");
+
+  const { data: stock = [] } = useFetch<any[]>(["inv-stock", search, lowOnly, expiringOnly], `/inventory/stock?${balanceParams}`);
+  const { data: ledger = [] } = useFetch<any[]>(["inv-ledger"], "/inventory/stock-ledger");
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <div className="flex border rounded-lg overflow-hidden">
+          <button className={`px-3 py-1.5 text-xs font-medium ${view === "balance" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => setView("balance")}>Current Stock</button>
+          <button className={`px-3 py-1.5 text-xs font-medium ${view === "ledger" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => setView("ledger")}>Transaction Ledger</button>
+        </div>
+        {view === "balance" && (
+          <>
+            <div className="relative flex-1 max-w-sm">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input placeholder="Search stock..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+            </div>
+            <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />Low Stock</label>
+            <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={expiringOnly} onChange={e => setExpiringOnly(e.target.checked)} />Expiring</label>
+          </>
+        )}
+      </div>
+
+      {view === "balance" ? (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-3">Code</th><th className="p-3">Item</th><th className="p-3">Category</th>
+              <th className="p-3">Batch</th><th className="p-3">Expiry</th><th className="p-3 text-right">Qty</th>
+              <th className="p-3 text-right">Unit Cost</th><th className="p-3 text-right">Value</th><th className="p-3">Status</th>
+            </tr></thead>
+            <tbody>
+              {stock.map((s: any) => {
+                const isLow = s.currentQty <= s.reorderLevel;
+                const isExpiring = s.expiryDate && new Date(s.expiryDate) <= new Date(Date.now() + 90 * 86400000);
+                return (
+                  <tr key={s.id} className={`border-b last:border-0 ${isLow ? "bg-amber-50" : isExpiring ? "bg-red-50" : "hover:bg-muted/30"}`}>
+                    <td className="p-3 font-mono text-xs">{s.itemCode}</td>
+                    <td className="p-3 font-medium">{s.itemName}</td>
+                    <td className="p-3 text-muted-foreground">{s.categoryName || "-"}</td>
+                    <td className="p-3 font-mono text-xs">{s.batchNo || "-"}</td>
+                    <td className="p-3">{s.expiryDate || "-"}</td>
+                    <td className="p-3 text-right font-medium">{s.currentQty}</td>
+                    <td className="p-3 text-right">Rs {parseFloat(s.unitCost).toFixed(2)}</td>
+                    <td className="p-3 text-right font-medium">Rs {(s.currentQty * parseFloat(s.unitCost)).toLocaleString()}</td>
+                    <td className="p-3">
+                      {isLow && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Low</span>}
+                      {isExpiring && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded ml-1">Expiring</span>}
+                    </td>
+                  </tr>
+                );
+              })}
+              {stock.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No stock data</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-3">Date</th><th className="p-3">Item</th><th className="p-3">Batch</th>
+              <th className="p-3">Type</th><th className="p-3 text-right">In</th><th className="p-3 text-right">Out</th>
+              <th className="p-3 text-right">Balance</th><th className="p-3 text-right">Value</th><th className="p-3">Remarks</th>
+            </tr></thead>
+            <tbody>
+              {ledger.map((l: any) => (
+                <tr key={l.id} className="border-b last:border-0 hover:bg-muted/30">
+                  <td className="p-3">{l.transactionDate}</td>
+                  <td className="p-3 font-medium">{l.itemName || `#${l.itemId}`}</td>
+                  <td className="p-3 font-mono text-xs">{l.batchNo || "-"}</td>
+                  <td className="p-3"><StatusBadge status={l.transactionType} /></td>
+                  <td className="p-3 text-right text-green-600 font-medium">{l.quantityIn > 0 ? `+${l.quantityIn}` : "-"}</td>
+                  <td className="p-3 text-right text-red-600 font-medium">{l.quantityOut > 0 ? `-${l.quantityOut}` : "-"}</td>
+                  <td className="p-3 text-right font-medium">{l.balanceQty}</td>
+                  <td className="p-3 text-right">{l.totalValue ? `Rs ${parseFloat(l.totalValue).toLocaleString()}` : "-"}</td>
+                  <td className="p-3 text-muted-foreground text-xs">{l.remarks || "-"}</td>
+                </tr>
+              ))}
+              {ledger.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No transactions</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">{view === "balance" ? stock.length : ledger.length} records</p>
+    </div>
+  );
+}
+
+// ────────── Transfers Tab ──────────
+function TransfersTab() {
+  const { data: transfers = [] } = useFetch<any[]>(["inv-transfers"], "/inventory/transfers");
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{transfers.length} transfers</p>
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+            <th className="p-3">Transfer #</th><th className="p-3">From</th><th className="p-3">To</th>
+            <th className="p-3">Date</th><th className="p-3">Items</th><th className="p-3">Status</th><th className="p-3">Requested By</th>
+          </tr></thead>
+          <tbody>
+            {transfers.map((t: any) => (
+              <tr key={t.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="p-3 font-mono text-xs">{t.transferNumber}</td>
+                <td className="p-3">{t.fromDepartment}</td>
+                <td className="p-3">{t.toDepartment}</td>
+                <td className="p-3">{t.transferDate}</td>
+                <td className="p-3">{(t.items || []).length} items</td>
+                <td className="p-3"><StatusBadge status={t.status} /></td>
+                <td className="p-3">{t.requestedBy || "-"}</td>
+              </tr>
+            ))}
+            {transfers.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-muted-foreground">No transfers</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ────────── Disposal Tab ──────────
+function DisposalTab() {
+  const { data: disposals = [] } = useFetch<any[]>(["inv-disposals"], "/inventory/disposals");
+  const qc = useQueryClient();
+  const approveMutation = useMutation({
+    mutationFn: (id: number) => fetch(`${API}/inventory/disposals/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "approved", approvedBy: "Admin" }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["inv-disposals"] }),
+  });
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{disposals.length} disposal notes</p>
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+            <th className="p-3">Disposal #</th><th className="p-3">Date</th><th className="p-3">Type</th>
+            <th className="p-3">Items</th><th className="p-3">Status</th><th className="p-3">Actions</th>
+          </tr></thead>
+          <tbody>
+            {disposals.map((d: any) => (
+              <tr key={d.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="p-3 font-mono text-xs">{d.disposalNumber}</td>
+                <td className="p-3">{d.disposalDate}</td>
+                <td className="p-3">{d.disposalType}</td>
+                <td className="p-3">{(d.items || []).length} items</td>
+                <td className="p-3"><StatusBadge status={d.status} /></td>
+                <td className="p-3">
+                  {d.status === "pending" && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => approveMutation.mutate(d.id)}>
+                      <CheckCircle className="h-3 w-3 mr-1" />Approve
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {disposals.length === 0 && <tr><td colSpan={6} className="p-6 text-center text-muted-foreground">No disposal records</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ────────── Reports Tab ──────────
+function ReportsTab() {
+  const { data: d } = useFetch<any>(["inv-dashboard"], "/inventory/dashboard");
+  const { data: stock = [] } = useFetch<any[]>(["inv-stock-all"], "/inventory/stock");
+
+  const totalValue = stock.reduce((sum: number, s: any) => sum + s.currentQty * parseFloat(s.unitCost || "0"), 0);
+  const lowStockItems = stock.filter((s: any) => s.currentQty <= s.reorderLevel);
+  const expiringItems = stock.filter((s: any) => s.expiryDate && new Date(s.expiryDate) <= new Date(Date.now() + 90 * 86400000));
+
+  const byCategory: Record<string, { qty: number; value: number }> = {};
+  stock.forEach((s: any) => {
+    const cat = s.categoryName || "Uncategorized";
+    if (!byCategory[cat]) byCategory[cat] = { qty: 0, value: 0 };
+    byCategory[cat].qty += s.currentQty;
+    byCategory[cat].value += s.currentQty * parseFloat(s.unitCost || "0");
+  });
+  const catReport = Object.entries(byCategory).map(([name, data]) => ({ name, ...data })).sort((a, b) => b.value - a.value);
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="border rounded-lg p-4">
+          <h3 className="text-sm font-semibold mb-4">Stock Valuation Summary</h3>
+          <div className="space-y-3">
+            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Total Stock Items</span><span className="font-medium">{stock.length}</span></div>
+            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Total Stock Value</span><span className="font-bold">Rs {totalValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></div>
+            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Low Stock Alerts</span><span className="font-medium text-amber-600">{lowStockItems.length}</span></div>
+            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Expiring Soon (90d)</span><span className="font-medium text-red-600">{expiringItems.length}</span></div>
+          </div>
+        </div>
+
+        <div className="border rounded-lg p-4">
+          <h3 className="text-sm font-semibold mb-4">Value by Category</h3>
+          {catReport.length > 0 ? (
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={catReport} layout="vertical">
+                <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={v => fmtCurrency(v)} />
+                <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={120} />
+                <Tooltip formatter={(v: number) => `Rs ${v.toLocaleString()}`} />
+                <Bar dataKey="value" fill="#475569" radius={[0, 4, 4, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+        </div>
+      </div>
+
+      {lowStockItems.length > 0 && (
+        <div className="border rounded-lg p-4 border-amber-200">
+          <h3 className="text-sm font-semibold mb-3 text-amber-700">Low Stock Items (at or below reorder level)</h3>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-xs text-muted-foreground">
+              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2 text-right">Current</th><th className="pb-2 text-right">Reorder Level</th><th className="pb-2 text-right">Min Level</th>
+            </tr></thead>
+            <tbody>
+              {lowStockItems.map((s: any) => (
+                <tr key={s.id} className="border-b last:border-0">
+                  <td className="py-2 font-mono text-xs">{s.itemCode}</td>
+                  <td className="py-2">{s.itemName}</td>
+                  <td className="py-2 text-right font-medium text-amber-600">{s.currentQty}</td>
+                  <td className="py-2 text-right">{s.reorderLevel}</td>
+                  <td className="py-2 text-right">{s.minLevel}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {expiringItems.length > 0 && (
+        <div className="border rounded-lg p-4 border-red-200">
+          <h3 className="text-sm font-semibold mb-3 text-red-700">Expiring Items (within 90 days)</h3>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-xs text-muted-foreground">
+              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2">Batch</th><th className="pb-2">Expiry</th><th className="pb-2 text-right">Qty</th>
+            </tr></thead>
+            <tbody>
+              {expiringItems.map((s: any) => (
+                <tr key={s.id} className="border-b last:border-0">
+                  <td className="py-2 font-mono text-xs">{s.itemCode}</td>
+                  <td className="py-2">{s.itemName}</td>
+                  <td className="py-2 font-mono text-xs">{s.batchNo || "-"}</td>
+                  <td className="py-2 text-red-600">{s.expiryDate}</td>
+                  <td className="py-2 text-right font-medium">{s.currentQty}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ────────── Main Inventory Page ──────────
+export default function Inventory() {
+  const [activeTab, setActiveTab] = useState("dashboard");
+
+  return (
+    <div className="flex-1 space-y-4 p-6">
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight">Inventory Management</h2>
+        <p className="text-sm text-muted-foreground">Stock, Procurement & Supply Chain</p>
+      </div>
+
+      <div className="flex gap-1 overflow-x-auto border-b pb-px">
+        {tabs.map(tab => (
+          <button
+            key={tab.value}
+            onClick={() => setActiveTab(tab.value)}
+            className={`flex items-center px-3 py-2 text-xs font-medium rounded-t-md whitespace-nowrap transition-colors ${
+              activeTab === tab.value
+                ? "bg-background border border-b-background -mb-px text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+            }`}
+          >
+            {tab.icon}{tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="pt-2">
+        {activeTab === "dashboard" && <DashboardTab />}
+        {activeTab === "items" && <ItemsTab />}
+        {activeTab === "vendors" && <VendorsTab />}
+        {activeTab === "indents" && <IndentsTab />}
+        {activeTab === "po" && <PurchaseOrdersTab />}
+        {activeTab === "grn" && <GrnTab />}
+        {activeTab === "stock" && <StockLedgerTab />}
+        {activeTab === "transfers" && <TransfersTab />}
+        {activeTab === "disposal" && <DisposalTab />}
+        {activeTab === "reports" && <ReportsTab />}
+      </div>
+    </div>
+  );
+}

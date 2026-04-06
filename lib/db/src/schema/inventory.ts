@@ -1,0 +1,213 @@
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, date, jsonb } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { departmentsTable } from "./departments";
+
+export const invCategoriesTable = pgTable("inv_categories", {
+  id: serial("id").primaryKey(),
+  name: varchar("name", { length: 150 }).notNull(),
+  parentId: integer("parent_id"),
+  orgType: varchar("org_type", { length: 20 }).notNull().default("hospital"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invItemsTable = pgTable("inv_items", {
+  id: serial("id").primaryKey(),
+  itemCode: varchar("item_code", { length: 30 }).notNull().unique(),
+  name: varchar("name", { length: 250 }).notNull(),
+  genericName: varchar("generic_name", { length: 250 }),
+  categoryId: integer("category_id").references(() => invCategoriesTable.id),
+  unitOfMeasure: varchar("unit_of_measure", { length: 30 }).notNull().default("Nos"),
+  hsnCode: varchar("hsn_code", { length: 20 }),
+  gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).default("18"),
+  reorderLevel: integer("reorder_level").notNull().default(10),
+  maxLevel: integer("max_level").notNull().default(500),
+  minLevel: integer("min_level").notNull().default(5),
+  isExpiryTracked: boolean("is_expiry_tracked").notNull().default(false),
+  isBatchTracked: boolean("is_batch_tracked").notNull().default(false),
+  storageCondition: varchar("storage_condition", { length: 100 }),
+  itemType: varchar("item_type", { length: 30 }).notNull().default("general"),
+  manufacturer: varchar("manufacturer", { length: 200 }),
+  unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).default("0"),
+  mrp: numeric("mrp", { precision: 12, scale: 2 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invVendorsTable = pgTable("inv_vendors", {
+  id: serial("id").primaryKey(),
+  name: varchar("name", { length: 250 }).notNull(),
+  contactPerson: varchar("contact_person", { length: 150 }),
+  phone: varchar("phone", { length: 20 }),
+  email: varchar("email", { length: 200 }),
+  gstin: varchar("gstin", { length: 20 }),
+  pan: varchar("pan", { length: 15 }),
+  address: text("address"),
+  city: varchar("city", { length: 100 }),
+  state: varchar("state", { length: 100 }),
+  paymentTerms: varchar("payment_terms", { length: 50 }).default("Net 30"),
+  leadTimeDays: integer("lead_time_days").default(7),
+  vendorType: varchar("vendor_type", { length: 30 }).default("supplier"),
+  rating: numeric("rating", { precision: 3, scale: 1 }).default("0"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invIndentsTable = pgTable("inv_indents", {
+  id: serial("id").primaryKey(),
+  indentNumber: varchar("indent_number", { length: 30 }).notNull().unique(),
+  departmentId: integer("department_id").references(() => departmentsTable.id),
+  requestedBy: varchar("requested_by", { length: 150 }).notNull(),
+  requestDate: date("request_date").notNull(),
+  priority: varchar("priority", { length: 20 }).notNull().default("normal"),
+  status: varchar("status", { length: 20 }).notNull().default("draft"),
+  remarks: text("remarks"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invIndentItemsTable = pgTable("inv_indent_items", {
+  id: serial("id").primaryKey(),
+  indentId: integer("indent_id").notNull().references(() => invIndentsTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  requestedQty: integer("requested_qty").notNull(),
+  approvedQty: integer("approved_qty"),
+  remarks: text("remarks"),
+});
+
+export const invPurchaseOrdersTable = pgTable("inv_purchase_orders", {
+  id: serial("id").primaryKey(),
+  poNumber: varchar("po_number", { length: 30 }).notNull().unique(),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  indentId: integer("indent_id").references(() => invIndentsTable.id),
+  orderDate: date("order_date").notNull(),
+  expectedDeliveryDate: date("expected_delivery_date"),
+  status: varchar("status", { length: 20 }).notNull().default("draft"),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).default("0"),
+  gstAmount: numeric("gst_amount", { precision: 14, scale: 2 }).default("0"),
+  grandTotal: numeric("grand_total", { precision: 14, scale: 2 }).default("0"),
+  remarks: text("remarks"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invPoItemsTable = pgTable("inv_po_items", {
+  id: serial("id").primaryKey(),
+  poId: integer("po_id").notNull().references(() => invPurchaseOrdersTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  quantity: integer("quantity").notNull(),
+  unitRate: numeric("unit_rate", { precision: 12, scale: 2 }).notNull(),
+  gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).default("18"),
+  gstAmount: numeric("gst_amount", { precision: 12, scale: 2 }).default("0"),
+  totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull(),
+  receivedQty: integer("received_qty").default(0),
+});
+
+export const invGrnTable = pgTable("inv_grn", {
+  id: serial("id").primaryKey(),
+  grnNumber: varchar("grn_number", { length: 30 }).notNull().unique(),
+  poId: integer("po_id").references(() => invPurchaseOrdersTable.id),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  receivedBy: varchar("received_by", { length: 150 }).notNull(),
+  receiveDate: date("receive_date").notNull(),
+  invoiceNumber: varchar("invoice_number", { length: 50 }),
+  invoiceDate: date("invoice_date"),
+  invoiceAmount: numeric("invoice_amount", { precision: 14, scale: 2 }),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invGrnItemsTable = pgTable("inv_grn_items", {
+  id: serial("id").primaryKey(),
+  grnId: integer("grn_id").notNull().references(() => invGrnTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  batchNo: varchar("batch_no", { length: 50 }),
+  expiryDate: date("expiry_date"),
+  quantityReceived: integer("quantity_received").notNull(),
+  quantityRejected: integer("quantity_rejected").default(0),
+  quantityAccepted: integer("quantity_accepted").notNull(),
+  unitRate: numeric("unit_rate", { precision: 12, scale: 2 }).notNull(),
+  mrp: numeric("mrp", { precision: 12, scale: 2 }),
+  conditionOk: boolean("condition_ok").notNull().default(true),
+});
+
+export const invStockLedgerTable = pgTable("inv_stock_ledger", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  batchNo: varchar("batch_no", { length: 50 }),
+  expiryDate: date("expiry_date"),
+  transactionType: varchar("transaction_type", { length: 20 }).notNull(),
+  transactionRefId: integer("transaction_ref_id"),
+  transactionDate: date("transaction_date").notNull(),
+  quantityIn: integer("quantity_in").default(0),
+  quantityOut: integer("quantity_out").default(0),
+  balanceQty: integer("balance_qty").notNull(),
+  unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).default("0"),
+  totalValue: numeric("total_value", { precision: 14, scale: 2 }).default("0"),
+  remarks: text("remarks"),
+  createdBy: varchar("created_by", { length: 150 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invStockBalanceTable = pgTable("inv_stock_balance", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  batchNo: varchar("batch_no", { length: 50 }),
+  expiryDate: date("expiry_date"),
+  currentQty: integer("current_qty").notNull().default(0),
+  unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).default("0"),
+  lastUpdated: timestamp("last_updated", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invStockTransfersTable = pgTable("inv_stock_transfers", {
+  id: serial("id").primaryKey(),
+  transferNumber: varchar("transfer_number", { length: 30 }).notNull().unique(),
+  fromDepartment: varchar("from_department", { length: 150 }).notNull(),
+  toDepartment: varchar("to_department", { length: 150 }).notNull(),
+  transferDate: date("transfer_date").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("requested"),
+  items: jsonb("items").$type<{ itemId: number; itemName: string; qty: number; batchNo?: string }[]>().default([]),
+  requestedBy: varchar("requested_by", { length: 150 }),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invIssueNotesTable = pgTable("inv_issue_notes", {
+  id: serial("id").primaryKey(),
+  issueNumber: varchar("issue_number", { length: 30 }).notNull().unique(),
+  departmentId: integer("department_id").references(() => departmentsTable.id),
+  issueType: varchar("issue_type", { length: 20 }).notNull().default("department"),
+  issuedBy: varchar("issued_by", { length: 150 }).notNull(),
+  issueDate: date("issue_date").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("issued"),
+  items: jsonb("items").$type<{ itemId: number; itemName: string; qty: number; batchNo?: string }[]>().default([]),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invDisposalNotesTable = pgTable("inv_disposal_notes", {
+  id: serial("id").primaryKey(),
+  disposalNumber: varchar("disposal_number", { length: 30 }).notNull().unique(),
+  disposalDate: date("disposal_date").notNull(),
+  disposalType: varchar("disposal_type", { length: 20 }).notNull().default("expired"),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  items: jsonb("items").$type<{ itemId: number; itemName: string; qty: number; batchNo?: string; reason: string }[]>().default([]),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const insertInvCategorySchema = createInsertSchema(invCategoriesTable).omit({ id: true, createdAt: true });
+export const insertInvItemSchema = createInsertSchema(invItemsTable).omit({ id: true, createdAt: true });
+export const insertInvVendorSchema = createInsertSchema(invVendorsTable).omit({ id: true, createdAt: true });
+export const insertInvIndentSchema = createInsertSchema(invIndentsTable).omit({ id: true, createdAt: true });
+export const insertInvPOSchema = createInsertSchema(invPurchaseOrdersTable).omit({ id: true, createdAt: true });
+export const insertInvGrnSchema = createInsertSchema(invGrnTable).omit({ id: true, createdAt: true });
+export const insertInvStockTransferSchema = createInsertSchema(invStockTransfersTable).omit({ id: true, createdAt: true });
+export const insertInvIssueNoteSchema = createInsertSchema(invIssueNotesTable).omit({ id: true, createdAt: true });
+export const insertInvDisposalNoteSchema = createInsertSchema(invDisposalNotesTable).omit({ id: true, createdAt: true });

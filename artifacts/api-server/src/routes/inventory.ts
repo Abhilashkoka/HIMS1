@@ -1,0 +1,588 @@
+import { Router } from "express";
+import { z } from "zod";
+import { db } from "@workspace/db";
+import { eq, desc, and, sql, gte, lte, ilike, asc } from "drizzle-orm";
+import {
+  invCategoriesTable, invItemsTable, invVendorsTable,
+  invIndentsTable, invIndentItemsTable,
+  invPurchaseOrdersTable, invPoItemsTable,
+  invGrnTable, invGrnItemsTable,
+  invStockLedgerTable, invStockBalanceTable,
+  invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable,
+  departmentsTable,
+} from "@workspace/db";
+
+const router = Router();
+const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
+const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
+
+// ─── Dashboard Stats ───
+router.get("/inventory/dashboard", async (_req, res) => {
+  try {
+    const totalItems = await db.select({ count: sql<number>`count(*)::int` }).from(invItemsTable).where(eq(invItemsTable.isActive, true));
+    const totalVendors = await db.select({ count: sql<number>`count(*)::int` }).from(invVendorsTable).where(eq(invVendorsTable.isActive, true));
+    const totalCategories = await db.select({ count: sql<number>`count(*)::int` }).from(invCategoriesTable).where(eq(invCategoriesTable.isActive, true));
+
+    const stockValue = await db.select({
+      totalValue: sql<string>`coalesce(sum(current_qty * unit_cost), 0)::text`,
+      totalItems: sql<number>`count(*)::int`,
+    }).from(invStockBalanceTable);
+
+    const lowStock = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invStockBalanceTable)
+      .innerJoin(invItemsTable, eq(invStockBalanceTable.itemId, invItemsTable.id))
+      .where(sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`);
+
+    const expiringItems = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invStockBalanceTable)
+      .where(and(
+        sql`${invStockBalanceTable.expiryDate} IS NOT NULL`,
+        lte(invStockBalanceTable.expiryDate, sql`(CURRENT_DATE + interval '90 days')::date`),
+        gte(invStockBalanceTable.currentQty, sql`1`),
+      ));
+
+    const pendingPOs = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invPurchaseOrdersTable)
+      .where(sql`${invPurchaseOrdersTable.status} IN ('draft','approved')`);
+
+    const pendingIndents = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invIndentsTable)
+      .where(sql`${invIndentsTable.status} IN ('draft','submitted')`);
+
+    const pendingGRN = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invGrnTable)
+      .where(sql`${invGrnTable.status} IN ('pending','partial')`);
+
+    const categoryBreakdown = await db.select({
+      categoryName: invCategoriesTable.name,
+      itemCount: sql<number>`count(${invItemsTable.id})::int`,
+    }).from(invItemsTable)
+      .innerJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .groupBy(invCategoriesTable.name)
+      .orderBy(desc(sql`count(${invItemsTable.id})`));
+
+    const recentTransactions = await db.select()
+      .from(invStockLedgerTable)
+      .orderBy(desc(invStockLedgerTable.createdAt))
+      .limit(10);
+
+    const stockByType = await db.select({
+      itemType: invItemsTable.itemType,
+      totalValue: sql<string>`coalesce(sum(${invStockBalanceTable.currentQty} * ${invStockBalanceTable.unitCost}), 0)::text`,
+      totalQty: sql<number>`coalesce(sum(${invStockBalanceTable.currentQty}), 0)::int`,
+    }).from(invStockBalanceTable)
+      .innerJoin(invItemsTable, eq(invStockBalanceTable.itemId, invItemsTable.id))
+      .groupBy(invItemsTable.itemType);
+
+    res.json({
+      totalItems: totalItems[0]?.count ?? 0,
+      totalVendors: totalVendors[0]?.count ?? 0,
+      totalCategories: totalCategories[0]?.count ?? 0,
+      totalStockValue: stockValue[0]?.totalValue ?? "0",
+      lowStockItems: lowStock[0]?.count ?? 0,
+      expiringItems: expiringItems[0]?.count ?? 0,
+      pendingPOs: pendingPOs[0]?.count ?? 0,
+      pendingIndents: pendingIndents[0]?.count ?? 0,
+      pendingGRN: pendingGRN[0]?.count ?? 0,
+      categoryBreakdown,
+      recentTransactions,
+      stockByType,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Categories ───
+router.get("/inventory/categories", async (_req, res) => {
+  try { res.json(await db.select().from(invCategoriesTable).orderBy(invCategoriesTable.name)); } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/categories", async (req, res) => {
+  const body = z.object({ name: z.string(), parentId: z.number().optional(), orgType: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invCategoriesTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Items ───
+router.get("/inventory/items", async (req, res) => {
+  const search = req.query.search as string | undefined;
+  const categoryId = req.query.categoryId ? parseInt(req.query.categoryId as string) : undefined;
+  const itemType = req.query.itemType as string | undefined;
+  try {
+    let q = db.select({
+      item: invItemsTable,
+      categoryName: invCategoriesTable.name,
+      stockQty: sql<number>`coalesce((SELECT sum(current_qty) FROM inv_stock_balance WHERE item_id = ${invItemsTable.id}), 0)::int`,
+    }).from(invItemsTable)
+      .leftJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .orderBy(invItemsTable.name)
+      .$dynamic();
+    const conds = [];
+    if (search) conds.push(ilike(invItemsTable.name, `%${search}%`));
+    if (categoryId) conds.push(eq(invItemsTable.categoryId, categoryId));
+    if (itemType) conds.push(eq(invItemsTable.itemType, itemType));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map(r => ({ ...r.item, categoryName: r.categoryName, stockQty: r.stockQty })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/items", async (req, res) => {
+  const body = z.object({
+    itemCode: z.string(), name: z.string(), genericName: z.string().optional(),
+    categoryId: z.number().optional(), unitOfMeasure: z.string().optional(),
+    hsnCode: z.string().optional(), gstRate: z.string().optional(),
+    reorderLevel: z.number().optional(), maxLevel: z.number().optional(), minLevel: z.number().optional(),
+    isExpiryTracked: z.boolean().optional(), isBatchTracked: z.boolean().optional(),
+    storageCondition: z.string().optional(), itemType: z.string().optional(),
+    manufacturer: z.string().optional(), unitCost: z.string().optional(), mrp: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invItemsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/items/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invItemsTable).set(req.body).where(eq(invItemsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Vendors ───
+router.get("/inventory/vendors", async (_req, res) => {
+  try { res.json(await db.select().from(invVendorsTable).orderBy(invVendorsTable.name)); } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/vendors", async (req, res) => {
+  const body = z.object({
+    name: z.string(), contactPerson: z.string().optional(), phone: z.string().optional(),
+    email: z.string().optional(), gstin: z.string().optional(), pan: z.string().optional(),
+    address: z.string().optional(), city: z.string().optional(), state: z.string().optional(),
+    paymentTerms: z.string().optional(), leadTimeDays: z.number().optional(),
+    vendorType: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invVendorsTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/vendors/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invVendorsTable).set(req.body).where(eq(invVendorsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Indents ───
+router.get("/inventory/indents", async (_req, res) => {
+  try {
+    const rows = await db.select({
+      indent: invIndentsTable,
+      departmentName: departmentsTable.name,
+    }).from(invIndentsTable)
+      .leftJoin(departmentsTable, eq(invIndentsTable.departmentId, departmentsTable.id))
+      .orderBy(desc(invIndentsTable.createdAt));
+    res.json(rows.map(r => ({ ...r.indent, departmentName: r.departmentName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/indents/:id/items", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      indentItem: invIndentItemsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+    }).from(invIndentItemsTable)
+      .leftJoin(invItemsTable, eq(invIndentItemsTable.itemId, invItemsTable.id))
+      .where(eq(invIndentItemsTable.indentId, id));
+    res.json(rows.map(r => ({ ...r.indentItem, itemName: r.itemName, itemCode: r.itemCode, unitOfMeasure: r.unitOfMeasure })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/indents", async (req, res) => {
+  const body = z.object({
+    indentNumber: z.string(), departmentId: z.number().optional(),
+    requestedBy: z.string(), requestDate: z.string(),
+    priority: z.string().optional(), remarks: z.string().optional(),
+    items: z.array(z.object({ itemId: z.number(), requestedQty: z.number(), remarks: z.string().optional() })).optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { items, ...indentData } = body.data;
+    const [indent] = await db.insert(invIndentsTable).values(indentData).returning();
+    if (items && items.length > 0) {
+      await db.insert(invIndentItemsTable).values(items.map(it => ({ ...it, indentId: indent.id })));
+    }
+    res.status(201).json(indent);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/indents/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    status: z.string().optional(), approvedBy: z.string().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const updates: any = { ...body.data };
+    if (body.data.status === "approved") updates.approvedAt = new Date();
+    const [row] = await db.update(invIndentsTable).set(updates).where(eq(invIndentsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Purchase Orders ───
+router.get("/inventory/purchase-orders", async (_req, res) => {
+  try {
+    const rows = await db.select({
+      po: invPurchaseOrdersTable,
+      vendorName: invVendorsTable.name,
+    }).from(invPurchaseOrdersTable)
+      .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
+      .orderBy(desc(invPurchaseOrdersTable.createdAt));
+    res.json(rows.map(r => ({ ...r.po, vendorName: r.vendorName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/purchase-orders/:id/items", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      poItem: invPoItemsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+    }).from(invPoItemsTable)
+      .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
+      .where(eq(invPoItemsTable.poId, id));
+    res.json(rows.map(r => ({ ...r.poItem, itemName: r.itemName, itemCode: r.itemCode, unitOfMeasure: r.unitOfMeasure })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/purchase-orders", async (req, res) => {
+  const body = z.object({
+    poNumber: z.string(), vendorId: z.number(), indentId: z.number().optional(),
+    orderDate: z.string(), expectedDeliveryDate: z.string().optional(),
+    remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(), quantity: z.number(), unitRate: z.string(),
+      gstRate: z.string().optional(),
+    })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { items, ...poData } = body.data;
+    let totalAmount = 0, gstAmount = 0;
+    const processedItems = items.map(it => {
+      const rate = parseFloat(it.unitRate);
+      const gstR = parseFloat(it.gstRate || "18");
+      const lineTotal = it.quantity * rate;
+      const lineGst = lineTotal * gstR / 100;
+      totalAmount += lineTotal;
+      gstAmount += lineGst;
+      return { ...it, unitRate: it.unitRate, gstRate: it.gstRate || "18", gstAmount: lineGst.toFixed(2), totalAmount: (lineTotal + lineGst).toFixed(2) };
+    });
+    const [po] = await db.insert(invPurchaseOrdersTable).values({
+      ...poData,
+      totalAmount: totalAmount.toFixed(2),
+      gstAmount: gstAmount.toFixed(2),
+      grandTotal: (totalAmount + gstAmount).toFixed(2),
+    }).returning();
+    if (processedItems.length > 0) {
+      await db.insert(invPoItemsTable).values(processedItems.map(it => ({ ...it, poId: po.id })));
+    }
+    res.status(201).json(po);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/purchase-orders/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    status: z.string().optional(), approvedBy: z.string().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const updates: any = { ...body.data };
+    if (body.data.status === "approved") updates.approvedAt = new Date();
+    const [row] = await db.update(invPurchaseOrdersTable).set(updates).where(eq(invPurchaseOrdersTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── GRN ───
+router.get("/inventory/grn", async (_req, res) => {
+  try {
+    const rows = await db.select({
+      grn: invGrnTable,
+      vendorName: invVendorsTable.name,
+      poNumber: invPurchaseOrdersTable.poNumber,
+    }).from(invGrnTable)
+      .leftJoin(invVendorsTable, eq(invGrnTable.vendorId, invVendorsTable.id))
+      .leftJoin(invPurchaseOrdersTable, eq(invGrnTable.poId, invPurchaseOrdersTable.id))
+      .orderBy(desc(invGrnTable.createdAt));
+    res.json(rows.map(r => ({ ...r.grn, vendorName: r.vendorName, poNumber: r.poNumber })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/grn", async (req, res) => {
+  const body = z.object({
+    grnNumber: z.string(), poId: z.number().optional(), vendorId: z.number(),
+    receivedBy: z.string(), receiveDate: z.string(),
+    invoiceNumber: z.string().optional(), invoiceDate: z.string().optional(),
+    invoiceAmount: z.string().optional(), remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(), batchNo: z.string().optional(), expiryDate: z.string().optional(),
+      quantityReceived: z.number(), quantityRejected: z.number().optional(),
+      unitRate: z.string(), mrp: z.string().optional(),
+    })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { items, ...grnData } = body.data;
+    const [grn] = await db.insert(invGrnTable).values(grnData).returning();
+    for (const it of items) {
+      const accepted = it.quantityReceived - (it.quantityRejected || 0);
+      await db.insert(invGrnItemsTable).values({
+        grnId: grn.id, itemId: it.itemId, batchNo: it.batchNo || null,
+        expiryDate: it.expiryDate || null, quantityReceived: it.quantityReceived,
+        quantityRejected: it.quantityRejected || 0, quantityAccepted: accepted,
+        unitRate: it.unitRate, mrp: it.mrp || null,
+      });
+      const batchConds = [eq(invStockBalanceTable.itemId, it.itemId)];
+      if (it.batchNo) {
+        batchConds.push(eq(invStockBalanceTable.batchNo, it.batchNo));
+      } else {
+        batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+      }
+      const existing = await db.select().from(invStockBalanceTable).where(and(...batchConds));
+      if (existing.length > 0) {
+        await db.update(invStockBalanceTable).set({
+          currentQty: sql`${invStockBalanceTable.currentQty} + ${accepted}`,
+          unitCost: it.unitRate,
+          lastUpdated: new Date(),
+        }).where(eq(invStockBalanceTable.id, existing[0].id));
+      } else {
+        await db.insert(invStockBalanceTable).values({
+          itemId: it.itemId, batchNo: it.batchNo || null,
+          expiryDate: it.expiryDate || null, currentQty: accepted,
+          unitCost: it.unitRate,
+        });
+      }
+      const prevBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+        .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+      await db.insert(invStockLedgerTable).values({
+        itemId: it.itemId, batchNo: it.batchNo || null,
+        expiryDate: it.expiryDate || null, transactionType: "GRN",
+        transactionRefId: grn.id, transactionDate: body.data.receiveDate,
+        quantityIn: accepted, quantityOut: 0, balanceQty: prevBalance[0]?.total ?? accepted,
+        unitCost: it.unitRate, totalValue: (accepted * parseFloat(it.unitRate)).toFixed(2),
+        remarks: `GRN ${grn.grnNumber}`, createdBy: body.data.receivedBy,
+      });
+    }
+    const [updatedGrn] = await db.update(invGrnTable).set({ status: "complete" }).where(eq(invGrnTable.id, grn.id)).returning();
+    res.status(201).json(updatedGrn);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Stock Balance ───
+router.get("/inventory/stock", async (req, res) => {
+  const search = req.query.search as string | undefined;
+  const lowOnly = req.query.lowStock === "true";
+  const expiringOnly = req.query.expiring === "true";
+  try {
+    let q = db.select({
+      balance: invStockBalanceTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      categoryName: invCategoriesTable.name,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+      reorderLevel: invItemsTable.reorderLevel,
+      minLevel: invItemsTable.minLevel,
+      maxLevel: invItemsTable.maxLevel,
+      itemType: invItemsTable.itemType,
+      mrp: invItemsTable.mrp,
+    }).from(invStockBalanceTable)
+      .innerJoin(invItemsTable, eq(invStockBalanceTable.itemId, invItemsTable.id))
+      .leftJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .orderBy(invItemsTable.name)
+      .$dynamic();
+    const conds = [];
+    if (search) conds.push(ilike(invItemsTable.name, `%${search}%`));
+    if (lowOnly) conds.push(sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`);
+    if (expiringOnly) conds.push(and(
+      sql`${invStockBalanceTable.expiryDate} IS NOT NULL`,
+      lte(invStockBalanceTable.expiryDate, sql`(CURRENT_DATE + interval '90 days')::date`),
+    ));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map(r => ({
+      ...r.balance, itemName: r.itemName, itemCode: r.itemCode, categoryName: r.categoryName,
+      unitOfMeasure: r.unitOfMeasure, reorderLevel: r.reorderLevel, minLevel: r.minLevel,
+      maxLevel: r.maxLevel, itemType: r.itemType, mrp: r.mrp,
+    })));
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Stock Ledger ───
+router.get("/inventory/stock-ledger", async (req, res) => {
+  const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
+  const fromDate = req.query.from as string | undefined;
+  const toDate = req.query.to as string | undefined;
+  try {
+    let q = db.select({
+      ledger: invStockLedgerTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+    }).from(invStockLedgerTable)
+      .leftJoin(invItemsTable, eq(invStockLedgerTable.itemId, invItemsTable.id))
+      .orderBy(desc(invStockLedgerTable.createdAt))
+      .$dynamic();
+    const conds = [];
+    if (itemId) conds.push(eq(invStockLedgerTable.itemId, itemId));
+    if (fromDate) conds.push(gte(invStockLedgerTable.transactionDate, fromDate));
+    if (toDate) conds.push(lte(invStockLedgerTable.transactionDate, toDate));
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows.map(r => ({ ...r.ledger, itemName: r.itemName, itemCode: r.itemCode })));
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Stock Issue ───
+router.post("/inventory/issue", async (req, res) => {
+  const body = z.object({
+    issueNumber: z.string(), departmentId: z.number().optional(),
+    issueType: z.string().optional(), issuedBy: z.string(), issueDate: z.string(),
+    remarks: z.string().optional(),
+    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional() })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { items, ...issueData } = body.data;
+    const [issue] = await db.insert(invIssueNotesTable).values({ ...issueData, items }).returning();
+    for (const it of items) {
+      const balConds = [eq(invStockBalanceTable.itemId, it.itemId)];
+      if (it.batchNo) {
+        balConds.push(eq(invStockBalanceTable.batchNo, it.batchNo));
+      } else {
+        balConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+      }
+      const [currentBal] = await db.select().from(invStockBalanceTable).where(and(...balConds)).limit(1);
+      if (!currentBal || currentBal.currentQty < it.qty) {
+        res.status(400).json({ error: `Insufficient stock for ${it.itemName} (available: ${currentBal?.currentQty ?? 0}, requested: ${it.qty})` });
+        return;
+      }
+      await db.update(invStockBalanceTable).set({
+        currentQty: sql`${invStockBalanceTable.currentQty} - ${it.qty}`,
+        lastUpdated: new Date(),
+      }).where(eq(invStockBalanceTable.id, currentBal.id));
+      const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+        .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+      await db.insert(invStockLedgerTable).values({
+        itemId: it.itemId, batchNo: it.batchNo || null,
+        transactionType: "issue", transactionRefId: issue.id,
+        transactionDate: body.data.issueDate, quantityIn: 0, quantityOut: it.qty,
+        balanceQty: afterBalance[0]?.total ?? 0,
+        remarks: `Issue ${issue.issueNumber}`, createdBy: body.data.issuedBy,
+      });
+    }
+    res.status(201).json(issue);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/issues", async (_req, res) => {
+  try {
+    const rows = await db.select({
+      issue: invIssueNotesTable,
+      departmentName: departmentsTable.name,
+    }).from(invIssueNotesTable)
+      .leftJoin(departmentsTable, eq(invIssueNotesTable.departmentId, departmentsTable.id))
+      .orderBy(desc(invIssueNotesTable.createdAt));
+    res.json(rows.map(r => ({ ...r.issue, departmentName: r.departmentName })));
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Stock Transfers ───
+router.get("/inventory/transfers", async (_req, res) => {
+  try { res.json(await db.select().from(invStockTransfersTable).orderBy(desc(invStockTransfersTable.createdAt))); } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/transfers", async (req, res) => {
+  const body = z.object({
+    transferNumber: z.string(), fromDepartment: z.string(), toDepartment: z.string(),
+    transferDate: z.string(), requestedBy: z.string().optional(), remarks: z.string().optional(),
+    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional() })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invStockTransfersTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/transfers/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const updates: any = { ...req.body };
+    const [row] = await db.update(invStockTransfersTable).set(updates).where(eq(invStockTransfersTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Disposal ───
+router.get("/inventory/disposals", async (_req, res) => {
+  try { res.json(await db.select().from(invDisposalNotesTable).orderBy(desc(invDisposalNotesTable.createdAt))); } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/disposals", async (req, res) => {
+  const body = z.object({
+    disposalNumber: z.string(), disposalDate: z.string(),
+    disposalType: z.string().optional(), remarks: z.string().optional(),
+    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional(), reason: z.string() })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invDisposalNotesTable).values(body.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/disposals/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ status: z.string().optional(), approvedBy: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const updates: any = { ...body.data };
+    if (body.data.status === "approved") updates.approvedAt = new Date();
+    const [row] = await db.update(invDisposalNotesTable).set(updates).where(eq(invDisposalNotesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+export default router;

@@ -1,0 +1,225 @@
+Build a full-stack Inventory Management System (IMS) web application using:
+- Backend: Node.js + Express.js
+- Frontend: React.js with Tailwind CSS
+- Database: PostgreSQL with Sequelize ORM
+- Auth: JWT-based role authentication
+- Architecture: Multi-tenant, multi-branch ready from Day 1
+
+The system should work for both a HOSPITAL and a RETAIL/SUPERMARKET. 
+Use a config flag called `org_type` (values: "hospital" | "retail" | "institution") 
+that toggles sector-specific features while keeping the core inventory lifecycle identical.
+
+---
+
+## STAGE 1: Foundation & Auth
+
+Build the base application with:
+
+1. DATABASE SCHEMA — Core tables:
+   - organisations (id, name, org_type, gstin, address)
+   - branches (id, org_id FK, name, type: "central_store" | "branch", city, state)
+   - users (id, branch_id FK, org_id FK, name, email, password_hash, role, is_active)
+   - roles: super_admin, org_admin, branch_manager, store_keeper, purchase_officer, 
+             department_head, pharmacist, cashier, auditor, viewer
+
+2. AUTH MODULE:
+   - JWT login/logout with refresh tokens
+   - Role-based access control (RBAC) middleware
+   - Each user scoped to a branch; org_admin sees all branches
+   - Session management with auto-logout on inactivity (30 mins)
+
+3. MASTER SETUP SCREENS:
+   - Organisation setup (name, type, logo, GST, address)
+   - Branch/store setup (add multiple branches, assign central warehouse)
+   - User management (create users, assign roles, reset passwords)
+   - Department master (for hospital: OT, ICU, Pharmacy, Lab, Ward; for retail: Grocery, Electronics, Apparel)
+
+---
+
+## STAGE 2: Item & Vendor Master
+
+4. ITEM MASTER:
+   - item_master table: id, org_id, name, generic_name, category_id, sub_category_id, 
+     unit_of_measure, hsn_code, gst_rate, reorder_level, max_level, min_level,
+     is_expiry_tracked (bool), is_batch_tracked (bool), storage_condition, 
+     item_type: "medicine" | "surgical" | "equipment" | "reagent" | "general" | "perishable" | "fmcg"
+   - Category & Sub-category master with org_type-aware defaults 
+     (Hospital: Pharmaceuticals, Surgical, Implants, Reagents, Linen, Assets | 
+      Retail: FMCG, Fresh, Electronics, Apparel, Household)
+   - HSN/SAC code lookup for GST compliance
+   - Bulk item import via Excel/CSV upload
+   - Item search with filters: category, type, expiry-tracked, batch-tracked
+
+5. VENDOR MASTER:
+   - vendors table: id, org_id, name, contact_person, phone, email, gstin, 
+     pan, address, payment_terms, lead_time_days, vendor_type, rating
+   - Vendor-item mapping (which vendor supplies which items with rate contracts)
+   - Rate contract management with validity dates
+   - Vendor performance tracking (on-time delivery %, rejection rate)
+
+---
+
+## STAGE 3: Procurement Module
+
+6. INDENT / PURCHASE REQUISITION:
+   - indents table: id, branch_id, department_id, requested_by, items (JSON), 
+     status: draft | submitted | approved | rejected | converted_to_po
+   - Department-level indent creation (auto-suggest items below reorder level)
+   - HOD/Branch Manager approval workflow with comments
+   - Central store can consolidate indents from multiple branches into one PO
+
+7. PURCHASE ORDER (PO):
+   - purchase_orders table: id, org_id, branch_id, vendor_id, po_number (auto), 
+     items (JSON with qty, rate, gst), total_amount, status, expected_delivery_date
+   - Generate PO from approved indent or manually
+   - Multi-item, multi-GST-slab PO with auto tax calculation
+   - PO approval workflow (purchase_officer → org_admin for amounts > threshold)
+   - PO PDF generation and email to vendor
+   - Partial delivery tracking
+
+8. GOODS RECEIPT NOTE (GRN):
+   - grn table: id, po_id FK, branch_id, received_by, grn_number (auto), 
+     items (JSON with batch_no, expiry_date, qty_received, qty_rejected, mrp), 
+     invoice_number, invoice_date, status: pending | partial | complete
+   - Batch and expiry date capture per item (if is_expiry_tracked = true)
+   - Auto quality check checklist (condition OK? Quantity matches? Expiry valid?)
+   - Rejected item return note generation
+   - GRN auto-updates stock ledger on approval
+
+---
+
+## STAGE 4: Warehouse & Stock Management
+
+9. STOCK LEDGER:
+   - stock_ledger table: id, branch_id, item_id, batch_no, expiry_date, 
+     opening_qty, received_qty, issued_qty, closing_qty, unit_cost, 
+     transaction_type: GRN | issue | transfer | adjustment | return | disposal
+   - Real-time stock balance per item per batch per branch
+   - FEFO logic enforced on all issues (earliest expiry issued first)
+   - FIFO fallback for non-expiry items
+   - Valuation methods: Weighted Average Cost (WAC) — default for India GST compliance
+
+10. STOCK TRANSFERS (Inter-Branch):
+    - stock_transfers table: id, from_branch_id, to_branch_id, items (JSON), 
+      status: requested | approved | dispatched | received
+    - Central store can push stock to branches
+    - Branch can request stock from central store or peer branches
+    - Transfer auto-adjusts stock ledger at both ends on confirmation
+
+11. STOCK ADJUSTMENTS:
+    - Positive adjustment (stock found, returns from patient/customer)
+    - Negative adjustment (breakage, damage, short expiry write-off)
+    - Mandatory reason code and authorisation for adjustments
+    - Full audit trail with user, timestamp, reason
+
+---
+
+## STAGE 5: Issuance Module
+
+12. STOCK ISSUANCE:
+    - issue_notes table: id, branch_id, department_id, patient_id (nullable — hospital only),
+      issued_by, items (JSON with batch, qty), issue_type: "department" | "patient" | "counter_sale"
+    - For hospital: link issuance to patient IP/OP admission (patient_id FK)
+    - For retail: link to POS sale transaction (sale_id FK)
+    - FEFO batch auto-selection; manual override allowed with reason
+    - Print issue slip / dispensing label
+
+13. RETURN FROM DEPARTMENT:
+    - Unused items returned from ward/department back to store
+    - Partial return support with condition check
+    - Auto-credit back to stock ledger
+
+---
+
+## STAGE 6: Expiry & Disposal Management
+
+14. EXPIRY TRACKING:
+    - Dashboard widget: items expiring in 30/60/90 days
+    - Auto-alerts to store_keeper and branch_manager via in-app notification
+    - Short-expiry items flagged in red on all stock views
+
+15. DISPOSAL MODULE:
+    - disposal_notes table: id, branch_id, items (JSON with reason), 
+      disposal_type: "expired" | "damaged" | "recalled" | "condemned"
+    - For hospital: link to biomedical waste category (per BMW Rules 2016)
+    - Disposal approval by branch_manager → financial write-off entry
+    - Disposal certificate PDF generation for audit
+
+---
+
+## STAGE 7: Reports & Analytics Dashboard
+
+16. DASHBOARDS:
+    - Super Admin / Org Admin: Cross-branch stock summary, total inventory value, 
+      slow-moving items, expiry alerts, pending POs, vendor performance
+    - Branch Manager: Branch stock levels, pending indents, GRNs today, 
+      items below reorder, expiry alerts
+    - Store Keeper: Today's receipts, today's issues, pending GRNs
+    - Auditor: Read-only access to all logs and reports
+
+17. STANDARD REPORTS:
+    - Stock Ledger Report (date range, item, branch filter)
+    - Item-wise Stock Statement (current stock with value)
+    - Expiry Report (batch-wise, date range)
+    - Indent Status Report
+    - PO Status Report (open, partial, closed)
+    - GRN Report (vendor-wise, date-wise)
+    - Issue Report (department-wise, patient-wise for hospital)
+    - Slow-moving & Non-moving Stock Report (no movement in 90 days)
+    - Inter-branch Transfer Report
+    - Disposal / Write-off Report
+    - ABC Analysis Report (top 20% items by value = A class)
+    - Vendor Performance Report
+
+18. EXPORT: All reports exportable to Excel and PDF
+
+---
+
+## STAGE 8: Indian Compliance & Integration Hooks
+
+19. GST COMPLIANCE:
+    - HSN-code and GST rate captured at item and PO level
+    - Purchase register (GSTR-2A reconciliation data ready)
+    - ITC (Input Tax Credit) tracking on purchases
+
+20. INTEGRATION HOOKS (APIs ready for future connection):
+    - Patient module API hook: POST /api/issue/patient — issue items against patient_id
+    - Billing module API hook: consumed items auto-post to patient bill
+    - Finance/Accounts API hook: GRN value posted to accounts payable
+    - POS API hook (retail): sale triggers stock deduction via POST /api/stock/deduct
+    - Barcode/RFID scanner support: item lookup by barcode on all GRN and issue screens
+
+---
+
+## UI/UX REQUIREMENTS:
+- Responsive design (desktop + tablet; hospital staff use tablets on wards)
+- Sidebar navigation grouped by module
+- Breadcrumb trail on all screens
+- Data tables with search, sort, filter, pagination on all list screens
+- Confirmation modals for all destructive actions
+- Toast notifications for success/error
+- Color-coded stock status: Green (healthy), Yellow (near reorder), Red (below minimum / expiring)
+- org_type config toggles hospital-specific labels (e.g., "Patient Issue" vs "Counter Sale", 
+  "Ward" vs "Department", "Pharmacist" vs "Store Cashier")
+
+---
+
+## FOLDER STRUCTURE:
+/server
+  /models       — Sequelize models
+  /routes       — Express route files per module
+  /controllers  — Business logic
+  /middleware   — Auth, RBAC, error handling
+  /utils        — GRN number generator, PDF, email
+/client
+  /src
+    /pages      — One folder per module
+    /components — Reusable UI components
+    /hooks      — Custom React hooks
+    /context    — Auth context, org config context
+/migrations     — Sequelize DB migrations
+/seeders        — Master data seeds (categories, roles, GST slabs)
+
+Start with Stage 1 (Foundation & Auth). Once complete and working, 
+proceed to Stage 2, and so on. Do not skip stages. 
+Confirm completion of each stage before starting the next.

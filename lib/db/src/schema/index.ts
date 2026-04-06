@@ -15,3 +15,4 @@ export * from "./activity-log";
 export * from "./operation-theater";
 export * from "./pathology";
 export * from "./hr";
+export * from "./inventory";

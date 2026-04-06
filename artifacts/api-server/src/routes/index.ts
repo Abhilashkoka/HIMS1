@@ -18,6 +18,7 @@ import aiRouter from "./ai";
 import casesRouter from "./cases";
 import otRouter from "./operation-theater";
 import hrRouter from "./hr";
+import inventoryRouter from "./inventory";
 
 const router: IRouter = Router();
 
@@ -40,5 +41,6 @@ router.use(settingsRouter);
 router.use(dashboardRouter);
 router.use(aiRouter);
 router.use(hrRouter);
+router.use(inventoryRouter);
 
 export default router;
