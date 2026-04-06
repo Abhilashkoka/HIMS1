@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import {
   invCategoriesTable, invItemsTable, invVendorsTable,
+  invVendorItemsTable, invRateContractsTable, invVendorPerformanceTable,
   invIndentsTable, invIndentItemsTable,
   invPurchaseOrdersTable, invPoItemsTable,
   invGrnTable, invGrnItemsTable,
@@ -245,6 +246,158 @@ router.patch("/inventory/vendors/:id", async (req, res) => {
     const [row] = await db.update(invVendorsTable).set(req.body).where(eq(invVendorsTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Vendor Detail (with stats) ───
+router.get("/inventory/vendors/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [vendor] = await db.select().from(invVendorsTable).where(eq(invVendorsTable.id, id));
+    if (!vendor) { res.status(404).json({ error: "Not found" }); return; }
+    const itemCount = await db.select({ count: sql<number>`count(*)::int` }).from(invVendorItemsTable).where(and(eq(invVendorItemsTable.vendorId, id), eq(invVendorItemsTable.isActive, true)));
+    const activeContracts = await db.select({ count: sql<number>`count(*)::int` }).from(invRateContractsTable).where(and(eq(invRateContractsTable.vendorId, id), eq(invRateContractsTable.status, "active")));
+    const poCount = await db.select({ count: sql<number>`count(*)::int`, total: sql<number>`coalesce(sum(grand_total),0)::numeric` }).from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.vendorId, id));
+    res.json({ ...vendor, itemCount: itemCount[0]?.count || 0, activeContracts: activeContracts[0]?.count || 0, totalPOs: poCount[0]?.count || 0, totalPOValue: poCount[0]?.total || "0" });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Vendor-Item Mappings ───
+router.get("/inventory/vendors/:id/items", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      mapping: invVendorItemsTable,
+      itemCode: invItemsTable.itemCode,
+      itemName: invItemsTable.name,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+      categoryName: invCategoriesTable.name,
+    }).from(invVendorItemsTable)
+      .innerJoin(invItemsTable, eq(invVendorItemsTable.itemId, invItemsTable.id))
+      .leftJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .where(eq(invVendorItemsTable.vendorId, id))
+      .orderBy(invItemsTable.name);
+    res.json(rows.map(r => ({ ...r.mapping, itemCode: r.itemCode, itemName: r.itemName, unitOfMeasure: r.unitOfMeasure, categoryName: r.categoryName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/vendors/:id/items", async (req, res) => {
+  const vendorId = validId(req.params.id);
+  if (!vendorId) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    itemId: z.number(), vendorItemCode: z.string().optional(),
+    isPreferred: z.boolean().optional(), remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invVendorItemsTable).values({ ...body.data, vendorId }).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/inventory/vendor-items/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invVendorItemsTable).set({ isActive: false }).where(eq(invVendorItemsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Rate Contracts ───
+router.get("/inventory/rate-contracts", async (req, res) => {
+  const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
+  const status = req.query.status as string | undefined;
+  try {
+    const conds = [];
+    if (vendorId) conds.push(eq(invRateContractsTable.vendorId, vendorId));
+    if (status) conds.push(eq(invRateContractsTable.status, status));
+    const rows = await db.select({
+      contract: invRateContractsTable,
+      vendorName: invVendorsTable.name,
+      itemCode: invItemsTable.itemCode,
+      itemName: invItemsTable.name,
+    }).from(invRateContractsTable)
+      .innerJoin(invVendorsTable, eq(invRateContractsTable.vendorId, invVendorsTable.id))
+      .innerJoin(invItemsTable, eq(invRateContractsTable.itemId, invItemsTable.id))
+      .where(conds.length ? and(...conds) : undefined)
+      .orderBy(desc(invRateContractsTable.createdAt));
+    res.json(rows.map(r => ({ ...r.contract, vendorName: r.vendorName, itemCode: r.itemCode, itemName: r.itemName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/rate-contracts", async (req, res) => {
+  const body = z.object({
+    contractNumber: z.string(), vendorId: z.number(), itemId: z.number(),
+    contractRate: z.string(), gstRate: z.string().optional(),
+    minOrderQty: z.number().optional(), maxOrderQty: z.number().optional(),
+    validFrom: z.string(), validTo: z.string(),
+    termsConditions: z.string().optional(),
+    approvedBy: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const vals: any = { ...body.data };
+    if (body.data.approvedBy) vals.approvedAt = new Date();
+    const [row] = await db.insert(invRateContractsTable).values(vals).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/rate-contracts/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invRateContractsTable).set(req.body).where(eq(invRateContractsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Vendor Performance ───
+router.get("/inventory/vendors/:id/performance", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select().from(invVendorPerformanceTable)
+      .where(eq(invVendorPerformanceTable.vendorId, id))
+      .orderBy(desc(invVendorPerformanceTable.periodYear), desc(invVendorPerformanceTable.periodMonth));
+    const summary = rows.length > 0 ? {
+      avgDeliveryScore: (rows.reduce((s, r) => s + parseFloat(r.deliveryScore || "0"), 0) / rows.length).toFixed(2),
+      avgQualityScore: (rows.reduce((s, r) => s + parseFloat(r.qualityScore || "0"), 0) / rows.length).toFixed(2),
+      avgOverallScore: (rows.reduce((s, r) => s + parseFloat(r.overallScore || "0"), 0) / rows.length).toFixed(2),
+      totalOrders: rows.reduce((s, r) => s + r.totalOrders, 0),
+      totalOnTime: rows.reduce((s, r) => s + r.onTimeDeliveries, 0),
+      totalLate: rows.reduce((s, r) => s + r.lateDeliveries, 0),
+      totalReceived: rows.reduce((s, r) => s + r.totalItemsReceived, 0),
+      totalRejected: rows.reduce((s, r) => s + r.itemsRejected, 0),
+      totalValue: rows.reduce((s, r) => s + parseFloat(r.totalOrderValue || "0"), 0).toFixed(2),
+      onTimePercent: ((rows.reduce((s, r) => s + r.onTimeDeliveries, 0) / Math.max(rows.reduce((s, r) => s + r.totalOrders, 0), 1)) * 100).toFixed(1),
+      rejectionPercent: ((rows.reduce((s, r) => s + r.itemsRejected, 0) / Math.max(rows.reduce((s, r) => s + r.totalItemsReceived, 0), 1)) * 100).toFixed(2),
+    } : null;
+    res.json({ records: rows, summary });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Items for vendor (which vendors supply a given item) ───
+router.get("/inventory/items/:id/vendors", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      mapping: invVendorItemsTable,
+      vendorName: invVendorsTable.name,
+      vendorPhone: invVendorsTable.phone,
+      paymentTerms: invVendorsTable.paymentTerms,
+      rating: invVendorsTable.rating,
+    }).from(invVendorItemsTable)
+      .innerJoin(invVendorsTable, eq(invVendorItemsTable.vendorId, invVendorsTable.id))
+      .where(and(eq(invVendorItemsTable.itemId, id), eq(invVendorItemsTable.isActive, true)))
+      .orderBy(desc(invVendorItemsTable.isPreferred));
+    res.json(rows.map(r => ({ ...r.mapping, vendorName: r.vendorName, vendorPhone: r.vendorPhone, paymentTerms: r.paymentTerms, rating: r.rating })));
   } catch (err) { dbError(res, err); }
 });
 

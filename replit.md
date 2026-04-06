@@ -61,6 +61,7 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
 - **Item Master**: Enhanced with sub-category hierarchical filtering, HSN/SAC code lookup (39 codes), CSV bulk import with template download, expiry/batch tracking filters, 7 item types (medicine, surgical, equipment, reagent, general, perishable, fmcg).
 - **Categories**: 15 top-level categories + 44 sub-categories (hospital + retail).
 - **Stock**: 65 items across pharmaceuticals, surgical, equipment, pathology consumables, and radiology consumables with 6 vendors.
+- **Vendor Master**: Full vendor management with GSTIN/PAN, payment terms, lead time, vendor type, rating. Vendor detail view with 4 tabs (Overview, Item Mapping, Rate Contracts, Performance). Vendor-item mapping with preferred vendor flags and vendor item codes. Rate contract management with validity dates, min/max order qty, GST rates, and terms. Vendor performance tracking with monthly on-time delivery %, rejection rate, quality/delivery/overall scores, and trend charts. 38 vendor-item mappings, 19 rate contracts, 33 monthly performance records seeded.
 
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.

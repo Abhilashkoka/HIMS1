@@ -63,6 +63,54 @@ export const invVendorsTable = pgTable("inv_vendors", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const invVendorItemsTable = pgTable("inv_vendor_items", {
+  id: serial("id").primaryKey(),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  vendorItemCode: varchar("vendor_item_code", { length: 50 }),
+  isPreferred: boolean("is_preferred").notNull().default(false),
+  lastSupplyDate: date("last_supply_date"),
+  remarks: text("remarks"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invRateContractsTable = pgTable("inv_rate_contracts", {
+  id: serial("id").primaryKey(),
+  contractNumber: varchar("contract_number", { length: 30 }).notNull().unique(),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  contractRate: numeric("contract_rate", { precision: 12, scale: 2 }).notNull(),
+  gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).default("18"),
+  minOrderQty: integer("min_order_qty").default(1),
+  maxOrderQty: integer("max_order_qty"),
+  validFrom: date("valid_from").notNull(),
+  validTo: date("valid_to").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("active"),
+  termsConditions: text("terms_conditions"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const invVendorPerformanceTable = pgTable("inv_vendor_performance", {
+  id: serial("id").primaryKey(),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  periodMonth: integer("period_month").notNull(),
+  periodYear: integer("period_year").notNull(),
+  totalOrders: integer("total_orders").notNull().default(0),
+  onTimeDeliveries: integer("on_time_deliveries").notNull().default(0),
+  lateDeliveries: integer("late_deliveries").notNull().default(0),
+  totalItemsReceived: integer("total_items_received").notNull().default(0),
+  itemsRejected: integer("items_rejected").notNull().default(0),
+  totalOrderValue: numeric("total_order_value", { precision: 14, scale: 2 }).default("0"),
+  qualityScore: numeric("quality_score", { precision: 5, scale: 2 }),
+  deliveryScore: numeric("delivery_score", { precision: 5, scale: 2 }),
+  overallScore: numeric("overall_score", { precision: 5, scale: 2 }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const invIndentsTable = pgTable("inv_indents", {
   id: serial("id").primaryKey(),
   indentNumber: varchar("indent_number", { length: 30 }).notNull().unique(),
@@ -215,6 +263,9 @@ export const invDisposalNotesTable = pgTable("inv_disposal_notes", {
 export const insertInvCategorySchema = createInsertSchema(invCategoriesTable).omit({ id: true, createdAt: true });
 export const insertInvItemSchema = createInsertSchema(invItemsTable).omit({ id: true, createdAt: true });
 export const insertInvVendorSchema = createInsertSchema(invVendorsTable).omit({ id: true, createdAt: true });
+export const insertInvVendorItemSchema = createInsertSchema(invVendorItemsTable).omit({ id: true, createdAt: true });
+export const insertInvRateContractSchema = createInsertSchema(invRateContractsTable).omit({ id: true, createdAt: true });
+export const insertInvVendorPerformanceSchema = createInsertSchema(invVendorPerformanceTable).omit({ id: true, createdAt: true });
 export const insertInvIndentSchema = createInsertSchema(invIndentsTable).omit({ id: true, createdAt: true });
 export const insertInvPOSchema = createInsertSchema(invPurchaseOrdersTable).omit({ id: true, createdAt: true });
 export const insertInvGrnSchema = createInsertSchema(invGrnTable).omit({ id: true, createdAt: true });
