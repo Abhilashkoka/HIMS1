@@ -105,6 +105,16 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
   - Schema: `inv_stock_ledger` has `branch_id`, `opening_qty`, `closing_qty`; `inv_stock_balance` has `branch_id`, `wac_value`.
   - Endpoints: `/inventory/stock/summary`, `/inventory/stock/item/:itemId`, `/inventory/stock/adjust`, enhanced `/inventory/issue` (FEFO), enhanced `/inventory/stock-ledger` (filters).
 
+- **Stock Transfers (Inter-Branch)**: Full inter-branch stock transfer workflow. Features:
+  - Two transfer types: **Push** (central store pushes to branches, auto-approved) and **Request** (branch requests from central/peer, requires approval).
+  - Status workflow: `requested -> approved -> dispatched -> received` (or `rejected`).
+  - Auto-generated transfer numbers (TRF-YYYY-NNNN).
+  - On dispatch: FEFO-ordered stock deduction from source branch with ledger entry (Transfer OUT).
+  - On receive: stock credit at destination branch with ledger entry (Transfer IN).
+  - Schema: `inv_stock_transfers` has `from_branch_id`, `to_branch_id` (FK to auth_branches), `transfer_type`, `dispatched_by/at`, `received_by/at`, `approved_at`, `rejection_reason`.
+  - Endpoints: `GET/POST /inventory/transfers`, `PATCH /inventory/transfers/:id/approve|reject|dispatch|receive`.
+  - Frontend: create form with push/request toggle, branch selectors, item search, detail view with workflow progress indicator, action buttons per status.
+
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.
 

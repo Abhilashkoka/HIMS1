@@ -1604,32 +1604,236 @@ router.post("/inventory/stock/adjust", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Stock Transfers ───
-router.get("/inventory/transfers", async (_req, res) => {
-  try { res.json(await db.select().from(invStockTransfersTable).orderBy(desc(invStockTransfersTable.createdAt))); } catch (err) { dbError(res, err); }
+// ─── Stock Transfers (Inter-Branch) ───
+router.get("/inventory/transfers", async (req, res) => {
+  const { status } = req.query;
+  try {
+    const conds: any[] = [];
+    if (status && status !== "all") conds.push(eq(invStockTransfersTable.status, status as string));
+
+    const fromBranch = aliasedTable(authBranchesTable, "from_branch");
+    const toBranch = aliasedTable(authBranchesTable, "to_branch");
+
+    const rows = await db.select({
+      transfer: invStockTransfersTable,
+      fromBranchName: fromBranch.name,
+      toBranchName: toBranch.name,
+    }).from(invStockTransfersTable)
+      .leftJoin(fromBranch, eq(invStockTransfersTable.fromBranchId, fromBranch.id))
+      .leftJoin(toBranch, eq(invStockTransfersTable.toBranchId, toBranch.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invStockTransfersTable.createdAt));
+
+    res.json(rows.map(r => ({
+      ...r.transfer,
+      fromBranchName: r.fromBranchName || r.transfer.fromDepartment,
+      toBranchName: r.toBranchName || r.transfer.toDepartment,
+    })));
+  } catch (err) { dbError(res, err); }
 });
 
 router.post("/inventory/transfers", async (req, res) => {
   const body = z.object({
-    transferNumber: z.string(), fromDepartment: z.string(), toDepartment: z.string(),
-    transferDate: z.string(), requestedBy: z.string().optional(), remarks: z.string().optional(),
-    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional() })),
+    fromBranchId: z.number(),
+    toBranchId: z.number(),
+    transferType: z.enum(["push", "request"]),
+    transferDate: z.string(),
+    requestedBy: z.string(),
+    remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(),
+      itemName: z.string(),
+      qty: z.number().min(1),
+      batchNo: z.string().optional(),
+      expiryDate: z.string().optional(),
+    })).min(1),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(invStockTransfersTable).values(body.data).returning();
-    res.status(201).json(row);
+    const d = body.data;
+    if (d.fromBranchId === d.toBranchId) { res.status(400).json({ error: "Source and destination branch cannot be the same" }); return; }
+
+    const [fromBranch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, d.fromBranchId));
+    const [toBranch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, d.toBranchId));
+    if (!fromBranch || !toBranch) { res.status(400).json({ error: "Invalid branch" }); return; }
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invStockTransfersTable);
+    const transferNumber = `TRF-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+
+    const [row] = await db.insert(invStockTransfersTable).values({
+      transferNumber,
+      fromBranchId: d.fromBranchId,
+      toBranchId: d.toBranchId,
+      fromDepartment: fromBranch.name,
+      toDepartment: toBranch.name,
+      transferDate: d.transferDate,
+      transferType: d.transferType,
+      status: d.transferType === "push" ? "approved" : "requested",
+      items: d.items,
+      requestedBy: d.requestedBy,
+      remarks: d.remarks || null,
+    }).returning();
+
+    res.status(201).json({ ...row, fromBranchName: fromBranch.name, toBranchName: toBranch.name });
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/inventory/transfers/:id", async (req, res) => {
+router.patch("/inventory/transfers/:id/approve", async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ approvedBy: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const updates: any = { ...req.body };
-    const [row] = await db.update(invStockTransfersTable).set(updates).where(eq(invStockTransfersTable.id, id)).returning();
-    if (!row) { res.status(404).json({ error: "Not found" }); return; }
-    res.json(row);
+    const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
+    if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
+    if (transfer.status !== "requested") { res.status(400).json({ error: `Cannot approve transfer in '${transfer.status}' status` }); return; }
+
+    const [updated] = await db.update(invStockTransfersTable).set({
+      status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date(),
+    }).where(eq(invStockTransfersTable.id, id)).returning();
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/transfers/:id/reject", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ rejectedBy: z.string(), reason: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
+    if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
+    if (transfer.status !== "requested") { res.status(400).json({ error: `Cannot reject transfer in '${transfer.status}' status` }); return; }
+
+    const [updated] = await db.update(invStockTransfersTable).set({
+      status: "rejected", approvedBy: body.data.rejectedBy, approvedAt: new Date(), rejectionReason: body.data.reason,
+    }).where(eq(invStockTransfersTable.id, id)).returning();
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/transfers/:id/dispatch", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ dispatchedBy: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
+    if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
+    if (transfer.status !== "approved") { res.status(400).json({ error: `Cannot dispatch transfer in '${transfer.status}' status` }); return; }
+
+    const items = (transfer.items as any[]) || [];
+    for (const it of items) {
+      const balResult = await db.execute(sql`
+        SELECT * FROM inv_stock_balance
+        WHERE item_id = ${it.itemId}
+          AND (branch_id = ${transfer.fromBranchId} OR branch_id IS NULL)
+          AND current_qty > 0
+        ORDER BY
+          CASE WHEN expiry_date IS NOT NULL THEN 0 ELSE 1 END,
+          COALESCE(expiry_date, '9999-12-31') ASC,
+          last_updated ASC
+      `);
+      const batches = (balResult as any).rows || [];
+      const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
+      if (totalAvail < it.qty) {
+        res.status(400).json({ error: `Insufficient stock for ${it.itemName} at source branch (available: ${totalAvail}, needed: ${it.qty})` });
+        return;
+      }
+
+      let remaining = it.qty;
+      for (const batch of batches) {
+        if (remaining <= 0) break;
+        const deduct = Math.min(remaining, batch.current_qty);
+        remaining -= deduct;
+
+        await db.update(invStockBalanceTable).set({
+          currentQty: sql`current_qty - ${deduct}`,
+          lastUpdated: new Date(),
+        }).where(eq(invStockBalanceTable.id, batch.id));
+
+        const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+          .from(invStockBalanceTable).where(and(eq(invStockBalanceTable.itemId, it.itemId),
+            transfer.fromBranchId ? eq(invStockBalanceTable.branchId, transfer.fromBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
+
+        await db.insert(invStockLedgerTable).values({
+          itemId: it.itemId, branchId: transfer.fromBranchId || null,
+          batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
+          transactionType: "transfer", transactionRefId: transfer.id,
+          transactionDate: transfer.transferDate,
+          openingQty: batch.current_qty, quantityIn: 0, quantityOut: deduct,
+          closingQty: batch.current_qty - deduct,
+          balanceQty: afterBal[0]?.total ?? 0,
+          unitCost: batch.unit_cost || "0",
+          totalValue: (deduct * parseFloat(batch.unit_cost || "0")).toFixed(2),
+          remarks: `Transfer OUT ${transfer.transferNumber} to ${transfer.toDepartment}`,
+          createdBy: body.data.dispatchedBy,
+        });
+      }
+    }
+
+    const [updated] = await db.update(invStockTransfersTable).set({
+      status: "dispatched", dispatchedBy: body.data.dispatchedBy, dispatchedAt: new Date(),
+    }).where(eq(invStockTransfersTable.id, id)).returning();
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/transfers/:id/receive", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ receivedBy: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
+    if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
+    if (transfer.status !== "dispatched") { res.status(400).json({ error: `Cannot receive transfer in '${transfer.status}' status` }); return; }
+
+    const items = (transfer.items as any[]) || [];
+    for (const it of items) {
+      const batchConds: any[] = [eq(invStockBalanceTable.itemId, it.itemId)];
+      if (it.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, it.batchNo));
+      else batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+      if (transfer.toBranchId) batchConds.push(eq(invStockBalanceTable.branchId, transfer.toBranchId));
+      else batchConds.push(sql`${invStockBalanceTable.branchId} IS NULL`);
+
+      const existing = await db.select().from(invStockBalanceTable).where(and(...batchConds));
+      const openingQty = existing.length > 0 ? existing[0].currentQty : 0;
+
+      if (existing.length > 0) {
+        await db.update(invStockBalanceTable).set({
+          currentQty: sql`${invStockBalanceTable.currentQty} + ${it.qty}`,
+          lastUpdated: new Date(),
+        }).where(eq(invStockBalanceTable.id, existing[0].id));
+      } else {
+        await db.insert(invStockBalanceTable).values({
+          itemId: it.itemId, branchId: transfer.toBranchId || null,
+          batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
+          currentQty: it.qty, unitCost: "0",
+        });
+      }
+
+      const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+        .from(invStockBalanceTable).where(and(eq(invStockBalanceTable.itemId, it.itemId),
+          transfer.toBranchId ? eq(invStockBalanceTable.branchId, transfer.toBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
+
+      await db.insert(invStockLedgerTable).values({
+        itemId: it.itemId, branchId: transfer.toBranchId || null,
+        batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
+        transactionType: "transfer", transactionRefId: transfer.id,
+        transactionDate: transfer.transferDate,
+        openingQty, quantityIn: it.qty, quantityOut: 0,
+        closingQty: openingQty + it.qty,
+        balanceQty: afterBal[0]?.total ?? it.qty,
+        remarks: `Transfer IN ${transfer.transferNumber} from ${transfer.fromDepartment}`,
+        createdBy: body.data.receivedBy,
+      });
+    }
+
+    const [updated] = await db.update(invStockTransfersTable).set({
+      status: "received", receivedBy: body.data.receivedBy, receivedAt: new Date(),
+    }).where(eq(invStockTransfersTable.id, id)).returning();
+    res.json(updated);
   } catch (err) { dbError(res, err); }
 });
 
