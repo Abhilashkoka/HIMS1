@@ -329,6 +329,23 @@ export const invDisposalNotesTable = pgTable("inv_disposal_notes", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const invDepartmentReturnsTable = pgTable("inv_department_returns", {
+  id: serial("id").primaryKey(),
+  returnNumber: varchar("return_number", { length: 30 }).notNull().unique(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  departmentId: integer("department_id").references(() => departmentsTable.id),
+  issueNoteId: integer("issue_note_id").references(() => invIssueNotesTable.id),
+  returnDate: date("return_date").notNull(),
+  returnedBy: varchar("returned_by", { length: 150 }).notNull(),
+  receivedBy: varchar("received_by", { length: 150 }),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  items: jsonb("items").$type<{ itemId: number; itemName: string; issuedQty: number; returnQty: number; batchNo?: string; expiryDate?: string; unitCost?: string; condition: string }[]>().default([]),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const insertInvCategorySchema = createInsertSchema(invCategoriesTable).omit({ id: true, createdAt: true });
 export const insertInvItemSchema = createInsertSchema(invItemsTable).omit({ id: true, createdAt: true });
 export const insertInvVendorSchema = createInsertSchema(invVendorsTable).omit({ id: true, createdAt: true });
@@ -341,3 +358,4 @@ export const insertInvGrnSchema = createInsertSchema(invGrnTable).omit({ id: tru
 export const insertInvStockTransferSchema = createInsertSchema(invStockTransfersTable).omit({ id: true, createdAt: true });
 export const insertInvIssueNoteSchema = createInsertSchema(invIssueNotesTable).omit({ id: true, createdAt: true });
 export const insertInvDisposalNoteSchema = createInsertSchema(invDisposalNotesTable).omit({ id: true, createdAt: true });
+export const insertInvDepartmentReturnSchema = createInsertSchema(invDepartmentReturnsTable).omit({ id: true, createdAt: true });

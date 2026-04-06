@@ -2337,7 +2337,7 @@ function GrnTab() {
 
 // ────────── Stock Ledger Tab ──────────
 function StockLedgerTab() {
-  const [view, setView] = useState<"balance" | "ledger" | "issue" | "issue-list" | "issue-detail" | "adjust" | "adjust-list" | "adjust-detail" | "item-detail">("balance");
+  const [view, setView] = useState<"balance" | "ledger" | "issue" | "issue-list" | "issue-detail" | "adjust" | "adjust-list" | "adjust-detail" | "item-detail" | "return-list" | "return-create" | "return-detail">("balance");
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(false);
@@ -2407,6 +2407,66 @@ function StockLedgerTab() {
     setIssueForm({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "", issueType: "department", patientId: "", patientName: "", saleId: "", manualOverride: false, overrideReason: "" });
     setIssueItems([]); setIssueSearch(""); setPatientSearch(""); setPatientResults([]);
   };
+
+  const { data: deptReturns = [] } = useFetch<any[]>(["inv-dept-returns"], "/inventory/returns");
+  const [returnDetailView, setReturnDetailView] = useState<any>(null);
+  const [returnForm, setReturnForm] = useState({ departmentId: "", returnedBy: "", receivedBy: "", returnDate: new Date().toISOString().split("T")[0], remarks: "", issueNoteId: "" });
+  const [returnItems, setReturnItems] = useState<{ itemId: number; itemName: string; issuedQty: number; returnQty: number; batchNo: string; expiryDate: string; unitCost: string; condition: string }[]>([]);
+  const [returnIssueSearch, setReturnIssueSearch] = useState("");
+  const [returnItemSearch, setReturnItemSearch] = useState("");
+
+  const loadReturnableItems = async (issueId: string) => {
+    try {
+      const r = await fetch(`${API}/inventory/issues/${issueId}/returnable`);
+      const data = await r.json();
+      if (data.returnable) {
+        setReturnItems(data.returnable.map((it: any) => ({
+          itemId: it.itemId, itemName: it.itemName || `Item #${it.itemId}`,
+          issuedQty: it.issuedQty, returnQty: Math.min(1, it.maxReturn),
+          batchNo: it.batchNo || "", expiryDate: it.expiryDate || "",
+          unitCost: it.unitCost || "0", condition: "good",
+        })));
+        if (data.issue?.departmentId) setReturnForm(f => ({ ...f, departmentId: String(data.issue.departmentId) }));
+        if (data.issue?.branchId) setBranchFilter(String(data.issue.branchId));
+      }
+    } catch { /* ignore */ }
+  };
+
+  const returnMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/inventory/returns`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock"] });
+      qc.invalidateQueries({ queryKey: ["inv-ledger"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock-summary"] });
+      setView("return-list");
+      setReturnForm({ departmentId: "", returnedBy: "", receivedBy: "", returnDate: new Date().toISOString().split("T")[0], remarks: "", issueNoteId: "" });
+      setReturnItems([]);
+    },
+    onError: (err: any) => alert(err.message),
+  });
+
+  const returnApproveMutation = useMutation({
+    mutationFn: ({ id, approvedBy, receivedBy }: { id: number; approvedBy: string; receivedBy?: string }) =>
+      fetch(`${API}/inventory/returns/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, receivedBy }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock"] });
+      qc.invalidateQueries({ queryKey: ["inv-ledger"] });
+      setReturnDetailView(data);
+    },
+    onError: (err: any) => alert(err.message),
+  });
+
+  const returnRejectMutation = useMutation({
+    mutationFn: ({ id, approvedBy, remarks }: { id: number; approvedBy: string; remarks?: string }) =>
+      fetch(`${API}/inventory/returns/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, remarks }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
+      setReturnDetailView(data);
+    },
+    onError: (err: any) => alert(err.message),
+  });
 
   const POSITIVE_REASONS = [
     { code: "stock_found", label: "Stock Found" },
@@ -2702,6 +2762,269 @@ function StockLedgerTab() {
             });
           }} disabled={!issueForm.issuedBy || issueItems.length === 0 || issueMutation.isPending}>
             {issueMutation.isPending ? "Issuing..." : "Issue Stock (FEFO)"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "return-list") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold">Department Returns</h3>
+            <span className="text-xs text-muted-foreground">({deptReturns.length} records)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+            <Button size="sm" className="h-8 text-xs" onClick={() => { setReturnForm({ departmentId: "", returnedBy: "", receivedBy: "", returnDate: new Date().toISOString().split("T")[0], remarks: "", issueNoteId: "" }); setReturnItems([]); setView("return-create"); }}><Plus className="h-3.5 w-3.5 mr-1" />New Return</Button>
+          </div>
+        </div>
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-2.5">Return #</th><th className="p-2.5">Date</th><th className="p-2.5">Department</th><th className="p-2.5">Against Issue</th><th className="p-2.5">Branch</th><th className="p-2.5 text-right">Items</th><th className="p-2.5">Status</th>
+            </tr></thead>
+            <tbody>
+              {deptReturns.length === 0 ? <tr><td colSpan={7} className="p-6 text-center text-muted-foreground text-sm">No returns found</td></tr> :
+                deptReturns.map((ret: any) => (
+                  <tr key={ret.id} className="border-b last:border-0 hover:bg-muted/20 cursor-pointer" onClick={() => { setReturnDetailView(ret); setView("return-detail"); }}>
+                    <td className="p-2.5 font-mono text-xs font-medium">{ret.returnNumber}</td>
+                    <td className="p-2.5 text-xs">{ret.returnDate ? new Date(ret.returnDate).toLocaleDateString() : "--"}</td>
+                    <td className="p-2.5 text-xs">{ret.departmentName || "--"}</td>
+                    <td className="p-2.5 text-xs font-mono">{ret.issueNumber || "--"}</td>
+                    <td className="p-2.5 text-xs">{ret.branchName || "--"}</td>
+                    <td className="p-2.5 text-right text-xs">{(ret.items || []).length}</td>
+                    <td className="p-2.5"><span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${ret.status === "approved" ? "bg-green-100 text-green-800" : ret.status === "rejected" ? "bg-red-100 text-red-800" : "bg-yellow-100 text-yellow-800"}`}>{ret.status}</span></td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "return-detail" && returnDetailView) {
+    const ret = returnDetailView;
+    const items = (ret.items || []) as any[];
+    const goodItems = items.filter((it: any) => it.condition === "good");
+    const damagedItems = items.filter((it: any) => it.condition !== "good");
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Return: {ret.returnNumber}</h3>
+          <Button variant="outline" size="sm" onClick={() => setView("return-list")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 bg-muted/30 rounded-lg p-4 text-xs">
+          <div><span className="text-muted-foreground">Date</span><p className="font-medium mt-0.5">{ret.returnDate ? new Date(ret.returnDate).toLocaleDateString() : "--"}</p></div>
+          <div><span className="text-muted-foreground">Department</span><p className="font-medium mt-0.5">{ret.departmentName || "--"}</p></div>
+          <div><span className="text-muted-foreground">Against Issue</span><p className="font-medium mt-0.5 font-mono">{ret.issueNumber || "Standalone"}</p></div>
+          <div><span className="text-muted-foreground">Branch</span><p className="font-medium mt-0.5">{ret.branchName || "--"}</p></div>
+          <div><span className="text-muted-foreground">Returned By</span><p className="font-medium mt-0.5">{ret.returnedBy}</p></div>
+          <div><span className="text-muted-foreground">Received By</span><p className="font-medium mt-0.5">{ret.receivedBy || "--"}</p></div>
+          <div><span className="text-muted-foreground">Status</span><p className="font-medium mt-0.5"><span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${ret.status === "approved" ? "bg-green-100 text-green-800" : ret.status === "rejected" ? "bg-red-100 text-red-800" : "bg-yellow-100 text-yellow-800"}`}>{ret.status}</span></p></div>
+          {ret.approvedBy && <div><span className="text-muted-foreground">Approved By</span><p className="font-medium mt-0.5">{ret.approvedBy}</p></div>}
+        </div>
+        {ret.remarks && <div className="bg-muted/20 rounded-lg p-3 text-xs"><span className="text-muted-foreground">Remarks:</span> {ret.remarks}</div>}
+        {damagedItems.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800">
+            {damagedItems.length} item(s) returned as damaged/expired -- these will not be credited back to stock.
+          </div>
+        )}
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-2.5">#</th><th className="p-2.5">Item</th><th className="p-2.5">Batch</th><th className="p-2.5 text-right">Issued</th><th className="p-2.5 text-right">Returned</th><th className="p-2.5">Condition</th>
+            </tr></thead>
+            <tbody>
+              {items.map((it: any, idx: number) => (
+                <tr key={idx} className="border-b last:border-0">
+                  <td className="p-2.5 text-xs text-muted-foreground">{idx + 1}</td>
+                  <td className="p-2.5 font-medium">{it.itemName || `Item #${it.itemId}`}</td>
+                  <td className="p-2.5 text-xs font-mono">{it.batchNo || "--"}</td>
+                  <td className="p-2.5 text-right text-xs">{it.issuedQty || "--"}</td>
+                  <td className="p-2.5 text-right font-medium">{it.returnQty}</td>
+                  <td className="p-2.5"><span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${it.condition === "good" ? "bg-green-100 text-green-800" : it.condition === "damaged" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>{it.condition}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {ret.status === "pending" && (
+          <div className="flex justify-end gap-2 pt-2 border-t">
+            <Button variant="outline" className="text-red-600 border-red-200 hover:bg-red-50" onClick={() => {
+              const reason = prompt("Rejection reason (optional):");
+              returnRejectMutation.mutate({ id: ret.id, approvedBy: "admin", remarks: reason || undefined });
+            }} disabled={returnRejectMutation.isPending}><XCircle className="h-3.5 w-3.5 mr-1" />Reject</Button>
+            <Button onClick={() => {
+              const receivedBy = prompt("Received by (store keeper name):");
+              if (!receivedBy) return;
+              returnApproveMutation.mutate({ id: ret.id, approvedBy: "admin", receivedBy });
+            }} disabled={returnApproveMutation.isPending}><CheckCircle className="h-3.5 w-3.5 mr-1" />{returnApproveMutation.isPending ? "Approving..." : "Approve & Credit Stock"}</Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === "return-create") {
+    const deptIssues = issues.filter((iss: any) => iss.issueType === "department" && iss.departmentId);
+    const filteredDeptIssues = returnIssueSearch ? deptIssues.filter((iss: any) =>
+      iss.issueNumber?.toLowerCase().includes(returnIssueSearch.toLowerCase()) ||
+      iss.departmentName?.toLowerCase().includes(returnIssueSearch.toLowerCase())
+    ).slice(0, 8) : [];
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Return Stock to Store</h3>
+          <Button variant="outline" size="sm" onClick={() => setView("return-list")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+        <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
+          Return unused items from a department back to the store. You can link to an existing issue note for partial return tracking, or create a standalone return. Only items in "good" condition are credited back to stock.
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          <div className="relative">
+            <Label className="text-xs">Against Issue Note (optional)</Label>
+            {returnForm.issueNoteId ? (
+              <div className="mt-1 flex items-center gap-2 border rounded-md px-3 py-2 text-sm bg-muted/30">
+                <span className="flex-1 font-mono text-xs">{deptIssues.find((i: any) => String(i.id) === returnForm.issueNoteId)?.issueNumber || returnForm.issueNoteId}</span>
+                <Button variant="ghost" size="sm" className="h-5 w-5 p-0" onClick={() => { setReturnForm({ ...returnForm, issueNoteId: "", departmentId: "" }); setReturnItems([]); }}><X className="h-3 w-3" /></Button>
+              </div>
+            ) : (
+              <>
+                <Input value={returnIssueSearch} onChange={e => setReturnIssueSearch(e.target.value)} placeholder="Search by issue # or dept..." className="mt-1" />
+                {filteredDeptIssues.length > 0 && (
+                  <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
+                    {filteredDeptIssues.map((iss: any) => (
+                      <div key={iss.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => {
+                        setReturnForm({ ...returnForm, issueNoteId: String(iss.id), departmentId: String(iss.departmentId || "") });
+                        setReturnIssueSearch("");
+                        loadReturnableItems(String(iss.id));
+                      }}>
+                        <span className="font-mono text-muted-foreground mr-2">{iss.issueNumber}</span>
+                        <span className="flex-1">{iss.departmentName || "--"}</span>
+                        <span className="text-muted-foreground ml-2">{iss.issueDate ? new Date(iss.issueDate).toLocaleDateString() : ""}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+          <div>
+            <Label className="text-xs">Department *</Label>
+            <Select value={returnForm.departmentId} onValueChange={v => setReturnForm({ ...returnForm, departmentId: v })}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select department" /></SelectTrigger>
+              <SelectContent>{departments.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Return Date *</Label>
+            <Input type="date" value={returnForm.returnDate} onChange={e => setReturnForm({ ...returnForm, returnDate: e.target.value })} className="mt-1" />
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs">Returned By *</Label>
+            <Input value={returnForm.returnedBy} onChange={e => setReturnForm({ ...returnForm, returnedBy: e.target.value })} className="mt-1" placeholder="Ward nurse / dept staff" />
+          </div>
+          <div>
+            <Label className="text-xs">Received By</Label>
+            <Input value={returnForm.receivedBy} onChange={e => setReturnForm({ ...returnForm, receivedBy: e.target.value })} className="mt-1" placeholder="Store keeper (optional)" />
+          </div>
+          <div>
+            <Label className="text-xs">Remarks</Label>
+            <Input value={returnForm.remarks} onChange={e => setReturnForm({ ...returnForm, remarks: e.target.value })} className="mt-1" placeholder="Optional" />
+          </div>
+        </div>
+        <div className="border-t pt-4">
+          <h4 className="text-sm font-semibold mb-3">Items to Return</h4>
+          {!returnForm.issueNoteId && (
+            <div className="relative mb-3">
+              <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input value={returnItemSearch} onChange={e => setReturnItemSearch(e.target.value)} placeholder="Search items to add manually..." className="pl-9 h-9 text-sm" />
+              {returnItemSearch && (itemsData || []).filter((it: any) =>
+                (it.name?.toLowerCase().includes(returnItemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(returnItemSearch.toLowerCase())) &&
+                !returnItems.find(ri => ri.itemId === it.id)
+              ).slice(0, 8).length > 0 && (
+                <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
+                  {(itemsData || []).filter((it: any) =>
+                    (it.name?.toLowerCase().includes(returnItemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(returnItemSearch.toLowerCase())) &&
+                    !returnItems.find(ri => ri.itemId === it.id)
+                  ).slice(0, 8).map((it: any) => (
+                    <div key={it.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => {
+                      setReturnItems([...returnItems, { itemId: it.id, itemName: it.name, issuedQty: 0, returnQty: 1, batchNo: "", expiryDate: "", unitCost: "0", condition: "good" }]);
+                      setReturnItemSearch("");
+                    }}>
+                      <span className="font-mono text-muted-foreground mr-2">{it.itemCode}</span>
+                      <span className="flex-1">{it.name}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {returnItems.length > 0 ? (
+            <div className="border rounded-lg overflow-hidden">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+                  <th className="p-2.5">Item</th><th className="p-2.5">Batch</th>
+                  {returnForm.issueNoteId && <th className="p-2.5 text-right">Issued</th>}
+                  <th className="p-2.5 text-right">Return Qty</th><th className="p-2.5">Condition</th><th className="p-2.5 w-8"></th>
+                </tr></thead>
+                <tbody>
+                  {returnItems.map((it, idx) => (
+                    <tr key={idx} className="border-b last:border-0">
+                      <td className="p-2.5 font-medium text-xs">{it.itemName}</td>
+                      <td className="p-2.5 text-xs font-mono">{it.batchNo || "--"}</td>
+                      {returnForm.issueNoteId && <td className="p-2.5 text-right text-xs">{it.issuedQty}</td>}
+                      <td className="p-2.5 text-right">
+                        <Input type="number" value={it.returnQty} min={1} max={it.issuedQty || undefined} onChange={e => { const items = [...returnItems]; items[idx].returnQty = Math.max(1, parseInt(e.target.value) || 1); setReturnItems(items); }} className="w-20 h-7 text-xs text-right ml-auto" />
+                      </td>
+                      <td className="p-2.5">
+                        <Select value={it.condition} onValueChange={v => { const items = [...returnItems]; items[idx].condition = v; setReturnItems(items); }}>
+                          <SelectTrigger className="h-7 text-xs w-28"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="good">Good</SelectItem>
+                            <SelectItem value="damaged">Damaged</SelectItem>
+                            <SelectItem value="expired">Expired</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </td>
+                      <td className="p-2.5"><Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => setReturnItems(returnItems.filter((_, i) => i !== idx))}><X className="h-3 w-3" /></Button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="text-center text-sm text-muted-foreground py-6 border rounded-lg">
+              {returnForm.issueNoteId ? "No returnable items found for this issue note" : "Search and add items to return"}
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 pt-2 border-t">
+          <Button variant="outline" onClick={() => setView("return-list")}>Cancel</Button>
+          <Button onClick={() => {
+            if (!returnForm.departmentId || !returnForm.returnedBy || returnItems.length === 0) return;
+            returnMutation.mutate({
+              departmentId: parseInt(returnForm.departmentId),
+              branchId: branchFilter ? parseInt(branchFilter) : undefined,
+              issueNoteId: returnForm.issueNoteId ? parseInt(returnForm.issueNoteId) : undefined,
+              returnDate: returnForm.returnDate,
+              returnedBy: returnForm.returnedBy,
+              receivedBy: returnForm.receivedBy || undefined,
+              remarks: returnForm.remarks || undefined,
+              items: returnItems.map(it => ({
+                itemId: it.itemId, returnQty: it.returnQty, issuedQty: it.issuedQty,
+                batchNo: it.batchNo || undefined, expiryDate: it.expiryDate || undefined,
+                unitCost: it.unitCost || undefined, condition: it.condition,
+              })),
+            });
+          }} disabled={!returnForm.departmentId || !returnForm.returnedBy || returnItems.length === 0 || returnMutation.isPending}>
+            {returnMutation.isPending ? "Submitting..." : "Submit Return"}
           </Button>
         </div>
       </div>
@@ -3046,6 +3369,9 @@ function StockLedgerTab() {
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("return-list")}>
+            <Upload className="h-3.5 w-3.5 mr-1" />Returns
+          </Button>
           <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("adjust-list")}>
             <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />Adjustments
           </Button>

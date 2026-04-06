@@ -9,7 +9,7 @@ import {
   invPurchaseOrdersTable, invPoItemsTable,
   invGrnTable, invGrnItemsTable,
   invStockLedgerTable, invStockBalanceTable, invStockAdjustmentsTable,
-  invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable,
+  invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable, invDepartmentReturnsTable,
   invHsnCodesTable,
   departmentsTable,
   authBranchesTable,
@@ -2156,6 +2156,268 @@ router.patch("/inventory/disposals/:id", async (req, res) => {
     const [row] = await db.update(invDisposalNotesTable).set(updates).where(eq(invDisposalNotesTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Department Returns (return unused items from ward/dept back to store) ───
+router.get("/inventory/returns", async (req, res) => {
+  try {
+    const { branchId, departmentId, status } = req.query;
+    const conds: any[] = [];
+    if (branchId) conds.push(eq(invDepartmentReturnsTable.branchId, parseInt(branchId as string)));
+    if (departmentId) conds.push(eq(invDepartmentReturnsTable.departmentId, parseInt(departmentId as string)));
+    if (status && status !== "all") conds.push(eq(invDepartmentReturnsTable.status, status as string));
+    const rows = await db.select({
+      ret: invDepartmentReturnsTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      issueNumber: invIssueNotesTable.issueNumber,
+    }).from(invDepartmentReturnsTable)
+      .leftJoin(departmentsTable, eq(invDepartmentReturnsTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invDepartmentReturnsTable.branchId, authBranchesTable.id))
+      .leftJoin(invIssueNotesTable, eq(invDepartmentReturnsTable.issueNoteId, invIssueNotesTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invDepartmentReturnsTable.createdAt));
+    res.json(rows.map(r => ({ ...r.ret, departmentName: r.departmentName, branchName: r.branchName, issueNumber: r.issueNumber })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/returns/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      ret: invDepartmentReturnsTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      issueNumber: invIssueNotesTable.issueNumber,
+    }).from(invDepartmentReturnsTable)
+      .leftJoin(departmentsTable, eq(invDepartmentReturnsTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invDepartmentReturnsTable.branchId, authBranchesTable.id))
+      .leftJoin(invIssueNotesTable, eq(invDepartmentReturnsTable.issueNoteId, invIssueNotesTable.id))
+      .where(eq(invDepartmentReturnsTable.id, id));
+    if (rows.length === 0) { res.status(404).json({ error: "Return not found" }); return; }
+    const r = rows[0];
+    res.json({ ...r.ret, departmentName: r.departmentName, branchName: r.branchName, issueNumber: r.issueNumber });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/issues/:id/returnable", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [issue] = await db.select().from(invIssueNotesTable).where(eq(invIssueNotesTable.id, id));
+    if (!issue) { res.status(404).json({ error: "Issue not found" }); return; }
+    const issuedItems = (issue.items || []) as any[];
+
+    const existingReturns = await db.select().from(invDepartmentReturnsTable)
+      .where(and(eq(invDepartmentReturnsTable.issueNoteId, id), sql`${invDepartmentReturnsTable.status} != 'rejected'`));
+
+    const returnedMap: Record<string, number> = {};
+    for (const ret of existingReturns) {
+      for (const it of (ret.items || []) as any[]) {
+        const key = `${it.itemId}-${it.batchNo || ""}`;
+        returnedMap[key] = (returnedMap[key] || 0) + (it.returnQty || 0);
+      }
+    }
+
+    const returnable = issuedItems.map((it: any) => {
+      const key = `${it.itemId}-${it.batchNo || ""}`;
+      const alreadyReturned = returnedMap[key] || 0;
+      const maxReturn = Math.max(0, (it.qty || 0) - alreadyReturned);
+      return { ...it, issuedQty: it.qty, alreadyReturned, maxReturn };
+    }).filter((it: any) => it.maxReturn > 0);
+
+    res.json({ issue, returnable });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/returns", async (req, res) => {
+  const body = z.object({
+    branchId: z.number().optional(),
+    departmentId: z.number(),
+    issueNoteId: z.number().optional(),
+    returnDate: z.string(),
+    returnedBy: z.string(),
+    receivedBy: z.string().optional(),
+    remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(),
+      itemName: z.string().optional(),
+      issuedQty: z.number().default(0),
+      returnQty: z.number().min(1),
+      batchNo: z.string().optional(),
+      expiryDate: z.string().optional(),
+      unitCost: z.string().optional(),
+      condition: z.enum(["good", "damaged", "expired"]).default("good"),
+    })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { items, ...returnData } = body.data;
+
+    const itemIds = items.map(it => it.itemId);
+    const itemRows = await db.select({ id: invItemsTable.id, name: invItemsTable.name }).from(invItemsTable).where(sql`${invItemsTable.id} IN ${itemIds}`);
+    const itemNameMap = Object.fromEntries(itemRows.map(r => [r.id, r.name]));
+    const resolvedItems = items.map(it => ({ ...it, itemName: it.itemName || itemNameMap[it.itemId] || `Item #${it.itemId}` }));
+
+    if (body.data.issueNoteId) {
+      const [issue] = await db.select().from(invIssueNotesTable).where(eq(invIssueNotesTable.id, body.data.issueNoteId));
+      if (!issue) { res.status(400).json({ error: "Referenced issue note not found" }); return; }
+      const issuedItems = (issue.items || []) as any[];
+      const existingReturns = await db.select().from(invDepartmentReturnsTable)
+        .where(and(eq(invDepartmentReturnsTable.issueNoteId, body.data.issueNoteId), sql`${invDepartmentReturnsTable.status} != 'rejected'`));
+      const returnedMap: Record<string, number> = {};
+      for (const ret of existingReturns) {
+        for (const it of (ret.items || []) as any[]) {
+          const key = `${it.itemId}-${it.batchNo || ""}`;
+          returnedMap[key] = (returnedMap[key] || 0) + (it.returnQty || 0);
+        }
+      }
+      for (const it of resolvedItems) {
+        const key = `${it.itemId}-${it.batchNo || ""}`;
+        const issuedItem = issuedItems.find((ii: any) => ii.itemId === it.itemId && (ii.batchNo || "") === (it.batchNo || ""));
+        const maxQty = issuedItem ? (issuedItem.qty - (returnedMap[key] || 0)) : 0;
+        if (it.returnQty > maxQty) {
+          res.status(400).json({ error: `Cannot return ${it.returnQty} of ${it.itemName} (max returnable: ${maxQty})` }); return;
+        }
+      }
+    }
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invDepartmentReturnsTable);
+    const returnNumber = `RET-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+
+    const [ret] = await db.insert(invDepartmentReturnsTable).values({
+      returnNumber,
+      branchId: returnData.branchId || null,
+      departmentId: returnData.departmentId,
+      issueNoteId: body.data.issueNoteId || null,
+      returnDate: returnData.returnDate,
+      returnedBy: returnData.returnedBy,
+      receivedBy: returnData.receivedBy || null,
+      status: "pending",
+      items: resolvedItems,
+      remarks: returnData.remarks || null,
+    }).returning();
+
+    res.json(ret);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/returns/:id/approve", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ approvedBy: z.string(), receivedBy: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [ret] = await db.select().from(invDepartmentReturnsTable).where(eq(invDepartmentReturnsTable.id, id));
+    if (!ret) { res.status(404).json({ error: "Return not found" }); return; }
+    if (ret.status !== "pending") { res.status(400).json({ error: `Cannot approve return in '${ret.status}' status` }); return; }
+
+    const items = (ret.items || []) as any[];
+    const branchId = ret.branchId;
+
+    await db.transaction(async (tx) => {
+      for (const it of items) {
+        if (it.condition === "good") {
+          const balanceConds = [
+            eq(invStockBalanceTable.itemId, it.itemId),
+            it.batchNo ? sql`${invStockBalanceTable.batchNo} = ${it.batchNo}` : sql`${invStockBalanceTable.batchNo} IS NULL`,
+            branchId ? eq(invStockBalanceTable.branchId, branchId) : sql`${invStockBalanceTable.branchId} IS NULL`,
+          ];
+          const existing = await tx.select().from(invStockBalanceTable).where(and(...balanceConds));
+
+          if (existing.length > 0) {
+            await tx.update(invStockBalanceTable).set({
+              currentQty: sql`current_qty + ${it.returnQty}`,
+              lastUpdated: new Date(),
+            }).where(eq(invStockBalanceTable.id, existing[0].id));
+          } else {
+            await tx.insert(invStockBalanceTable).values({
+              itemId: it.itemId,
+              branchId: branchId || null,
+              batchNo: it.batchNo || null,
+              expiryDate: it.expiryDate || null,
+              currentQty: it.returnQty,
+              unitCost: it.unitCost || "0",
+            });
+          }
+
+          const ledgerConds = [
+            eq(invStockLedgerTable.itemId, it.itemId),
+            branchId ? eq(invStockLedgerTable.branchId, branchId) : sql`${invStockLedgerTable.branchId} IS NULL`,
+          ];
+          const lastLedger = await tx.select().from(invStockLedgerTable)
+            .where(and(...ledgerConds))
+            .orderBy(desc(invStockLedgerTable.id)).limit(1);
+          const prevBal = lastLedger[0]?.balanceQty ?? 0;
+
+          await tx.insert(invStockLedgerTable).values({
+            itemId: it.itemId,
+            branchId: branchId || null,
+            batchNo: it.batchNo || null,
+            expiryDate: it.expiryDate || null,
+            transactionType: "return",
+            transactionRefId: id,
+            transactionDate: ret.returnDate,
+            openingQty: prevBal,
+            quantityIn: it.returnQty,
+            quantityOut: 0,
+            closingQty: prevBal + it.returnQty,
+            balanceQty: prevBal + it.returnQty,
+            unitCost: it.unitCost || "0",
+            totalValue: String(it.returnQty * parseFloat(it.unitCost || "0")),
+            remarks: `Dept return ${ret.returnNumber} (${it.condition})`,
+            createdBy: body.data.approvedBy,
+          });
+        }
+      }
+
+      const updateData: any = { status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date() };
+      if (body.data.receivedBy) updateData.receivedBy = body.data.receivedBy;
+      await tx.update(invDepartmentReturnsTable).set(updateData).where(eq(invDepartmentReturnsTable.id, id));
+    });
+
+    const rows = await db.select({
+      ret: invDepartmentReturnsTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      issueNumber: invIssueNotesTable.issueNumber,
+    }).from(invDepartmentReturnsTable)
+      .leftJoin(departmentsTable, eq(invDepartmentReturnsTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invDepartmentReturnsTable.branchId, authBranchesTable.id))
+      .leftJoin(invIssueNotesTable, eq(invDepartmentReturnsTable.issueNoteId, invIssueNotesTable.id))
+      .where(eq(invDepartmentReturnsTable.id, id));
+    const r = rows[0];
+    res.json({ ...r.ret, departmentName: r.departmentName, branchName: r.branchName, issueNumber: r.issueNumber });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/returns/:id/reject", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ approvedBy: z.string(), remarks: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [ret] = await db.select().from(invDepartmentReturnsTable).where(eq(invDepartmentReturnsTable.id, id));
+    if (!ret) { res.status(404).json({ error: "Return not found" }); return; }
+    if (ret.status !== "pending") { res.status(400).json({ error: `Cannot reject return in '${ret.status}' status` }); return; }
+    await db.update(invDepartmentReturnsTable).set({
+      status: "rejected", approvedBy: body.data.approvedBy, approvedAt: new Date(),
+      remarks: body.data.remarks ? `${ret.remarks ? ret.remarks + " | " : ""}Rejected: ${body.data.remarks}` : ret.remarks,
+    }).where(eq(invDepartmentReturnsTable.id, id));
+    const rows = await db.select({
+      ret: invDepartmentReturnsTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      issueNumber: invIssueNotesTable.issueNumber,
+    }).from(invDepartmentReturnsTable)
+      .leftJoin(departmentsTable, eq(invDepartmentReturnsTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invDepartmentReturnsTable.branchId, authBranchesTable.id))
+      .leftJoin(invIssueNotesTable, eq(invDepartmentReturnsTable.issueNoteId, invIssueNotesTable.id))
+      .where(eq(invDepartmentReturnsTable.id, id));
+    const r = rows[0];
+    res.json({ ...r.ret, departmentName: r.departmentName, branchName: r.branchName, issueNumber: r.issueNumber });
   } catch (err) { dbError(res, err); }
 });
 
