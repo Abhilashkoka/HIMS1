@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,110 +71,375 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 // ────────── Dashboard Tab ──────────
+const ROLE_DASH_LABELS: Record<string, string> = {
+  org_admin: "Organisation Overview",
+  branch_admin: "Branch Administration",
+  branch_manager: "Branch Manager",
+  store_keeper: "Store Operations",
+  auditor: "Audit & Compliance",
+};
+
+function SectionHeader({ title, subtitle }: { title: string; subtitle?: string }) {
+  return (
+    <div className="flex items-center justify-between mb-3">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {subtitle && <span className="text-[10px] text-muted-foreground">{subtitle}</span>}
+    </div>
+  );
+}
+
+function MiniTable({ columns, rows, emptyMsg }: { columns: { key: string; label: string; align?: string; render?: (v: any, row: any) => React.ReactNode }[]; rows: any[]; emptyMsg?: string }) {
+  return (
+    <div className="border rounded-lg overflow-hidden">
+      <table className="w-full text-sm">
+        <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+          {columns.map(c => <th key={c.key} className={`p-2.5 ${c.align === "right" ? "text-right" : ""}`}>{c.label}</th>)}
+        </tr></thead>
+        <tbody>
+          {rows.map((row, idx) => (
+            <tr key={idx} className="border-b last:border-0 hover:bg-muted/20">
+              {columns.map(c => (
+                <td key={c.key} className={`p-2.5 text-xs ${c.align === "right" ? "text-right" : ""}`}>
+                  {c.render ? c.render(row[c.key], row) : (row[c.key] ?? "-")}
+                </td>
+              ))}
+            </tr>
+          ))}
+          {rows.length === 0 && <tr><td colSpan={columns.length} className="p-4 text-center text-muted-foreground text-xs">{emptyMsg || "No data"}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ExpiryAlertsPanel({ alerts }: { alerts: any[] }) {
+  if (!alerts || alerts.length === 0) return null;
+  const sevColors: Record<string, string> = { expired: "bg-red-100 text-red-800", critical: "bg-red-50 text-red-700", warning: "bg-orange-50 text-orange-700", caution: "bg-amber-50 text-amber-700" };
+  return (
+    <div className="border border-red-200 rounded-lg p-4 bg-red-50/20">
+      <SectionHeader title="Expiry Alerts" subtitle={`${alerts.length} items requiring attention`} />
+      <MiniTable
+        columns={[
+          { key: "item_name", label: "Item", render: (v, r) => <span className="font-medium">{v} <span className="text-muted-foreground font-mono">({r.item_code})</span></span> },
+          { key: "batch_no", label: "Batch" },
+          { key: "expiry_date", label: "Expiry" },
+          { key: "current_qty", label: "Qty", align: "right" },
+          { key: "value", label: "Value", align: "right", render: (v) => <span className="text-red-700">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "branch_name", label: "Branch" },
+          { key: "severity", label: "Risk", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${sevColors[v] || ""}`}>{v}</span> },
+        ]}
+        rows={alerts}
+      />
+    </div>
+  );
+}
+
+function LowStockPanel({ items }: { items: any[] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="border border-amber-200 rounded-lg p-4 bg-amber-50/20">
+      <SectionHeader title="Below Reorder Level" subtitle={`${items.length} items`} />
+      <MiniTable
+        columns={[
+          { key: "item_name", label: "Item", render: (v, r) => <span className="font-medium">{v} <span className="text-muted-foreground font-mono">({r.item_code})</span></span> },
+          { key: "current_qty", label: "Current", align: "right", render: (v) => <span className="text-amber-700 font-bold">{v}</span> },
+          { key: "reorder_level", label: "Reorder Lvl", align: "right" },
+          { key: "branch_name", label: "Branch" },
+        ]}
+        rows={items}
+      />
+    </div>
+  );
+}
+
 function DashboardTab() {
-  const { data: d } = useFetch<any>(["inv-dashboard"], "/inventory/dashboard");
-  if (!d) return <div className="text-center py-12 text-muted-foreground">Loading dashboard...</div>;
+  const { user } = useAuth();
+  const userRole = user?.role || "store_keeper";
+  const userBranch = user?.branchId;
+  const dashRole = (userRole === "org_admin" || userRole === "branch_admin" || userRole === "branch_manager" || userRole === "store_keeper" || userRole === "auditor") ? userRole : "store_keeper";
+
+  const branchParam = userBranch ? `&branchId=${userBranch}` : "";
+  const { data: rd, isError: rdErr } = useFetch<any>(["inv-dash-role", dashRole, userBranch], `/inventory/dashboard/role?role=${dashRole}${branchParam}`);
+  const { data: d, isError: dErr } = useFetch<any>(["inv-dashboard"], "/inventory/dashboard");
+
+  if (rdErr || dErr) return <div className="text-center py-12 text-red-500">Failed to load dashboard data. Please refresh to try again.</div>;
+  if (!rd || !d) return <div className="text-center py-12 text-muted-foreground">Loading dashboard...</div>;
 
   const catData = (d.categoryBreakdown || []).map((c: any) => ({ name: c.categoryName, value: c.itemCount }));
   const typeData = (d.stockByType || []).map((t: any) => ({ name: t.itemType, value: parseFloat(t.totalValue), qty: t.totalQty }));
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-        <StatCard label="Total Items" value={d.totalItems} icon={<Box className="h-4 w-4 text-muted-foreground" />} />
-        <StatCard label="Stock Value" value={`Rs ${fmtCurrency(d.totalStockValue)}`} icon={<IndianRupee className="h-4 w-4 text-muted-foreground" />} />
-        <StatCard label="Low Stock" value={d.lowStockItems} icon={<TrendingDown className="h-4 w-4 text-amber-500" />} variant={d.lowStockItems > 0 ? "warning" : undefined} />
-        <StatCard label="Expiring (90d)" value={d.expiringItems} icon={<AlertTriangle className="h-4 w-4 text-red-500" />} variant={d.expiringItems > 0 ? "danger" : undefined} />
-        <StatCard label="Active Vendors" value={d.totalVendors} icon={<Truck className="h-4 w-4 text-muted-foreground" />} />
-      </div>
-
-      <div className="grid grid-cols-3 gap-4">
-        <StatCard label="Pending Indents" value={d.pendingIndents} icon={<FileText className="h-4 w-4 text-blue-500" />} />
-        <StatCard label="Pending POs" value={d.pendingPOs} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
-        <StatCard label="Pending GRN" value={d.pendingGRN} icon={<ReceiptText className="h-4 w-4 text-purple-500" />} />
-      </div>
-
-      {d.expiryBuckets && (
-        <div className="border border-red-200 rounded-lg p-4 bg-red-50/30">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="h-4 w-4 text-red-600" />
-              <h3 className="text-sm font-semibold text-red-900">Expiry Tracking</h3>
-            </div>
-            <span className="text-xs text-red-700 font-medium">At-risk value: Rs {fmtCurrency(d.expiryBuckets.atRiskValue)}</span>
-          </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="rounded-md border border-red-300 bg-red-100/60 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-red-800 font-medium">Already Expired</p>
-              <p className="text-xl font-bold text-red-700 mt-1">{d.expiryBuckets.expired}</p>
-            </div>
-            <div className="rounded-md border border-red-200 bg-red-50 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-red-700 font-medium">Within 30 Days</p>
-              <p className="text-xl font-bold text-red-600 mt-1">{d.expiryBuckets.expiring30}</p>
-            </div>
-            <div className="rounded-md border border-orange-200 bg-orange-50 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-orange-700 font-medium">31 - 60 Days</p>
-              <p className="text-xl font-bold text-orange-600 mt-1">{d.expiryBuckets.expiring60}</p>
-            </div>
-            <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-amber-700 font-medium">61 - 90 Days</p>
-              <p className="text-xl font-bold text-amber-600 mt-1">{d.expiryBuckets.expiring90}</p>
-            </div>
-          </div>
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-base font-semibold">{ROLE_DASH_LABELS[dashRole] || "Inventory Dashboard"}</h2>
+          <p className="text-xs text-muted-foreground mt-0.5">{user?.fullName || user?.username} -- {new Date().toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</p>
         </div>
+        <div className="text-right text-xs text-muted-foreground">
+          <span className="px-2 py-1 rounded bg-muted text-foreground font-medium">{dashRole.replace(/_/g, " ").toUpperCase()}</span>
+        </div>
+      </div>
+
+      {/* ── Summary Stats (all roles) ── */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <StatCard label="Stock Items" value={rd.stockSummary?.total_items ?? d.totalItems} icon={<Box className="h-4 w-4 text-muted-foreground" />} />
+        <StatCard label="Stock Value" value={`Rs ${fmtCurrency(rd.stockSummary?.total_value ?? d.totalStockValue)}`} icon={<IndianRupee className="h-4 w-4 text-muted-foreground" />} />
+        <StatCard label="Low Stock" value={rd.lowStockItems?.length ?? d.lowStockItems} icon={<TrendingDown className="h-4 w-4 text-amber-500" />} variant={(rd.lowStockItems?.length || d.lowStockItems) > 0 ? "warning" : undefined} />
+        <StatCard label="Expiry Alerts" value={rd.expiryAlerts?.length ?? d.expiringItems} icon={<AlertTriangle className="h-4 w-4 text-red-500" />} variant={(rd.expiryAlerts?.length || d.expiringItems) > 0 ? "danger" : undefined} />
+        {dashRole !== "auditor" ? (
+          <StatCard label="Pending GRN" value={rd.pendingGRNs?.length ?? d.pendingGRN} icon={<ReceiptText className="h-4 w-4 text-purple-500" />} />
+        ) : (
+          <StatCard label="Active Vendors" value={d.totalVendors} icon={<Truck className="h-4 w-4 text-muted-foreground" />} />
+        )}
+      </div>
+
+      {/* ── Org Admin / Branch Admin: Cross-branch summary, slow-moving, vendor perf ── */}
+      {(dashRole === "org_admin" || dashRole === "branch_admin") && (
+        <>
+          {(rd.branchStock || []).length > 0 && (
+            <div>
+              <SectionHeader title="Cross-Branch Stock Summary" />
+              <MiniTable
+                columns={[
+                  { key: "branch_name", label: "Branch", render: (v) => <span className="font-medium">{v}</span> },
+                  { key: "item_count", label: "Items", align: "right" },
+                  { key: "total_qty", label: "Total Qty", align: "right" },
+                  { key: "total_value", label: "Value", align: "right", render: (v) => `Rs ${fmtCurrency(v)}` },
+                ]}
+                rows={rd.branchStock}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="border rounded-lg p-4">
+              <h3 className="text-sm font-semibold mb-4">Stock Value by Type</h3>
+              {typeData.length > 0 ? (
+                <ResponsiveContainer width="100%" height={220}>
+                  <BarChart data={typeData}>
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                    <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => fmtCurrency(v)} />
+                    <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
+                    <Bar dataKey="value" fill="#334155" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+            </div>
+            <div className="border rounded-lg p-4">
+              <h3 className="text-sm font-semibold mb-4">Items by Category</h3>
+              {catData.length > 0 ? (
+                <ResponsiveContainer width="100%" height={220}>
+                  <PieChart>
+                    <Pie data={catData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80} label={({ name, value }: any) => `${name}: ${value}`}>
+                      {catData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <StatCard label="Pending Indents" value={rd.pendingIndents?.length ?? 0} icon={<FileText className="h-4 w-4 text-blue-500" />} />
+            <StatCard label="Pending POs" value={rd.pendingPOs?.length ?? 0} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
+            {rd.disposalSummary && (
+              <StatCard label="Write-off Total" value={`Rs ${fmtCurrency(rd.disposalSummary.total_writeoff || 0)}`} icon={<Trash2 className="h-4 w-4 text-red-500" />} variant={parseFloat(rd.disposalSummary.total_writeoff || "0") > 0 ? "danger" : undefined} />
+            )}
+          </div>
+
+          {(rd.vendorPerformance || []).length > 0 && (
+            <div>
+              <SectionHeader title="Vendor Performance" subtitle="Active vendors with purchase history" />
+              <MiniTable
+                columns={[
+                  { key: "company_name", label: "Vendor", render: (v) => <span className="font-medium">{v}</span> },
+                  { key: "total_pos", label: "POs", align: "right" },
+                  { key: "total_grns", label: "GRNs", align: "right" },
+                  { key: "total_po_value", label: "PO Value", align: "right", render: (v) => `Rs ${fmtCurrency(v)}` },
+                  { key: "avg_delivery_days", label: "Avg Delivery (days)", align: "right", render: (v) => <span className={parseInt(v) > 14 ? "text-red-600 font-medium" : "text-green-700 font-medium"}>{v}d</span> },
+                ]}
+                rows={rd.vendorPerformance}
+              />
+            </div>
+          )}
+
+          {(rd.slowMoving || []).length > 0 && (
+            <div>
+              <SectionHeader title="Slow-Moving Items" subtitle="No movement in 60+ days" />
+              <MiniTable
+                columns={[
+                  { key: "item_name", label: "Item", render: (v, r) => <span className="font-medium">{v} <span className="text-muted-foreground font-mono">({r.item_code})</span></span> },
+                  { key: "current_qty", label: "Qty", align: "right" },
+                  { key: "value", label: "Value", align: "right", render: (v) => `Rs ${fmtCurrency(v)}` },
+                  { key: "branch_name", label: "Branch" },
+                  { key: "last_movement", label: "Last Movement", render: (v) => v || "Never" },
+                ]}
+                rows={rd.slowMoving}
+              />
+            </div>
+          )}
+        </>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="border rounded-lg p-4">
-          <h3 className="text-sm font-semibold mb-4">Items by Category</h3>
-          {catData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={250}>
-              <PieChart>
-                <Pie data={catData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={({ name, value }: any) => `${name}: ${value}`}>
-                  {catData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
-          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
-        </div>
+      {/* ── Branch Manager: Today's activity, pending approvals ── */}
+      {dashRole === "branch_manager" && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <StatCard label="GRNs Today" value={rd.todayGRNs?.count ?? 0} icon={<ReceiptText className="h-4 w-4 text-green-500" />} />
+            <StatCard label="GRN Value Today" value={`Rs ${fmtCurrency(rd.todayGRNs?.value ?? 0)}`} icon={<IndianRupee className="h-4 w-4 text-green-500" />} />
+            <StatCard label="Pending Indents" value={rd.pendingIndents?.length ?? 0} icon={<FileText className="h-4 w-4 text-blue-500" />} />
+            <StatCard label="Pending POs" value={rd.pendingPOs?.length ?? 0} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
+          </div>
 
-        <div className="border rounded-lg p-4">
-          <h3 className="text-sm font-semibold mb-4">Stock Value by Type</h3>
-          {typeData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={250}>
-              <BarChart data={typeData}>
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => fmtCurrency(v)} />
-                <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
-                <Bar dataKey="value" fill="#334155" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
-        </div>
-      </div>
+          {(rd.pendingApprovals || []).length > 0 && (
+            <div className="border border-blue-200 rounded-lg p-4 bg-blue-50/20">
+              <SectionHeader title="Awaiting Your Approval" />
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {(rd.pendingApprovals || []).map((pa: any) => (
+                  <div key={pa.type} className="rounded-md border bg-white p-3 text-center">
+                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">{pa.type}s</p>
+                    <p className={`text-xl font-bold mt-1 ${pa.count > 0 ? "text-blue-700" : "text-muted-foreground"}`}>{pa.count}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
-      <div className="border rounded-lg p-4">
-        <h3 className="text-sm font-semibold mb-3">Recent Transactions</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="pb-2 pr-4">Date</th><th className="pb-2 pr-4">Type</th><th className="pb-2 pr-4">Item</th><th className="pb-2 pr-4">In</th><th className="pb-2 pr-4">Out</th><th className="pb-2 pr-4">Balance</th><th className="pb-2">Remarks</th></tr></thead>
-            <tbody>
-              {(d.recentTransactions || []).map((t: any) => (
-                <tr key={t.id} className="border-b last:border-0">
-                  <td className="py-2 pr-4 whitespace-nowrap">{t.transactionDate}</td>
-                  <td className="py-2 pr-4"><StatusBadge status={t.transactionType} /></td>
-                  <td className="py-2 pr-4">Item #{t.itemId}</td>
-                  <td className="py-2 pr-4 text-green-600 font-medium">{t.quantityIn > 0 ? `+${t.quantityIn}` : "-"}</td>
-                  <td className="py-2 pr-4 text-red-600 font-medium">{t.quantityOut > 0 ? `-${t.quantityOut}` : "-"}</td>
-                  <td className="py-2 pr-4 font-medium">{t.balanceQty}</td>
-                  <td className="py-2 text-muted-foreground">{t.remarks || "-"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          {(rd.pendingIndents || []).length > 0 && (
+            <div>
+              <SectionHeader title="Pending Indents" />
+              <MiniTable
+                columns={[
+                  { key: "indent_number", label: "Indent #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+                  { key: "request_date", label: "Date" },
+                  { key: "department_name", label: "Department" },
+                  { key: "priority", label: "Priority", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "urgent" ? "bg-red-100 text-red-700" : v === "high" ? "bg-orange-100 text-orange-700" : "bg-gray-100 text-gray-700"}`}>{v || "normal"}</span> },
+                  { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+                ]}
+                rows={rd.pendingIndents}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Store Keeper: Today's ops ── */}
+      {dashRole === "store_keeper" && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <StatCard label="Receipts Today" value={rd.todayReceipts?.count ?? 0} icon={<Download className="h-4 w-4 text-green-500" />} />
+            <StatCard label="Receipt Value" value={`Rs ${fmtCurrency(rd.todayReceipts?.value ?? 0)}`} icon={<IndianRupee className="h-4 w-4 text-green-500" />} />
+            <StatCard label="Issues Today" value={rd.todayIssues?.count ?? 0} icon={<Upload className="h-4 w-4 text-blue-500" />} />
+            <StatCard label="Transfers" value={`${rd.todayTransfers?.outgoing ?? 0} out / ${rd.todayTransfers?.incoming ?? 0} in`} icon={<ArrowLeftRight className="h-4 w-4 text-indigo-500" />} />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <StatCard label="Pending GRN to Process" value={rd.pendingGRNs?.length ?? 0} icon={<ReceiptText className="h-4 w-4 text-purple-500" />} variant={(rd.pendingGRNs?.length || 0) > 0 ? "warning" : undefined} />
+            <StatCard label="Pending Indents" value={rd.pendingIndents?.length ?? 0} icon={<FileText className="h-4 w-4 text-blue-500" />} />
+          </div>
+
+          {(rd.pendingGRNs || []).length > 0 && (
+            <div>
+              <SectionHeader title="GRNs Awaiting Processing" />
+              <MiniTable
+                columns={[
+                  { key: "grn_number", label: "GRN #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+                  { key: "receive_date", label: "Date" },
+                  { key: "vendor_name", label: "Vendor" },
+                  { key: "invoice_amount", label: "Amount", align: "right", render: (v) => v ? `Rs ${fmtCurrency(v)}` : "-" },
+                  { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+                ]}
+                rows={rd.pendingGRNs}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Auditor: Transaction summary, logs ── */}
+      {dashRole === "auditor" && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <StatCard label="Total Items" value={d.totalItems} icon={<Box className="h-4 w-4 text-muted-foreground" />} />
+            <StatCard label="Total Vendors" value={d.totalVendors} icon={<Truck className="h-4 w-4 text-muted-foreground" />} />
+            <StatCard label="Categories" value={d.totalCategories} icon={<Package className="h-4 w-4 text-muted-foreground" />} />
+            <StatCard label="Pending POs" value={rd.pendingPOs?.length ?? 0} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
+          </div>
+
+          {(rd.transactionSummary || []).length > 0 && (
+            <div>
+              <SectionHeader title="Transaction Summary by Type" subtitle="All-time aggregates" />
+              <MiniTable
+                columns={[
+                  { key: "transaction_type", label: "Type", render: (v) => <StatusBadge status={v} /> },
+                  { key: "count", label: "Count", align: "right" },
+                  { key: "total_value", label: "Total Value", align: "right", render: (v) => `Rs ${fmtCurrency(v)}` },
+                ]}
+                rows={rd.transactionSummary}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {(rd.adjustmentLog || []).length > 0 && (
+              <div>
+                <SectionHeader title="Stock Adjustment Log" subtitle="Most recent" />
+                <MiniTable
+                  columns={[
+                    { key: "adjustment_number", label: "Adj #", render: (v) => <span className="font-mono text-xs">{v}</span> },
+                    { key: "adjustment_date", label: "Date" },
+                    { key: "adjustment_type", label: "Type" },
+                    { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+                    { key: "approved_by", label: "Approved By" },
+                  ]}
+                  rows={rd.adjustmentLog}
+                />
+              </div>
+            )}
+
+            {(rd.disposalLog || []).length > 0 && (
+              <div>
+                <SectionHeader title="Disposal Log" subtitle="Most recent" />
+                <MiniTable
+                  columns={[
+                    { key: "disposal_number", label: "Disp #", render: (v) => <span className="font-mono text-xs">{v}</span> },
+                    { key: "disposal_date", label: "Date" },
+                    { key: "disposal_type", label: "Type" },
+                    { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+                    { key: "write_off_value", label: "Write-off", align: "right", render: (v) => v ? `Rs ${fmtCurrency(v)}` : "-" },
+                    { key: "certificate_number", label: "Cert #" },
+                  ]}
+                  rows={rd.disposalLog}
+                />
+              </div>
+            )}
+          </div>
+
+          {(rd.recentActivity || []).length > 0 && (
+            <div>
+              <SectionHeader title="Recent Ledger Activity" subtitle="Last 30 transactions" />
+              <MiniTable
+                columns={[
+                  { key: "transaction_date", label: "Date" },
+                  { key: "transaction_type", label: "Type", render: (v) => <StatusBadge status={v} /> },
+                  { key: "item_name", label: "Item", render: (v, r) => <span>{v} <span className="text-muted-foreground font-mono text-[10px]">({r.item_code})</span></span> },
+                  { key: "quantity_in", label: "In", align: "right", render: (v) => v > 0 ? <span className="text-green-600 font-medium">+{v}</span> : <span className="text-muted-foreground">-</span> },
+                  { key: "quantity_out", label: "Out", align: "right", render: (v) => v > 0 ? <span className="text-red-600 font-medium">-{v}</span> : <span className="text-muted-foreground">-</span> },
+                  { key: "balance_qty", label: "Balance", align: "right" },
+                  { key: "total_value", label: "Value", align: "right", render: (v) => v ? `Rs ${parseFloat(v).toFixed(2)}` : "-" },
+                  { key: "remarks", label: "Remarks", render: (v) => <span className="text-muted-foreground truncate max-w-[150px] inline-block">{v || "-"}</span> },
+                ]}
+                rows={rd.recentActivity}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Expiry & Low Stock panels (all roles) ── */}
+      <ExpiryAlertsPanel alerts={rd.expiryAlerts} />
+      <LowStockPanel items={rd.lowStockItems} />
     </div>
   );
 }

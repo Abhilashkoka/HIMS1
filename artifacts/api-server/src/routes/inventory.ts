@@ -130,6 +130,230 @@ router.get("/inventory/dashboard", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+router.get("/inventory/dashboard/role", async (req, res) => {
+  const validRoles = ["org_admin", "branch_admin", "branch_manager", "store_keeper", "auditor"];
+  const roleParam = (req.query.role as string) || "store_keeper";
+  const role = validRoles.includes(roleParam) ? roleParam : "store_keeper";
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+  if (req.query.branchId && (isNaN(branchId!) || branchId! <= 0)) {
+    res.status(400).json({ error: "Invalid branchId" }); return;
+  }
+  try {
+    const result: any = { role };
+
+    const branchCond = branchId ? sql`branch_id = ${branchId}` : sql`1=1`;
+    const branchBalCond = branchId ? sql`sb.branch_id = ${branchId}` : sql`1=1`;
+
+    const stockSummary = await db.execute(sql`
+      SELECT 
+        count(DISTINCT sb.item_id)::int as total_items,
+        coalesce(sum(sb.current_qty), 0)::int as total_qty,
+        coalesce(sum(sb.current_qty * sb.unit_cost), 0)::numeric(14,2) as total_value
+      FROM inv_stock_balance sb WHERE ${branchBalCond} AND sb.current_qty > 0
+    `);
+    result.stockSummary = (stockSummary as any).rows?.[0] || {};
+
+    const lowStockItems = await db.execute(sql`
+      SELECT sb.item_id, i.name as item_name, i.item_code, sb.current_qty, i.reorder_level, sb.branch_id,
+        COALESCE(b.name, 'Main Store') as branch_name
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE sb.current_qty <= i.reorder_level AND sb.current_qty > 0 AND ${branchBalCond}
+      ORDER BY (sb.current_qty::float / GREATEST(i.reorder_level, 1)) ASC
+      LIMIT 20
+    `);
+    result.lowStockItems = (lowStockItems as any).rows || [];
+
+    const expiryAlerts = await db.execute(sql`
+      SELECT sb.item_id, i.name as item_name, i.item_code, sb.batch_no, sb.expiry_date, sb.current_qty,
+        (sb.current_qty * sb.unit_cost)::numeric(14,2) as value,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        CASE 
+          WHEN sb.expiry_date < CURRENT_DATE THEN 'expired'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '30 days' THEN 'critical'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '60 days' THEN 'warning'
+          ELSE 'caution'
+        END as severity
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE sb.expiry_date IS NOT NULL AND sb.current_qty > 0
+        AND sb.expiry_date <= CURRENT_DATE + interval '90 days' AND ${branchBalCond}
+      ORDER BY sb.expiry_date ASC
+      LIMIT 25
+    `);
+    result.expiryAlerts = (expiryAlerts as any).rows || [];
+
+    const pendingPOs = await db.execute(sql`
+      SELECT id, po_number, order_date, status, total_amount 
+      FROM inv_purchase_orders WHERE status IN ('draft','approved') 
+      ORDER BY created_at DESC LIMIT 10
+    `);
+    result.pendingPOs = (pendingPOs as any).rows || [];
+
+    const pendingIndents = await db.execute(sql`
+      SELECT ind.id, ind.indent_number, ind.request_date, ind.status, ind.priority,
+        COALESCE(d.name, '') as department_name
+      FROM inv_indents ind
+      LEFT JOIN departments d ON ind.department_id = d.id
+      WHERE ind.status IN ('draft','submitted') ${branchId ? sql`AND ind.branch_id = ${branchId}` : sql``}
+      ORDER BY ind.created_at DESC LIMIT 10
+    `);
+    result.pendingIndents = (pendingIndents as any).rows || [];
+
+    const pendingGRNs = await db.execute(sql`
+      SELECT g.id, g.grn_number, g.receive_date, g.status, g.invoice_amount,
+        COALESCE(v.name, '') as vendor_name
+      FROM inv_grn g
+      LEFT JOIN inv_vendors v ON g.vendor_id = v.id
+      WHERE g.status IN ('pending','partial') ${branchId ? sql`AND g.branch_id = ${branchId}` : sql``}
+      ORDER BY g.created_at DESC LIMIT 10
+    `);
+    result.pendingGRNs = (pendingGRNs as any).rows || [];
+
+    if (role === "org_admin" || role === "branch_admin") {
+      const branchStock = await db.execute(sql`
+        SELECT COALESCE(b.name, 'Main Store') as branch_name, sb.branch_id,
+          count(DISTINCT sb.item_id)::int as item_count,
+          coalesce(sum(sb.current_qty), 0)::int as total_qty,
+          coalesce(sum(sb.current_qty * sb.unit_cost), 0)::numeric(14,2) as total_value
+        FROM inv_stock_balance sb
+        LEFT JOIN auth_branches b ON sb.branch_id = b.id
+        WHERE sb.current_qty > 0
+        GROUP BY b.name, sb.branch_id
+        ORDER BY total_value DESC
+      `);
+      result.branchStock = (branchStock as any).rows || [];
+
+      const slowMoving = await db.execute(sql`
+        SELECT i.id, i.name as item_name, i.item_code, sb.current_qty,
+          (sb.current_qty * sb.unit_cost)::numeric(14,2) as value,
+          COALESCE(b.name, 'Main Store') as branch_name,
+          MAX(sl.transaction_date) as last_movement
+        FROM inv_stock_balance sb
+        JOIN inv_items i ON sb.item_id = i.id
+        LEFT JOIN auth_branches b ON sb.branch_id = b.id
+        LEFT JOIN inv_stock_ledger sl ON sl.item_id = sb.item_id AND sl.branch_id IS NOT DISTINCT FROM sb.branch_id
+        WHERE sb.current_qty > 0
+        GROUP BY i.id, i.name, i.item_code, sb.current_qty, sb.unit_cost, b.name
+        HAVING MAX(sl.transaction_date) IS NULL OR MAX(sl.transaction_date) < (CURRENT_DATE - interval '60 days')
+        ORDER BY value DESC
+        LIMIT 15
+      `);
+      result.slowMoving = (slowMoving as any).rows || [];
+
+      const vendorPerformance = await db.execute(sql`
+        SELECT v.id, v.name as company_name,
+          count(DISTINCT po.id)::int as total_pos,
+          count(DISTINCT g.id)::int as total_grns,
+          coalesce(sum(po.total_amount), 0)::numeric(14,2) as total_po_value,
+          COALESCE(
+            AVG(CASE WHEN g.receive_date IS NOT NULL AND po.order_date IS NOT NULL 
+              THEN g.receive_date::date - po.order_date::date ELSE NULL END
+            ), 0
+          )::int as avg_delivery_days
+        FROM inv_vendors v
+        LEFT JOIN inv_purchase_orders po ON po.vendor_id = v.id
+        LEFT JOIN inv_grn g ON g.vendor_id = v.id AND g.status = 'approved'
+        WHERE v.is_active = true
+        GROUP BY v.id, v.name
+        HAVING count(DISTINCT po.id) > 0
+        ORDER BY total_po_value DESC
+        LIMIT 10
+      `);
+      result.vendorPerformance = (vendorPerformance as any).rows || [];
+
+      const disposalSummary = await db.execute(sql`
+        SELECT 
+          count(*) FILTER (WHERE status = 'pending')::int as pending,
+          count(*) FILTER (WHERE status = 'approved')::int as approved,
+          coalesce(sum(CASE WHEN status = 'approved' THEN write_off_value::numeric ELSE 0 END), 0)::numeric(14,2) as total_writeoff
+        FROM inv_disposal_notes
+      `);
+      result.disposalSummary = (disposalSummary as any).rows?.[0] || {};
+    }
+
+    if (role === "branch_manager" || role === "branch_admin") {
+      const todayGRNs = await db.execute(sql`
+        SELECT count(*)::int as count, coalesce(sum(invoice_amount), 0)::numeric(14,2) as value
+        FROM inv_grn WHERE receive_date = CURRENT_DATE ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+      `);
+      result.todayGRNs = (todayGRNs as any).rows?.[0] || {};
+
+      const pendingApprovals = await db.execute(sql`
+        SELECT 'indent' as type, count(*)::int as count FROM inv_indents WHERE status = 'submitted' ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+        UNION ALL
+        SELECT 'disposal' as type, count(*)::int as count FROM inv_disposal_notes WHERE status = 'pending' ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+        UNION ALL
+        SELECT 'adjustment' as type, count(*)::int as count FROM inv_stock_adjustments WHERE status = 'pending' ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+        UNION ALL
+        SELECT 'return' as type, count(*)::int as count FROM inv_department_returns WHERE status = 'pending' ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+      `);
+      result.pendingApprovals = (pendingApprovals as any).rows || [];
+    }
+
+    if (role === "store_keeper") {
+      const todayReceipts = await db.execute(sql`
+        SELECT count(*)::int as count, coalesce(sum(invoice_amount), 0)::numeric(14,2) as value
+        FROM inv_grn WHERE receive_date = CURRENT_DATE AND status = 'approved' ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+      `);
+      result.todayReceipts = (todayReceipts as any).rows?.[0] || {};
+
+      const todayIssues = await db.execute(sql`
+        SELECT count(*)::int as count
+        FROM inv_issue_notes WHERE issue_date = CURRENT_DATE ${branchId ? sql`AND branch_id = ${branchId}` : sql``}
+      `);
+      result.todayIssues = (todayIssues as any).rows?.[0] || {};
+
+      const todayTransfers = await db.execute(sql`
+        SELECT 
+          count(*) FILTER (WHERE transfer_type = 'push')::int as outgoing,
+          count(*) FILTER (WHERE transfer_type = 'request')::int as incoming
+        FROM inv_stock_transfers WHERE transfer_date = CURRENT_DATE
+      `);
+      result.todayTransfers = (todayTransfers as any).rows?.[0] || {};
+    }
+
+    if (role === "auditor") {
+      const txSummary = await db.execute(sql`
+        SELECT transaction_type, count(*)::int as count,
+          coalesce(sum(total_value::numeric), 0)::numeric(14,2) as total_value
+        FROM inv_stock_ledger
+        GROUP BY transaction_type ORDER BY count DESC
+      `);
+      result.transactionSummary = (txSummary as any).rows || [];
+
+      const recentActivity = await db.execute(sql`
+        SELECT sl.transaction_type, sl.transaction_date, sl.quantity_in, sl.quantity_out,
+          sl.balance_qty, sl.total_value, sl.remarks, i.name as item_name, i.item_code
+        FROM inv_stock_ledger sl
+        JOIN inv_items i ON sl.item_id = i.id
+        ORDER BY sl.created_at DESC LIMIT 30
+      `);
+      result.recentActivity = (recentActivity as any).rows || [];
+
+      const adjustmentLog = await db.execute(sql`
+        SELECT sa.id, sa.adjustment_number, sa.adjustment_date, sa.adjustment_type,
+          sa.status, sa.reason_detail as reason, sa.approved_by
+        FROM inv_stock_adjustments sa
+        ORDER BY sa.created_at DESC LIMIT 15
+      `);
+      result.adjustmentLog = (adjustmentLog as any).rows || [];
+
+      const disposalLog = await db.execute(sql`
+        SELECT dn.disposal_number, dn.disposal_date, dn.disposal_type, dn.status,
+          dn.write_off_value, dn.certificate_number, dn.approved_by, dn.bmw_category
+        FROM inv_disposal_notes dn
+        ORDER BY dn.created_at DESC LIMIT 15
+      `);
+      result.disposalLog = (disposalLog as any).rows || [];
+    }
+
+    res.json(result);
+  } catch (err) { dbError(res, err); }
+});
+
 // ─── Categories ───
 router.get("/inventory/categories", async (_req, res) => {
   try { res.json(await db.select().from(invCategoriesTable).orderBy(invCategoriesTable.name)); } catch (err) { dbError(res, err); }
