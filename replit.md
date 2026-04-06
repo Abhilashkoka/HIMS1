@@ -92,6 +92,18 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
   - List view with status filter, QC status badges, return note download.
   - Detail view: full GRN info, item table with QC check results (green/red icons), approve button.
   - Schema: `inv_grn` has `branch_id`, `qc_status`, `approved_by`, `approved_at`, `return_note_number`, `grn_type`; `inv_grn_items` has `qc_condition_ok`, `qc_qty_matches`, `qc_expiry_valid`, `rejection_reason`, `is_expiry_tracked`.
+- **Stock Ledger & Balance**: Enhanced inventory tracking with real-time stock management. Features:
+  - Real-time stock balance per item per batch per branch. Branch filter across all views.
+  - Summary dashboard cards: unique items, total qty, stock value, low stock count, expiring/expired batch counts.
+  - FEFO (First Expiry First Out) logic enforced on all issues -- earliest expiry batches issued first; FIFO fallback for non-expiry items.
+  - Weighted Average Cost (WAC) valuation -- GST-compliant. WAC recalculated on every GRN approval using `(oldQty * oldCost + newQty * newCost) / totalQty`.
+  - Item detail drill-down: click any stock row to see all batches/branches, WAC, total value, expiry status.
+  - Stock Issue form: department selection, FEFO auto-batch selection, auto-generates issue number (ISS-YYYY-NNNN), records all batch deductions in ledger.
+  - Stock Adjustment: positive/negative qty adjustments with mandatory reason, full audit trail in ledger.
+  - Transaction ledger with filters: transaction type (GRN/issue/transfer/adjustment/return/disposal), date range, branch, item.
+  - Ledger shows opening qty, in, out, closing qty per transaction line.
+  - Schema: `inv_stock_ledger` has `branch_id`, `opening_qty`, `closing_qty`; `inv_stock_balance` has `branch_id`, `wac_value`.
+  - Endpoints: `/inventory/stock/summary`, `/inventory/stock/item/:itemId`, `/inventory/stock/adjust`, enhanced `/inventory/issue` (FEFO), enhanced `/inventory/stock-ledger` (filters).
 
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.

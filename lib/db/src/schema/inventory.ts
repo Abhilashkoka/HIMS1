@@ -220,13 +220,16 @@ export const invGrnItemsTable = pgTable("inv_grn_items", {
 export const invStockLedgerTable = pgTable("inv_stock_ledger", {
   id: serial("id").primaryKey(),
   itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   batchNo: varchar("batch_no", { length: 50 }),
   expiryDate: date("expiry_date"),
   transactionType: varchar("transaction_type", { length: 20 }).notNull(),
   transactionRefId: integer("transaction_ref_id"),
   transactionDate: date("transaction_date").notNull(),
+  openingQty: integer("opening_qty").default(0),
   quantityIn: integer("quantity_in").default(0),
   quantityOut: integer("quantity_out").default(0),
+  closingQty: integer("closing_qty").default(0),
   balanceQty: integer("balance_qty").notNull(),
   unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).default("0"),
   totalValue: numeric("total_value", { precision: 14, scale: 2 }).default("0"),
@@ -238,10 +241,12 @@ export const invStockLedgerTable = pgTable("inv_stock_ledger", {
 export const invStockBalanceTable = pgTable("inv_stock_balance", {
   id: serial("id").primaryKey(),
   itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   batchNo: varchar("batch_no", { length: 50 }),
   expiryDate: date("expiry_date"),
   currentQty: integer("current_qty").notNull().default(0),
   unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).default("0"),
+  wacValue: numeric("wac_value", { precision: 14, scale: 2 }).default("0"),
   lastUpdated: timestamp("last_updated", { withTimezone: true }).notNull().defaultNow(),
 });
 

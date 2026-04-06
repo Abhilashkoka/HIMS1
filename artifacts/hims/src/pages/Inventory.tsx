@@ -2337,36 +2337,367 @@ function GrnTab() {
 
 // ────────── Stock Ledger Tab ──────────
 function StockLedgerTab() {
-  const [view, setView] = useState<"balance" | "ledger">("balance");
+  const [view, setView] = useState<"balance" | "ledger" | "issue" | "adjust" | "item-detail">("balance");
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(false);
+  const [branchFilter, setBranchFilter] = useState("");
+  const [ledgerItemId, setLedgerItemId] = useState("");
+  const [ledgerTxnType, setLedgerTxnType] = useState("all");
+  const [ledgerFrom, setLedgerFrom] = useState("");
+  const [ledgerTo, setLedgerTo] = useState("");
+  const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
+
+  const { data: branches = [] } = useFetch<any[]>(["branches-list"], "/inventory/branches");
+  const { data: allItems = [] } = useFetch<any[]>(["inv-items-all"], "/inventory/items");
+  const { data: departments = [] } = useFetch<any[]>(["inv-departments"], "/inventory/departments");
+  const qc = useQueryClient();
 
   const balanceParams = new URLSearchParams();
   if (search) balanceParams.set("search", search);
   if (lowOnly) balanceParams.set("lowStock", "true");
   if (expiringOnly) balanceParams.set("expiring", "true");
+  if (branchFilter) balanceParams.set("branchId", branchFilter);
 
-  const { data: stock = [] } = useFetch<any[]>(["inv-stock", search, lowOnly, expiringOnly], `/inventory/stock?${balanceParams}`);
-  const { data: ledger = [] } = useFetch<any[]>(["inv-ledger"], "/inventory/stock-ledger");
+  const { data: stock = [] } = useFetch<any[]>(["inv-stock", search, lowOnly, expiringOnly, branchFilter], `/inventory/stock?${balanceParams}`);
+  const { data: summary } = useFetch<any>(["inv-stock-summary", branchFilter], `/inventory/stock/summary${branchFilter ? `?branchId=${branchFilter}` : ""}`);
+
+  const ledgerParams = new URLSearchParams();
+  if (ledgerItemId) ledgerParams.set("itemId", ledgerItemId);
+  if (ledgerTxnType !== "all") ledgerParams.set("type", ledgerTxnType);
+  if (ledgerFrom) ledgerParams.set("from", ledgerFrom);
+  if (ledgerTo) ledgerParams.set("to", ledgerTo);
+  if (branchFilter) ledgerParams.set("branchId", branchFilter);
+  const { data: ledger = [] } = useFetch<any[]>(["inv-ledger", ledgerItemId, ledgerTxnType, ledgerFrom, ledgerTo, branchFilter], `/inventory/stock-ledger?${ledgerParams}`);
+
+  const { data: itemDetail } = useFetch<any>(["inv-item-detail", selectedItemId], selectedItemId ? `/inventory/stock/item/${selectedItemId}` : "");
+
+  const [issueForm, setIssueForm] = useState({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "" });
+  const [issueItems, setIssueItems] = useState<{ itemId: number; itemName: string; qty: number }[]>([]);
+  const [issueSearch, setIssueSearch] = useState("");
+
+  const issueMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/inventory/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["inv-stock"] });
+      qc.invalidateQueries({ queryKey: ["inv-ledger"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock-summary"] });
+      qc.invalidateQueries({ queryKey: ["inv-issues"] });
+      alert(`Issue ${data.issueNumber} created. FEFO applied: ${data.batchesUsed} batch(es) used.`);
+      setView("balance"); setIssueItems([]); setIssueForm({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "" });
+    },
+    onError: (err: any) => alert(err.message),
+  });
+
+  const [adjustForm, setAdjustForm] = useState({ itemId: "", batchNo: "", adjustmentQty: "", reason: "", adjustedBy: "", adjustmentDate: new Date().toISOString().split("T")[0] });
+  const adjustMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/inventory/stock/adjust`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["inv-stock"] });
+      qc.invalidateQueries({ queryKey: ["inv-ledger"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock-summary"] });
+      alert(`Adjustment applied. Opening: ${data.openingQty}, Adjustment: ${data.adjustmentQty > 0 ? "+" : ""}${data.adjustmentQty}, Closing: ${data.closingQty}`);
+      setView("balance"); setAdjustForm({ itemId: "", batchNo: "", adjustmentQty: "", reason: "", adjustedBy: "", adjustmentDate: new Date().toISOString().split("T")[0] });
+    },
+    onError: (err: any) => alert(err.message),
+  });
+
+  const openItemDetail = (itemId: number) => { setSelectedItemId(itemId); setView("item-detail"); };
+
+  const filteredIssueItems = allItems.filter((it: any) =>
+    (it.name?.toLowerCase().includes(issueSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(issueSearch.toLowerCase())) &&
+    !issueItems.find(i => i.itemId === it.id)
+  ).slice(0, 8);
+
+  if (view === "issue") {
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Issue Stock (FEFO/FIFO)</h3>
+          <Button variant="outline" size="sm" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+        <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
+          Items are issued using FEFO (First Expiry, First Out) for expiry-tracked items, with FIFO fallback for non-expiry items. Batches are automatically selected.
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs">Department</Label>
+            <Select value={issueForm.departmentId} onValueChange={v => setIssueForm({ ...issueForm, departmentId: v })}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select department" /></SelectTrigger>
+              <SelectContent>{departments.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Issued By *</Label>
+            <Input value={issueForm.issuedBy} onChange={e => setIssueForm({ ...issueForm, issuedBy: e.target.value })} className="mt-1" />
+          </div>
+          <div>
+            <Label className="text-xs">Issue Date *</Label>
+            <Input type="date" value={issueForm.issueDate} onChange={e => setIssueForm({ ...issueForm, issueDate: e.target.value })} className="mt-1" />
+          </div>
+        </div>
+        <div>
+          <Label className="text-xs">Remarks</Label>
+          <Textarea value={issueForm.remarks} onChange={e => setIssueForm({ ...issueForm, remarks: e.target.value })} rows={2} className="mt-1" />
+        </div>
+        <div className="border-t pt-4">
+          <h4 className="text-sm font-semibold mb-3">Items to Issue</h4>
+          <div className="relative mb-3">
+            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input value={issueSearch} onChange={e => setIssueSearch(e.target.value)} placeholder="Search items to issue..." className="pl-9 h-9 text-sm" />
+            {issueSearch && filteredIssueItems.length > 0 && (
+              <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
+                {filteredIssueItems.map((it: any) => (
+                  <div key={it.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => { setIssueItems([...issueItems, { itemId: it.id, itemName: it.name, qty: 1 }]); setIssueSearch(""); }}>
+                    <span className="font-mono text-muted-foreground mr-2">{it.itemCode}</span>
+                    <span className="flex-1">{it.name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          {issueItems.length > 0 && (
+            <div className="border rounded-lg overflow-hidden">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+                  <th className="p-2.5">Item</th><th className="p-2.5 text-right">Issue Qty</th><th className="p-2.5 w-8"></th>
+                </tr></thead>
+                <tbody>
+                  {issueItems.map((it, idx) => (
+                    <tr key={it.itemId} className="border-b last:border-0">
+                      <td className="p-2.5 font-medium">{it.itemName}</td>
+                      <td className="p-2.5 text-right">
+                        <Input type="number" value={it.qty} min={1} onChange={e => { const items = [...issueItems]; items[idx].qty = Math.max(1, parseInt(e.target.value) || 1); setIssueItems(items); }} className="w-20 h-7 text-xs text-right ml-auto" />
+                      </td>
+                      <td className="p-2.5"><Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => setIssueItems(issueItems.filter((_, i) => i !== idx))}><X className="h-3 w-3" /></Button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 pt-2 border-t">
+          <Button variant="outline" onClick={() => setView("balance")}>Cancel</Button>
+          <Button onClick={() => {
+            if (!issueForm.issuedBy || issueItems.length === 0) return;
+            issueMutation.mutate({
+              departmentId: issueForm.departmentId ? parseInt(issueForm.departmentId) : undefined,
+              branchId: branchFilter ? parseInt(branchFilter) : undefined,
+              issuedBy: issueForm.issuedBy,
+              issueDate: issueForm.issueDate,
+              remarks: issueForm.remarks || undefined,
+              items: issueItems,
+            });
+          }} disabled={!issueForm.issuedBy || issueItems.length === 0 || issueMutation.isPending}>
+            {issueMutation.isPending ? "Issuing..." : "Issue Stock (FEFO)"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "adjust") {
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Stock Adjustment</h3>
+          <Button variant="outline" size="sm" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800">
+          Use positive values to add stock, negative values to reduce. All adjustments are recorded in the stock ledger with an audit trail.
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <Label className="text-xs">Item *</Label>
+            <Select value={adjustForm.itemId} onValueChange={v => setAdjustForm({ ...adjustForm, itemId: v })}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select item" /></SelectTrigger>
+              <SelectContent>{allItems.map((it: any) => <SelectItem key={it.id} value={String(it.id)}>{it.itemCode} - {it.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Batch No (optional)</Label>
+            <Input value={adjustForm.batchNo} onChange={e => setAdjustForm({ ...adjustForm, batchNo: e.target.value })} className="mt-1" placeholder="Leave blank for unbatched" />
+          </div>
+          <div>
+            <Label className="text-xs">Adjustment Qty * (+ or -)</Label>
+            <Input type="number" value={adjustForm.adjustmentQty} onChange={e => setAdjustForm({ ...adjustForm, adjustmentQty: e.target.value })} className="mt-1" placeholder="+10 or -5" />
+          </div>
+          <div>
+            <Label className="text-xs">Adjusted By *</Label>
+            <Input value={adjustForm.adjustedBy} onChange={e => setAdjustForm({ ...adjustForm, adjustedBy: e.target.value })} className="mt-1" />
+          </div>
+          <div>
+            <Label className="text-xs">Date *</Label>
+            <Input type="date" value={adjustForm.adjustmentDate} onChange={e => setAdjustForm({ ...adjustForm, adjustmentDate: e.target.value })} className="mt-1" />
+          </div>
+          <div>
+            <Label className="text-xs">Reason *</Label>
+            <Input value={adjustForm.reason} onChange={e => setAdjustForm({ ...adjustForm, reason: e.target.value })} className="mt-1" placeholder="Damage, count correction, etc." />
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-2 border-t">
+          <Button variant="outline" onClick={() => setView("balance")}>Cancel</Button>
+          <Button onClick={() => {
+            if (!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reason || !adjustForm.adjustedBy) return;
+            adjustMutation.mutate({
+              itemId: parseInt(adjustForm.itemId),
+              branchId: branchFilter ? parseInt(branchFilter) : undefined,
+              batchNo: adjustForm.batchNo || undefined,
+              adjustmentQty: parseInt(adjustForm.adjustmentQty),
+              reason: adjustForm.reason,
+              adjustedBy: adjustForm.adjustedBy,
+              adjustmentDate: adjustForm.adjustmentDate,
+            });
+          }} disabled={!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reason || adjustMutation.isPending}>
+            {adjustMutation.isPending ? "Adjusting..." : "Apply Adjustment"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "item-detail" && itemDetail) {
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Item Stock Detail: {itemDetail.item?.name}</h3>
+          <Button variant="outline" size="sm" onClick={() => { setView("balance"); setSelectedItemId(null); }}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+        <div className="grid grid-cols-4 gap-4">
+          <div className="bg-muted/30 rounded-lg p-4">
+            <div className="text-xs text-muted-foreground">Total Quantity</div>
+            <div className="text-xl font-bold mt-1">{itemDetail.totalQty}</div>
+          </div>
+          <div className="bg-muted/30 rounded-lg p-4">
+            <div className="text-xs text-muted-foreground">WAC (Weighted Avg Cost)</div>
+            <div className="text-xl font-bold mt-1">Rs {parseFloat(itemDetail.wac || "0").toFixed(2)}</div>
+          </div>
+          <div className="bg-muted/30 rounded-lg p-4">
+            <div className="text-xs text-muted-foreground">Total Stock Value</div>
+            <div className="text-xl font-bold mt-1">Rs {parseFloat(itemDetail.totalValue || "0").toLocaleString()}</div>
+          </div>
+          <div className="bg-muted/30 rounded-lg p-4">
+            <div className="text-xs text-muted-foreground">Active Batches</div>
+            <div className="text-xl font-bold mt-1">{itemDetail.batches?.length || 0}</div>
+          </div>
+        </div>
+        <div>
+          <h4 className="text-sm font-semibold mb-2">Batches / Stock Breakdown</h4>
+          <div className="border rounded-lg overflow-hidden">
+            <table className="w-full text-sm">
+              <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+                <th className="p-2.5">Batch</th><th className="p-2.5">Branch</th><th className="p-2.5">Expiry</th>
+                <th className="p-2.5 text-right">Qty</th><th className="p-2.5 text-right">Unit Cost</th>
+                <th className="p-2.5 text-right">Value</th><th className="p-2.5">Status</th>
+              </tr></thead>
+              <tbody>
+                {(itemDetail.batches || []).map((b: any) => {
+                  const isExpiring = b.expiryDate && new Date(b.expiryDate) <= new Date(Date.now() + 90 * 86400000);
+                  const isExpired = b.expiryDate && new Date(b.expiryDate) < new Date();
+                  return (
+                    <tr key={b.id} className={`border-b last:border-0 ${isExpired ? "bg-red-50" : isExpiring ? "bg-amber-50" : "hover:bg-muted/30"}`}>
+                      <td className="p-2.5 font-mono text-xs">{b.batchNo || "Unbatched"}</td>
+                      <td className="p-2.5 text-xs">{b.branchName || "-"}</td>
+                      <td className="p-2.5 text-xs">{b.expiryDate || "N/A"}</td>
+                      <td className="p-2.5 text-right font-medium">{b.currentQty}</td>
+                      <td className="p-2.5 text-right">Rs {parseFloat(b.unitCost || "0").toFixed(2)}</td>
+                      <td className="p-2.5 text-right">Rs {(b.currentQty * parseFloat(b.unitCost || "0")).toFixed(2)}</td>
+                      <td className="p-2.5">
+                        {isExpired && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded">Expired</span>}
+                        {!isExpired && isExpiring && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Expiring Soon</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div className="text-xs text-muted-foreground">Valuation: Weighted Average Cost (WAC) -- GST compliant</div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-3">
+      {summary && (
+        <div className="grid grid-cols-6 gap-3">
+          <div className="bg-muted/30 rounded-lg p-3">
+            <div className="text-xs text-muted-foreground">Unique Items</div>
+            <div className="text-lg font-bold">{summary.total_items}</div>
+          </div>
+          <div className="bg-muted/30 rounded-lg p-3">
+            <div className="text-xs text-muted-foreground">Total Qty</div>
+            <div className="text-lg font-bold">{summary.total_qty?.toLocaleString()}</div>
+          </div>
+          <div className="bg-muted/30 rounded-lg p-3">
+            <div className="text-xs text-muted-foreground">Stock Value</div>
+            <div className="text-lg font-bold">Rs {parseFloat(summary.total_value || "0").toLocaleString()}</div>
+          </div>
+          <div className="bg-amber-50 rounded-lg p-3">
+            <div className="text-xs text-amber-600">Low Stock</div>
+            <div className="text-lg font-bold text-amber-700">{summary.low_stock_items}</div>
+          </div>
+          <div className="bg-orange-50 rounded-lg p-3">
+            <div className="text-xs text-orange-600">Expiring (90d)</div>
+            <div className="text-lg font-bold text-orange-700">{summary.expiring_batches}</div>
+          </div>
+          <div className="bg-red-50 rounded-lg p-3">
+            <div className="text-xs text-red-600">Expired</div>
+            <div className="text-lg font-bold text-red-700">{summary.expired_batches}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-center gap-3 flex-wrap">
         <div className="flex border rounded-lg overflow-hidden">
           <button className={`px-3 py-1.5 text-xs font-medium ${view === "balance" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => setView("balance")}>Current Stock</button>
           <button className={`px-3 py-1.5 text-xs font-medium ${view === "ledger" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => setView("ledger")}>Transaction Ledger</button>
         </div>
+        <Select value={branchFilter || "all"} onValueChange={v => setBranchFilter(v === "all" ? "" : v)}>
+          <SelectTrigger className="h-8 w-40 text-xs"><SelectValue placeholder="All Branches" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Branches</SelectItem>
+            {branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
         {view === "balance" && (
           <>
             <div className="relative flex-1 max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input placeholder="Search stock..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+              <Input placeholder="Search stock..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9 h-8 text-xs" />
             </div>
             <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />Low Stock</label>
             <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={expiringOnly} onChange={e => setExpiringOnly(e.target.checked)} />Expiring</label>
           </>
         )}
+        {view === "ledger" && (
+          <>
+            <Select value={ledgerTxnType} onValueChange={setLedgerTxnType}>
+              <SelectTrigger className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Types</SelectItem>
+                <SelectItem value="GRN">GRN</SelectItem>
+                <SelectItem value="issue">Issue</SelectItem>
+                <SelectItem value="transfer">Transfer</SelectItem>
+                <SelectItem value="adjustment">Adjustment</SelectItem>
+                <SelectItem value="return">Return</SelectItem>
+                <SelectItem value="disposal">Disposal</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input type="date" value={ledgerFrom} onChange={e => setLedgerFrom(e.target.value)} className="h-8 w-36 text-xs" placeholder="From" />
+            <Input type="date" value={ledgerTo} onChange={e => setLedgerTo(e.target.value)} className="h-8 w-36 text-xs" placeholder="To" />
+          </>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("adjust")}>
+            <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />Adjust
+          </Button>
+          <Button size="sm" className="h-8 text-xs" onClick={() => setView("issue")}>
+            <TrendingDown className="h-3.5 w-3.5 mr-1" />Issue Stock
+          </Button>
+        </div>
       </div>
 
       {view === "balance" ? (
@@ -2374,31 +2705,35 @@ function StockLedgerTab() {
           <table className="w-full text-sm">
             <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
               <th className="p-3">Code</th><th className="p-3">Item</th><th className="p-3">Category</th>
-              <th className="p-3">Batch</th><th className="p-3">Expiry</th><th className="p-3 text-right">Qty</th>
-              <th className="p-3 text-right">Unit Cost</th><th className="p-3 text-right">Value</th><th className="p-3">Status</th>
+              <th className="p-3">Branch</th><th className="p-3">Batch</th><th className="p-3">Expiry</th>
+              <th className="p-3 text-right">Qty</th><th className="p-3 text-right">WAC</th>
+              <th className="p-3 text-right">Value</th><th className="p-3">Status</th>
             </tr></thead>
             <tbody>
               {stock.map((s: any) => {
                 const isLow = s.currentQty <= s.reorderLevel;
                 const isExpiring = s.expiryDate && new Date(s.expiryDate) <= new Date(Date.now() + 90 * 86400000);
+                const isExpired = s.expiryDate && new Date(s.expiryDate) < new Date();
                 return (
-                  <tr key={s.id} className={`border-b last:border-0 ${isLow ? "bg-amber-50" : isExpiring ? "bg-red-50" : "hover:bg-muted/30"}`}>
+                  <tr key={s.id} className={`border-b last:border-0 cursor-pointer ${isExpired ? "bg-red-50/50" : isLow ? "bg-amber-50" : isExpiring ? "bg-orange-50/50" : "hover:bg-muted/30"}`} onClick={() => openItemDetail(s.itemId)}>
                     <td className="p-3 font-mono text-xs">{s.itemCode}</td>
                     <td className="p-3 font-medium">{s.itemName}</td>
-                    <td className="p-3 text-muted-foreground">{s.categoryName || "-"}</td>
+                    <td className="p-3 text-muted-foreground text-xs">{s.categoryName || "-"}</td>
+                    <td className="p-3 text-xs">{s.branchName || "-"}</td>
                     <td className="p-3 font-mono text-xs">{s.batchNo || "-"}</td>
-                    <td className="p-3">{s.expiryDate || "-"}</td>
+                    <td className="p-3 text-xs">{s.expiryDate || "-"}</td>
                     <td className="p-3 text-right font-medium">{s.currentQty}</td>
-                    <td className="p-3 text-right">Rs {parseFloat(s.unitCost).toFixed(2)}</td>
-                    <td className="p-3 text-right font-medium">Rs {(s.currentQty * parseFloat(s.unitCost)).toLocaleString()}</td>
+                    <td className="p-3 text-right text-xs">Rs {parseFloat(s.unitCost || "0").toFixed(2)}</td>
+                    <td className="p-3 text-right font-medium">Rs {(s.currentQty * parseFloat(s.unitCost || "0")).toLocaleString()}</td>
                     <td className="p-3">
-                      {isLow && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Low</span>}
-                      {isExpiring && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded ml-1">Expiring</span>}
+                      {isExpired && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded">Expired</span>}
+                      {!isExpired && isExpiring && <span className="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded ml-1">Expiring</span>}
+                      {isLow && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded ml-1">Low</span>}
                     </td>
                   </tr>
                 );
               })}
-              {stock.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No stock data</td></tr>}
+              {stock.length === 0 && <tr><td colSpan={10} className="p-6 text-center text-muted-foreground">No stock data</td></tr>}
             </tbody>
           </table>
         </div>
@@ -2406,30 +2741,36 @@ function StockLedgerTab() {
         <div className="border rounded-lg overflow-hidden">
           <table className="w-full text-sm">
             <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
-              <th className="p-3">Date</th><th className="p-3">Item</th><th className="p-3">Batch</th>
-              <th className="p-3">Type</th><th className="p-3 text-right">In</th><th className="p-3 text-right">Out</th>
-              <th className="p-3 text-right">Balance</th><th className="p-3 text-right">Value</th><th className="p-3">Remarks</th>
+              <th className="p-3">Date</th><th className="p-3">Item</th><th className="p-3">Branch</th>
+              <th className="p-3">Batch</th><th className="p-3">Type</th>
+              <th className="p-3 text-right">Opening</th><th className="p-3 text-right">In</th>
+              <th className="p-3 text-right">Out</th><th className="p-3 text-right">Closing</th>
+              <th className="p-3 text-right">Value</th><th className="p-3">Remarks</th>
             </tr></thead>
             <tbody>
               {ledger.map((l: any) => (
                 <tr key={l.id} className="border-b last:border-0 hover:bg-muted/30">
-                  <td className="p-3">{l.transactionDate}</td>
-                  <td className="p-3 font-medium">{l.itemName || `#${l.itemId}`}</td>
+                  <td className="p-3 text-xs">{l.transactionDate}</td>
+                  <td className="p-3 font-medium text-xs">{l.itemName || `#${l.itemId}`}</td>
+                  <td className="p-3 text-xs">{l.branchName || "-"}</td>
                   <td className="p-3 font-mono text-xs">{l.batchNo || "-"}</td>
                   <td className="p-3"><StatusBadge status={l.transactionType} /></td>
+                  <td className="p-3 text-right text-xs text-muted-foreground">{l.openingQty ?? "-"}</td>
                   <td className="p-3 text-right text-green-600 font-medium">{l.quantityIn > 0 ? `+${l.quantityIn}` : "-"}</td>
                   <td className="p-3 text-right text-red-600 font-medium">{l.quantityOut > 0 ? `-${l.quantityOut}` : "-"}</td>
-                  <td className="p-3 text-right font-medium">{l.balanceQty}</td>
-                  <td className="p-3 text-right">{l.totalValue ? `Rs ${parseFloat(l.totalValue).toLocaleString()}` : "-"}</td>
-                  <td className="p-3 text-muted-foreground text-xs">{l.remarks || "-"}</td>
+                  <td className="p-3 text-right font-medium">{l.closingQty ?? l.balanceQty}</td>
+                  <td className="p-3 text-right text-xs">{l.totalValue ? `Rs ${parseFloat(l.totalValue).toLocaleString()}` : "-"}</td>
+                  <td className="p-3 text-muted-foreground text-xs max-w-[200px] truncate">{l.remarks || "-"}</td>
                 </tr>
               ))}
-              {ledger.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No transactions</td></tr>}
+              {ledger.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-muted-foreground">No transactions</td></tr>}
             </tbody>
           </table>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">{view === "balance" ? stock.length : ledger.length} records</p>
+      <div className="flex items-center justify-between">
+        <p className="text-xs text-muted-foreground">{view === "balance" ? stock.length : ledger.length} records -- Valuation: Weighted Average Cost (WAC)</p>
+      </div>
     </div>
   );
 }

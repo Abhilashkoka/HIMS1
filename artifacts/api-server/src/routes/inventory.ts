@@ -1185,30 +1185,46 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
         batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
       }
 
+      if (grn.branchId) batchConds.push(eq(invStockBalanceTable.branchId, grn.branchId));
+
       const existing = await db.select().from(invStockBalanceTable).where(and(...batchConds));
+      const openingQty = existing.length > 0 ? existing[0].currentQty : 0;
+
       if (existing.length > 0) {
+        const oldQty = existing[0].currentQty;
+        const oldCost = parseFloat(existing[0].unitCost || "0");
+        const newCost = parseFloat(it.unitRate);
+        const wac = oldQty + it.quantityAccepted > 0
+          ? ((oldQty * oldCost) + (it.quantityAccepted * newCost)) / (oldQty + it.quantityAccepted) : newCost;
+
         await db.update(invStockBalanceTable).set({
           currentQty: sql`${invStockBalanceTable.currentQty} + ${it.quantityAccepted}`,
-          unitCost: it.unitRate,
+          unitCost: wac.toFixed(2),
+          wacValue: ((oldQty + it.quantityAccepted) * wac).toFixed(2),
           expiryDate: it.expiryDate || existing[0].expiryDate,
           lastUpdated: new Date(),
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
-          itemId: it.itemId, batchNo: it.batchNo || null,
+          itemId: it.itemId, branchId: grn.branchId || null,
+          batchNo: it.batchNo || null,
           expiryDate: it.expiryDate || null, currentQty: it.quantityAccepted,
           unitCost: it.unitRate,
+          wacValue: (it.quantityAccepted * parseFloat(it.unitRate)).toFixed(2),
         });
       }
 
       const prevBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
         .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+      const closingQty = openingQty + it.quantityAccepted;
+
       await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, batchNo: it.batchNo || null,
+        itemId: it.itemId, branchId: grn.branchId || null,
+        batchNo: it.batchNo || null,
         expiryDate: it.expiryDate || null, transactionType: "GRN",
         transactionRefId: grn.id, transactionDate: grn.receiveDate,
-        quantityIn: it.quantityAccepted, quantityOut: 0,
-        balanceQty: prevBalance[0]?.total ?? it.quantityAccepted,
+        openingQty, quantityIn: it.quantityAccepted, quantityOut: 0,
+        closingQty, balanceQty: prevBalance[0]?.total ?? it.quantityAccepted,
         unitCost: it.unitRate,
         totalValue: (it.quantityAccepted * parseFloat(it.unitRate)).toFixed(2),
         remarks: `GRN ${grn.grnNumber} approved`, createdBy: body.data.approvedBy,
@@ -1312,6 +1328,7 @@ router.get("/inventory/stock", async (req, res) => {
   const search = req.query.search as string | undefined;
   const lowOnly = req.query.lowStock === "true";
   const expiringOnly = req.query.expiring === "true";
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
   try {
     let q = db.select({
       balance: invStockBalanceTable,
@@ -1324,9 +1341,12 @@ router.get("/inventory/stock", async (req, res) => {
       maxLevel: invItemsTable.maxLevel,
       itemType: invItemsTable.itemType,
       mrp: invItemsTable.mrp,
+      isExpiryTracked: invItemsTable.isExpiryTracked,
+      branchName: authBranchesTable.name,
     }).from(invStockBalanceTable)
       .innerJoin(invItemsTable, eq(invStockBalanceTable.itemId, invItemsTable.id))
       .leftJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .leftJoin(authBranchesTable, eq(invStockBalanceTable.branchId, authBranchesTable.id))
       .orderBy(invItemsTable.name)
       .$dynamic();
     const conds = [];
@@ -1336,13 +1356,65 @@ router.get("/inventory/stock", async (req, res) => {
       sql`${invStockBalanceTable.expiryDate} IS NOT NULL`,
       lte(invStockBalanceTable.expiryDate, sql`(CURRENT_DATE + interval '90 days')::date`),
     ));
+    if (branchId) conds.push(eq(invStockBalanceTable.branchId, branchId));
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map(r => ({
       ...r.balance, itemName: r.itemName, itemCode: r.itemCode, categoryName: r.categoryName,
       unitOfMeasure: r.unitOfMeasure, reorderLevel: r.reorderLevel, minLevel: r.minLevel,
-      maxLevel: r.maxLevel, itemType: r.itemType, mrp: r.mrp,
+      maxLevel: r.maxLevel, itemType: r.itemType, mrp: r.mrp, isExpiryTracked: r.isExpiryTracked,
+      branchName: r.branchName,
     })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock/summary", async (req, res) => {
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  try {
+    const branchCond = branchId ? sql`AND sb.branch_id = ${branchId}` : sql``;
+    const result = await db.execute(sql`
+      SELECT 
+        count(DISTINCT sb.item_id)::int as total_items,
+        coalesce(sum(sb.current_qty),0)::int as total_qty,
+        coalesce(sum(sb.current_qty * COALESCE(sb.unit_cost::numeric, 0)),0)::numeric(14,2) as total_value,
+        count(DISTINCT CASE WHEN sb.current_qty <= COALESCE(i.reorder_level, 0) THEN sb.item_id END)::int as low_stock_items,
+        count(DISTINCT CASE WHEN sb.expiry_date IS NOT NULL AND sb.expiry_date <= CURRENT_DATE + interval '90 days' THEN sb.id END)::int as expiring_batches,
+        count(DISTINCT CASE WHEN sb.expiry_date IS NOT NULL AND sb.expiry_date < CURRENT_DATE THEN sb.id END)::int as expired_batches,
+        count(DISTINCT sb.batch_no)::int as total_batches
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      WHERE sb.current_qty > 0 ${branchCond}
+    `);
+    const row = (result as any).rows?.[0] || {};
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock/item/:itemId", async (req, res) => {
+  const itemId = validId(req.params.itemId);
+  if (!itemId) { res.status(400).json({ error: "Invalid item ID" }); return; }
+  try {
+    const balances = await db.select({
+      balance: invStockBalanceTable,
+      branchName: authBranchesTable.name,
+    }).from(invStockBalanceTable)
+      .leftJoin(authBranchesTable, eq(invStockBalanceTable.branchId, authBranchesTable.id))
+      .where(eq(invStockBalanceTable.itemId, itemId))
+      .orderBy(invStockBalanceTable.expiryDate);
+
+    const [item] = await db.select().from(invItemsTable).where(eq(invItemsTable.id, itemId));
+
+    const totalQty = balances.reduce((s, b) => s + b.balance.currentQty, 0);
+    const totalCostWeighted = balances.reduce((s, b) => s + b.balance.currentQty * parseFloat(b.balance.unitCost || "0"), 0);
+    const wac = totalQty > 0 ? (totalCostWeighted / totalQty) : 0;
+
+    res.json({
+      item,
+      wac: wac.toFixed(2),
+      totalQty,
+      totalValue: totalCostWeighted.toFixed(2),
+      batches: balances.map(b => ({ ...b.balance, branchName: b.branchName })),
+    });
   } catch (err) { dbError(res, err); }
 });
 
@@ -1351,64 +1423,118 @@ router.get("/inventory/stock-ledger", async (req, res) => {
   const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
   const fromDate = req.query.from as string | undefined;
   const toDate = req.query.to as string | undefined;
+  const txnType = req.query.type as string | undefined;
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
   try {
     let q = db.select({
       ledger: invStockLedgerTable,
       itemName: invItemsTable.name,
       itemCode: invItemsTable.itemCode,
+      branchName: authBranchesTable.name,
     }).from(invStockLedgerTable)
       .leftJoin(invItemsTable, eq(invStockLedgerTable.itemId, invItemsTable.id))
+      .leftJoin(authBranchesTable, eq(invStockLedgerTable.branchId, authBranchesTable.id))
       .orderBy(desc(invStockLedgerTable.createdAt))
+      .limit(limit)
       .$dynamic();
     const conds = [];
     if (itemId) conds.push(eq(invStockLedgerTable.itemId, itemId));
     if (fromDate) conds.push(gte(invStockLedgerTable.transactionDate, fromDate));
     if (toDate) conds.push(lte(invStockLedgerTable.transactionDate, toDate));
+    if (txnType && txnType !== "all") conds.push(eq(invStockLedgerTable.transactionType, txnType));
+    if (branchId) conds.push(eq(invStockLedgerTable.branchId, branchId));
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
-    res.json(rows.map(r => ({ ...r.ledger, itemName: r.itemName, itemCode: r.itemCode })));
+    res.json(rows.map(r => ({ ...r.ledger, itemName: r.itemName, itemCode: r.itemCode, branchName: r.branchName })));
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Stock Issue ───
+// ─── Stock Issue (FEFO/FIFO) ───
 router.post("/inventory/issue", async (req, res) => {
   const body = z.object({
-    issueNumber: z.string(), departmentId: z.number().optional(),
-    issueType: z.string().optional(), issuedBy: z.string(), issueDate: z.string(),
+    departmentId: z.number().optional(),
+    branchId: z.number().optional(),
+    issueType: z.string().optional(),
+    issuedBy: z.string(),
+    issueDate: z.string(),
     remarks: z.string().optional(),
-    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional() })),
+    items: z.array(z.object({
+      itemId: z.number(),
+      itemName: z.string(),
+      qty: z.number().min(1),
+    })),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const { items, ...issueData } = body.data;
-    const [issue] = await db.insert(invIssueNotesTable).values({ ...issueData, items }).returning();
+    const { items, branchId: issueBranchId, ...issueData } = body.data;
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invIssueNotesTable);
+    const issueNumber = `ISS-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+
+    const issuedItems: { itemId: number; itemName: string; qty: number; batchNo?: string }[] = [];
+    const ledgerEntries: any[] = [];
+
     for (const it of items) {
-      const balConds = [eq(invStockBalanceTable.itemId, it.itemId)];
-      if (it.batchNo) {
-        balConds.push(eq(invStockBalanceTable.batchNo, it.batchNo));
-      } else {
-        balConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
-      }
-      const [currentBal] = await db.select().from(invStockBalanceTable).where(and(...balConds)).limit(1);
-      if (!currentBal || currentBal.currentQty < it.qty) {
-        res.status(400).json({ error: `Insufficient stock for ${it.itemName} (available: ${currentBal?.currentQty ?? 0}, requested: ${it.qty})` });
+      let remaining = it.qty;
+      const branchCond = issueBranchId ? sql`AND branch_id = ${issueBranchId}` : sql``;
+      const batchesResult = await db.execute(sql`
+        SELECT * FROM inv_stock_balance
+        WHERE item_id = ${it.itemId} AND current_qty > 0 ${branchCond}
+        ORDER BY
+          CASE WHEN expiry_date IS NOT NULL THEN 0 ELSE 1 END,
+          COALESCE(expiry_date, '9999-12-31') ASC,
+          last_updated ASC
+      `);
+      const batches = (batchesResult as any).rows || [];
+
+      if (batches.reduce((s: number, b: any) => s + b.current_qty, 0) < it.qty) {
+        const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
+        res.status(400).json({ error: `Insufficient stock for ${it.itemName} (available: ${totalAvail}, requested: ${it.qty})` });
         return;
       }
-      await db.update(invStockBalanceTable).set({
-        currentQty: sql`${invStockBalanceTable.currentQty} - ${it.qty}`,
-        lastUpdated: new Date(),
-      }).where(eq(invStockBalanceTable.id, currentBal.id));
-      const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
-        .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
-      await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, batchNo: it.batchNo || null,
-        transactionType: "issue", transactionRefId: issue.id,
-        transactionDate: body.data.issueDate, quantityIn: 0, quantityOut: it.qty,
-        balanceQty: afterBalance[0]?.total ?? 0,
-        remarks: `Issue ${issue.issueNumber}`, createdBy: body.data.issuedBy,
-      });
+
+      for (const batch of batches) {
+        if (remaining <= 0) break;
+        const deduct = Math.min(remaining, batch.current_qty);
+        remaining -= deduct;
+
+        await db.update(invStockBalanceTable).set({
+          currentQty: sql`current_qty - ${deduct}`,
+          lastUpdated: new Date(),
+        }).where(eq(invStockBalanceTable.id, batch.id));
+
+        issuedItems.push({ itemId: it.itemId, itemName: it.itemName, qty: deduct, batchNo: batch.batch_no || undefined });
+
+        const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+          .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+        const openingQty = (afterBalance[0]?.total ?? 0) + deduct;
+
+        ledgerEntries.push({
+          itemId: it.itemId, branchId: issueBranchId || null,
+          batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
+          transactionType: "issue", transactionDate: body.data.issueDate,
+          openingQty, quantityIn: 0, quantityOut: deduct,
+          closingQty: afterBalance[0]?.total ?? 0,
+          balanceQty: afterBalance[0]?.total ?? 0,
+          unitCost: batch.unit_cost || "0",
+          totalValue: (deduct * parseFloat(batch.unit_cost || "0")).toFixed(2),
+          remarks: `Issue ${issueNumber} - ${batch.batch_no ? `Batch ${batch.batch_no}` : "no batch"} (${batch.expiry_date ? `exp: ${batch.expiry_date}` : "non-expiry"})`,
+          createdBy: body.data.issuedBy,
+        });
+      }
     }
-    res.status(201).json(issue);
+
+    const [issue] = await db.insert(invIssueNotesTable).values({
+      issueNumber, ...issueData, items: issuedItems,
+    }).returning();
+
+    for (const entry of ledgerEntries) {
+      entry.transactionRefId = issue.id;
+      await db.insert(invStockLedgerTable).values(entry);
+    }
+
+    res.status(201).json({ ...issue, fefoApplied: true, batchesUsed: issuedItems.length });
   } catch (err) { dbError(res, err); }
 });
 
@@ -1421,6 +1547,60 @@ router.get("/inventory/issues", async (_req, res) => {
       .leftJoin(departmentsTable, eq(invIssueNotesTable.departmentId, departmentsTable.id))
       .orderBy(desc(invIssueNotesTable.createdAt));
     res.json(rows.map(r => ({ ...r.issue, departmentName: r.departmentName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/stock/adjust", async (req, res) => {
+  const body = z.object({
+    itemId: z.number(),
+    branchId: z.number().optional(),
+    batchNo: z.string().optional(),
+    adjustmentQty: z.number(),
+    reason: z.string(),
+    adjustedBy: z.string(),
+    adjustmentDate: z.string(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+    const batchConds: any[] = [eq(invStockBalanceTable.itemId, d.itemId)];
+    if (d.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, d.batchNo));
+    else batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+    if (d.branchId) batchConds.push(eq(invStockBalanceTable.branchId, d.branchId));
+    else batchConds.push(sql`${invStockBalanceTable.branchId} IS NULL`);
+
+    const [existing] = await db.select().from(invStockBalanceTable).where(and(...batchConds)).limit(1);
+    const openingQty = existing?.currentQty ?? 0;
+    const newQty = openingQty + d.adjustmentQty;
+    if (newQty < 0) { res.status(400).json({ error: `Adjustment would result in negative stock (current: ${openingQty}, adjustment: ${d.adjustmentQty})` }); return; }
+
+    if (existing) {
+      await db.update(invStockBalanceTable).set({ currentQty: newQty, lastUpdated: new Date() })
+        .where(eq(invStockBalanceTable.id, existing.id));
+    } else if (d.adjustmentQty > 0) {
+      await db.insert(invStockBalanceTable).values({
+        itemId: d.itemId, branchId: d.branchId || null,
+        batchNo: d.batchNo || null, currentQty: d.adjustmentQty,
+      });
+    } else {
+      res.status(400).json({ error: "Cannot reduce stock for non-existent balance record" }); return;
+    }
+
+    const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
+      .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, d.itemId));
+
+    await db.insert(invStockLedgerTable).values({
+      itemId: d.itemId, branchId: d.branchId || null,
+      batchNo: d.batchNo || null,
+      transactionType: "adjustment", transactionDate: d.adjustmentDate,
+      openingQty, quantityIn: d.adjustmentQty > 0 ? d.adjustmentQty : 0,
+      quantityOut: d.adjustmentQty < 0 ? Math.abs(d.adjustmentQty) : 0,
+      closingQty: newQty,
+      balanceQty: afterBalance[0]?.total ?? newQty,
+      remarks: `Adjustment: ${d.reason}`, createdBy: d.adjustedBy,
+    });
+
+    res.json({ success: true, openingQty, adjustmentQty: d.adjustmentQty, closingQty: newQty });
   } catch (err) { dbError(res, err); }
 });
 
