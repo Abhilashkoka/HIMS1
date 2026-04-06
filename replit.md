@@ -84,6 +84,18 @@ Camera-based barcode and QR code scanning integrated across all item-search cont
 - **Scan behavior**: On scan, matches scanned code against item `barcode` or `itemCode` fields. If exact match found, auto-adds the item to the form. If no match, populates the search field with the scanned code for manual selection.
 - **Backend**: Item listing API (`GET /inventory/items`) search also matches on `barcode` column in addition to name, itemCode, genericName.
 
+### Physical Stock Count / Stocktaking
+Full physical inventory count system in the Stock Count tab:
+- **Count Types**: Full (all items), Cycle (by ABC class: A=medicine/surgical, B=consumable/implant, C=equipment/linen/general), Spot (selected items via search/barcode).
+- **Schedule & Count Sheets**: Schedule a count date, auto-generates count sheets pre-populated with system quantities from `inv_stock_balance`. System qty hidden from counter during counting to avoid bias.
+- **Count Entry**: Mobile-friendly scan-first design with barcode lookup, individual or batch count submission. Lock flag prevents stock movements for counted items during active count.
+- **Variance Calculation**: Auto-calculates variance qty (system - counted), variance %, and variance value. Items >2% variance flagged in red.
+- **Approval Workflow**: Submit for approval -> branch_manager reviews variances -> approve (auto-posts stock adjustment entries to `inv_stock_adjustments` + `inv_stock_ledger`) or reject (resets for recount).
+- **Variance Dashboard**: Stats cards for total/counted/variance/high-variance items, shortage vs excess values. Filter by All/With Variance/High Variance.
+- **Print Count Sheet**: PDF export for manual counting (jsPDF + autoTable).
+- **Tables**: `stock_count_schedules`, `stock_count_sheets`, `stock_count_approvals`.
+- **API Endpoints**: `/api/inventory/stock-counts` (list, create, detail), `/:id/start`, `/:id/cancel`, `/:id/submit`, `/:id/approve`, `/stock-count-sheets/:id` (update count), `/stock-count-sheets/batch` (batch update), `/:id/variance-summary`, `/item-history/:itemId`, `/barcode-lookup/:code`.
+
 ### Rate Contract & Tender Management
 Full procurement lifecycle management in the Procurement tab:
 - **Rate Contracts**: Per-item design (one row per vendor-item pair, grouped by `contract_number`). CRUD with multi-item contract creation, activate/terminate workflows. Auto-numbering: `ARC-YYYY-NNNN` (from RFQ awards) or `RC-YYYY-NNN` (manual). Tables: `inv_rate_contracts` with `title`, `created_by` columns.

@@ -4616,4 +4616,374 @@ router.put("/inventory/comparative-statements/:id/approve", async (req, res) => 
   } catch (err) { dbError(res, err); }
 });
 
+// ─── Physical Stock Count / Stocktaking ───
+
+router.get("/inventory/stock-counts", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT sc.*,
+        b.name as branch_name,
+        (SELECT count(*) FROM stock_count_sheets WHERE schedule_id = sc.id) as total_items,
+        (SELECT count(*) FROM stock_count_sheets WHERE schedule_id = sc.id AND counted_qty IS NOT NULL) as counted_items,
+        (SELECT count(*) FROM stock_count_sheets WHERE schedule_id = sc.id AND variance_qty != 0 AND counted_qty IS NOT NULL) as variance_items,
+        a.status as approval_status
+      FROM stock_count_schedules sc
+      LEFT JOIN auth_branches b ON b.id = sc.branch_id
+      LEFT JOIN stock_count_approvals a ON a.schedule_id = sc.id
+      ORDER BY sc.scheduled_date DESC, sc.created_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock-counts/:id", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const schedRes = await db.execute(sql`
+      SELECT sc.*, b.name as branch_name
+      FROM stock_count_schedules sc
+      LEFT JOIN auth_branches b ON b.id = sc.branch_id
+      WHERE sc.id = ${id}
+    `);
+    if (!schedRes.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    const sheetsRes = await db.execute(sql`
+      SELECT cs.*, i.name as item_name, i.item_code, i.unit_of_measure, i.item_type, i.barcode
+      FROM stock_count_sheets cs
+      JOIN inv_items i ON i.id = cs.item_id
+      WHERE cs.schedule_id = ${id}
+      ORDER BY i.name, cs.batch_no
+    `);
+    const approvalRes = await db.execute(sql`
+      SELECT * FROM stock_count_approvals WHERE schedule_id = ${id}
+    `);
+    res.json({
+      schedule: schedRes.rows[0],
+      sheets: sheetsRes.rows,
+      approval: approvalRes.rows[0] || null,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/stock-counts", async (req, res) => {
+  const body = z.object({
+    branchId: z.number().optional(),
+    countType: z.enum(["full", "cycle", "spot"]),
+    abcClass: z.enum(["A", "B", "C", "all"]).default("all"),
+    scheduledDate: z.string(),
+    title: z.string().optional(),
+    remarks: z.string().optional(),
+    createdBy: z.string().optional(),
+    spotItemIds: z.array(z.number()).optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { branchId, countType, abcClass, scheduledDate, title, remarks, createdBy, spotItemIds } = body.data;
+    const schedRes = await db.execute(sql`
+      INSERT INTO stock_count_schedules (branch_id, count_type, abc_class, scheduled_date, title, remarks, created_by)
+      VALUES (${branchId || null}, ${countType}, ${abcClass}, ${scheduledDate}, ${title || null}, ${remarks || null}, ${createdBy || null})
+      RETURNING *
+    `);
+    const schedId = (schedRes.rows[0] as any).id;
+
+    let itemFilter = sql`1=1`;
+    if (countType === "spot" && spotItemIds && spotItemIds.length > 0) {
+      const idConds = spotItemIds.map(id => sql`sb.item_id = ${id}`);
+      itemFilter = sql`(${sql.join(idConds, sql` OR `)})`;
+    } else if (countType === "cycle" && abcClass !== "all") {
+      const classMap: Record<string, string[]> = {
+        A: ["medicine", "surgical"],
+        B: ["consumable", "implant"],
+        C: ["equipment", "linen", "general"],
+      };
+      const types = classMap[abcClass] || [];
+      if (types.length > 0) {
+        const typeConds = types.map(t => sql`i.item_type = ${t}`);
+        itemFilter = sql`(${sql.join(typeConds, sql` OR `)})`;
+      }
+    }
+
+    const branchFilter = branchId ? sql`sb.branch_id = ${branchId}` : sql`1=1`;
+
+    await db.execute(sql`
+      INSERT INTO stock_count_sheets (schedule_id, item_id, batch_no, expiry_date, system_qty, unit_cost)
+      SELECT ${schedId}, sb.item_id, sb.batch_no, sb.expiry_date, sb.current_qty, coalesce(sb.unit_cost, 0)
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON i.id = sb.item_id
+      WHERE sb.current_qty > 0 AND ${branchFilter} AND ${itemFilter}
+      ORDER BY i.name, sb.batch_no
+    `);
+
+    res.status(201).json({ success: true, id: schedId });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-counts/:id/start", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if ((check.rows[0] as any).status !== "scheduled") { res.status(400).json({ error: "Can only start a scheduled count" }); return; }
+    await db.execute(sql`
+      UPDATE stock_count_schedules SET status = 'in_progress', started_at = now() WHERE id = ${id}
+    `);
+    await db.execute(sql`UPDATE stock_count_sheets SET locked = true WHERE schedule_id = ${id}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-counts/:id/cancel", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    await db.execute(sql`
+      UPDATE stock_count_schedules SET status = 'cancelled' WHERE id = ${id} AND status IN ('scheduled','in_progress')
+    `);
+    await db.execute(sql`UPDATE stock_count_sheets SET locked = false WHERE schedule_id = ${id}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-count-sheets/:id", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    countedQty: z.number(),
+    countedBy: z.string().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const { countedQty, countedBy, remarks } = body.data;
+    const sheetRes = await db.execute(sql`
+      SELECT s.*, sc.status as schedule_status FROM stock_count_sheets s
+      JOIN stock_count_schedules sc ON sc.id = s.schedule_id WHERE s.id = ${id}
+    `);
+    if (!sheetRes.rows[0]) { res.status(404).json({ error: "Sheet not found" }); return; }
+    const sheet = sheetRes.rows[0] as any;
+    if (sheet.schedule_status !== "in_progress") { res.status(400).json({ error: "Count is not in progress" }); return; }
+    const systemQty = parseFloat(sheet.system_qty);
+    const varianceQty = systemQty - countedQty;
+    const variancePct = systemQty > 0 ? (Math.abs(varianceQty) / systemQty) * 100 : (countedQty > 0 ? 100 : 0);
+    const varianceValue = varianceQty * parseFloat(sheet.unit_cost || "0");
+    await db.execute(sql`
+      UPDATE stock_count_sheets SET
+        counted_qty = ${countedQty}, variance_qty = ${varianceQty},
+        variance_pct = ${variancePct.toFixed(2)}, variance_value = ${varianceValue.toFixed(2)},
+        counted_by = ${countedBy || null}, counted_at = now(),
+        remarks = ${remarks || null}
+      WHERE id = ${id}
+    `);
+    res.json({ success: true, varianceQty, variancePct: variancePct.toFixed(2), varianceValue: varianceValue.toFixed(2) });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-count-sheets/batch", async (req, res) => {
+  const body = z.object({
+    entries: z.array(z.object({
+      sheetId: z.number(),
+      countedQty: z.number(),
+      countedBy: z.string().optional(),
+      remarks: z.string().optional(),
+    })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    for (const entry of body.data.entries) {
+      const sheetRes = await db.execute(sql`
+        SELECT s.*, sc.status as schedule_status FROM stock_count_sheets s
+        JOIN stock_count_schedules sc ON sc.id = s.schedule_id WHERE s.id = ${entry.sheetId}
+      `);
+      if (!sheetRes.rows[0]) continue;
+      const sheet = sheetRes.rows[0] as any;
+      if (sheet.schedule_status !== "in_progress") continue;
+      const systemQty = parseFloat(sheet.system_qty);
+      const varianceQty = systemQty - entry.countedQty;
+      const variancePct = systemQty > 0 ? (Math.abs(varianceQty) / systemQty) * 100 : (entry.countedQty > 0 ? 100 : 0);
+      const varianceValue = varianceQty * parseFloat(sheet.unit_cost || "0");
+      await db.execute(sql`
+        UPDATE stock_count_sheets SET
+          counted_qty = ${entry.countedQty}, variance_qty = ${varianceQty},
+          variance_pct = ${variancePct.toFixed(2)}, variance_value = ${varianceValue.toFixed(2)},
+          counted_by = ${entry.countedBy || null}, counted_at = now(),
+          remarks = ${entry.remarks || null}
+        WHERE id = ${entry.sheetId}
+      `);
+    }
+    res.json({ success: true, count: body.data.entries.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-counts/:id/submit", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "in_progress") {
+      res.status(400).json({ error: "Count must be in progress to submit" }); return;
+    }
+    const uncounted = await db.execute(sql`
+      SELECT count(*) as cnt FROM stock_count_sheets WHERE schedule_id = ${id} AND counted_qty IS NULL
+    `);
+    if (parseInt((uncounted.rows[0] as any).cnt) > 0) {
+      res.status(400).json({ error: `${(uncounted.rows[0] as any).cnt} items not yet counted` }); return;
+    }
+    await db.execute(sql`
+      INSERT INTO stock_count_approvals (schedule_id, reviewed_by, status)
+      VALUES (${id}, ${req.body.submittedBy || null}, 'pending')
+      ON CONFLICT (schedule_id) DO UPDATE SET status = 'pending', reviewed_by = ${req.body.submittedBy || null}, approved_at = NULL, remarks = NULL
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/stock-counts/:id/approve", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const { approvedBy, remarks, action } = req.body || {};
+  try {
+    if (action === "reject") {
+      await db.execute(sql`
+        UPDATE stock_count_approvals SET status = 'rejected', remarks = ${remarks || null}, approved_at = now()
+        WHERE schedule_id = ${id}
+      `);
+      await db.execute(sql`UPDATE stock_count_schedules SET status = 'scheduled' WHERE id = ${id}`);
+      await db.execute(sql`
+        UPDATE stock_count_sheets SET counted_qty = NULL, variance_qty = NULL, variance_pct = NULL,
+          variance_value = NULL, counted_by = NULL, counted_at = NULL, locked = false
+        WHERE schedule_id = ${id}
+      `);
+      res.json({ success: true, action: "rejected" });
+      return;
+    }
+
+    const approvalCheck = await db.execute(sql`SELECT status FROM stock_count_approvals WHERE schedule_id = ${id}`);
+    if (!approvalCheck.rows[0] || (approvalCheck.rows[0] as any).status !== "pending") {
+      res.status(400).json({ error: "No pending approval to process" }); return;
+    }
+
+    const schedCheck = await db.execute(sql`SELECT branch_id FROM stock_count_schedules WHERE id = ${id}`);
+    const countBranchId = (schedCheck.rows[0] as any)?.branch_id;
+
+    const sheets = await db.execute(sql`
+      SELECT * FROM stock_count_sheets WHERE schedule_id = ${id} AND variance_qty != 0 AND counted_qty IS NOT NULL
+    `);
+    const adjustmentIds: number[] = [];
+    for (const sheet of sheets.rows as any[]) {
+      const adjType = parseFloat(sheet.variance_qty) > 0 ? "shortage" : "excess";
+      const adjQty = Math.abs(parseFloat(sheet.variance_qty));
+      const openingQty = parseFloat(sheet.system_qty);
+      const closingQty = parseFloat(sheet.counted_qty);
+      const seqRes = await db.execute(sql`SELECT coalesce(max(id),0)+1 as next FROM inv_stock_adjustments`);
+      const seq = (seqRes.rows[0] as any).next;
+      const adjNum = `ADJ-SC-${new Date().getFullYear()}-${String(seq).padStart(5, "0")}`;
+      const adjRes = await db.execute(sql`
+        INSERT INTO inv_stock_adjustments (adjustment_number, item_id, branch_id, batch_no, adjustment_type, adjustment_qty,
+          opening_qty, closing_qty, reason_code, reason_detail, adjusted_by, authorized_by, adjustment_date, status, approved_by, approved_at, created_at)
+        VALUES (${adjNum}, ${sheet.item_id}, ${countBranchId || null}, ${sheet.batch_no || null},
+          ${adjType}, ${adjQty}, ${openingQty}, ${closingQty},
+          'stock_count', ${"Stock count variance - Schedule #" + id},
+          ${approvedBy || null}, ${approvedBy || null}, now(), 'approved', ${approvedBy || null}, now(), now())
+        RETURNING id
+      `);
+      if (adjRes.rows[0]) adjustmentIds.push((adjRes.rows[0] as any).id);
+
+      const branchCond = countBranchId ? sql`AND branch_id = ${countBranchId}` : sql``;
+      if (parseFloat(sheet.variance_qty) > 0) {
+        await db.execute(sql`
+          UPDATE inv_stock_balance SET current_qty = current_qty - ${adjQty}, last_updated = now()
+          WHERE item_id = ${sheet.item_id} AND batch_no IS NOT DISTINCT FROM ${sheet.batch_no || null} ${branchCond}
+        `);
+      } else {
+        await db.execute(sql`
+          UPDATE inv_stock_balance SET current_qty = current_qty + ${adjQty}, last_updated = now()
+          WHERE item_id = ${sheet.item_id} AND batch_no IS NOT DISTINCT FROM ${sheet.batch_no || null} ${branchCond}
+        `);
+      }
+
+      const qtyIn = parseFloat(sheet.variance_qty) < 0 ? adjQty : 0;
+      const qtyOut = parseFloat(sheet.variance_qty) > 0 ? adjQty : 0;
+      const balRes = await db.execute(sql`
+        SELECT current_qty FROM inv_stock_balance WHERE item_id = ${sheet.item_id} AND batch_no IS NOT DISTINCT FROM ${sheet.batch_no || null} ${branchCond} LIMIT 1
+      `);
+      const balQty = balRes.rows[0] ? parseFloat((balRes.rows[0] as any).current_qty) : closingQty;
+      await db.execute(sql`
+        INSERT INTO inv_stock_ledger (item_id, branch_id, batch_no, expiry_date, transaction_type, transaction_ref_id,
+          transaction_date, quantity_in, quantity_out, balance_qty, unit_cost, total_value, remarks, created_by, opening_qty, closing_qty)
+        VALUES (${sheet.item_id}, ${countBranchId || null}, ${sheet.batch_no || null}, ${sheet.expiry_date || null},
+          'stock_count', ${String(id)}, now(), ${qtyIn}, ${qtyOut}, ${balQty},
+          ${parseFloat(sheet.unit_cost || "0")}, ${adjQty * parseFloat(sheet.unit_cost || "0")},
+          ${"Stock count adjustment"}, ${approvedBy || null}, ${openingQty}, ${closingQty})
+      `);
+    }
+
+    await db.execute(sql`
+      UPDATE stock_count_approvals SET status = 'approved', approved_by = ${approvedBy || null},
+        remarks = ${remarks || null}, approved_at = now(), adjustment_posted = true,
+        adjustment_ids = ${JSON.stringify(adjustmentIds)}::jsonb
+      WHERE schedule_id = ${id}
+    `);
+    await db.execute(sql`
+      UPDATE stock_count_schedules SET status = 'completed', completed_at = now() WHERE id = ${id}
+    `);
+    await db.execute(sql`UPDATE stock_count_sheets SET locked = false WHERE schedule_id = ${id}`);
+
+    res.json({ success: true, adjustmentsPosted: adjustmentIds.length, adjustmentIds });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock-counts/:id/variance-summary", async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const summary = await db.execute(sql`
+      SELECT
+        count(*) as total_items,
+        count(*) FILTER (WHERE counted_qty IS NOT NULL) as counted_items,
+        count(*) FILTER (WHERE variance_qty != 0 AND counted_qty IS NOT NULL) as variance_items,
+        count(*) FILTER (WHERE variance_pct > 2 AND counted_qty IS NOT NULL) as high_variance_items,
+        coalesce(sum(ABS(variance_value)) FILTER (WHERE variance_qty > 0 AND counted_qty IS NOT NULL), 0) as total_shortage_value,
+        coalesce(sum(ABS(variance_value)) FILTER (WHERE variance_qty < 0 AND counted_qty IS NOT NULL), 0) as total_excess_value,
+        coalesce(sum(ABS(variance_value)) FILTER (WHERE counted_qty IS NOT NULL), 0) as total_variance_value
+      FROM stock_count_sheets
+      WHERE schedule_id = ${id}
+    `);
+    res.json(summary.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock-counts/item-history/:itemId", async (req, res) => {
+  const itemId = parseInt(req.params.itemId);
+  if (isNaN(itemId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.execute(sql`
+      SELECT cs.*, sc.scheduled_date, sc.count_type, sc.title as schedule_title,
+        sc.status as schedule_status
+      FROM stock_count_sheets cs
+      JOIN stock_count_schedules sc ON sc.id = cs.schedule_id
+      WHERE cs.item_id = ${itemId}
+      ORDER BY sc.scheduled_date DESC
+      LIMIT 20
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/stock-counts/barcode-lookup/:code", async (req, res) => {
+  const code = req.params.code;
+  const scheduleId = req.query.scheduleId ? parseInt(req.query.scheduleId as string) : undefined;
+  try {
+    if (!scheduleId) { res.status(400).json({ error: "scheduleId required" }); return; }
+    const rows = await db.execute(sql`
+      SELECT cs.*, i.name as item_name, i.item_code, i.barcode
+      FROM stock_count_sheets cs
+      JOIN inv_items i ON i.id = cs.item_id
+      WHERE cs.schedule_id = ${scheduleId}
+        AND (i.barcode = ${code} OR i.item_code = ${code})
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
