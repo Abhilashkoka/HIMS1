@@ -371,17 +371,21 @@ function LeavesTab() {
   const [form, setForm] = useState<any>({ employeeId: "", leaveTypeId: "", fromDate: "", toDate: "", days: "1", reason: "" });
 
   const applyMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), leaveTypeId: parseInt(data.leaveTypeId) }) }).then(r => r.json()),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowApply(false); },
+    mutationFn: async (data: any) => {
+      const r = await fetch(`${API}/hr/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), leaveTypeId: parseInt(data.leaveTypeId) }) });
+      if (!r.ok) { const err = await r.json().catch(() => ({})); throw new Error(err.error || "Failed to submit leave"); }
+      return r.json();
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowApply(false); setForm({ employeeId: "", leaveTypeId: "", fromDate: "", toDate: "", days: "1", reason: "" }); },
   });
 
   const approveMutation = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/hr/leaves/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: 1 }) }).then(r => r.json()),
+    mutationFn: async (id: number) => { const r = await fetch(`${API}/hr/leaves/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: 1 }) }); if (!r.ok) throw new Error("Failed to approve"); return r.json(); },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); },
   });
 
   const rejectMutation = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/hr/leaves/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectionReason: "Not approved" }) }).then(r => r.json()),
+    mutationFn: async (id: number) => { const r = await fetch(`${API}/hr/leaves/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectionReason: "Not approved" }) }); if (!r.ok) throw new Error("Failed to reject"); return r.json(); },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); },
   });
 
@@ -422,9 +426,10 @@ function LeavesTab() {
               <div><Label>Days</Label><Input type="number" step="0.5" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })} /></div>
               <div><Label>Reason</Label><Textarea value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} /></div>
             </div>
+            {applyMutation.isError && <p className="text-sm text-red-600">{(applyMutation.error as Error)?.message || "Failed to submit"}</p>}
             <div className="flex justify-end gap-2 mt-4">
               <Button variant="outline" onClick={() => setShowApply(false)}>Cancel</Button>
-              <Button onClick={() => applyMutation.mutate(form)} disabled={!form.employeeId || !form.leaveTypeId || !form.fromDate || !form.toDate}>Submit</Button>
+              <Button onClick={() => applyMutation.mutate(form)} disabled={!form.employeeId || !form.leaveTypeId || !form.fromDate || !form.toDate || applyMutation.isPending}>{applyMutation.isPending ? "Submitting..." : "Submit"}</Button>
             </div>
           </DialogContent>
         </Dialog>
