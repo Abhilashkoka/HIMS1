@@ -10,9 +10,9 @@ import {
   invGrnTable, invGrnItemsTable,
   invStockLedgerTable, invStockBalanceTable, invStockAdjustmentsTable,
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable, invDepartmentReturnsTable,
-  invHsnCodesTable,
+  invHsnCodesTable, invNotificationsTable,
   departmentsTable,
-  authBranchesTable,
+  authBranchesTable, authUsersTable,
   patientsTable,
 } from "@workspace/db";
 
@@ -56,9 +56,22 @@ router.get("/inventory/dashboard", async (_req, res) => {
       .from(invStockBalanceTable)
       .where(and(
         sql`${invStockBalanceTable.expiryDate} IS NOT NULL`,
+        gte(invStockBalanceTable.expiryDate, sql`CURRENT_DATE`),
         lte(invStockBalanceTable.expiryDate, sql`(CURRENT_DATE + interval '90 days')::date`),
         gte(invStockBalanceTable.currentQty, sql`1`),
       ));
+
+    const expiryBuckets = await db.execute(sql`
+      SELECT 
+        count(*) FILTER (WHERE expiry_date < CURRENT_DATE)::int as expired,
+        count(*) FILTER (WHERE expiry_date >= CURRENT_DATE AND expiry_date <= CURRENT_DATE + interval '30 days')::int as expiring_30,
+        count(*) FILTER (WHERE expiry_date > CURRENT_DATE + interval '30 days' AND expiry_date <= CURRENT_DATE + interval '60 days')::int as expiring_60,
+        count(*) FILTER (WHERE expiry_date > CURRENT_DATE + interval '60 days' AND expiry_date <= CURRENT_DATE + interval '90 days')::int as expiring_90,
+        coalesce(sum(CASE WHEN expiry_date <= CURRENT_DATE + interval '90 days' THEN current_qty * COALESCE(unit_cost::numeric, 0) ELSE 0 END), 0)::numeric(14,2) as at_risk_value
+      FROM inv_stock_balance
+      WHERE expiry_date IS NOT NULL AND current_qty > 0
+    `);
+    const buckets = (expiryBuckets as any).rows?.[0] || {};
 
     const pendingPOs = await db.select({ count: sql<number>`count(*)::int` })
       .from(invPurchaseOrdersTable)
@@ -100,6 +113,13 @@ router.get("/inventory/dashboard", async (_req, res) => {
       totalStockValue: stockValue[0]?.totalValue ?? "0",
       lowStockItems: lowStock[0]?.count ?? 0,
       expiringItems: expiringItems[0]?.count ?? 0,
+      expiryBuckets: {
+        expired: buckets.expired ?? 0,
+        expiring30: buckets.expiring_30 ?? 0,
+        expiring60: buckets.expiring_60 ?? 0,
+        expiring90: buckets.expiring_90 ?? 0,
+        atRiskValue: buckets.at_risk_value ?? "0",
+      },
       pendingPOs: pendingPOs[0]?.count ?? 0,
       pendingIndents: pendingIndents[0]?.count ?? 0,
       pendingGRN: pendingGRN[0]?.count ?? 0,
@@ -2418,6 +2438,173 @@ router.patch("/inventory/returns/:id/reject", async (req, res) => {
       .where(eq(invDepartmentReturnsTable.id, id));
     const r = rows[0];
     res.json({ ...r.ret, departmentName: r.departmentName, branchName: r.branchName, issueNumber: r.issueNumber });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Expiry Tracking ───
+router.get("/inventory/expiry-tracking", async (req, res) => {
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  try {
+    const branchCond = branchId ? sql`AND sb.branch_id = ${branchId}` : sql``;
+    const result = await db.execute(sql`
+      SELECT 
+        sb.id, sb.item_id, sb.batch_no, sb.expiry_date, sb.current_qty, sb.unit_cost, sb.branch_id,
+        i.name as item_name, i.item_code, i.unit_of_measure,
+        b.name as branch_name,
+        c.name as category_name,
+        CASE
+          WHEN sb.expiry_date < CURRENT_DATE THEN 'expired'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '30 days' THEN '30days'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '60 days' THEN '60days'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '90 days' THEN '90days'
+          ELSE 'ok'
+        END as expiry_bucket
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      LEFT JOIN inv_categories c ON i.category_id = c.id
+      WHERE sb.expiry_date IS NOT NULL 
+        AND sb.current_qty > 0
+        AND sb.expiry_date <= CURRENT_DATE + interval '90 days'
+        ${branchCond}
+      ORDER BY sb.expiry_date ASC
+    `);
+    const rows = (result as any).rows || [];
+
+    const expired = rows.filter((r: any) => r.expiry_bucket === "expired");
+    const in30 = rows.filter((r: any) => r.expiry_bucket === "30days");
+    const in60 = rows.filter((r: any) => r.expiry_bucket === "60days");
+    const in90 = rows.filter((r: any) => r.expiry_bucket === "90days");
+
+    const totalAtRiskValue = rows.reduce((s: number, r: any) => s + (r.current_qty * parseFloat(r.unit_cost || "0")), 0);
+
+    res.json({
+      summary: {
+        expired: expired.length,
+        expiring30: in30.length,
+        expiring60: in60.length,
+        expiring90: in90.length,
+        total: rows.length,
+        totalAtRiskValue: totalAtRiskValue.toFixed(2),
+      },
+      items: rows,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/expiry-tracking/generate-alerts", async (_req, res) => {
+  try {
+    const result = await db.execute(sql`
+      SELECT 
+        sb.id, sb.item_id, sb.batch_no, sb.expiry_date, sb.current_qty, sb.branch_id,
+        i.name as item_name, i.item_code,
+        b.name as branch_name
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE sb.expiry_date IS NOT NULL 
+        AND sb.current_qty > 0
+        AND sb.expiry_date <= CURRENT_DATE + interval '90 days'
+        AND sb.expiry_date >= CURRENT_DATE
+    `);
+    const expiringRows = (result as any).rows || [];
+    if (expiringRows.length === 0) { res.json({ generated: 0 }); return; }
+
+    const today = new Date().toISOString().split("T")[0];
+    const existingAlerts = await db.select({ referenceId: invNotificationsTable.referenceId })
+      .from(invNotificationsTable)
+      .where(and(
+        eq(invNotificationsTable.type, "expiry_alert"),
+        gte(invNotificationsTable.createdAt, sql`CURRENT_DATE`),
+      ));
+    const alreadyAlerted = new Set(existingAlerts.map(a => a.referenceId));
+
+    const newAlerts: { role: string; branchId: number | null; title: string; message: string; type: string; severity: string; referenceType: string; referenceId: number }[] = [];
+
+    for (const item of expiringRows) {
+      if (alreadyAlerted.has(item.id)) continue;
+      const daysLeft = Math.ceil((new Date(item.expiry_date).getTime() - Date.now()) / 86400000);
+      const severity = daysLeft <= 30 ? "critical" : daysLeft <= 60 ? "warning" : "info";
+      const title = `Expiry Alert: ${item.item_name}`;
+      const message = `${item.item_name} (${item.item_code}) batch ${item.batch_no || "N/A"} at ${item.branch_name || "Main"} expires on ${item.expiry_date} (${daysLeft} days). Qty: ${item.current_qty}`;
+
+      for (const role of ["store_keeper", "branch_manager"]) {
+        newAlerts.push({
+          role,
+          branchId: item.branch_id,
+          title,
+          message,
+          type: "expiry_alert",
+          severity,
+          referenceType: "stock_balance",
+          referenceId: item.id,
+        });
+      }
+    }
+
+    if (newAlerts.length > 0) {
+      await db.insert(invNotificationsTable).values(newAlerts);
+    }
+
+    res.json({ generated: newAlerts.length, expiringItems: expiringRows.length });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Notifications ───
+router.get("/inventory/notifications", async (req, res) => {
+  const role = req.query.role as string | undefined;
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  const unreadOnly = req.query.unread === "true";
+  const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
+  try {
+    const conds = [];
+    if (role) conds.push(eq(invNotificationsTable.role, role));
+    if (branchId) conds.push(eq(invNotificationsTable.branchId, branchId));
+    if (unreadOnly) conds.push(eq(invNotificationsTable.isRead, false));
+
+    let q = db.select().from(invNotificationsTable)
+      .orderBy(desc(invNotificationsTable.createdAt))
+      .limit(limit)
+      .$dynamic();
+    if (conds.length) q = q.where(and(...conds));
+    const rows = await q;
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/notifications/count", async (req, res) => {
+  const role = req.query.role as string | undefined;
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  try {
+    const conds = [eq(invNotificationsTable.isRead, false)];
+    if (role) conds.push(eq(invNotificationsTable.role, role));
+    if (branchId) conds.push(eq(invNotificationsTable.branchId, branchId));
+
+    const [result] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(invNotificationsTable)
+      .where(and(...conds));
+    res.json({ unread: result?.count ?? 0 });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/notifications/:id/read", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    await db.update(invNotificationsTable).set({ isRead: true }).where(eq(invNotificationsTable.id, id));
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/notifications/mark-all-read", async (req, res) => {
+  const role = req.query.role as string | undefined;
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  try {
+    const conds = [eq(invNotificationsTable.isRead, false)];
+    if (role) conds.push(eq(invNotificationsTable.role, role));
+    if (branchId) conds.push(eq(invNotificationsTable.branchId, branchId));
+    await db.update(invNotificationsTable).set({ isRead: true }).where(and(...conds));
+    res.json({ success: true });
   } catch (err) { dbError(res, err); }
 });
 

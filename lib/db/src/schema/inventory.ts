@@ -346,6 +346,21 @@ export const invDepartmentReturnsTable = pgTable("inv_department_returns", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const invNotificationsTable = pgTable("inv_notifications", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id"),
+  role: varchar("role", { length: 30 }),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  title: varchar("title", { length: 200 }).notNull(),
+  message: text("message").notNull(),
+  type: varchar("type", { length: 30 }).notNull().default("expiry_alert"),
+  severity: varchar("severity", { length: 20 }).notNull().default("warning"),
+  referenceType: varchar("reference_type", { length: 30 }),
+  referenceId: integer("reference_id"),
+  isRead: boolean("is_read").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const insertInvCategorySchema = createInsertSchema(invCategoriesTable).omit({ id: true, createdAt: true });
 export const insertInvItemSchema = createInsertSchema(invItemsTable).omit({ id: true, createdAt: true });
 export const insertInvVendorSchema = createInsertSchema(invVendorsTable).omit({ id: true, createdAt: true });

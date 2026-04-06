@@ -12,7 +12,7 @@ import {
   Plus, Search, AlertTriangle, TrendingUp, TrendingDown,
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
-  X, Printer,
+  X, Printer, Bell, ShieldAlert,
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell,
@@ -92,6 +92,36 @@ function DashboardTab() {
         <StatCard label="Pending POs" value={d.pendingPOs} icon={<ClipboardList className="h-4 w-4 text-orange-500" />} />
         <StatCard label="Pending GRN" value={d.pendingGRN} icon={<ReceiptText className="h-4 w-4 text-purple-500" />} />
       </div>
+
+      {d.expiryBuckets && (
+        <div className="border border-red-200 rounded-lg p-4 bg-red-50/30">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-red-600" />
+              <h3 className="text-sm font-semibold text-red-900">Expiry Tracking</h3>
+            </div>
+            <span className="text-xs text-red-700 font-medium">At-risk value: Rs {fmtCurrency(d.expiryBuckets.atRiskValue)}</span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="rounded-md border border-red-300 bg-red-100/60 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-red-800 font-medium">Already Expired</p>
+              <p className="text-xl font-bold text-red-700 mt-1">{d.expiryBuckets.expired}</p>
+            </div>
+            <div className="rounded-md border border-red-200 bg-red-50 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-red-700 font-medium">Within 30 Days</p>
+              <p className="text-xl font-bold text-red-600 mt-1">{d.expiryBuckets.expiring30}</p>
+            </div>
+            <div className="rounded-md border border-orange-200 bg-orange-50 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-orange-700 font-medium">31 - 60 Days</p>
+              <p className="text-xl font-bold text-orange-600 mt-1">{d.expiryBuckets.expiring60}</p>
+            </div>
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-amber-700 font-medium">61 - 90 Days</p>
+              <p className="text-xl font-bold text-amber-600 mt-1">{d.expiryBuckets.expiring90}</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="border rounded-lg p-4">
@@ -3271,19 +3301,36 @@ function StockLedgerTab() {
               </tr></thead>
               <tbody>
                 {(itemDetail.batches || []).map((b: any) => {
-                  const isExpiring = b.expiryDate && new Date(b.expiryDate) <= new Date(Date.now() + 90 * 86400000);
-                  const isExpired = b.expiryDate && new Date(b.expiryDate) < new Date();
+                  const today = new Date(); today.setHours(0,0,0,0);
+                  const expiryMs = b.expiryDate ? new Date(b.expiryDate + "T00:00:00").getTime() : null;
+                  const daysToExpiry = expiryMs ? Math.ceil((expiryMs - today.getTime()) / 86400000) : null;
+                  const isExpired = daysToExpiry !== null && daysToExpiry < 0;
+                  const isExpiring30 = daysToExpiry !== null && daysToExpiry >= 0 && daysToExpiry <= 30;
+                  const isExpiring60 = daysToExpiry !== null && daysToExpiry > 30 && daysToExpiry <= 60;
+                  const isExpiring90 = daysToExpiry !== null && daysToExpiry > 60 && daysToExpiry <= 90;
+                  const isShortExpiry = isExpired || isExpiring30;
                   return (
-                    <tr key={b.id} className={`border-b last:border-0 ${isExpired ? "bg-red-50" : isExpiring ? "bg-amber-50" : "hover:bg-muted/30"}`}>
-                      <td className="p-2.5 font-mono text-xs">{b.batchNo || "Unbatched"}</td>
+                    <tr key={b.id} className={`border-b last:border-0 ${isExpired ? "bg-red-100/70" : isExpiring30 ? "bg-red-50/60" : isExpiring60 ? "bg-orange-50/50" : isExpiring90 ? "bg-amber-50/40" : "hover:bg-muted/30"}`}>
+                      <td className={`p-2.5 font-mono text-xs ${isShortExpiry ? "text-red-700" : ""}`}>{b.batchNo || "Unbatched"}</td>
                       <td className="p-2.5 text-xs">{b.branchName || "-"}</td>
-                      <td className="p-2.5 text-xs">{b.expiryDate || "N/A"}</td>
+                      <td className={`p-2.5 text-xs ${isExpired ? "text-red-700 font-bold" : isExpiring30 ? "text-red-600 font-semibold" : isExpiring60 ? "text-orange-600" : ""}`}>
+                        {b.expiryDate || "N/A"}
+                        {daysToExpiry !== null && daysToExpiry <= 90 && (
+                          <span className={`ml-1 text-[10px] ${isExpired ? "text-red-700" : isExpiring30 ? "text-red-600" : isExpiring60 ? "text-orange-600" : "text-amber-600"}`}>
+                            ({isExpired ? "EXPIRED" : `${daysToExpiry}d`})
+                          </span>
+                        )}
+                      </td>
                       <td className="p-2.5 text-right font-medium">{b.currentQty}</td>
                       <td className="p-2.5 text-right">Rs {parseFloat(b.unitCost || "0").toFixed(2)}</td>
                       <td className="p-2.5 text-right">Rs {(b.currentQty * parseFloat(b.unitCost || "0")).toFixed(2)}</td>
                       <td className="p-2.5">
-                        {isExpired && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded">Expired</span>}
-                        {!isExpired && isExpiring && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Expiring Soon</span>}
+                        <div className="flex flex-wrap gap-1">
+                          {isExpired && <span className="text-[10px] bg-red-200 text-red-800 px-1.5 py-0.5 rounded font-bold">EXPIRED</span>}
+                          {isExpiring30 && <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-semibold">Expiring Soon</span>}
+                          {isExpiring60 && <span className="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded">60d Expiry</span>}
+                          {isExpiring90 && <span className="text-[10px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">90d Expiry</span>}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -3393,23 +3440,40 @@ function StockLedgerTab() {
             <tbody>
               {stock.map((s: any) => {
                 const isLow = s.currentQty <= s.reorderLevel;
-                const isExpiring = s.expiryDate && new Date(s.expiryDate) <= new Date(Date.now() + 90 * 86400000);
-                const isExpired = s.expiryDate && new Date(s.expiryDate) < new Date();
+                const today = new Date(); today.setHours(0,0,0,0);
+                const expiryMs = s.expiryDate ? new Date(s.expiryDate + "T00:00:00").getTime() : null;
+                const daysToExpiry = expiryMs ? Math.ceil((expiryMs - today.getTime()) / 86400000) : null;
+                const isExpired = daysToExpiry !== null && daysToExpiry < 0;
+                const isExpiring30 = daysToExpiry !== null && daysToExpiry >= 0 && daysToExpiry <= 30;
+                const isExpiring60 = daysToExpiry !== null && daysToExpiry > 30 && daysToExpiry <= 60;
+                const isExpiring90 = daysToExpiry !== null && daysToExpiry > 60 && daysToExpiry <= 90;
+                const isShortExpiry = isExpired || isExpiring30;
                 return (
-                  <tr key={s.id} className={`border-b last:border-0 cursor-pointer ${isExpired ? "bg-red-50/50" : isLow ? "bg-amber-50" : isExpiring ? "bg-orange-50/50" : "hover:bg-muted/30"}`} onClick={() => openItemDetail(s.itemId)}>
-                    <td className="p-3 font-mono text-xs">{s.itemCode}</td>
-                    <td className="p-3 font-medium">{s.itemName}</td>
+                  <tr key={s.id} className={`border-b last:border-0 cursor-pointer ${isExpired ? "bg-red-100/70" : isExpiring30 ? "bg-red-50/60" : isExpiring60 ? "bg-orange-50/50" : isExpiring90 ? "bg-amber-50/40" : isLow ? "bg-amber-50" : "hover:bg-muted/30"}`} onClick={() => openItemDetail(s.itemId)}>
+                    <td className={`p-3 font-mono text-xs ${isShortExpiry ? "text-red-700" : ""}`}>{s.itemCode}</td>
+                    <td className={`p-3 font-medium ${isShortExpiry ? "text-red-800" : ""}`}>{s.itemName}</td>
                     <td className="p-3 text-muted-foreground text-xs">{s.categoryName || "-"}</td>
                     <td className="p-3 text-xs">{s.branchName || "-"}</td>
-                    <td className="p-3 font-mono text-xs">{s.batchNo || "-"}</td>
-                    <td className="p-3 text-xs">{s.expiryDate || "-"}</td>
+                    <td className={`p-3 font-mono text-xs ${isShortExpiry ? "text-red-700" : ""}`}>{s.batchNo || "-"}</td>
+                    <td className={`p-3 text-xs ${isExpired ? "text-red-700 font-bold" : isExpiring30 ? "text-red-600 font-semibold" : isExpiring60 ? "text-orange-600 font-medium" : ""}`}>
+                      {s.expiryDate || "-"}
+                      {daysToExpiry !== null && daysToExpiry <= 90 && (
+                        <span className={`ml-1 text-[10px] ${isExpired ? "text-red-700" : isExpiring30 ? "text-red-600" : isExpiring60 ? "text-orange-600" : "text-amber-600"}`}>
+                          ({isExpired ? "EXPIRED" : `${daysToExpiry}d`})
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 text-right font-medium">{s.currentQty}</td>
                     <td className="p-3 text-right text-xs">Rs {parseFloat(s.unitCost || "0").toFixed(2)}</td>
                     <td className="p-3 text-right font-medium">Rs {(s.currentQty * parseFloat(s.unitCost || "0")).toLocaleString()}</td>
                     <td className="p-3">
-                      {isExpired && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded">Expired</span>}
-                      {!isExpired && isExpiring && <span className="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded ml-1">Expiring</span>}
-                      {isLow && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded ml-1">Low</span>}
+                      <div className="flex flex-wrap gap-1">
+                        {isExpired && <span className="text-[10px] bg-red-200 text-red-800 px-1.5 py-0.5 rounded font-bold">EXPIRED</span>}
+                        {isExpiring30 && <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-semibold">Expiring Soon</span>}
+                        {isExpiring60 && <span className="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded">60d Expiry</span>}
+                        {isExpiring90 && <span className="text-[10px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">90d Expiry</span>}
+                        {isLow && <span className="text-[10px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Low Stock</span>}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -3911,14 +3975,89 @@ function ReportsTab() {
 }
 
 // ────────── Main Inventory Page ──────────
+function NotificationPanel() {
+  const [open, setOpen] = useState(false);
+  const qc = useQueryClient();
+  const { data: countData } = useFetch<{ unread: number }>(["inv-notif-count"], "/inventory/notifications/count");
+  const { data: notifications = [] } = useFetch<any[]>(["inv-notifications"], "/inventory/notifications?limit=30");
+
+  const markRead = async (id: number) => {
+    await fetch(`${API}/inventory/notifications/${id}/read`, { method: "PATCH" });
+    qc.invalidateQueries({ queryKey: ["inv-notifications"] });
+    qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
+  };
+
+  const markAllRead = async () => {
+    await fetch(`${API}/inventory/notifications/mark-all-read`, { method: "PATCH" });
+    qc.invalidateQueries({ queryKey: ["inv-notifications"] });
+    qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
+  };
+
+  const generateAlerts = async () => {
+    await fetch(`${API}/inventory/expiry-tracking/generate-alerts`, { method: "POST" });
+    qc.invalidateQueries({ queryKey: ["inv-notifications"] });
+    qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
+  };
+
+  const unread = countData?.unread ?? 0;
+
+  return (
+    <div className="relative">
+      <button onClick={() => setOpen(!open)} className="relative p-2 rounded-md hover:bg-muted transition-colors">
+        <Bell className="h-4 w-4 text-muted-foreground" />
+        {unread > 0 && (
+          <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 flex items-center justify-center bg-red-600 text-white text-[10px] font-bold rounded-full px-1">
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div className="absolute right-0 top-full mt-1 w-96 bg-white border rounded-lg shadow-xl z-50 max-h-[500px] flex flex-col">
+          <div className="flex items-center justify-between p-3 border-b">
+            <h4 className="text-sm font-semibold">Notifications</h4>
+            <div className="flex items-center gap-2">
+              <button onClick={generateAlerts} className="text-[10px] text-blue-600 hover:underline">Check Expiries</button>
+              {unread > 0 && <button onClick={markAllRead} className="text-[10px] text-muted-foreground hover:underline">Mark all read</button>}
+              <button onClick={() => setOpen(false)}><X className="h-3.5 w-3.5 text-muted-foreground" /></button>
+            </div>
+          </div>
+          <div className="overflow-y-auto flex-1">
+            {notifications.length === 0 ? (
+              <div className="p-6 text-center text-sm text-muted-foreground">No notifications yet. Click "Check Expiries" to scan for expiring items.</div>
+            ) : (
+              notifications.map((n: any) => (
+                <div key={n.id} className={`p-3 border-b last:border-0 text-xs cursor-pointer hover:bg-muted/20 ${n.isRead ? "opacity-60" : ""}`} onClick={() => !n.isRead && markRead(n.id)}>
+                  <div className="flex items-start gap-2">
+                    <div className={`mt-0.5 h-2 w-2 rounded-full flex-shrink-0 ${n.severity === "critical" ? "bg-red-500" : n.severity === "warning" ? "bg-orange-500" : "bg-blue-500"}`} />
+                    <div className="flex-1 min-w-0">
+                      <p className={`font-medium ${n.severity === "critical" ? "text-red-800" : ""}`}>{n.title}</p>
+                      <p className="text-muted-foreground mt-0.5 leading-relaxed">{n.message}</p>
+                      <p className="text-muted-foreground/60 mt-1">{new Date(n.createdAt).toLocaleString()}</p>
+                    </div>
+                    {!n.isRead && <span className="h-1.5 w-1.5 rounded-full bg-blue-500 flex-shrink-0 mt-1" />}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Inventory() {
   const [activeTab, setActiveTab] = useState("dashboard");
 
   return (
     <div className="flex-1 space-y-4 p-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight">Inventory Management</h2>
-        <p className="text-sm text-muted-foreground">Stock, Procurement & Supply Chain</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight">Inventory Management</h2>
+          <p className="text-sm text-muted-foreground">Stock, Procurement & Supply Chain</p>
+        </div>
+        <NotificationPanel />
       </div>
 
       <div className="flex gap-1 overflow-x-auto border-b pb-px">
