@@ -12,7 +12,7 @@ import {
   Plus, Search, AlertTriangle, TrendingUp, TrendingDown,
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
-  X,
+  X, Printer,
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell,
@@ -2337,7 +2337,7 @@ function GrnTab() {
 
 // ────────── Stock Ledger Tab ──────────
 function StockLedgerTab() {
-  const [view, setView] = useState<"balance" | "ledger" | "issue" | "adjust" | "adjust-list" | "adjust-detail" | "item-detail">("balance");
+  const [view, setView] = useState<"balance" | "ledger" | "issue" | "issue-list" | "issue-detail" | "adjust" | "adjust-list" | "adjust-detail" | "item-detail">("balance");
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(false);
@@ -2372,22 +2372,41 @@ function StockLedgerTab() {
 
   const { data: itemDetail } = useFetch<any>(["inv-item-detail", selectedItemId], selectedItemId ? `/inventory/stock/item/${selectedItemId}` : "");
 
-  const [issueForm, setIssueForm] = useState({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "" });
-  const [issueItems, setIssueItems] = useState<{ itemId: number; itemName: string; qty: number }[]>([]);
+  const [issueForm, setIssueForm] = useState({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "", issueType: "department" as "department" | "patient" | "counter_sale", patientId: "", patientName: "", saleId: "", manualOverride: false, overrideReason: "" });
+  const [issueItems, setIssueItems] = useState<{ itemId: number; itemName: string; qty: number; batchNo: string }[]>([]);
   const [issueSearch, setIssueSearch] = useState("");
+  const [patientSearch, setPatientSearch] = useState("");
+  const [patientResults, setPatientResults] = useState<any[]>([]);
+  const [issueDetailView, setIssueDetailView] = useState<any>(null);
+
+  const { data: issues = [] } = useFetch<any[]>(["inv-issues"], "/inventory/issues");
+
+  const searchPatients = async (q: string) => {
+    setPatientSearch(q);
+    if (q.length < 2) { setPatientResults([]); return; }
+    try {
+      const r = await fetch(`${API}/inventory/patients/search?q=${encodeURIComponent(q)}`);
+      const data = await r.json();
+      setPatientResults(data);
+    } catch { setPatientResults([]); }
+  };
 
   const issueMutation = useMutation({
     mutationFn: (data: any) => fetch(`${API}/inventory/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
-    onSuccess: (data) => {
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
       qc.invalidateQueries({ queryKey: ["inv-ledger"] });
       qc.invalidateQueries({ queryKey: ["inv-stock-summary"] });
       qc.invalidateQueries({ queryKey: ["inv-issues"] });
-      alert(`Issue ${data.issueNumber} created. FEFO applied: ${data.batchesUsed} batch(es) used.`);
-      setView("balance"); setIssueItems([]); setIssueForm({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "" });
+      setView("issue-list"); resetIssueForm();
     },
     onError: (err: any) => alert(err.message),
   });
+
+  const resetIssueForm = () => {
+    setIssueForm({ departmentId: "", issuedBy: "", issueDate: new Date().toISOString().split("T")[0], remarks: "", issueType: "department", patientId: "", patientName: "", saleId: "", manualOverride: false, overrideReason: "" });
+    setIssueItems([]); setIssueSearch(""); setPatientSearch(""); setPatientResults([]);
+  };
 
   const POSITIVE_REASONS = [
     { code: "stock_found", label: "Stock Found" },
@@ -2448,36 +2467,174 @@ function StockLedgerTab() {
     !issueItems.find(i => i.itemId === it.id)
   ).slice(0, 8);
 
+  if (view === "issue-list") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold">Issuance History</h3>
+            <span className="text-xs text-muted-foreground">({issues.length} records)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+            <Button size="sm" className="h-8 text-xs" onClick={() => { resetIssueForm(); setView("issue"); }}><Plus className="h-3.5 w-3.5 mr-1" />New Issue</Button>
+          </div>
+        </div>
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-2.5">Issue #</th><th className="p-2.5">Type</th><th className="p-2.5">Date</th><th className="p-2.5">Department / Patient</th><th className="p-2.5">Branch</th><th className="p-2.5 text-right">Items</th><th className="p-2.5">Status</th>
+            </tr></thead>
+            <tbody>
+              {issues.length === 0 ? <tr><td colSpan={7} className="p-6 text-center text-muted-foreground text-sm">No issue notes found</td></tr> :
+                issues.map((iss: any) => (
+                  <tr key={iss.id} className="border-b last:border-0 hover:bg-muted/20 cursor-pointer" onClick={() => { setIssueDetailView(iss); setView("issue-detail"); }}>
+                    <td className="p-2.5 font-mono text-xs font-medium">{iss.issueNumber}</td>
+                    <td className="p-2.5"><span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${iss.issueType === "patient" ? "bg-purple-100 text-purple-800" : iss.issueType === "counter_sale" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}>{iss.issueType === "counter_sale" ? "Counter Sale" : iss.issueType === "patient" ? "Patient" : "Department"}</span></td>
+                    <td className="p-2.5 text-xs">{iss.issueDate ? new Date(iss.issueDate).toLocaleDateString() : "--"}</td>
+                    <td className="p-2.5 text-xs">{iss.patientName || iss.departmentName || "--"}</td>
+                    <td className="p-2.5 text-xs">{iss.branchName || "--"}</td>
+                    <td className="p-2.5 text-right text-xs">{(iss.items || []).length}</td>
+                    <td className="p-2.5"><span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${iss.status === "approved" ? "bg-green-100 text-green-800" : iss.status === "rejected" ? "bg-red-100 text-red-800" : "bg-yellow-100 text-yellow-800"}`}>{iss.status || "issued"}</span></td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "issue-detail" && issueDetailView) {
+    const iss = issueDetailView;
+    const items = (iss.items || []) as any[];
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Issue Note: {iss.issueNumber}</h3>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => window.open(`${API}/inventory/issues/${iss.id}/print`, "_blank")}><Printer className="h-3.5 w-3.5 mr-1" />Print</Button>
+            <Button variant="outline" size="sm" onClick={() => setView("issue-list")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 bg-muted/30 rounded-lg p-4 text-xs">
+          <div><span className="text-muted-foreground">Type</span><p className="font-medium mt-0.5">{iss.issueType === "counter_sale" ? "Counter Sale" : iss.issueType === "patient" ? "Patient" : "Department"}</p></div>
+          <div><span className="text-muted-foreground">Date</span><p className="font-medium mt-0.5">{iss.issueDate ? new Date(iss.issueDate).toLocaleDateString() : "--"}</p></div>
+          <div><span className="text-muted-foreground">{iss.issueType === "patient" ? "Patient" : "Department"}</span><p className="font-medium mt-0.5">{iss.patientName || iss.departmentName || "--"}{iss.patientMrn ? ` (MRN: ${iss.patientMrn})` : ""}</p></div>
+          <div><span className="text-muted-foreground">Branch</span><p className="font-medium mt-0.5">{iss.branchName || "--"}</p></div>
+          <div><span className="text-muted-foreground">Issued By</span><p className="font-medium mt-0.5">{iss.issuedBy}</p></div>
+          <div><span className="text-muted-foreground">Status</span><p className="font-medium mt-0.5">{iss.status || "issued"}</p></div>
+          {iss.saleId && <div><span className="text-muted-foreground">Sale ID</span><p className="font-medium mt-0.5">{iss.saleId}</p></div>}
+          {iss.manualOverride && <div><span className="text-muted-foreground">Manual Override</span><p className="font-medium mt-0.5 text-amber-700">Yes - {iss.overrideReason}</p></div>}
+        </div>
+        {iss.remarks && <div className="bg-muted/20 rounded-lg p-3 text-xs"><span className="text-muted-foreground">Remarks:</span> {iss.remarks}</div>}
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-2.5">#</th><th className="p-2.5">Item</th><th className="p-2.5">Batch</th><th className="p-2.5 text-right">Qty</th><th className="p-2.5">Expiry</th>
+            </tr></thead>
+            <tbody>
+              {items.map((it: any, idx: number) => (
+                <tr key={idx} className="border-b last:border-0">
+                  <td className="p-2.5 text-xs text-muted-foreground">{idx + 1}</td>
+                  <td className="p-2.5 font-medium">{it.itemName || `Item #${it.itemId}`}</td>
+                  <td className="p-2.5 text-xs font-mono">{it.batchNo || "--"}</td>
+                  <td className="p-2.5 text-right">{it.qty}</td>
+                  <td className="p-2.5 text-xs">{it.expiryDate ? new Date(it.expiryDate).toLocaleDateString() : "--"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   if (view === "issue") {
+    const ISSUE_TYPES = [{ value: "department", label: "Department" }, { value: "patient", label: "Patient" }, { value: "counter_sale", label: "Counter Sale" }];
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold">Issue Stock (FEFO/FIFO)</h3>
-          <Button variant="outline" size="sm" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+          <Button variant="outline" size="sm" onClick={() => setView("issue-list")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
         </div>
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
-          Items are issued using FEFO (First Expiry, First Out) for expiry-tracked items, with FIFO fallback for non-expiry items. Batches are automatically selected.
+          Items are issued using FEFO (First Expiry, First Out) by default. Enable manual override to select a specific batch.
         </div>
         <div className="grid grid-cols-3 gap-4">
           <div>
-            <Label className="text-xs">Department</Label>
-            <Select value={issueForm.departmentId} onValueChange={v => setIssueForm({ ...issueForm, departmentId: v })}>
-              <SelectTrigger className="mt-1"><SelectValue placeholder="Select department" /></SelectTrigger>
-              <SelectContent>{departments.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+            <Label className="text-xs">Issue Type *</Label>
+            <Select value={issueForm.issueType} onValueChange={v => setIssueForm({ ...issueForm, issueType: v as any, departmentId: "", patientId: "", patientName: "" })}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>{ISSUE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
+          {issueForm.issueType === "department" && (
+            <div>
+              <Label className="text-xs">Department *</Label>
+              <Select value={issueForm.departmentId} onValueChange={v => setIssueForm({ ...issueForm, departmentId: v })}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select department" /></SelectTrigger>
+                <SelectContent>{departments.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
+          {issueForm.issueType === "patient" && (
+            <div className="relative">
+              <Label className="text-xs">Patient *</Label>
+              {issueForm.patientId ? (
+                <div className="mt-1 flex items-center gap-2 border rounded-md px-3 py-2 text-sm bg-muted/30">
+                  <span className="flex-1">{issueForm.patientName}</span>
+                  <Button variant="ghost" size="sm" className="h-5 w-5 p-0" onClick={() => setIssueForm({ ...issueForm, patientId: "", patientName: "" })}><X className="h-3 w-3" /></Button>
+                </div>
+              ) : (
+                <>
+                  <Input value={patientSearch} onChange={e => searchPatients(e.target.value)} placeholder="Search by name or MRN..." className="mt-1" />
+                  {patientResults.length > 0 && (
+                    <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
+                      {patientResults.map((p: any) => (
+                        <div key={p.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => { setIssueForm({ ...issueForm, patientId: String(p.id), patientName: p.fullName }); setPatientResults([]); setPatientSearch(""); }}>
+                          <span className="font-mono text-muted-foreground mr-2">{p.mrn}</span>
+                          <span className="flex-1">{p.fullName}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          {issueForm.issueType === "counter_sale" && (
+            <div>
+              <Label className="text-xs">Sale/Receipt ID</Label>
+              <Input value={issueForm.saleId} onChange={e => setIssueForm({ ...issueForm, saleId: e.target.value })} className="mt-1" placeholder="Optional" />
+            </div>
+          )}
           <div>
             <Label className="text-xs">Issued By *</Label>
             <Input value={issueForm.issuedBy} onChange={e => setIssueForm({ ...issueForm, issuedBy: e.target.value })} className="mt-1" />
           </div>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
           <div>
             <Label className="text-xs">Issue Date *</Label>
             <Input type="date" value={issueForm.issueDate} onChange={e => setIssueForm({ ...issueForm, issueDate: e.target.value })} className="mt-1" />
           </div>
+          <div>
+            <Label className="text-xs">Remarks</Label>
+            <Input value={issueForm.remarks} onChange={e => setIssueForm({ ...issueForm, remarks: e.target.value })} className="mt-1" placeholder="Optional" />
+          </div>
         </div>
-        <div>
-          <Label className="text-xs">Remarks</Label>
-          <Textarea value={issueForm.remarks} onChange={e => setIssueForm({ ...issueForm, remarks: e.target.value })} rows={2} className="mt-1" />
+        <div className="border rounded-lg p-3">
+          <div className="flex items-center gap-3 mb-1">
+            <input type="checkbox" id="manual-override" checked={issueForm.manualOverride} onChange={e => setIssueForm({ ...issueForm, manualOverride: e.target.checked, overrideReason: "" })} className="rounded" />
+            <Label htmlFor="manual-override" className="text-xs cursor-pointer">Manual Batch Override (bypass FEFO)</Label>
+          </div>
+          {issueForm.manualOverride && (
+            <div className="mt-2">
+              <Label className="text-xs">Override Reason *</Label>
+              <Input value={issueForm.overrideReason} onChange={e => setIssueForm({ ...issueForm, overrideReason: e.target.value })} className="mt-1" placeholder="Reason for overriding FEFO selection" />
+            </div>
+          )}
         </div>
         <div className="border-t pt-4">
           <h4 className="text-sm font-semibold mb-3">Items to Issue</h4>
@@ -2487,7 +2644,7 @@ function StockLedgerTab() {
             {issueSearch && filteredIssueItems.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredIssueItems.map((it: any) => (
-                  <div key={it.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => { setIssueItems([...issueItems, { itemId: it.id, itemName: it.name, qty: 1 }]); setIssueSearch(""); }}>
+                  <div key={it.id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer border-b last:border-0" onClick={() => { setIssueItems([...issueItems, { itemId: it.id, itemName: it.name, qty: 1, batchNo: "" }]); setIssueSearch(""); }}>
                     <span className="font-mono text-muted-foreground mr-2">{it.itemCode}</span>
                     <span className="flex-1">{it.name}</span>
                   </div>
@@ -2499,12 +2656,19 @@ function StockLedgerTab() {
             <div className="border rounded-lg overflow-hidden">
               <table className="w-full text-sm">
                 <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
-                  <th className="p-2.5">Item</th><th className="p-2.5 text-right">Issue Qty</th><th className="p-2.5 w-8"></th>
+                  <th className="p-2.5">Item</th>
+                  {issueForm.manualOverride && <th className="p-2.5">Batch No.</th>}
+                  <th className="p-2.5 text-right">Issue Qty</th><th className="p-2.5 w-8"></th>
                 </tr></thead>
                 <tbody>
                   {issueItems.map((it, idx) => (
-                    <tr key={it.itemId} className="border-b last:border-0">
+                    <tr key={idx} className="border-b last:border-0">
                       <td className="p-2.5 font-medium">{it.itemName}</td>
+                      {issueForm.manualOverride && (
+                        <td className="p-2.5">
+                          <Input value={it.batchNo} onChange={e => { const items = [...issueItems]; items[idx].batchNo = e.target.value; setIssueItems(items); }} className="w-32 h-7 text-xs" placeholder="Batch #" />
+                        </td>
+                      )}
                       <td className="p-2.5 text-right">
                         <Input type="number" value={it.qty} min={1} onChange={e => { const items = [...issueItems]; items[idx].qty = Math.max(1, parseInt(e.target.value) || 1); setIssueItems(items); }} className="w-20 h-7 text-xs text-right ml-auto" />
                       </td>
@@ -2517,16 +2681,24 @@ function StockLedgerTab() {
           )}
         </div>
         <div className="flex justify-end gap-2 pt-2 border-t">
-          <Button variant="outline" onClick={() => setView("balance")}>Cancel</Button>
+          <Button variant="outline" onClick={() => setView("issue-list")}>Cancel</Button>
           <Button onClick={() => {
             if (!issueForm.issuedBy || issueItems.length === 0) return;
+            if (issueForm.issueType === "department" && !issueForm.departmentId) return;
+            if (issueForm.issueType === "patient" && !issueForm.patientId) return;
+            if (issueForm.manualOverride && !issueForm.overrideReason) return;
             issueMutation.mutate({
+              issueType: issueForm.issueType,
               departmentId: issueForm.departmentId ? parseInt(issueForm.departmentId) : undefined,
+              patientId: issueForm.patientId ? parseInt(issueForm.patientId) : undefined,
+              saleId: issueForm.saleId || undefined,
               branchId: branchFilter ? parseInt(branchFilter) : undefined,
               issuedBy: issueForm.issuedBy,
               issueDate: issueForm.issueDate,
               remarks: issueForm.remarks || undefined,
-              items: issueItems,
+              manualOverride: issueForm.manualOverride || undefined,
+              overrideReason: issueForm.manualOverride ? issueForm.overrideReason : undefined,
+              items: issueItems.map(it => ({ itemId: it.itemId, qty: it.qty, ...(issueForm.manualOverride && it.batchNo ? { batchNo: it.batchNo } : {}) })),
             });
           }} disabled={!issueForm.issuedBy || issueItems.length === 0 || issueMutation.isPending}>
             {issueMutation.isPending ? "Issuing..." : "Issue Stock (FEFO)"}
@@ -2877,7 +3049,7 @@ function StockLedgerTab() {
           <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("adjust-list")}>
             <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />Adjustments
           </Button>
-          <Button size="sm" className="h-8 text-xs" onClick={() => setView("issue")}>
+          <Button size="sm" className="h-8 text-xs" onClick={() => setView("issue-list")}>
             <TrendingDown className="h-3.5 w-3.5 mr-1" />Issue Stock
           </Button>
         </div>

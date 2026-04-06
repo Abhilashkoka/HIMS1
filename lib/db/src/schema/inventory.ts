@@ -2,6 +2,7 @@ import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, d
 import { createInsertSchema } from "drizzle-zod";
 import { departmentsTable } from "./departments";
 import { authBranchesTable } from "./auth";
+import { patientsTable } from "./patients";
 
 export const invCategoriesTable = pgTable("inv_categories", {
   id: serial("id").primaryKey(),
@@ -298,12 +299,19 @@ export const invStockTransfersTable = pgTable("inv_stock_transfers", {
 export const invIssueNotesTable = pgTable("inv_issue_notes", {
   id: serial("id").primaryKey(),
   issueNumber: varchar("issue_number", { length: 30 }).notNull().unique(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   departmentId: integer("department_id").references(() => departmentsTable.id),
+  patientId: integer("patient_id").references(() => patientsTable.id),
+  saleId: integer("sale_id"),
   issueType: varchar("issue_type", { length: 20 }).notNull().default("department"),
   issuedBy: varchar("issued_by", { length: 150 }).notNull(),
   issueDate: date("issue_date").notNull(),
   status: varchar("status", { length: 20 }).notNull().default("issued"),
-  items: jsonb("items").$type<{ itemId: number; itemName: string; qty: number; batchNo?: string }[]>().default([]),
+  items: jsonb("items").$type<{ itemId: number; itemName: string; qty: number; batchNo?: string; expiryDate?: string; unitCost?: string }[]>().default([]),
+  manualOverride: boolean("manual_override").default(false),
+  overrideReason: text("override_reason"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
   remarks: text("remarks"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -13,6 +13,7 @@ import {
   invHsnCodesTable,
   departmentsTable,
   authBranchesTable,
+  patientsTable,
 } from "@workspace/db";
 
 const router = Router();
@@ -1450,34 +1451,85 @@ router.get("/inventory/stock-ledger", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Stock Issue (FEFO/FIFO) ───
+// ─── Stock Issue (FEFO/FIFO with manual override, patient/counter support) ───
 router.post("/inventory/issue", async (req, res) => {
   const body = z.object({
     departmentId: z.number().optional(),
     branchId: z.number().optional(),
-    issueType: z.string().optional(),
+    patientId: z.number().optional(),
+    saleId: z.union([z.string(), z.number()]).optional(),
+    issueType: z.enum(["department", "patient", "counter_sale"]).default("department"),
     issuedBy: z.string(),
     issueDate: z.string(),
     remarks: z.string().optional(),
+    manualOverride: z.boolean().optional(),
+    overrideReason: z.string().optional(),
     items: z.array(z.object({
       itemId: z.number(),
-      itemName: z.string(),
+      itemName: z.string().optional(),
       qty: z.number().min(1),
+      batchNo: z.string().optional(),
     })),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const { items, branchId: issueBranchId, ...issueData } = body.data;
+    const { items, branchId: issueBranchId, manualOverride, overrideReason, ...issueData } = body.data;
+
+    if (body.data.issueType === "patient" && !body.data.patientId) {
+      res.status(400).json({ error: "Patient ID is required for patient issuance" }); return;
+    }
+    if (manualOverride && !overrideReason) {
+      res.status(400).json({ error: "Override reason is required for manual batch selection" }); return;
+    }
+
+    const itemIds = items.map(it => it.itemId);
+    const itemRows = await db.select({ id: invItemsTable.id, name: invItemsTable.name }).from(invItemsTable).where(sql`${invItemsTable.id} IN ${itemIds}`);
+    const itemNameMap = Object.fromEntries(itemRows.map(r => [r.id, r.name]));
+    const resolvedItems = items.map(it => ({ ...it, itemName: it.itemName || itemNameMap[it.itemId] || `Item #${it.itemId}` }));
 
     const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invIssueNotesTable);
     const issueNumber = `ISS-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
 
-    const issuedItems: { itemId: number; itemName: string; qty: number; batchNo?: string }[] = [];
+    const issuedItems: { itemId: number; itemName: string; qty: number; batchNo?: string; expiryDate?: string; unitCost?: string }[] = [];
     const ledgerEntries: any[] = [];
 
-    for (const it of items) {
+    for (const it of resolvedItems) {
       let remaining = it.qty;
-      const branchCond = issueBranchId ? sql`AND branch_id = ${issueBranchId}` : sql``;
+
+      if (manualOverride && it.batchNo) {
+        const manualResult = await db.execute(sql`
+          SELECT * FROM inv_stock_balance
+          WHERE item_id = ${it.itemId} AND current_qty > 0
+            AND batch_no = ${it.batchNo}
+            ${issueBranchId ? sql`AND (branch_id = ${issueBranchId} OR branch_id IS NULL)` : sql``}
+          LIMIT 1
+        `);
+        const manualBatches = (manualResult as any).rows || [];
+        if (manualBatches.length === 0 || manualBatches[0].current_qty < it.qty) {
+          res.status(400).json({ error: `Batch ${it.batchNo} for ${it.itemName}: insufficient stock (available: ${manualBatches[0]?.current_qty ?? 0}, requested: ${it.qty})` }); return;
+        }
+        const batch = manualBatches[0];
+        await db.update(invStockBalanceTable).set({ currentQty: sql`current_qty - ${it.qty}`, lastUpdated: new Date() }).where(eq(invStockBalanceTable.id, batch.id));
+
+        issuedItems.push({ itemId: it.itemId, itemName: it.itemName, qty: it.qty, batchNo: batch.batch_no || undefined, expiryDate: batch.expiry_date || undefined, unitCost: batch.unit_cost || undefined });
+
+        const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+        ledgerEntries.push({
+          itemId: it.itemId, branchId: issueBranchId || null,
+          batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
+          transactionType: "issue", transactionDate: body.data.issueDate,
+          openingQty: batch.current_qty, quantityIn: 0, quantityOut: it.qty,
+          closingQty: batch.current_qty - it.qty,
+          balanceQty: afterBal[0]?.total ?? 0,
+          unitCost: batch.unit_cost || "0",
+          totalValue: (it.qty * parseFloat(batch.unit_cost || "0")).toFixed(2),
+          remarks: `Issue ${issueNumber} - Batch ${batch.batch_no} (MANUAL OVERRIDE: ${overrideReason})`,
+          createdBy: body.data.issuedBy,
+        });
+        continue;
+      }
+
+      const branchCond = issueBranchId ? sql`AND (branch_id = ${issueBranchId} OR branch_id IS NULL)` : sql``;
       const batchesResult = await db.execute(sql`
         SELECT * FROM inv_stock_balance
         WHERE item_id = ${it.itemId} AND current_qty > 0 ${branchCond}
@@ -1488,10 +1540,9 @@ router.post("/inventory/issue", async (req, res) => {
       `);
       const batches = (batchesResult as any).rows || [];
 
-      if (batches.reduce((s: number, b: any) => s + b.current_qty, 0) < it.qty) {
-        const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
-        res.status(400).json({ error: `Insufficient stock for ${it.itemName} (available: ${totalAvail}, requested: ${it.qty})` });
-        return;
+      const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
+      if (totalAvail < it.qty) {
+        res.status(400).json({ error: `Insufficient stock for ${it.itemName} (available: ${totalAvail}, requested: ${it.qty})` }); return;
       }
 
       for (const batch of batches) {
@@ -1499,34 +1550,37 @@ router.post("/inventory/issue", async (req, res) => {
         const deduct = Math.min(remaining, batch.current_qty);
         remaining -= deduct;
 
-        await db.update(invStockBalanceTable).set({
-          currentQty: sql`current_qty - ${deduct}`,
-          lastUpdated: new Date(),
-        }).where(eq(invStockBalanceTable.id, batch.id));
+        await db.update(invStockBalanceTable).set({ currentQty: sql`current_qty - ${deduct}`, lastUpdated: new Date() }).where(eq(invStockBalanceTable.id, batch.id));
 
-        issuedItems.push({ itemId: it.itemId, itemName: it.itemName, qty: deduct, batchNo: batch.batch_no || undefined });
+        issuedItems.push({ itemId: it.itemId, itemName: it.itemName, qty: deduct, batchNo: batch.batch_no || undefined, expiryDate: batch.expiry_date || undefined, unitCost: batch.unit_cost || undefined });
 
-        const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
-          .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
-        const openingQty = (afterBalance[0]?.total ?? 0) + deduct;
+        const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+        const openingQty = (afterBal[0]?.total ?? 0) + deduct;
 
         ledgerEntries.push({
           itemId: it.itemId, branchId: issueBranchId || null,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: body.data.issueDate,
           openingQty, quantityIn: 0, quantityOut: deduct,
-          closingQty: afterBalance[0]?.total ?? 0,
-          balanceQty: afterBalance[0]?.total ?? 0,
+          closingQty: afterBal[0]?.total ?? 0,
+          balanceQty: afterBal[0]?.total ?? 0,
           unitCost: batch.unit_cost || "0",
           totalValue: (deduct * parseFloat(batch.unit_cost || "0")).toFixed(2),
-          remarks: `Issue ${issueNumber} - ${batch.batch_no ? `Batch ${batch.batch_no}` : "no batch"} (${batch.expiry_date ? `exp: ${batch.expiry_date}` : "non-expiry"})`,
+          remarks: `Issue ${issueNumber} - ${batch.batch_no ? `Batch ${batch.batch_no}` : "no batch"} (${batch.expiry_date ? `exp: ${batch.expiry_date}` : "non-expiry"}, FEFO)`,
           createdBy: body.data.issuedBy,
         });
       }
     }
 
     const [issue] = await db.insert(invIssueNotesTable).values({
-      issueNumber, ...issueData, items: issuedItems,
+      issueNumber,
+      branchId: issueBranchId || null,
+      patientId: body.data.patientId || null,
+      saleId: body.data.saleId ? (typeof body.data.saleId === "string" ? (parseInt(body.data.saleId) || null) : body.data.saleId) : null,
+      manualOverride: manualOverride || false,
+      overrideReason: overrideReason || null,
+      ...issueData,
+      items: issuedItems,
     }).returning();
 
     for (const entry of ledgerEntries) {
@@ -1534,19 +1588,150 @@ router.post("/inventory/issue", async (req, res) => {
       await db.insert(invStockLedgerTable).values(entry);
     }
 
-    res.status(201).json({ ...issue, fefoApplied: true, batchesUsed: issuedItems.length });
+    res.status(201).json({ ...issue, fefoApplied: !manualOverride, batchesUsed: issuedItems.length });
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/issues", async (_req, res) => {
+router.get("/inventory/issues", async (req, res) => {
+  const { issueType, status } = req.query;
+  try {
+    const conds: any[] = [];
+    if (issueType && issueType !== "all") conds.push(eq(invIssueNotesTable.issueType, issueType as string));
+    if (status && status !== "all") conds.push(eq(invIssueNotesTable.status, status as string));
+
+    const rows = await db.select({
+      issue: invIssueNotesTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      patientFirstName: patientsTable.firstName,
+      patientLastName: patientsTable.lastName,
+      patientMrn: patientsTable.mrn,
+    }).from(invIssueNotesTable)
+      .leftJoin(departmentsTable, eq(invIssueNotesTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invIssueNotesTable.branchId, authBranchesTable.id))
+      .leftJoin(patientsTable, eq(invIssueNotesTable.patientId, patientsTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invIssueNotesTable.createdAt));
+    res.json(rows.map(r => ({ ...r.issue, departmentName: r.departmentName, branchName: r.branchName, patientName: r.patientFirstName ? `${r.patientFirstName} ${r.patientLastName}` : null, patientMrn: r.patientMrn })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/issues/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const rows = await db.select({
       issue: invIssueNotesTable,
       departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      patientFirstName: patientsTable.firstName,
+      patientLastName: patientsTable.lastName,
+      patientMrn: patientsTable.mrn,
     }).from(invIssueNotesTable)
       .leftJoin(departmentsTable, eq(invIssueNotesTable.departmentId, departmentsTable.id))
-      .orderBy(desc(invIssueNotesTable.createdAt));
-    res.json(rows.map(r => ({ ...r.issue, departmentName: r.departmentName })));
+      .leftJoin(authBranchesTable, eq(invIssueNotesTable.branchId, authBranchesTable.id))
+      .leftJoin(patientsTable, eq(invIssueNotesTable.patientId, patientsTable.id))
+      .where(eq(invIssueNotesTable.id, id));
+    if (rows.length === 0) { res.status(404).json({ error: "Issue not found" }); return; }
+    const r = rows[0];
+    res.json({ ...r.issue, departmentName: r.departmentName, branchName: r.branchName, patientName: r.patientFirstName ? `${r.patientFirstName} ${r.patientLastName}` : null, patientMrn: r.patientMrn });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/issues/:id/print", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      issue: invIssueNotesTable,
+      departmentName: departmentsTable.name,
+      branchName: authBranchesTable.name,
+      patientFirstName: patientsTable.firstName,
+      patientLastName: patientsTable.lastName,
+    }).from(invIssueNotesTable)
+      .leftJoin(departmentsTable, eq(invIssueNotesTable.departmentId, departmentsTable.id))
+      .leftJoin(authBranchesTable, eq(invIssueNotesTable.branchId, authBranchesTable.id))
+      .leftJoin(patientsTable, eq(invIssueNotesTable.patientId, patientsTable.id))
+      .where(eq(invIssueNotesTable.id, id));
+    if (rows.length === 0) { res.status(404).json({ error: "Issue not found" }); return; }
+    const r = rows[0];
+    const issue = { ...r.issue, departmentName: r.departmentName, branchName: r.branchName, patientName: r.patientFirstName ? `${r.patientFirstName} ${r.patientLastName}` : null };
+    const items = (issue.items || []) as any[];
+    const isPatient = issue.issueType === "patient";
+    const totalItems = items.reduce((s: number, it: any) => s + (it.qty || 0), 0);
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${isPatient ? "Dispensing Label" : "Issue Slip"} - ${issue.issueNumber}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; padding: 20px; max-width: 800px; margin: auto; font-size: 12px; color: #333; }
+  .header { text-align: center; border-bottom: 2px solid #333; padding-bottom: 12px; margin-bottom: 16px; }
+  .header h1 { font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+  .header h2 { font-size: 13px; font-weight: 600; margin-top: 4px; color: #555; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-bottom: 16px; padding: 10px; background: #f9f9f9; border: 1px solid #ddd; border-radius: 4px; }
+  .meta div { display: flex; gap: 6px; }
+  .meta .label { font-weight: 600; color: #555; min-width: 100px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+  th { background: #f0f0f0; font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; }
+  td.qty { text-align: right; font-weight: 600; }
+  .footer { display: flex; justify-content: space-between; margin-top: 40px; padding-top: 12px; }
+  .sig { text-align: center; min-width: 150px; }
+  .sig-line { border-top: 1px solid #333; margin-top: 40px; padding-top: 4px; font-size: 11px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 10px; font-weight: 600; }
+  .badge-dept { background: #e0e7ff; color: #3730a3; }
+  .badge-patient { background: #dcfce7; color: #166534; }
+  .badge-counter { background: #fef3c7; color: #92400e; }
+  .override-note { background: #fef2f2; border: 1px solid #fecaca; padding: 8px; border-radius: 4px; margin-bottom: 12px; font-size: 11px; color: #991b1b; }
+  @media print { body { padding: 10px; } .no-print { display: none; } }
+</style></head><body>
+<div class="header">
+  <h1>${isPatient ? "Dispensing Label / Issue Slip" : "Stock Issue Slip"}</h1>
+  <h2>${issue.branchName || "Hospital Pharmacy"}</h2>
+</div>
+<div class="meta">
+  <div><span class="label">Issue No:</span><strong>${issue.issueNumber}</strong></div>
+  <div><span class="label">Date:</span>${issue.issueDate}</div>
+  <div><span class="label">Type:</span><span class="badge ${issue.issueType === "patient" ? "badge-patient" : issue.issueType === "counter_sale" ? "badge-counter" : "badge-dept"}">${issue.issueType === "patient" ? "Patient Dispensing" : issue.issueType === "counter_sale" ? "Counter Sale" : "Department Issue"}</span></div>
+  ${issue.departmentName ? `<div><span class="label">Department:</span>${issue.departmentName}</div>` : ""}
+  ${issue.patientName ? `<div><span class="label">Patient:</span><strong>${issue.patientName}</strong></div>` : ""}
+  ${issue.saleId ? `<div><span class="label">Sale Ref:</span>#${issue.saleId}</div>` : ""}
+  <div><span class="label">Issued By:</span>${issue.issuedBy}</div>
+  <div><span class="label">Total Items:</span>${items.length} line items (${totalItems} units)</div>
+</div>
+${issue.manualOverride ? `<div class="override-note"><strong>Manual Override:</strong> ${issue.overrideReason}</div>` : ""}
+<table>
+  <thead><tr><th>#</th><th>Item</th><th>Batch</th>${isPatient ? "<th>Expiry</th>" : ""}<th style="text-align:right">Qty</th></tr></thead>
+  <tbody>
+    ${items.map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${it.itemName}</td><td>${it.batchNo || "-"}</td>${isPatient ? `<td>${it.expiryDate || "-"}</td>` : ""}<td class="qty">${it.qty}</td></tr>`).join("")}
+  </tbody>
+</table>
+${issue.remarks ? `<div style="margin-bottom:12px"><strong>Remarks:</strong> ${issue.remarks}</div>` : ""}
+<div class="footer">
+  <div class="sig"><div class="sig-line">Issued By</div></div>
+  <div class="sig"><div class="sig-line">${isPatient ? "Patient / Attendant" : "Received By"}</div></div>
+  <div class="sig"><div class="sig-line">Store In-charge</div></div>
+</div>
+<div class="no-print" style="text-align:center;margin-top:30px"><button onclick="window.print()" style="padding:8px 24px;font-size:13px;cursor:pointer">Print</button></div>
+</body></html>`;
+    res.setHeader("Content-Type", "text/html");
+    res.send(html);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/patients/search", async (req, res) => {
+  const { q } = req.query;
+  if (!q || typeof q !== "string" || q.length < 2) { res.json([]); return; }
+  try {
+    const rows = await db.select({
+      id: patientsTable.id,
+      firstName: patientsTable.firstName,
+      lastName: patientsTable.lastName,
+      mrn: patientsTable.mrn,
+      phone: patientsTable.phone,
+    }).from(patientsTable)
+      .where(sql`(${patientsTable.firstName} || ' ' || ${patientsTable.lastName}) ILIKE ${"%" + q + "%"} OR ${patientsTable.mrn} ILIKE ${"%" + q + "%"}`)
+      .limit(10);
+    res.json(rows.map(r => ({ ...r, fullName: `${r.firstName} ${r.lastName}` })));
   } catch (err) { dbError(res, err); }
 });
 
