@@ -2148,34 +2148,267 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
 });
 
 // ─── Disposal ───
-router.get("/inventory/disposals", async (_req, res) => {
-  try { res.json(await db.select().from(invDisposalNotesTable).orderBy(desc(invDisposalNotesTable.createdAt))); } catch (err) { dbError(res, err); }
+router.get("/inventory/disposals", async (req, res) => {
+  const { branchId, status, disposalType } = req.query;
+  try {
+    const conds: any[] = [];
+    if (branchId) conds.push(eq(invDisposalNotesTable.branchId, parseInt(branchId as string)));
+    if (status && status !== "all") conds.push(eq(invDisposalNotesTable.status, status as string));
+    if (disposalType && disposalType !== "all") conds.push(eq(invDisposalNotesTable.disposalType, disposalType as string));
+    const rows = await db.select({
+      disposal: invDisposalNotesTable,
+      branchName: authBranchesTable.name,
+    }).from(invDisposalNotesTable)
+      .leftJoin(authBranchesTable, eq(invDisposalNotesTable.branchId, authBranchesTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invDisposalNotesTable.createdAt));
+    res.json(rows.map(r => ({ ...r.disposal, branchName: r.branchName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/disposals/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      disposal: invDisposalNotesTable,
+      branchName: authBranchesTable.name,
+    }).from(invDisposalNotesTable)
+      .leftJoin(authBranchesTable, eq(invDisposalNotesTable.branchId, authBranchesTable.id))
+      .where(eq(invDisposalNotesTable.id, id));
+    if (!rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    res.json({ ...rows[0].disposal, branchName: rows[0].branchName });
+  } catch (err) { dbError(res, err); }
 });
 
 router.post("/inventory/disposals", async (req, res) => {
   const body = z.object({
-    disposalNumber: z.string(), disposalDate: z.string(),
-    disposalType: z.string().optional(), remarks: z.string().optional(),
-    items: z.array(z.object({ itemId: z.number(), itemName: z.string(), qty: z.number(), batchNo: z.string().optional(), reason: z.string() })),
+    disposalDate: z.string(),
+    disposalType: z.enum(["expired", "damaged", "recalled", "condemned"]),
+    branchId: z.number().optional(),
+    bmwCategory: z.string().optional(),
+    disposedBy: z.string().min(1),
+    remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(), itemName: z.string(), qty: z.number().min(1),
+      batchNo: z.string().optional(), expiryDate: z.string().optional(),
+      unitCost: z.string().optional(), reason: z.string(), bmwCategory: z.string().optional(),
+    })).min(1),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(invDisposalNotesTable).values(body.data).returning();
+    const year = new Date().getFullYear();
+    const countResult = await db.execute(sql`
+      SELECT count(*)::int as c FROM inv_disposal_notes WHERE disposal_number LIKE ${"DSP-" + year + "-%"}
+    `);
+    const seq = ((countResult as any).rows?.[0]?.c || 0) + 1;
+    const disposalNumber = `DSP-${year}-${String(seq).padStart(4, "0")}`;
+
+    const writeOffValue = body.data.items.reduce((s, it) => s + it.qty * parseFloat(it.unitCost || "0"), 0);
+
+    const [row] = await db.insert(invDisposalNotesTable).values({
+      ...body.data,
+      disposalNumber,
+      writeOffValue: writeOffValue.toFixed(2),
+    }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/inventory/disposals/:id", async (req, res) => {
+router.patch("/inventory/disposals/:id/approve", async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const body = z.object({ status: z.string().optional(), approvedBy: z.string().optional() }).safeParse(req.body);
+  const body = z.object({ approvedBy: z.string().min(1) }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const updates: any = { ...body.data };
-    if (body.data.status === "approved") updates.approvedAt = new Date();
-    const [row] = await db.update(invDisposalNotesTable).set(updates).where(eq(invDisposalNotesTable.id, id)).returning();
-    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    const [existing] = await db.select().from(invDisposalNotesTable).where(eq(invDisposalNotesTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    if (existing.status !== "pending") { res.status(400).json({ error: "Only pending disposals can be approved" }); return; }
+
+    const certYear = new Date().getFullYear();
+    const certCount = await db.execute(sql`
+      SELECT count(*)::int as c FROM inv_disposal_notes WHERE certificate_number IS NOT NULL AND certificate_number LIKE ${"CERT-" + certYear + "-%"}
+    `);
+    const certSeq = ((certCount as any).rows?.[0]?.c || 0) + 1;
+    const certificateNumber = `CERT-${certYear}-${String(certSeq).padStart(4, "0")}`;
+
+    const items = (existing.items || []) as any[];
+    const txDate = existing.disposalDate;
+
+    const balanceRows: { bal: any; item: any }[] = [];
+    for (const item of items) {
+      const balanceConds: any[] = [eq(invStockBalanceTable.itemId, item.itemId)];
+      if (existing.branchId) {
+        balanceConds.push(eq(invStockBalanceTable.branchId, existing.branchId));
+      } else {
+        balanceConds.push(sql`${invStockBalanceTable.branchId} IS NULL`);
+      }
+      if (item.batchNo) {
+        balanceConds.push(eq(invStockBalanceTable.batchNo, item.batchNo));
+      } else {
+        balanceConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+      }
+      const [bal] = await db.select().from(invStockBalanceTable).where(and(...balanceConds)).limit(1);
+      if (!bal || bal.currentQty < item.qty) {
+        res.status(400).json({ error: `Insufficient stock for ${item.itemName}${item.batchNo ? ` (Batch: ${item.batchNo})` : ""}: available ${bal?.currentQty ?? 0}, requested ${item.qty}` });
+        return;
+      }
+      balanceRows.push({ bal, item });
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.update(invDisposalNotesTable).set({
+        status: "approved",
+        approvedBy: body.data.approvedBy,
+        approvedAt: new Date(),
+        certificateNumber,
+      }).where(eq(invDisposalNotesTable.id, id));
+
+      for (const { bal, item } of balanceRows) {
+        const newQty = bal.currentQty - item.qty;
+        await tx.update(invStockBalanceTable).set({ currentQty: newQty }).where(eq(invStockBalanceTable.id, bal.id));
+
+        await tx.insert(invStockLedgerTable).values({
+          itemId: item.itemId,
+          branchId: existing.branchId,
+          batchNo: item.batchNo || null,
+          transactionType: "disposal",
+          transactionRefId: id,
+          transactionDate: txDate,
+          openingQty: bal.currentQty,
+          quantityIn: 0,
+          quantityOut: item.qty,
+          closingQty: newQty,
+          balanceQty: newQty,
+          unitCost: item.unitCost || bal.unitCost || "0",
+          totalValue: (item.qty * parseFloat(item.unitCost || bal.unitCost || "0")).toFixed(2),
+          remarks: `Disposal: ${existing.disposalType} - ${item.reason}`,
+        });
+      }
+    });
+
+    const rows = await db.select({
+      disposal: invDisposalNotesTable,
+      branchName: authBranchesTable.name,
+    }).from(invDisposalNotesTable)
+      .leftJoin(authBranchesTable, eq(invDisposalNotesTable.branchId, authBranchesTable.id))
+      .where(eq(invDisposalNotesTable.id, id));
+    res.json({ ...rows[0].disposal, branchName: rows[0].branchName });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/disposals/:id/reject", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ rejectedBy: z.string().min(1), rejectionReason: z.string().optional() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [existing] = await db.select().from(invDisposalNotesTable).where(eq(invDisposalNotesTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    if (existing.status !== "pending") { res.status(400).json({ error: "Only pending disposals can be rejected" }); return; }
+    const [row] = await db.update(invDisposalNotesTable).set({
+      status: "rejected",
+      rejectedBy: body.data.rejectedBy,
+      rejectionReason: body.data.rejectionReason || null,
+    }).where(eq(invDisposalNotesTable.id, id)).returning();
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+const escHtml = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+router.get("/inventory/disposals/:id/certificate", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      disposal: invDisposalNotesTable,
+      branchName: authBranchesTable.name,
+    }).from(invDisposalNotesTable)
+      .leftJoin(authBranchesTable, eq(invDisposalNotesTable.branchId, authBranchesTable.id))
+      .where(eq(invDisposalNotesTable.id, id));
+    if (!rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    const d = { ...rows[0].disposal, branchName: rows[0].branchName };
+    if (d.status !== "approved") { res.status(400).json({ error: "Certificate only available for approved disposals" }); return; }
+
+    const items = (d.items || []) as any[];
+    const BMW_LABELS: Record<string, string> = {
+      yellow: "Category: Yellow (Incineration)",
+      red: "Category: Red (Autoclaving/Microwaving)",
+      white: "Category: White (Translucent, Sharps)",
+      blue: "Category: Blue (Cardboard, Recyclable)",
+      cytotoxic: "Cytotoxic Waste (Schedule I)",
+      chemical: "Chemical Waste",
+      general: "General / Non-hazardous",
+    };
+
+    const itemRows = items.map((it: any, idx: number) => `
+      <tr>
+        <td style="border:1px solid #ccc;padding:6px;text-align:center">${idx + 1}</td>
+        <td style="border:1px solid #ccc;padding:6px">${escHtml(it.itemName)}</td>
+        <td style="border:1px solid #ccc;padding:6px;text-align:center">${escHtml(it.batchNo || "-")}</td>
+        <td style="border:1px solid #ccc;padding:6px;text-align:center">${escHtml(it.expiryDate || "-")}</td>
+        <td style="border:1px solid #ccc;padding:6px;text-align:center">${it.qty}</td>
+        <td style="border:1px solid #ccc;padding:6px;text-align:right">Rs ${(it.qty * parseFloat(it.unitCost || "0")).toFixed(2)}</td>
+        <td style="border:1px solid #ccc;padding:6px">${escHtml(it.reason)}</td>
+        <td style="border:1px solid #ccc;padding:6px;font-size:10px">${escHtml(BMW_LABELS[it.bmwCategory || ""] || it.bmwCategory || "-")}</td>
+      </tr>`).join("");
+
+    const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Disposal Certificate ${d.certificateNumber}</title>
+<style>
+  @media print { body { margin: 0; } .no-print { display: none; } }
+  body { font-family: 'Segoe UI', Arial, sans-serif; max-width: 800px; margin: 20px auto; padding: 20px; color: #1a1a1a; }
+  h1 { text-align: center; font-size: 18px; margin-bottom: 4px; }
+  .sub { text-align: center; font-size: 12px; color: #666; margin-bottom: 20px; }
+  .header-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 20px; font-size: 12px; }
+  .header-grid div { padding: 4px 0; }
+  .label { color: #666; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; }
+  th { background: #f5f5f5; border: 1px solid #ccc; padding: 6px; text-align: left; font-size: 10px; text-transform: uppercase; }
+  .footer { margin-top: 40px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; font-size: 11px; text-align: center; }
+  .sig-line { border-top: 1px solid #999; margin-top: 40px; padding-top: 4px; }
+  .legal { font-size: 9px; color: #888; margin-top: 30px; border-top: 1px solid #eee; padding-top: 8px; }
+  .stamp { border: 2px solid #c00; color: #c00; display: inline-block; padding: 4px 12px; font-weight: bold; font-size: 14px; transform: rotate(-5deg); margin-top: 10px; }
+</style></head><body>
+  <button class="no-print" onclick="window.print()" style="padding:8px 16px;cursor:pointer;margin-bottom:16px">Print Certificate</button>
+  <h1>DISPOSAL CERTIFICATE</h1>
+  <p class="sub">Biomedical Waste Management Rules, 2016 Compliance Document</p>
+  <div style="text-align:center;margin-bottom:16px"><span class="stamp">APPROVED</span></div>
+  <div class="header-grid">
+    <div><span class="label">Certificate No:</span> <strong>${d.certificateNumber}</strong></div>
+    <div><span class="label">Disposal No:</span> <strong>${d.disposalNumber}</strong></div>
+    <div><span class="label">Date:</span> ${d.disposalDate}</div>
+    <div><span class="label">Branch:</span> ${escHtml(d.branchName || "Main")}</div>
+    <div><span class="label">Disposal Type:</span> <strong style="text-transform:uppercase">${escHtml(d.disposalType)}</strong></div>
+    <div><span class="label">BMW Category:</span> ${escHtml(BMW_LABELS[d.bmwCategory || ""] || d.bmwCategory || "N/A")}</div>
+    <div><span class="label">Disposed By:</span> ${escHtml(d.disposedBy || "")}</div>
+    <div><span class="label">Approved By:</span> ${escHtml(d.approvedBy || "")}</div>
+    <div><span class="label">Approval Date:</span> ${d.approvedAt ? new Date(d.approvedAt).toLocaleDateString() : "-"}</div>
+    <div><span class="label">Total Write-off:</span> <strong>Rs ${parseFloat(d.writeOffValue || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong></div>
+  </div>
+  ${d.remarks ? `<div style="font-size:11px;margin-bottom:12px;padding:8px;background:#fafafa;border-radius:4px"><span class="label">Remarks:</span> ${escHtml(d.remarks)}</div>` : ""}
+  <table>
+    <thead><tr><th>#</th><th>Item</th><th>Batch</th><th>Expiry</th><th>Qty</th><th>Value</th><th>Reason</th><th>BMW Cat.</th></tr></thead>
+    <tbody>${itemRows}</tbody>
+    <tfoot><tr><td colspan="5" style="border:1px solid #ccc;padding:6px;text-align:right;font-weight:bold">Total Write-off Value</td>
+      <td style="border:1px solid #ccc;padding:6px;text-align:right;font-weight:bold">Rs ${parseFloat(d.writeOffValue || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+      <td colspan="2" style="border:1px solid #ccc;padding:6px"></td></tr></tfoot>
+  </table>
+  <div class="footer">
+    <div><div class="sig-line">Disposed By</div><div>${escHtml(d.disposedBy || "")}</div></div>
+    <div><div class="sig-line">Approved By (Branch Manager)</div><div>${escHtml(d.approvedBy || "")}</div></div>
+    <div><div class="sig-line">Authorized Signatory</div><div>&nbsp;</div></div>
+  </div>
+  <div class="legal">
+    This certificate is issued in compliance with the Bio-Medical Waste Management Rules, 2016 (as amended) notified by the Ministry of Environment, Forest and Climate Change, Government of India. 
+    All disposed items have been handled as per the prescribed categories and treatment methods. This document serves as a financial write-off record for audit purposes.
+    Generated on: ${new Date().toLocaleString("en-IN")}
+  </div>
+</body></html>`;
+
+    res.setHeader("Content-Type", "text/html");
+    res.send(html);
   } catch (err) { dbError(res, err); }
 });
 
