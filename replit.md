@@ -99,7 +99,12 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
   - Weighted Average Cost (WAC) valuation -- GST-compliant. WAC recalculated on every GRN approval using `(oldQty * oldCost + newQty * newCost) / totalQty`.
   - Item detail drill-down: click any stock row to see all batches/branches, WAC, total value, expiry status.
   - Stock Issue form: department selection, FEFO auto-batch selection, auto-generates issue number (ISS-YYYY-NNNN), records all batch deductions in ledger.
-  - Stock Adjustment: positive/negative qty adjustments with mandatory reason, full audit trail in ledger.
+  - Stock Adjustment: enhanced with dedicated `inv_stock_adjustments` table, approval workflow, predefined reason codes, and full audit trail:
+    - Positive reasons: stock_found, customer_return, patient_return, count_correction_up, transfer_in_manual, opening_balance, other_positive.
+    - Negative reasons: breakage, damage, expiry_writeoff, theft_loss, count_correction_down, spillage, quality_reject, other_negative.
+    - Mandatory authorization (authorizedBy field) and approval workflow (pending -> approved/rejected). Stock only updates on approval.
+    - Auto-generated adjustment numbers (ADJ-YYYY-NNNN). Full audit trail: user, timestamp, reason code + detail, opening/closing qty.
+    - Endpoints: `GET /inventory/adjustments`, `GET /inventory/adjustments/reason-codes`, `POST /inventory/stock/adjust`, `PATCH /inventory/adjustments/:id/approve|reject`.
   - Transaction ledger with filters: transaction type (GRN/issue/transfer/adjustment/return/disposal), date range, branch, item.
   - Ledger shows opening qty, in, out, closing qty per transaction line.
   - Schema: `inv_stock_ledger` has `branch_id`, `opening_qty`, `closing_qty`; `inv_stock_balance` has `branch_id`, `wac_value`.

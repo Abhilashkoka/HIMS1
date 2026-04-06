@@ -2337,7 +2337,7 @@ function GrnTab() {
 
 // ────────── Stock Ledger Tab ──────────
 function StockLedgerTab() {
-  const [view, setView] = useState<"balance" | "ledger" | "issue" | "adjust" | "item-detail">("balance");
+  const [view, setView] = useState<"balance" | "ledger" | "issue" | "adjust" | "adjust-list" | "adjust-detail" | "item-detail">("balance");
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(false);
@@ -2389,15 +2389,54 @@ function StockLedgerTab() {
     onError: (err: any) => alert(err.message),
   });
 
-  const [adjustForm, setAdjustForm] = useState({ itemId: "", batchNo: "", adjustmentQty: "", reason: "", adjustedBy: "", adjustmentDate: new Date().toISOString().split("T")[0] });
+  const POSITIVE_REASONS = [
+    { code: "stock_found", label: "Stock Found" },
+    { code: "customer_return", label: "Customer Return" },
+    { code: "patient_return", label: "Patient Return" },
+    { code: "count_correction_up", label: "Count Correction (Increase)" },
+    { code: "transfer_in_manual", label: "Manual Transfer In" },
+    { code: "opening_balance", label: "Opening Balance" },
+    { code: "other_positive", label: "Other (Positive)" },
+  ];
+  const NEGATIVE_REASONS = [
+    { code: "breakage", label: "Breakage" },
+    { code: "damage", label: "Damage" },
+    { code: "expiry_writeoff", label: "Short Expiry Write-off" },
+    { code: "theft_loss", label: "Theft / Loss" },
+    { code: "count_correction_down", label: "Count Correction (Decrease)" },
+    { code: "spillage", label: "Spillage" },
+    { code: "quality_reject", label: "Quality Reject" },
+    { code: "other_negative", label: "Other (Negative)" },
+  ];
+
+  const [adjustForm, setAdjustForm] = useState({
+    itemId: "", batchNo: "", adjustmentType: "positive" as "positive" | "negative",
+    adjustmentQty: "", reasonCode: "", reasonDetail: "", adjustedBy: "", authorizedBy: "",
+    adjustmentDate: new Date().toISOString().split("T")[0],
+  });
+  const resetAdjustForm = () => setAdjustForm({ itemId: "", batchNo: "", adjustmentType: "positive", adjustmentQty: "", reasonCode: "", reasonDetail: "", adjustedBy: "", authorizedBy: "", adjustmentDate: new Date().toISOString().split("T")[0] });
+
+  const { data: adjustments = [] } = useFetch<any[]>(["inv-adjustments"], "/inventory/adjustments");
+  const [adjDetailView, setAdjDetailView] = useState<any>(null);
+
   const adjustMutation = useMutation({
     mutationFn: (data: any) => fetch(`${API}/inventory/stock/adjust`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
-    onSuccess: (data) => {
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["inv-adjustments"] });
+      setView("adjust-list"); resetAdjustForm();
+    },
+    onError: (err: any) => alert(err.message),
+  });
+
+  const adjActionMutation = useMutation({
+    mutationFn: ({ id, action, payload }: { id: number; action: string; payload: any }) =>
+      fetch(`${API}/inventory/adjustments/${id}/${action}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["inv-adjustments"] });
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
       qc.invalidateQueries({ queryKey: ["inv-ledger"] });
       qc.invalidateQueries({ queryKey: ["inv-stock-summary"] });
-      alert(`Adjustment applied. Opening: ${data.openingQty}, Adjustment: ${data.adjustmentQty > 0 ? "+" : ""}${data.adjustmentQty}, Closing: ${data.closingQty}`);
-      setView("balance"); setAdjustForm({ itemId: "", batchNo: "", adjustmentQty: "", reason: "", adjustedBy: "", adjustmentDate: new Date().toISOString().split("T")[0] });
+      setAdjDetailView(null); setView("adjust-list");
     },
     onError: (err: any) => alert(err.message),
   });
@@ -2497,16 +2536,141 @@ function StockLedgerTab() {
     );
   }
 
-  if (view === "adjust") {
+  if (view === "adjust-list") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold">Adjustment History</h3>
+            <span className="text-xs text-muted-foreground">({adjustments.length} records)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+            <Button size="sm" className="h-8 text-xs" onClick={() => setView("adjust")}><Plus className="h-3.5 w-3.5 mr-1" />New Adjustment</Button>
+          </div>
+        </div>
+
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+              <th className="p-3">Adj #</th><th className="p-3">Item</th><th className="p-3">Type</th>
+              <th className="p-3 text-right">Qty</th><th className="p-3">Reason</th><th className="p-3">Adjusted By</th>
+              <th className="p-3">Authorized By</th><th className="p-3">Status</th><th className="p-3">Actions</th>
+            </tr></thead>
+            <tbody>
+              {adjustments.length === 0 && <tr><td colSpan={9} className="p-8 text-center text-muted-foreground">No adjustments recorded yet</td></tr>}
+              {adjustments.map((a: any) => (
+                <tr key={a.id} className="border-b last:border-0 hover:bg-muted/30 cursor-pointer" onClick={() => { setAdjDetailView(a); setView("adjust-detail"); }}>
+                  <td className="p-3 font-mono text-xs">{a.adjustmentNumber}</td>
+                  <td className="p-3 text-xs">{a.itemName}</td>
+                  <td className="p-3">
+                    <span className={`text-xs px-1.5 py-0.5 rounded ${a.adjustmentType === "positive" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                      {a.adjustmentType === "positive" ? "Positive" : "Negative"}
+                    </span>
+                  </td>
+                  <td className="p-3 text-right font-mono font-medium">{a.adjustmentType === "positive" ? "+" : "-"}{a.adjustmentQty}</td>
+                  <td className="p-3 text-xs">{a.reasonCode.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())}</td>
+                  <td className="p-3 text-xs">{a.adjustedBy}</td>
+                  <td className="p-3 text-xs">{a.authorizedBy}</td>
+                  <td className="p-3"><StatusBadge status={a.status} /></td>
+                  <td className="p-3" onClick={e => e.stopPropagation()}>
+                    <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => { setAdjDetailView(a); setView("adjust-detail"); }}><Eye className="h-3 w-3" /></Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "adjust-detail" && adjDetailView) {
+    const a = adjDetailView;
+    const reasonLabel = a.reasonCode.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold">Stock Adjustment</h3>
-          <Button variant="outline" size="sm" onClick={() => setView("balance")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+          <h3 className="text-base font-semibold">Adjustment: {a.adjustmentNumber}</h3>
+          <Button variant="outline" size="sm" onClick={() => { setView("adjust-list"); setAdjDetailView(null); }}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
         </div>
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800">
-          Use positive values to add stock, negative values to reduce. All adjustments are recorded in the stock ledger with an audit trail.
+
+        <div className="grid grid-cols-4 gap-4 bg-muted/30 rounded-lg p-4 text-sm">
+          <div><span className="text-xs text-muted-foreground block">Item</span><span className="font-medium">{a.itemName}</span></div>
+          <div><span className="text-xs text-muted-foreground block">Item Code</span><span className="font-mono text-xs">{a.itemCode}</span></div>
+          <div><span className="text-xs text-muted-foreground block">Type</span>
+            <span className={`text-xs px-1.5 py-0.5 rounded ${a.adjustmentType === "positive" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+              {a.adjustmentType === "positive" ? "Positive (+)" : "Negative (-)"}
+            </span>
+          </div>
+          <div><span className="text-xs text-muted-foreground block">Status</span><StatusBadge status={a.status} /></div>
+
+          <div><span className="text-xs text-muted-foreground block">Adjustment Qty</span>
+            <span className={`font-semibold ${a.adjustmentType === "positive" ? "text-green-600" : "text-red-600"}`}>{a.adjustmentType === "positive" ? "+" : "-"}{a.adjustmentQty}</span>
+          </div>
+          <div><span className="text-xs text-muted-foreground block">Opening Qty</span>{a.openingQty}</div>
+          <div><span className="text-xs text-muted-foreground block">Closing Qty</span><span className="font-medium">{a.closingQty}</span></div>
+          <div><span className="text-xs text-muted-foreground block">Batch</span>{a.batchNo || "-"}</div>
+
+          <div><span className="text-xs text-muted-foreground block">Reason Code</span><span className="font-medium">{reasonLabel}</span></div>
+          {a.reasonDetail && <div className="col-span-3"><span className="text-xs text-muted-foreground block">Reason Details</span>{a.reasonDetail}</div>}
+          <div><span className="text-xs text-muted-foreground block">Branch</span>{a.branchName || "All / Unassigned"}</div>
+          <div><span className="text-xs text-muted-foreground block">Date</span>{a.adjustmentDate}</div>
+          <div><span className="text-xs text-muted-foreground block">Adjusted By</span>{a.adjustedBy}</div>
+          <div><span className="text-xs text-muted-foreground block">Authorized By</span><span className="font-medium">{a.authorizedBy}</span></div>
+
+          {a.approvedBy && <div><span className="text-xs text-muted-foreground block">{a.status === "rejected" ? "Rejected By" : "Approved By"}</span>{a.approvedBy}</div>}
+          {a.approvedAt && <div><span className="text-xs text-muted-foreground block">{a.status === "rejected" ? "Rejected At" : "Approved At"}</span>{new Date(a.approvedAt).toLocaleString()}</div>}
+          {a.rejectionReason && <div className="col-span-4"><span className="text-xs text-muted-foreground block">Rejection Reason</span><span className="text-red-600">{a.rejectionReason}</span></div>}
         </div>
+
+        {a.status === "pending" && (
+          <div className="flex justify-end gap-2 border-t pt-4">
+            <Button variant="outline" className="text-red-600 border-red-200" onClick={() => {
+              const reason = prompt("Rejection reason:");
+              if (reason) adjActionMutation.mutate({ id: a.id, action: "reject", payload: { rejectedBy: "Admin", reason } });
+            }} disabled={adjActionMutation.isPending}><XCircle className="h-3.5 w-3.5 mr-1" />Reject</Button>
+            <Button onClick={() => adjActionMutation.mutate({ id: a.id, action: "approve", payload: { approvedBy: "Admin" } })} disabled={adjActionMutation.isPending}>
+              <CheckCircle className="h-3.5 w-3.5 mr-1" />{adjActionMutation.isPending ? "Processing..." : "Approve & Apply"}
+            </Button>
+          </div>
+        )}
+
+        {a.status === "approved" && (
+          <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-xs text-green-800">
+            This adjustment has been approved and applied to the stock ledger. Opening: {a.openingQty}, Closing: {a.closingQty}.
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === "adjust") {
+    const activeReasons = adjustForm.adjustmentType === "positive" ? POSITIVE_REASONS : NEGATIVE_REASONS;
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Create Stock Adjustment</h3>
+          <Button variant="outline" size="sm" onClick={() => { setView("adjust-list"); resetAdjustForm(); }}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+
+        <div className="flex gap-2 mb-2">
+          <button className={`px-3 py-1.5 text-xs font-medium rounded border ${adjustForm.adjustmentType === "positive" ? "bg-green-600 text-white border-green-600" : "hover:bg-muted border-border"}`}
+            onClick={() => setAdjustForm({ ...adjustForm, adjustmentType: "positive", reasonCode: "" })}>Positive Adjustment (+)</button>
+          <button className={`px-3 py-1.5 text-xs font-medium rounded border ${adjustForm.adjustmentType === "negative" ? "bg-red-600 text-white border-red-600" : "hover:bg-muted border-border"}`}
+            onClick={() => setAdjustForm({ ...adjustForm, adjustmentType: "negative", reasonCode: "" })}>Negative Adjustment (-)</button>
+        </div>
+
+        {adjustForm.adjustmentType === "positive" ? (
+          <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-xs text-green-800">
+            Positive adjustments add stock: found stock, customer/patient returns, count corrections (upward). Requires authorization and approval before stock is updated.
+          </div>
+        ) : (
+          <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+            Negative adjustments reduce stock: breakage, damage, expiry write-off, theft/loss. Requires authorization and approval before stock is updated.
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-4">
           <div>
             <Label className="text-xs">Item *</Label>
@@ -2520,37 +2684,56 @@ function StockLedgerTab() {
             <Input value={adjustForm.batchNo} onChange={e => setAdjustForm({ ...adjustForm, batchNo: e.target.value })} className="mt-1" placeholder="Leave blank for unbatched" />
           </div>
           <div>
-            <Label className="text-xs">Adjustment Qty * (+ or -)</Label>
-            <Input type="number" value={adjustForm.adjustmentQty} onChange={e => setAdjustForm({ ...adjustForm, adjustmentQty: e.target.value })} className="mt-1" placeholder="+10 or -5" />
+            <Label className="text-xs">Quantity * (always positive)</Label>
+            <Input type="number" min={1} value={adjustForm.adjustmentQty} onChange={e => setAdjustForm({ ...adjustForm, adjustmentQty: e.target.value })} className="mt-1" placeholder="Enter quantity" />
+          </div>
+          <div>
+            <Label className="text-xs">Reason Code *</Label>
+            <Select value={adjustForm.reasonCode} onValueChange={v => setAdjustForm({ ...adjustForm, reasonCode: v })}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select reason" /></SelectTrigger>
+              <SelectContent>{activeReasons.map(r => <SelectItem key={r.code} value={r.code}>{r.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2">
+            <Label className="text-xs">Reason Detail (optional)</Label>
+            <Textarea value={adjustForm.reasonDetail} onChange={e => setAdjustForm({ ...adjustForm, reasonDetail: e.target.value })} className="mt-1" rows={2} placeholder="Additional details about this adjustment" />
           </div>
           <div>
             <Label className="text-xs">Adjusted By *</Label>
-            <Input value={adjustForm.adjustedBy} onChange={e => setAdjustForm({ ...adjustForm, adjustedBy: e.target.value })} className="mt-1" />
+            <Input value={adjustForm.adjustedBy} onChange={e => setAdjustForm({ ...adjustForm, adjustedBy: e.target.value })} className="mt-1" placeholder="Person making the adjustment" />
+          </div>
+          <div>
+            <Label className="text-xs">Authorized By * (supervisor/manager)</Label>
+            <Input value={adjustForm.authorizedBy} onChange={e => setAdjustForm({ ...adjustForm, authorizedBy: e.target.value })} className="mt-1" placeholder="Authorizing supervisor" />
           </div>
           <div>
             <Label className="text-xs">Date *</Label>
             <Input type="date" value={adjustForm.adjustmentDate} onChange={e => setAdjustForm({ ...adjustForm, adjustmentDate: e.target.value })} className="mt-1" />
           </div>
-          <div>
-            <Label className="text-xs">Reason *</Label>
-            <Input value={adjustForm.reason} onChange={e => setAdjustForm({ ...adjustForm, reason: e.target.value })} className="mt-1" placeholder="Damage, count correction, etc." />
-          </div>
         </div>
+
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800">
+          Adjustments require approval before stock is updated. After submission, the adjustment will appear as "Pending" and must be approved to take effect.
+        </div>
+
         <div className="flex justify-end gap-2 pt-2 border-t">
-          <Button variant="outline" onClick={() => setView("balance")}>Cancel</Button>
+          <Button variant="outline" onClick={() => { setView("adjust-list"); resetAdjustForm(); }}>Cancel</Button>
           <Button onClick={() => {
-            if (!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reason || !adjustForm.adjustedBy) return;
+            if (!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reasonCode || !adjustForm.adjustedBy || !adjustForm.authorizedBy) return;
             adjustMutation.mutate({
               itemId: parseInt(adjustForm.itemId),
               branchId: branchFilter ? parseInt(branchFilter) : undefined,
               batchNo: adjustForm.batchNo || undefined,
+              adjustmentType: adjustForm.adjustmentType,
               adjustmentQty: parseInt(adjustForm.adjustmentQty),
-              reason: adjustForm.reason,
+              reasonCode: adjustForm.reasonCode,
+              reasonDetail: adjustForm.reasonDetail || undefined,
               adjustedBy: adjustForm.adjustedBy,
+              authorizedBy: adjustForm.authorizedBy,
               adjustmentDate: adjustForm.adjustmentDate,
             });
-          }} disabled={!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reason || adjustMutation.isPending}>
-            {adjustMutation.isPending ? "Adjusting..." : "Apply Adjustment"}
+          }} disabled={!adjustForm.itemId || !adjustForm.adjustmentQty || !adjustForm.reasonCode || !adjustForm.adjustedBy || !adjustForm.authorizedBy || adjustMutation.isPending}>
+            {adjustMutation.isPending ? "Submitting..." : "Submit for Approval"}
           </Button>
         </div>
       </div>
@@ -2691,8 +2874,8 @@ function StockLedgerTab() {
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
-          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("adjust")}>
-            <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />Adjust
+          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setView("adjust-list")}>
+            <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />Adjustments
           </Button>
           <Button size="sm" className="h-8 text-xs" onClick={() => setView("issue")}>
             <TrendingDown className="h-3.5 w-3.5 mr-1" />Issue Stock

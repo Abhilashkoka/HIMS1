@@ -8,7 +8,7 @@ import {
   invIndentsTable, invIndentItemsTable,
   invPurchaseOrdersTable, invPoItemsTable,
   invGrnTable, invGrnItemsTable,
-  invStockLedgerTable, invStockBalanceTable,
+  invStockLedgerTable, invStockBalanceTable, invStockAdjustmentsTable,
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable,
   invHsnCodesTable,
   departmentsTable,
@@ -1550,19 +1550,55 @@ router.get("/inventory/issues", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── Stock Adjustments (with reason codes + authorization + approval) ───
+const POSITIVE_REASON_CODES = ["stock_found", "customer_return", "patient_return", "count_correction_up", "transfer_in_manual", "opening_balance", "other_positive"];
+const NEGATIVE_REASON_CODES = ["breakage", "damage", "expiry_writeoff", "theft_loss", "count_correction_down", "spillage", "quality_reject", "other_negative"];
+
+router.get("/inventory/adjustments", async (req, res) => {
+  const { status, type } = req.query;
+  try {
+    const conds: any[] = [];
+    if (status && status !== "all") conds.push(eq(invStockAdjustmentsTable.status, status as string));
+    if (type && type !== "all") conds.push(eq(invStockAdjustmentsTable.adjustmentType, type as string));
+
+    const rows = await db.select({
+      adjustment: invStockAdjustmentsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      branchName: authBranchesTable.name,
+    }).from(invStockAdjustmentsTable)
+      .innerJoin(invItemsTable, eq(invStockAdjustmentsTable.itemId, invItemsTable.id))
+      .leftJoin(authBranchesTable, eq(invStockAdjustmentsTable.branchId, authBranchesTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invStockAdjustmentsTable.createdAt));
+
+    res.json(rows.map(r => ({ ...r.adjustment, itemName: r.itemName, itemCode: r.itemCode, branchName: r.branchName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/adjustments/reason-codes", async (_req, res) => {
+  res.json({ positive: POSITIVE_REASON_CODES, negative: NEGATIVE_REASON_CODES });
+});
+
 router.post("/inventory/stock/adjust", async (req, res) => {
   const body = z.object({
     itemId: z.number(),
     branchId: z.number().optional(),
     batchNo: z.string().optional(),
-    adjustmentQty: z.number(),
-    reason: z.string(),
+    adjustmentType: z.enum(["positive", "negative"]),
+    adjustmentQty: z.number().min(1),
+    reasonCode: z.string(),
+    reasonDetail: z.string().optional(),
     adjustedBy: z.string(),
+    authorizedBy: z.string(),
     adjustmentDate: z.string(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const d = body.data;
+    const validCodes = d.adjustmentType === "positive" ? POSITIVE_REASON_CODES : NEGATIVE_REASON_CODES;
+    if (!validCodes.includes(d.reasonCode)) { res.status(400).json({ error: `Invalid reason code '${d.reasonCode}' for ${d.adjustmentType} adjustment` }); return; }
+
     const batchConds: any[] = [eq(invStockBalanceTable.itemId, d.itemId)];
     if (d.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, d.batchNo));
     else batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
@@ -1571,36 +1607,105 @@ router.post("/inventory/stock/adjust", async (req, res) => {
 
     const [existing] = await db.select().from(invStockBalanceTable).where(and(...batchConds)).limit(1);
     const openingQty = existing?.currentQty ?? 0;
-    const newQty = openingQty + d.adjustmentQty;
-    if (newQty < 0) { res.status(400).json({ error: `Adjustment would result in negative stock (current: ${openingQty}, adjustment: ${d.adjustmentQty})` }); return; }
+    const effectiveQty = d.adjustmentType === "positive" ? d.adjustmentQty : -d.adjustmentQty;
+    const closingQty = openingQty + effectiveQty;
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invStockAdjustmentsTable);
+    const adjustmentNumber = `ADJ-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+
+    const [row] = await db.insert(invStockAdjustmentsTable).values({
+      adjustmentNumber,
+      itemId: d.itemId,
+      branchId: d.branchId || null,
+      batchNo: d.batchNo || null,
+      adjustmentType: d.adjustmentType,
+      adjustmentQty: d.adjustmentQty,
+      openingQty,
+      closingQty,
+      reasonCode: d.reasonCode,
+      reasonDetail: d.reasonDetail || null,
+      adjustedBy: d.adjustedBy,
+      authorizedBy: d.authorizedBy,
+      adjustmentDate: d.adjustmentDate,
+      status: "pending",
+    }).returning();
+
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ approvedBy: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [adj] = await db.select().from(invStockAdjustmentsTable).where(eq(invStockAdjustmentsTable.id, id));
+    if (!adj) { res.status(404).json({ error: "Adjustment not found" }); return; }
+    if (adj.status !== "pending") { res.status(400).json({ error: `Cannot approve adjustment in '${adj.status}' status` }); return; }
+
+    const batchConds: any[] = [eq(invStockBalanceTable.itemId, adj.itemId)];
+    if (adj.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, adj.batchNo));
+    else batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
+    if (adj.branchId) batchConds.push(eq(invStockBalanceTable.branchId, adj.branchId));
+    else batchConds.push(sql`${invStockBalanceTable.branchId} IS NULL`);
+
+    const [existing] = await db.select().from(invStockBalanceTable).where(and(...batchConds)).limit(1);
+    const openingQty = existing?.currentQty ?? 0;
+    const effectiveQty = adj.adjustmentType === "positive" ? adj.adjustmentQty : -adj.adjustmentQty;
+    const newQty = openingQty + effectiveQty;
+    if (newQty < 0) { res.status(400).json({ error: `Current stock (${openingQty}) insufficient for reduction of ${adj.adjustmentQty}` }); return; }
 
     if (existing) {
       await db.update(invStockBalanceTable).set({ currentQty: newQty, lastUpdated: new Date() })
         .where(eq(invStockBalanceTable.id, existing.id));
-    } else if (d.adjustmentQty > 0) {
+    } else if (effectiveQty > 0) {
       await db.insert(invStockBalanceTable).values({
-        itemId: d.itemId, branchId: d.branchId || null,
-        batchNo: d.batchNo || null, currentQty: d.adjustmentQty,
+        itemId: adj.itemId, branchId: adj.branchId || null,
+        batchNo: adj.batchNo || null, currentQty: effectiveQty,
       });
-    } else {
-      res.status(400).json({ error: "Cannot reduce stock for non-existent balance record" }); return;
     }
 
     const afterBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
-      .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, d.itemId));
+      .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, adj.itemId));
 
+    const reasonLabel = adj.reasonCode.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
     await db.insert(invStockLedgerTable).values({
-      itemId: d.itemId, branchId: d.branchId || null,
-      batchNo: d.batchNo || null,
-      transactionType: "adjustment", transactionDate: d.adjustmentDate,
-      openingQty, quantityIn: d.adjustmentQty > 0 ? d.adjustmentQty : 0,
-      quantityOut: d.adjustmentQty < 0 ? Math.abs(d.adjustmentQty) : 0,
+      itemId: adj.itemId, branchId: adj.branchId || null,
+      batchNo: adj.batchNo || null,
+      transactionType: "adjustment", transactionRefId: adj.id,
+      transactionDate: adj.adjustmentDate,
+      openingQty, quantityIn: effectiveQty > 0 ? effectiveQty : 0,
+      quantityOut: effectiveQty < 0 ? Math.abs(effectiveQty) : 0,
       closingQty: newQty,
       balanceQty: afterBalance[0]?.total ?? newQty,
-      remarks: `Adjustment: ${d.reason}`, createdBy: d.adjustedBy,
+      remarks: `${adj.adjustmentType === "positive" ? "+" : "-"}${adj.adjustmentQty} | ${reasonLabel}${adj.reasonDetail ? ": " + adj.reasonDetail : ""} | Auth: ${adj.authorizedBy}`,
+      createdBy: body.data.approvedBy,
     });
 
-    res.json({ success: true, openingQty, adjustmentQty: d.adjustmentQty, closingQty: newQty });
+    const [updated] = await db.update(invStockAdjustmentsTable).set({
+      status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date(),
+      openingQty, closingQty: newQty,
+    }).where(eq(invStockAdjustmentsTable.id, id)).returning();
+
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/adjustments/:id/reject", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({ rejectedBy: z.string(), reason: z.string() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [adj] = await db.select().from(invStockAdjustmentsTable).where(eq(invStockAdjustmentsTable.id, id));
+    if (!adj) { res.status(404).json({ error: "Adjustment not found" }); return; }
+    if (adj.status !== "pending") { res.status(400).json({ error: `Cannot reject adjustment in '${adj.status}' status` }); return; }
+
+    const [updated] = await db.update(invStockAdjustmentsTable).set({
+      status: "rejected", approvedBy: body.data.rejectedBy, approvedAt: new Date(), rejectionReason: body.data.reason,
+    }).where(eq(invStockAdjustmentsTable.id, id)).returning();
+    res.json(updated);
   } catch (err) { dbError(res, err); }
 });
 

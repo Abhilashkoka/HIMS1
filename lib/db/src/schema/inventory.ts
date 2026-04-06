@@ -250,6 +250,28 @@ export const invStockBalanceTable = pgTable("inv_stock_balance", {
   lastUpdated: timestamp("last_updated", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const invStockAdjustmentsTable = pgTable("inv_stock_adjustments", {
+  id: serial("id").primaryKey(),
+  adjustmentNumber: varchar("adjustment_number", { length: 30 }).notNull().unique(),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  batchNo: varchar("batch_no", { length: 100 }),
+  adjustmentType: varchar("adjustment_type", { length: 20 }).notNull().default("positive"),
+  adjustmentQty: integer("adjustment_qty").notNull(),
+  openingQty: integer("opening_qty").notNull().default(0),
+  closingQty: integer("closing_qty").notNull().default(0),
+  reasonCode: varchar("reason_code", { length: 50 }).notNull(),
+  reasonDetail: text("reason_detail"),
+  adjustedBy: varchar("adjusted_by", { length: 150 }).notNull(),
+  authorizedBy: varchar("authorized_by", { length: 150 }).notNull(),
+  adjustmentDate: date("adjustment_date").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  rejectionReason: text("rejection_reason"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const invStockTransfersTable = pgTable("inv_stock_transfers", {
   id: serial("id").primaryKey(),
   transferNumber: varchar("transfer_number", { length: 30 }).notNull().unique(),
