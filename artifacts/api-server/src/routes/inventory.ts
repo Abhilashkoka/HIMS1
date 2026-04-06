@@ -644,15 +644,58 @@ router.post("/inventory/indents/consolidate", async (req, res) => {
 });
 
 // ─── Purchase Orders ───
-router.get("/inventory/purchase-orders", async (_req, res) => {
+
+const PO_APPROVAL_THRESHOLD = 100000;
+
+router.get("/inventory/purchase-orders", async (req, res) => {
+  try {
+    const { status, vendorId } = req.query;
+    const conds: any[] = [];
+    if (status && status !== "all") conds.push(eq(invPurchaseOrdersTable.status, status as string));
+    if (vendorId) conds.push(eq(invPurchaseOrdersTable.vendorId, parseInt(vendorId as string)));
+
+    const rows = await db.select({
+      po: invPurchaseOrdersTable,
+      vendorName: invVendorsTable.name,
+      vendorEmail: invVendorsTable.email,
+      branchName: authBranchesTable.name,
+      indentNumber: invIndentsTable.indentNumber,
+    }).from(invPurchaseOrdersTable)
+      .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
+      .leftJoin(authBranchesTable, eq(invPurchaseOrdersTable.branchId, authBranchesTable.id))
+      .leftJoin(invIndentsTable, eq(invPurchaseOrdersTable.indentId, invIndentsTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(invPurchaseOrdersTable.createdAt));
+
+    res.json(rows.map(r => ({
+      ...r.po, vendorName: r.vendorName, vendorEmail: r.vendorEmail,
+      branchName: r.branchName, indentNumber: r.indentNumber,
+      requiresHigherApproval: parseFloat(r.po.grandTotal || "0") > PO_APPROVAL_THRESHOLD,
+    })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/purchase-orders/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const rows = await db.select({
       po: invPurchaseOrdersTable,
       vendorName: invVendorsTable.name,
+      vendorEmail: invVendorsTable.email,
+      vendorPhone: invVendorsTable.phone,
+      vendorGstin: invVendorsTable.gstin,
+      vendorAddress: invVendorsTable.address,
+      branchName: authBranchesTable.name,
+      indentNumber: invIndentsTable.indentNumber,
     }).from(invPurchaseOrdersTable)
       .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
-      .orderBy(desc(invPurchaseOrdersTable.createdAt));
-    res.json(rows.map(r => ({ ...r.po, vendorName: r.vendorName })));
+      .leftJoin(authBranchesTable, eq(invPurchaseOrdersTable.branchId, authBranchesTable.id))
+      .leftJoin(invIndentsTable, eq(invPurchaseOrdersTable.indentId, invIndentsTable.id))
+      .where(eq(invPurchaseOrdersTable.id, id));
+    if (rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    const r = rows[0];
+    res.json({ ...r.po, vendorName: r.vendorName, vendorEmail: r.vendorEmail, vendorPhone: r.vendorPhone, vendorGstin: r.vendorGstin, vendorAddress: r.vendorAddress, branchName: r.branchName, indentNumber: r.indentNumber });
   } catch (err) { dbError(res, err); }
 });
 
@@ -674,17 +717,31 @@ router.get("/inventory/purchase-orders/:id/items", async (req, res) => {
 
 router.post("/inventory/purchase-orders", async (req, res) => {
   const body = z.object({
-    poNumber: z.string(), vendorId: z.number(), indentId: z.number().optional(),
-    orderDate: z.string(), expectedDeliveryDate: z.string().optional(),
+    poNumber: z.string().optional(),
+    branchId: z.number().optional(),
+    vendorId: z.number(),
+    indentId: z.number().optional(),
+    orderDate: z.string(),
+    expectedDeliveryDate: z.string().optional(),
     remarks: z.string().optional(),
+    createdBy: z.string().optional(),
     items: z.array(z.object({
-      itemId: z.number(), quantity: z.number(), unitRate: z.string(),
+      itemId: z.number(),
+      quantity: z.number().min(1),
+      unitRate: z.string(),
       gstRate: z.string().optional(),
-    })),
+      itemRemarks: z.string().optional(),
+    })).min(1),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...poData } = body.data;
+
+    if (!poData.poNumber) {
+      const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invPurchaseOrdersTable);
+      poData.poNumber = `PO-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+    }
+
     let totalAmount = 0, gstAmount = 0;
     const processedItems = items.map(it => {
       const rate = parseFloat(it.unitRate);
@@ -693,17 +750,93 @@ router.post("/inventory/purchase-orders", async (req, res) => {
       const lineGst = lineTotal * gstR / 100;
       totalAmount += lineTotal;
       gstAmount += lineGst;
-      return { ...it, unitRate: it.unitRate, gstRate: it.gstRate || "18", gstAmount: lineGst.toFixed(2), totalAmount: (lineTotal + lineGst).toFixed(2) };
+      return {
+        itemId: it.itemId, quantity: it.quantity, unitRate: it.unitRate,
+        gstRate: it.gstRate || "18", gstAmount: lineGst.toFixed(2),
+        totalAmount: (lineTotal + lineGst).toFixed(2),
+        pendingQty: it.quantity, itemRemarks: it.itemRemarks,
+      };
     });
+
     const [po] = await db.insert(invPurchaseOrdersTable).values({
       ...poData,
       totalAmount: totalAmount.toFixed(2),
       gstAmount: gstAmount.toFixed(2),
       grandTotal: (totalAmount + gstAmount).toFixed(2),
+      deliveryStatus: "pending",
     }).returning();
-    if (processedItems.length > 0) {
-      await db.insert(invPoItemsTable).values(processedItems.map(it => ({ ...it, poId: po.id })));
+
+    await db.insert(invPoItemsTable).values(processedItems.map(it => ({ ...it, poId: po.id })));
+
+    if (poData.indentId) {
+      await db.update(invIndentsTable).set({ status: "converted_to_po" }).where(eq(invIndentsTable.id, poData.indentId));
     }
+
+    res.status(201).json({ ...po, requiresHigherApproval: (totalAmount + gstAmount) > PO_APPROVAL_THRESHOLD });
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "PO number already exists" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.post("/inventory/purchase-orders/from-indent/:indentId", async (req, res) => {
+  const indentId = validId(req.params.indentId);
+  if (!indentId) { res.status(400).json({ error: "Invalid indent ID" }); return; }
+  const body = z.object({
+    vendorId: z.number(),
+    expectedDeliveryDate: z.string().optional(),
+    createdBy: z.string().optional(),
+    remarks: z.string().optional(),
+    gstRate: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, indentId));
+    if (!indent) { res.status(404).json({ error: "Indent not found" }); return; }
+    if (indent.status !== "approved") { res.status(400).json({ error: "Indent must be approved before converting to PO" }); return; }
+
+    const indentItems = await db.select({
+      indentItem: invIndentItemsTable,
+      unitCost: invItemsTable.unitCost,
+    }).from(invIndentItemsTable)
+      .leftJoin(invItemsTable, eq(invIndentItemsTable.itemId, invItemsTable.id))
+      .where(eq(invIndentItemsTable.indentId, indentId));
+
+    if (indentItems.length === 0) { res.status(400).json({ error: "No items in indent" }); return; }
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invPurchaseOrdersTable);
+    const poNumber = `PO-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+    const defaultGst = body.data.gstRate || "18";
+
+    let totalAmount = 0, gstAmount = 0;
+    const poItems = indentItems.map(row => {
+      const qty = row.indentItem.approvedQty ?? row.indentItem.requestedQty;
+      const rate = parseFloat(row.unitCost || "0");
+      const gstR = parseFloat(defaultGst);
+      const lineTotal = qty * rate;
+      const lineGst = lineTotal * gstR / 100;
+      totalAmount += lineTotal;
+      gstAmount += lineGst;
+      return {
+        itemId: row.indentItem.itemId, quantity: qty, unitRate: rate.toFixed(2),
+        gstRate: defaultGst, gstAmount: lineGst.toFixed(2),
+        totalAmount: (lineTotal + lineGst).toFixed(2), pendingQty: qty,
+      };
+    });
+
+    const [po] = await db.insert(invPurchaseOrdersTable).values({
+      poNumber, vendorId: body.data.vendorId, indentId,
+      branchId: indent.branchId, orderDate: new Date().toISOString().split("T")[0],
+      expectedDeliveryDate: body.data.expectedDeliveryDate,
+      totalAmount: totalAmount.toFixed(2), gstAmount: gstAmount.toFixed(2),
+      grandTotal: (totalAmount + gstAmount).toFixed(2),
+      remarks: body.data.remarks, createdBy: body.data.createdBy,
+      deliveryStatus: "pending",
+    }).returning();
+
+    await db.insert(invPoItemsTable).values(poItems.map(it => ({ ...it, poId: po.id })));
+    await db.update(invIndentsTable).set({ status: "converted_to_po" }).where(eq(invIndentsTable.id, indentId));
+
     res.status(201).json(po);
   } catch (err) { dbError(res, err); }
 });
@@ -712,16 +845,137 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
-    status: z.string().optional(), approvedBy: z.string().optional(),
+    status: z.enum(["draft", "submitted", "approved", "rejected", "cancelled"]).optional(),
+    approvedBy: z.string().optional(),
+    approvalComments: z.string().optional(),
+    rejectedReason: z.string().optional(),
     remarks: z.string().optional(),
+    expectedDeliveryDate: z.string().optional(),
+    deliveryStatus: z.enum(["pending", "partial", "complete"]).optional(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const updates: any = { ...body.data };
-    if (body.data.status === "approved") updates.approvedAt = new Date();
+
+    if (body.data.status === "approved") {
+      const [po] = await db.select().from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, id));
+      if (po && parseFloat(po.grandTotal || "0") > PO_APPROVAL_THRESHOLD) {
+        updates.approvalComments = (updates.approvalComments || "") + ` [High-value PO: Rs ${parseFloat(po.grandTotal || "0").toLocaleString()} -- requires org_admin approval]`;
+      }
+      updates.approvedAt = new Date();
+    }
+
+    if (body.data.status === "rejected" && !body.data.rejectedReason) {
+      res.status(400).json({ error: "Rejection reason is required" });
+      return;
+    }
+
     const [row] = await db.update(invPurchaseOrdersTable).set(updates).where(eq(invPurchaseOrdersTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/purchase-orders/:id/delivery", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    items: z.array(z.object({
+      id: z.number(),
+      receivedQty: z.number().min(0),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    for (const it of body.data.items) {
+      const [existing] = await db.select().from(invPoItemsTable).where(eq(invPoItemsTable.id, it.id));
+      if (existing) {
+        const newReceived = it.receivedQty;
+        const pending = existing.quantity - newReceived;
+        await db.update(invPoItemsTable).set({ receivedQty: newReceived, pendingQty: Math.max(0, pending) }).where(eq(invPoItemsTable.id, it.id));
+      }
+    }
+
+    const allItems = await db.select().from(invPoItemsTable).where(eq(invPoItemsTable.poId, id));
+    const allComplete = allItems.every(it => (it.receivedQty ?? 0) >= it.quantity);
+    const anyReceived = allItems.some(it => (it.receivedQty ?? 0) > 0);
+    const deliveryStatus = allComplete ? "complete" : anyReceived ? "partial" : "pending";
+
+    const [row] = await db.update(invPurchaseOrdersTable).set({ deliveryStatus }).where(eq(invPurchaseOrdersTable.id, id)).returning();
+    res.json({ ...row, deliveryStatus });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/purchase-orders/:id/pdf", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const poRows = await db.select({
+      po: invPurchaseOrdersTable,
+      vendorName: invVendorsTable.name,
+      vendorEmail: invVendorsTable.email,
+      vendorPhone: invVendorsTable.phone,
+      vendorGstin: invVendorsTable.gstin,
+      vendorAddress: invVendorsTable.address,
+      branchName: authBranchesTable.name,
+    }).from(invPurchaseOrdersTable)
+      .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
+      .leftJoin(authBranchesTable, eq(invPurchaseOrdersTable.branchId, authBranchesTable.id))
+      .where(eq(invPurchaseOrdersTable.id, id));
+    if (poRows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    const poData = poRows[0];
+
+    const poItems = await db.select({
+      poItem: invPoItemsTable, itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode, unitOfMeasure: invItemsTable.unitOfMeasure,
+    }).from(invPoItemsTable)
+      .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
+      .where(eq(invPoItemsTable.poId, id));
+
+    const orgRows = await db.execute(sql`SELECT * FROM org_settings LIMIT 1`);
+    const org = (orgRows as any).rows?.[0] || {};
+
+    res.setHeader("Content-Type", "text/html");
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PO ${poData.po.poNumber}</title>
+    <style>body{font-family:Arial,sans-serif;margin:20px;color:#1e293b}h1{font-size:18px;margin:0}
+    .header{display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px}
+    .org{font-size:11px;color:#64748b} table{width:100%;border-collapse:collapse;margin:12px 0}
+    th,td{border:1px solid #e2e8f0;padding:6px 8px;text-size:12px;text-align:left}
+    th{background:#f1f5f9;font-size:11px;text-transform:uppercase}
+    .right{text-align:right} .total-row{font-weight:bold;background:#f8fafc}
+    .section{margin:14px 0} .label{font-size:11px;color:#64748b;margin-bottom:2px}
+    .value{font-size:13px} .footer{margin-top:40px;border-top:1px solid #e2e8f0;padding-top:12px;font-size:11px;color:#64748b}
+    @media print{body{margin:0} .no-print{display:none}}</style></head><body>
+    <div class="header"><div><h1>PURCHASE ORDER</h1><div class="org">${org.organization_name || "Hospital"}<br/>${org.gstin ? "GSTIN: " + org.gstin : ""}</div></div>
+    <div style="text-align:right"><div style="font-size:14px;font-weight:bold">${poData.po.poNumber}</div>
+    <div style="font-size:12px">Date: ${poData.po.orderDate}</div>
+    <div style="font-size:12px">Status: ${poData.po.status}</div></div></div>
+    <div style="display:flex;gap:40px" class="section">
+    <div style="flex:1"><div class="label">Vendor</div><div class="value"><strong>${poData.vendorName}</strong><br/>
+    ${poData.vendorAddress || ""}<br/>${poData.vendorPhone ? "Ph: " + poData.vendorPhone : ""}
+    ${poData.vendorGstin ? "<br/>GSTIN: " + poData.vendorGstin : ""}
+    ${poData.vendorEmail ? "<br/>Email: " + poData.vendorEmail : ""}</div></div>
+    <div style="flex:1"><div class="label">Ship To</div><div class="value">${poData.branchName || "Main Branch"}<br/>
+    Expected Delivery: ${poData.po.expectedDeliveryDate || "TBD"}</div></div></div>
+    <table><thead><tr><th>#</th><th>Code</th><th>Item</th><th>UoM</th><th class="right">Qty</th>
+    <th class="right">Rate</th><th class="right">GST %</th><th class="right">GST Amt</th><th class="right">Total</th></tr></thead><tbody>
+    ${poItems.map((it, i) => `<tr><td>${i + 1}</td><td>${it.itemCode}</td><td>${it.itemName}</td>
+    <td>${it.unitOfMeasure}</td><td class="right">${it.poItem.quantity}</td>
+    <td class="right">Rs ${parseFloat(it.poItem.unitRate).toFixed(2)}</td>
+    <td class="right">${it.poItem.gstRate}%</td>
+    <td class="right">Rs ${parseFloat(it.poItem.gstAmount || "0").toFixed(2)}</td>
+    <td class="right">Rs ${parseFloat(it.poItem.totalAmount).toFixed(2)}</td></tr>`).join("")}
+    <tr class="total-row"><td colspan="7"></td><td class="right">Sub Total</td><td class="right">Rs ${parseFloat(poData.po.totalAmount || "0").toLocaleString()}</td></tr>
+    <tr class="total-row"><td colspan="7"></td><td class="right">GST</td><td class="right">Rs ${parseFloat(poData.po.gstAmount || "0").toLocaleString()}</td></tr>
+    <tr class="total-row"><td colspan="7"></td><td class="right">Grand Total</td><td class="right">Rs ${parseFloat(poData.po.grandTotal || "0").toLocaleString()}</td></tr>
+    </tbody></table>
+    ${poData.po.remarks ? `<div class="section"><div class="label">Remarks</div><div class="value">${poData.po.remarks}</div></div>` : ""}
+    <div class="footer"><div style="display:flex;justify-content:space-between"><div>Prepared by: ${poData.po.createdBy || "N/A"}</div>
+    <div>Approved by: ${poData.po.approvedBy || "Pending"}</div></div>
+    <div style="margin-top:30px;text-align:center">This is a computer-generated document.</div></div>
+    <div class="no-print" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:8px 24px;background:#0f172a;color:white;border:none;border-radius:4px;cursor:pointer">Print / Save as PDF</button></div>
+    </body></html>`;
+    res.send(html);
   } catch (err) { dbError(res, err); }
 });
 

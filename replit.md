@@ -72,6 +72,14 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
   - Status filter dropdown (all/draft/submitted/approved/rejected/converted_to_po).
   - Central store consolidation: select 2+ approved indents, consolidate items (summing quantities across branches) with estimated cost calculation for PO creation.
   - Schema: `inv_indents` has `branch_id`, `approval_comments`, `rejected_reason`, `auto_generated`; `inv_indent_items` has `current_stock`, `reorder_level`.
+- **Purchase Orders (PO)**: Full PO lifecycle (draft -> approved/rejected -> delivery tracking). Features:
+  - Manual PO creation with vendor selection, branch assignment, multi-item line items with per-item GST slab selection (0/5/12/18/28%), auto-calculated GST and grand total. Auto-number (PO-YYYY-NNNN).
+  - Generate PO from approved indent via `/inventory/purchase-orders/from-indent/:indentId` -- pulls indent items with approved quantities and item costs, applies default GST rate, auto-marks indent as `converted_to_po`.
+  - Tiered approval workflow: POs over Rs 100,000 threshold flagged as high-value requiring org_admin approval. Approval comments and mandatory rejection reason fields.
+  - PO PDF generation via `/inventory/purchase-orders/:id/pdf` -- printable HTML with org info, vendor details, line items with GST breakdown, totals, prepared/approved by.
+  - Partial delivery tracking: per-item received qty updates via `/inventory/purchase-orders/:id/delivery`, auto-calculates pending qty and delivery status (pending/partial/complete).
+  - Status filter dropdown, from-indent source display, delivery status badges.
+  - Schema: `inv_purchase_orders` has `branch_id`, `approval_comments`, `rejected_reason`, `delivery_status`, `created_by`; `inv_po_items` has `pending_qty`, `item_remarks`.
 
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.

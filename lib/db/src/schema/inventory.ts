@@ -144,6 +144,7 @@ export const invIndentItemsTable = pgTable("inv_indent_items", {
 export const invPurchaseOrdersTable = pgTable("inv_purchase_orders", {
   id: serial("id").primaryKey(),
   poNumber: varchar("po_number", { length: 30 }).notNull().unique(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
   indentId: integer("indent_id").references(() => invIndentsTable.id),
   orderDate: date("order_date").notNull(),
@@ -155,6 +156,10 @@ export const invPurchaseOrdersTable = pgTable("inv_purchase_orders", {
   remarks: text("remarks"),
   approvedBy: varchar("approved_by", { length: 150 }),
   approvedAt: timestamp("approved_at", { withTimezone: true }),
+  approvalComments: text("approval_comments"),
+  rejectedReason: text("rejected_reason"),
+  deliveryStatus: varchar("delivery_status", { length: 20 }).default("pending"),
+  createdBy: varchar("created_by", { length: 150 }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -168,6 +173,8 @@ export const invPoItemsTable = pgTable("inv_po_items", {
   gstAmount: numeric("gst_amount", { precision: 12, scale: 2 }).default("0"),
   totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull(),
   receivedQty: integer("received_qty").default(0),
+  pendingQty: integer("pending_qty").default(0),
+  itemRemarks: text("item_remarks"),
 });
 
 export const invGrnTable = pgTable("inv_grn", {
