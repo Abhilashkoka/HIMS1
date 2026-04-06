@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
-import { eq, desc, and, sql, gte, lte, ilike, asc } from "drizzle-orm";
+import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import {
   invCategoriesTable, invItemsTable, invVendorsTable,
   invIndentsTable, invIndentItemsTable,
@@ -9,6 +9,7 @@ import {
   invGrnTable, invGrnItemsTable,
   invStockLedgerTable, invStockBalanceTable,
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable,
+  invHsnCodesTable,
   departmentsTable,
 } from "@workspace/db";
 
@@ -105,34 +106,59 @@ router.post("/inventory/categories", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── HSN/SAC Lookup ───
+router.get("/inventory/hsn-codes", async (req, res) => {
+  const search = req.query.search as string | undefined;
+  const codeType = req.query.codeType as string | undefined;
+  try {
+    const conds = [eq(invHsnCodesTable.isActive, true)];
+    if (search) conds.push(sql`(${invHsnCodesTable.code} ILIKE ${'%' + search + '%'} OR ${invHsnCodesTable.description} ILIKE ${'%' + search + '%'})`);
+    if (codeType) conds.push(eq(invHsnCodesTable.codeType, codeType));
+    const rows = await db.select().from(invHsnCodesTable).where(and(...conds)).orderBy(invHsnCodesTable.code);
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
 // ─── Items ───
 router.get("/inventory/items", async (req, res) => {
   const search = req.query.search as string | undefined;
   const categoryId = req.query.categoryId ? parseInt(req.query.categoryId as string) : undefined;
+  const subCategoryId = req.query.subCategoryId ? parseInt(req.query.subCategoryId as string) : undefined;
   const itemType = req.query.itemType as string | undefined;
+  const expiryTracked = req.query.expiryTracked as string | undefined;
+  const batchTracked = req.query.batchTracked as string | undefined;
   try {
+    const subCatTable = aliasedTable(invCategoriesTable, "sub_cat");
     let q = db.select({
       item: invItemsTable,
       categoryName: invCategoriesTable.name,
+      subCategoryName: subCatTable.name,
       stockQty: sql<number>`coalesce((SELECT sum(current_qty) FROM inv_stock_balance WHERE item_id = ${invItemsTable.id}), 0)::int`,
     }).from(invItemsTable)
       .leftJoin(invCategoriesTable, eq(invItemsTable.categoryId, invCategoriesTable.id))
+      .leftJoin(subCatTable, eq(invItemsTable.subCategoryId, subCatTable.id))
       .orderBy(invItemsTable.name)
       .$dynamic();
     const conds = [];
-    if (search) conds.push(ilike(invItemsTable.name, `%${search}%`));
+    if (search) conds.push(sql`(${invItemsTable.name} ILIKE ${'%' + search + '%'} OR ${invItemsTable.itemCode} ILIKE ${'%' + search + '%'} OR ${invItemsTable.genericName} ILIKE ${'%' + search + '%'})`);
     if (categoryId) conds.push(eq(invItemsTable.categoryId, categoryId));
+    if (subCategoryId) conds.push(eq(invItemsTable.subCategoryId, subCategoryId));
     if (itemType) conds.push(eq(invItemsTable.itemType, itemType));
+    if (expiryTracked === "true") conds.push(eq(invItemsTable.isExpiryTracked, true));
+    if (expiryTracked === "false") conds.push(eq(invItemsTable.isExpiryTracked, false));
+    if (batchTracked === "true") conds.push(eq(invItemsTable.isBatchTracked, true));
+    if (batchTracked === "false") conds.push(eq(invItemsTable.isBatchTracked, false));
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
-    res.json(rows.map(r => ({ ...r.item, categoryName: r.categoryName, stockQty: r.stockQty })));
+    res.json(rows.map(r => ({ ...r.item, categoryName: r.categoryName, subCategoryName: r.subCategoryName, stockQty: r.stockQty })));
   } catch (err) { dbError(res, err); }
 });
 
 router.post("/inventory/items", async (req, res) => {
   const body = z.object({
     itemCode: z.string(), name: z.string(), genericName: z.string().optional(),
-    categoryId: z.number().optional(), unitOfMeasure: z.string().optional(),
+    categoryId: z.number().optional(), subCategoryId: z.number().optional(),
+    unitOfMeasure: z.string().optional(),
     hsnCode: z.string().optional(), gstRate: z.string().optional(),
     reorderLevel: z.number().optional(), maxLevel: z.number().optional(), minLevel: z.number().optional(),
     isExpiryTracked: z.boolean().optional(), isBatchTracked: z.boolean().optional(),
@@ -143,6 +169,42 @@ router.post("/inventory/items", async (req, res) => {
   try {
     const [row] = await db.insert(invItemsTable).values(body.data).returning();
     res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/items/bulk-import", async (req, res) => {
+  const body = z.object({
+    items: z.array(z.object({
+      itemCode: z.string(), name: z.string(), genericName: z.string().optional(),
+      categoryId: z.number().optional(), subCategoryId: z.number().optional(),
+      unitOfMeasure: z.string().optional(),
+      hsnCode: z.string().optional(), gstRate: z.string().optional(),
+      reorderLevel: z.number().optional(), maxLevel: z.number().optional(), minLevel: z.number().optional(),
+      isExpiryTracked: z.boolean().optional(), isBatchTracked: z.boolean().optional(),
+      storageCondition: z.string().optional(), itemType: z.string().optional(),
+      manufacturer: z.string().optional(), unitCost: z.string().optional(), mrp: z.string().optional(),
+    })),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const results = { imported: 0, skipped: 0, errors: [] as string[] };
+    for (const item of body.data.items) {
+      try {
+        await db.insert(invItemsTable).values(item);
+        results.imported++;
+      } catch (err: any) {
+        if (err?.message?.includes("duplicate") || err?.code === "23505") {
+          results.skipped++;
+          results.errors.push(`${item.itemCode}: duplicate item code`);
+        } else if (err?.code === "23503") {
+          results.errors.push(`${item.itemCode}: invalid category or reference`);
+        } else {
+          console.error(`Bulk import error for ${item.itemCode}:`, err);
+          results.errors.push(`${item.itemCode}: import failed`);
+        }
+      }
+    }
+    res.json(results);
   } catch (err) { dbError(res, err); }
 });
 

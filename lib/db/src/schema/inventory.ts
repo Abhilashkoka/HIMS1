@@ -11,12 +11,22 @@ export const invCategoriesTable = pgTable("inv_categories", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const invHsnCodesTable = pgTable("inv_hsn_codes", {
+  id: serial("id").primaryKey(),
+  code: varchar("code", { length: 20 }).notNull().unique(),
+  description: varchar("description", { length: 500 }).notNull(),
+  gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("18"),
+  codeType: varchar("code_type", { length: 10 }).notNull().default("hsn"),
+  isActive: boolean("is_active").notNull().default(true),
+});
+
 export const invItemsTable = pgTable("inv_items", {
   id: serial("id").primaryKey(),
   itemCode: varchar("item_code", { length: 30 }).notNull().unique(),
   name: varchar("name", { length: 250 }).notNull(),
   genericName: varchar("generic_name", { length: 250 }),
   categoryId: integer("category_id").references(() => invCategoriesTable.id),
+  subCategoryId: integer("sub_category_id").references(() => invCategoriesTable.id),
   unitOfMeasure: varchar("unit_of_measure", { length: 30 }).notNull().default("Nos"),
   hsnCode: varchar("hsn_code", { length: 20 }),
   gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).default("18"),
