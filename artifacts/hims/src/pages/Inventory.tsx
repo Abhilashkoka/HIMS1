@@ -220,27 +220,49 @@ function DashboardTab() {
             <div className="border rounded-lg p-4">
               <h3 className="text-sm font-semibold mb-4">Stock Value by Type</h3>
               {typeData.length > 0 ? (
-                <ResponsiveContainer width="100%" height={220}>
-                  <BarChart data={typeData}>
-                    <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-                    <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => fmtCurrency(v)} />
-                    <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
-                    <Bar dataKey="value" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+                <>
+                  <ResponsiveContainer width="100%" height={190}>
+                    <BarChart data={typeData}>
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                      <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => fmtCurrency(v)} />
+                      <Tooltip formatter={(v: number) => `Rs ${fmtCurrency(v)}`} />
+                      <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                        {typeData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                  <div className="flex flex-wrap gap-3 mt-2 justify-center">
+                    {typeData.map((d: any, i: number) => (
+                      <div key={i} className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                        <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
+                        {d.name}
+                      </div>
+                    ))}
+                  </div>
+                </>
               ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
             </div>
             <div className="border rounded-lg p-4">
               <h3 className="text-sm font-semibold mb-4">Items by Category</h3>
               {catData.length > 0 ? (
-                <ResponsiveContainer width="100%" height={220}>
-                  <PieChart>
-                    <Pie data={catData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80} label={({ name, value }: any) => `${name}: ${value}`}>
-                      {catData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                    </Pie>
-                    <Tooltip />
-                  </PieChart>
-                </ResponsiveContainer>
+                <>
+                  <ResponsiveContainer width="100%" height={190}>
+                    <PieChart>
+                      <Pie data={catData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80} label={({ name, value }: any) => `${name}: ${value}`}>
+                        {catData.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                      </Pie>
+                      <Tooltip />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="flex flex-wrap gap-3 mt-2 justify-center">
+                    {catData.map((d: any, i: number) => (
+                      <div key={i} className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                        <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
+                        {d.name}
+                      </div>
+                    ))}
+                  </div>
+                </>
               ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
             </div>
           </div>
