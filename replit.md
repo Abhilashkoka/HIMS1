@@ -62,6 +62,16 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
 - **Categories**: 15 top-level categories + 44 sub-categories (hospital + retail).
 - **Stock**: 65 items across pharmaceuticals, surgical, equipment, pathology consumables, and radiology consumables with 6 vendors.
 - **Vendor Master**: Full vendor management with GSTIN/PAN, payment terms, lead time, vendor type, rating. Vendor detail view with 4 tabs (Overview, Item Mapping, Rate Contracts, Performance). Vendor-item mapping with preferred vendor flags and vendor item codes. Rate contract management with validity dates, min/max order qty, GST rates, and terms. Vendor performance tracking with monthly on-time delivery %, rejection rate, quality/delivery/overall scores, and trend charts. 38 vendor-item mappings, 19 rate contracts, 33 monthly performance records seeded.
+- **Indents / Purchase Requisitions**: Full indent lifecycle (draft -> submitted -> approved/rejected -> converted_to_po). Features:
+  - Department-level indent creation UI with branch assignment, priority (normal/urgent/critical), auto-number generation (IND-YYYY-NNNN).
+  - Auto-suggest items below reorder level via `/inventory/shortage-items` endpoint; one-click add with suggested replenishment quantities.
+  - Item search with instant add to indent; quantity editing in-line.
+  - Auto-generate indent from all shortage items via `/inventory/indents/auto-generate`.
+  - HOD/Branch Manager approval workflow: review page with per-item approved quantity editing, approval comments field.
+  - Reject with mandatory reason; rejection reason displayed in detail view.
+  - Status filter dropdown (all/draft/submitted/approved/rejected/converted_to_po).
+  - Central store consolidation: select 2+ approved indents, consolidate items (summing quantities across branches) with estimated cost calculation for PO creation.
+  - Schema: `inv_indents` has `branch_id`, `approval_comments`, `rejected_reason`, `auto_generated`; `inv_indent_items` has `current_stock`, `reorder_level`.
 
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.
