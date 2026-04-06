@@ -25,6 +25,7 @@ import IpdPatient from "@/pages/IpdPatient";
 import OperationTheater from "@/pages/OperationTheater";
 import HumanResources from "@/pages/HumanResources";
 import Inventory from "@/pages/Inventory";
+import Administration from "@/pages/Administration";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -73,6 +74,7 @@ function ProtectedRoutes() {
         <Route path="/appointments" component={Appointments} />
         <Route path="/inventory" component={Inventory} />
         <Route path="/hr" component={HumanResources} />
+        <Route path="/admin" component={Administration} />
         <Route path="/settings" component={Settings} />
         <Route component={NotFound} />
       </Switch>

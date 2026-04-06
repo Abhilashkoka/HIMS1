@@ -66,8 +66,16 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.
 
+### Administration / Master Setup Module
+A dedicated Administration page (`/admin`) with 4 tabs for managing core hospital configuration:
+- **Organisation Profile**: Legal identity (GSTIN, PAN, CIN, Drug License, Registration No.), org type (hospital/clinic/nursing home/etc.), contact details. Stored in `org_settings` table.
+- **Branch Management**: Full CRUD for hospital branches/clinics/warehouses. Branch types (headquarters, branch, clinic, health_center, diagnostic_center, warehouse), central warehouse flag, user count per branch. Stored in `auth_branches` table with `branch_type`, `is_central_warehouse`, `email` columns.
+- **User Management**: Admin UI to list, create, edit users and reset passwords. Role-based filtering, branch assignment. All 9 RBAC roles available. Strict Zod validation with `z.enum(ROLES)`.
+- **Department Master**: Grid-based department management with active/inactive toggling. 26 departments seeded including clinical (General Medicine, Cardiology, ICU, OT, NICU) and support (CSSD, Laundry, Dietary, Housekeeping, Biomedical Engineering, Ambulance).
+- **Security**: All admin API routes protected with `requireAuth` + `requireRole("org_admin", "branch_admin")`. Strict Zod schemas with `.strict()` on all mutation endpoints. Frontend sends Bearer tokens via `authFetch` utility reading from `localStorage("hims_access_token")`.
+
 ### Database Schema
-Comprises 66+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, inventory management, authentication, and AI-related embeddings.
+Comprises 68+ tables covering all aspects of HIMS, including patient data, departmental information, appointments, billing, pathology, radiology, OT, HR management, inventory management, authentication, administration (org_settings), and AI-related embeddings.
 
 # External Dependencies
 

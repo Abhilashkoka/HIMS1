@@ -45,6 +45,7 @@ const MODULE_MAP: Record<string, string> = {
   "/doctors": "doctors",
   "/inventory": "inventory",
   "/hr": "hr",
+  "/admin": "settings",
   "/settings": "settings",
 };
 
@@ -61,6 +62,7 @@ const navigation = [
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Human Resources", href: "/hr", icon: Building2 },
+  { name: "Administration", href: "/admin", icon: Shield },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
 

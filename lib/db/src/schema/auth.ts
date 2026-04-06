@@ -1,14 +1,38 @@
 import { pgTable, serial, varchar, text, boolean, timestamp, integer } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 
+export const orgSettingsTable = pgTable("org_settings", {
+  id: serial("id").primaryKey(),
+  orgName: varchar("org_name", { length: 300 }).notNull().default("MedCore Hospital"),
+  orgType: varchar("org_type", { length: 50 }).notNull().default("hospital"),
+  logoUrl: varchar("logo_url", { length: 500 }),
+  gstin: varchar("gstin", { length: 20 }),
+  pan: varchar("pan", { length: 15 }),
+  cin: varchar("cin", { length: 25 }),
+  drugLicenseNo: varchar("drug_license_no", { length: 50 }),
+  registrationNo: varchar("registration_no", { length: 50 }),
+  address: text("address"),
+  city: varchar("city", { length: 100 }),
+  state: varchar("state", { length: 100 }),
+  pincode: varchar("pincode", { length: 10 }),
+  country: varchar("country", { length: 100 }).default("India"),
+  phone: varchar("phone", { length: 20 }),
+  email: varchar("email", { length: 200 }),
+  website: varchar("website", { length: 300 }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const authBranchesTable = pgTable("auth_branches", {
   id: serial("id").primaryKey(),
   code: varchar("code", { length: 20 }).notNull().unique(),
   name: varchar("name", { length: 200 }).notNull(),
+  branchType: varchar("branch_type", { length: 30 }).default("branch"),
+  isCentralWarehouse: boolean("is_central_warehouse").notNull().default(false),
   address: text("address"),
   city: varchar("city", { length: 100 }),
   state: varchar("state", { length: 100 }),
   phone: varchar("phone", { length: 20 }),
+  email: varchar("email", { length: 200 }),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

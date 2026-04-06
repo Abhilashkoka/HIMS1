@@ -1,0 +1,645 @@
+import { useState, useMemo, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import {
+  Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
+  Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
+  Check, X, ChevronRight,
+} from "lucide-react";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+function getAuthHeaders(): Record<string, string> {
+  const token = localStorage.getItem("hims_access_token");
+  return token ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
+}
+
+function authFetch(url: string, opts?: RequestInit) {
+  return fetch(url, { ...opts, headers: { ...getAuthHeaders(), ...opts?.headers } });
+}
+
+function useFetch<T>(key: string[], url: string) {
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+}
+
+const tabs = [
+  { value: "org", label: "Organisation", icon: <Building2 className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "branches", label: "Branches", icon: <GitBranch className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "users", label: "Users", icon: <Users className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "departments", label: "Departments", icon: <Layers className="h-3.5 w-3.5 mr-1.5" /> },
+];
+
+const ORG_TYPES = [
+  { value: "hospital", label: "Hospital" },
+  { value: "multi_specialty", label: "Multi-Specialty Hospital" },
+  { value: "clinic", label: "Clinic" },
+  { value: "nursing_home", label: "Nursing Home" },
+  { value: "diagnostic_center", label: "Diagnostic Center" },
+  { value: "research_center", label: "Research Center" },
+];
+
+const BRANCH_TYPES = [
+  { value: "headquarters", label: "Headquarters" },
+  { value: "branch", label: "Branch" },
+  { value: "clinic", label: "Clinic" },
+  { value: "health_center", label: "Health Center" },
+  { value: "diagnostic_center", label: "Diagnostic Center" },
+  { value: "warehouse", label: "Warehouse" },
+];
+
+function OrgTab() {
+  const { data: org, isLoading } = useFetch<any>(["admin-org"], "/admin/org");
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Record<string, any>>({});
+
+  useEffect(() => {
+    if (org) {
+      setForm({
+        orgName: org.orgName || "",
+        orgType: org.orgType || "hospital",
+        gstin: org.gstin || "",
+        pan: org.pan || "",
+        cin: org.cin || "",
+        drugLicenseNo: org.drugLicenseNo || "",
+        registrationNo: org.registrationNo || "",
+        address: org.address || "",
+        city: org.city || "",
+        state: org.state || "",
+        pincode: org.pincode || "",
+        country: org.country || "India",
+        phone: org.phone || "",
+        email: org.email || "",
+        website: org.website || "",
+      });
+    }
+  }, [org]);
+
+  const saveOrg = useMutation({
+    mutationFn: (data: any) => authFetch(`${API}/admin/org`, { method: "PATCH", body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-org"] }); toast({ title: "Organisation details saved" }); },
+    onError: () => { toast({ title: "Failed to save", variant: "destructive" }); },
+  });
+
+  const upd = (k: string, v: any) => setForm(p => ({ ...p, [k]: v }));
+
+  if (isLoading) return <div className="space-y-4"><div className="h-8 w-48 bg-muted animate-pulse rounded" /><div className="h-64 bg-muted animate-pulse rounded-lg" /></div>;
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Organisation Profile</CardTitle>
+          <CardDescription>Legal identity, registration numbers, and contact details.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid grid-cols-3 gap-4">
+            <div className="col-span-2 space-y-2">
+              <Label>Organisation Name</Label>
+              <Input value={form.orgName || ""} onChange={e => upd("orgName", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Organisation Type</Label>
+              <Select value={form.orgType || "hospital"} onValueChange={v => upd("orgType", v)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {ORG_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <Label>GSTIN</Label>
+              <Input value={form.gstin || ""} onChange={e => upd("gstin", e.target.value)} placeholder="27AABCM1234F1Z5" />
+            </div>
+            <div className="space-y-2">
+              <Label>PAN</Label>
+              <Input value={form.pan || ""} onChange={e => upd("pan", e.target.value)} placeholder="AABCM1234F" />
+            </div>
+            <div className="space-y-2">
+              <Label>CIN</Label>
+              <Input value={form.cin || ""} onChange={e => upd("cin", e.target.value)} placeholder="U85100MH2020PTC123456" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <Label>Drug License No.</Label>
+              <Input value={form.drugLicenseNo || ""} onChange={e => upd("drugLicenseNo", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Registration No.</Label>
+              <Input value={form.registrationNo || ""} onChange={e => upd("registrationNo", e.target.value)} />
+            </div>
+          </div>
+
+          <hr className="my-2" />
+
+          <div className="space-y-2">
+            <Label>Address</Label>
+            <Textarea value={form.address || ""} onChange={e => upd("address", e.target.value)} rows={2} />
+          </div>
+          <div className="grid grid-cols-4 gap-4">
+            <div className="space-y-2">
+              <Label>City</Label>
+              <Input value={form.city || ""} onChange={e => upd("city", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>State</Label>
+              <Input value={form.state || ""} onChange={e => upd("state", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Pincode</Label>
+              <Input value={form.pincode || ""} onChange={e => upd("pincode", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Country</Label>
+              <Input value={form.country || ""} onChange={e => upd("country", e.target.value)} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <Label>Phone</Label>
+              <Input value={form.phone || ""} onChange={e => upd("phone", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Email</Label>
+              <Input value={form.email || ""} onChange={e => upd("email", e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Website</Label>
+              <Input value={form.website || ""} onChange={e => upd("website", e.target.value)} />
+            </div>
+          </div>
+
+          <Button onClick={() => saveOrg.mutate(form)} disabled={saveOrg.isPending}>
+            {saveOrg.isPending ? "Saving..." : "Save Organisation Details"}
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function BranchesTab() {
+  const { data: branches = [], isLoading } = useFetch<any[]>(["admin-branches"], "/admin/branches");
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
+  const [form, setForm] = useState<Record<string, any>>({});
+
+  const filtered = useMemo(() => {
+    if (!search) return branches;
+    const s = search.toLowerCase();
+    return branches.filter((b: any) => b.name.toLowerCase().includes(s) || b.code.toLowerCase().includes(s) || (b.city || "").toLowerCase().includes(s));
+  }, [branches, search]);
+
+  const saveBranch = useMutation({
+    mutationFn: (data: any) => {
+      const url = editing ? `${API}/admin/branches/${editing.id}` : `${API}/admin/branches`;
+      const method = editing ? "PATCH" : "POST";
+      return authFetch(url, { method, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || "Failed"); }); return r.json(); });
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-branches"] }); setDialogOpen(false); setEditing(null); setForm({}); toast({ title: editing ? "Branch updated" : "Branch created" }); },
+    onError: (err: any) => { toast({ title: err.message || "Failed to save", variant: "destructive" }); },
+  });
+
+  const openCreate = () => { setEditing(null); setForm({ code: "", name: "", branchType: "branch", isCentralWarehouse: false, address: "", city: "", state: "", phone: "", email: "" }); setDialogOpen(true); };
+  const openEdit = (b: any) => { setEditing(b); setForm({ code: b.code, name: b.name, branchType: b.branchType || "branch", isCentralWarehouse: b.isCentralWarehouse || false, address: b.address || "", city: b.city || "", state: b.state || "", phone: b.phone || "", email: b.email || "" }); setDialogOpen(true); };
+  const upd = (k: string, v: any) => setForm(p => ({ ...p, [k]: v }));
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="relative w-72">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input placeholder="Search branches..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+        </div>
+        <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Branch</Button>
+      </div>
+
+      {isLoading ? (
+        <div className="space-y-2">{[1,2,3].map(i => <div key={i} className="h-16 bg-muted animate-pulse rounded-lg" />)}</div>
+      ) : (
+        <div className="grid gap-3">
+          {filtered.map((b: any) => (
+            <Card key={b.id} className="hover:shadow-sm transition-shadow cursor-pointer" onClick={() => openEdit(b)}>
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-4">
+                    <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center">
+                      <GitBranch className="h-5 w-5 text-primary" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{b.name}</span>
+                        <Badge variant="outline" className="text-xs">{b.code}</Badge>
+                        {b.isCentralWarehouse && <Badge variant="secondary" className="text-xs">Central Warehouse</Badge>}
+                      </div>
+                      <div className="flex items-center gap-3 mt-0.5 text-xs text-muted-foreground">
+                        {b.city && <span className="flex items-center gap-1"><MapPin className="h-3 w-3" />{b.city}{b.state ? `, ${b.state}` : ""}</span>}
+                        {b.phone && <span className="flex items-center gap-1"><Phone className="h-3 w-3" />{b.phone}</span>}
+                        <span className="flex items-center gap-1"><Users className="h-3 w-3" />{b.userCount || 0} users</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={b.isActive ? "default" : "secondary"} className="text-xs">{b.isActive ? "Active" : "Inactive"}</Badge>
+                    <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+          {filtered.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">No branches found.</p>}
+        </div>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>{editing ? "Edit Branch" : "Add Branch"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><Label>Branch Code</Label><Input value={form.code || ""} onChange={e => upd("code", e.target.value)} disabled={!!editing} placeholder="BR-EAST" /></div>
+              <div className="space-y-2"><Label>Branch Name</Label><Input value={form.name || ""} onChange={e => upd("name", e.target.value)} placeholder="East Wing Clinic" /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Branch Type</Label>
+                <Select value={form.branchType || "branch"} onValueChange={v => upd("branchType", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{BRANCH_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-end gap-2 pb-1">
+                <Switch checked={form.isCentralWarehouse || false} onCheckedChange={v => upd("isCentralWarehouse", v)} />
+                <Label className="text-sm">Central Warehouse</Label>
+              </div>
+            </div>
+            <div className="space-y-2"><Label>Address</Label><Textarea value={form.address || ""} onChange={e => upd("address", e.target.value)} rows={2} /></div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><Label>City</Label><Input value={form.city || ""} onChange={e => upd("city", e.target.value)} /></div>
+              <div className="space-y-2"><Label>State</Label><Input value={form.state || ""} onChange={e => upd("state", e.target.value)} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><Label>Phone</Label><Input value={form.phone || ""} onChange={e => upd("phone", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Email</Label><Input value={form.email || ""} onChange={e => upd("email", e.target.value)} /></div>
+            </div>
+            {editing && (
+              <div className="flex items-center gap-2">
+                <Switch checked={form.isActive ?? true} onCheckedChange={v => upd("isActive", v)} />
+                <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+              <Button onClick={() => saveBranch.mutate(form)} disabled={saveBranch.isPending}>{saveBranch.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function UsersTab() {
+  const { data: users = [], isLoading } = useFetch<any[]>(["admin-users"], "/admin/users");
+  const { data: branches = [] } = useFetch<any[]>(["admin-branches"], "/admin/branches");
+  const { data: roles = [] } = useFetch<any[]>(["admin-roles"], "/admin/roles");
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
+  const [resetUser, setResetUser] = useState<any>(null);
+  const [form, setForm] = useState<Record<string, any>>({});
+  const [newPassword, setNewPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+
+  const filtered = useMemo(() => {
+    let list = users;
+    if (search) { const s = search.toLowerCase(); list = list.filter((u: any) => u.fullName.toLowerCase().includes(s) || u.username.toLowerCase().includes(s) || (u.email || "").toLowerCase().includes(s)); }
+    if (roleFilter !== "all") list = list.filter((u: any) => u.role === roleFilter);
+    return list;
+  }, [users, search, roleFilter]);
+
+  const saveUser = useMutation({
+    mutationFn: (data: any) => {
+      const url = editing ? `${API}/admin/users/${editing.id}` : `${API}/admin/users`;
+      const method = editing ? "PATCH" : "POST";
+      return authFetch(url, { method, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || "Failed"); }); return r.json(); });
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-users"] }); setDialogOpen(false); setEditing(null); setForm({}); toast({ title: editing ? "User updated" : "User created" }); },
+    onError: (err: any) => { toast({ title: err.message || "Failed to save", variant: "destructive" }); },
+  });
+
+  const resetPasswordMut = useMutation({
+    mutationFn: ({ id, newPassword }: { id: number; newPassword: string }) =>
+      authFetch(`${API}/admin/users/${id}/reset-password`, { method: "POST", body: JSON.stringify({ newPassword }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    onSuccess: () => { setResetOpen(false); setResetUser(null); setNewPassword(""); toast({ title: "Password reset successfully" }); },
+    onError: () => { toast({ title: "Failed to reset password", variant: "destructive" }); },
+  });
+
+  const openCreate = () => { setEditing(null); setForm({ username: "", password: "", fullName: "", email: "", phone: "", role: "receptionist", branchId: undefined }); setDialogOpen(true); };
+  const openEdit = (u: any) => { setEditing(u); setForm({ fullName: u.fullName, email: u.email || "", phone: u.phone || "", role: u.role, branchId: u.branchId || undefined, isActive: u.isActive }); setDialogOpen(true); };
+  const openReset = (u: any) => { setResetUser(u); setNewPassword(""); setResetOpen(true); };
+  const upd = (k: string, v: any) => setForm(p => ({ ...p, [k]: v }));
+
+  const ROLE_COLORS: Record<string, string> = {
+    org_admin: "bg-red-50 text-red-700 border-red-200",
+    branch_admin: "bg-orange-50 text-orange-700 border-orange-200",
+    doctor: "bg-blue-50 text-blue-700 border-blue-200",
+    nurse: "bg-green-50 text-green-700 border-green-200",
+    receptionist: "bg-purple-50 text-purple-700 border-purple-200",
+    pharmacist: "bg-teal-50 text-teal-700 border-teal-200",
+    lab_tech: "bg-cyan-50 text-cyan-700 border-cyan-200",
+    store_keeper: "bg-amber-50 text-amber-700 border-amber-200",
+    accountant: "bg-indigo-50 text-indigo-700 border-indigo-200",
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="relative w-72">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input placeholder="Search users..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+          </div>
+          <Select value={roleFilter} onValueChange={setRoleFilter}>
+            <SelectTrigger className="w-44"><SelectValue placeholder="All Roles" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Roles</SelectItem>
+              {(roles as any[]).map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add User</Button>
+      </div>
+
+      {isLoading ? (
+        <div className="space-y-2">{[1,2,3].map(i => <div key={i} className="h-14 bg-muted animate-pulse rounded-lg" />)}</div>
+      ) : (
+        <div className="border rounded-lg overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50">
+              <tr className="text-left">
+                <th className="px-4 py-2.5 font-medium text-muted-foreground">User</th>
+                <th className="px-4 py-2.5 font-medium text-muted-foreground">Role</th>
+                <th className="px-4 py-2.5 font-medium text-muted-foreground">Branch</th>
+                <th className="px-4 py-2.5 font-medium text-muted-foreground">Status</th>
+                <th className="px-4 py-2.5 font-medium text-muted-foreground">Last Login</th>
+                <th className="px-4 py-2.5 font-medium text-muted-foreground text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {filtered.map((u: any) => (
+                <tr key={u.id} className="hover:bg-muted/30">
+                  <td className="px-4 py-2.5">
+                    <div>
+                      <p className="font-medium">{u.fullName}</p>
+                      <p className="text-xs text-muted-foreground">@{u.username}{u.email ? ` / ${u.email}` : ""}</p>
+                    </div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${ROLE_COLORS[u.role] || "bg-gray-50 text-gray-700 border-gray-200"}`}>
+                      <ShieldCheck className="h-3 w-3 mr-1" />
+                      {u.role.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-muted-foreground">{u.branchName || "All"}</td>
+                  <td className="px-4 py-2.5">
+                    <Badge variant={u.isActive ? "default" : "secondary"} className="text-xs">{u.isActive ? "Active" : "Inactive"}</Badge>
+                  </td>
+                  <td className="px-4 py-2.5 text-xs text-muted-foreground">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleDateString() : "Never"}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => openEdit(u)}><Pencil className="h-3.5 w-3.5" /></Button>
+                      <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => openReset(u)}><KeyRound className="h-3.5 w-3.5" /></Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {filtered.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">No users found.</p>}
+        </div>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>{editing ? "Edit User" : "Add User"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            {!editing && (
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2"><Label>Username</Label><Input value={form.username || ""} onChange={e => upd("username", e.target.value)} placeholder="john.doe" /></div>
+                <div className="space-y-2">
+                  <Label>Password</Label>
+                  <div className="relative">
+                    <Input type={showPassword ? "text" : "password"} value={form.password || ""} onChange={e => upd("password", e.target.value)} placeholder="Min 6 characters" />
+                    <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2" onClick={() => setShowPassword(!showPassword)}>
+                      {showPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="space-y-2"><Label>Full Name</Label><Input value={form.fullName || ""} onChange={e => upd("fullName", e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><Label>Email</Label><Input value={form.email || ""} onChange={e => upd("email", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Phone</Label><Input value={form.phone || ""} onChange={e => upd("phone", e.target.value)} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Role</Label>
+                <Select value={form.role || "receptionist"} onValueChange={v => upd("role", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{(roles as any[]).map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Branch</Label>
+                <Select value={form.branchId?.toString() || "none"} onValueChange={v => upd("branchId", v === "none" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue placeholder="All Branches" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">All Branches</SelectItem>
+                    {(branches as any[]).map(b => <SelectItem key={b.id} value={b.id.toString()}>{b.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {editing && (
+              <div className="flex items-center gap-2">
+                <Switch checked={form.isActive ?? true} onCheckedChange={v => upd("isActive", v)} />
+                <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+              <Button onClick={() => saveUser.mutate(form)} disabled={saveUser.isPending}>{saveUser.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={resetOpen} onOpenChange={setResetOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Reset Password</DialogTitle></DialogHeader>
+          {resetUser && (
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">Set a new password for <strong>{resetUser.fullName}</strong> (@{resetUser.username}).</p>
+              <div className="space-y-2">
+                <Label>New Password</Label>
+                <div className="relative">
+                  <Input type={showPassword ? "text" : "password"} value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Min 6 characters" />
+                  <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2" onClick={() => setShowPassword(!showPassword)}>
+                    {showPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                  </button>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setResetOpen(false)}>Cancel</Button>
+                <Button onClick={() => resetPasswordMut.mutate({ id: resetUser.id, newPassword })} disabled={resetPasswordMut.isPending || newPassword.length < 6}>
+                  {resetPasswordMut.isPending ? "Resetting..." : "Reset Password"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function DepartmentsTab() {
+  const { data: departments = [], isLoading } = useFetch<any[]>(["admin-departments"], "/admin/departments");
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
+  const [form, setForm] = useState<Record<string, any>>({});
+
+  const filtered = useMemo(() => {
+    if (!search) return departments;
+    const s = search.toLowerCase();
+    return departments.filter((d: any) => d.name.toLowerCase().includes(s) || (d.description || "").toLowerCase().includes(s));
+  }, [departments, search]);
+
+  const saveDept = useMutation({
+    mutationFn: (data: any) => {
+      const url = editing ? `${API}/admin/departments/${editing.id}` : `${API}/admin/departments`;
+      const method = editing ? "PATCH" : "POST";
+      return authFetch(url, { method, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || "Failed"); }); return r.json(); });
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-departments"] }); setDialogOpen(false); setEditing(null); setForm({}); toast({ title: editing ? "Department updated" : "Department created" }); },
+    onError: (err: any) => { toast({ title: err.message || "Failed to save", variant: "destructive" }); },
+  });
+
+  const openCreate = () => { setEditing(null); setForm({ name: "", description: "" }); setDialogOpen(true); };
+  const openEdit = (d: any) => { setEditing(d); setForm({ name: d.name, description: d.description || "", isActive: d.isActive }); setDialogOpen(true); };
+
+  const activeCount = departments.filter((d: any) => d.isActive).length;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="relative w-72">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input placeholder="Search departments..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
+          </div>
+          <span className="text-xs text-muted-foreground">{activeCount} active / {departments.length} total</span>
+        </div>
+        <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Department</Button>
+      </div>
+
+      {isLoading ? (
+        <div className="grid grid-cols-3 gap-3">{[1,2,3,4,5,6].map(i => <div key={i} className="h-20 bg-muted animate-pulse rounded-lg" />)}</div>
+      ) : (
+        <div className="grid grid-cols-3 gap-3">
+          {filtered.map((d: any) => (
+            <Card key={d.id} className={`hover:shadow-sm transition-shadow cursor-pointer ${!d.isActive ? "opacity-60" : ""}`} onClick={() => openEdit(d)}>
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-medium text-sm">{d.name}</span>
+                  {d.isActive ? <Check className="h-3.5 w-3.5 text-green-600" /> : <X className="h-3.5 w-3.5 text-muted-foreground" />}
+                </div>
+                <p className="text-xs text-muted-foreground line-clamp-2">{d.description || "No description"}</p>
+              </CardContent>
+            </Card>
+          ))}
+          {filtered.length === 0 && <p className="text-sm text-muted-foreground text-center py-8 col-span-3">No departments found.</p>}
+        </div>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>{editing ? "Edit Department" : "Add Department"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2"><Label>Department Name</Label><Input value={form.name || ""} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="Dermatology" /></div>
+            <div className="space-y-2"><Label>Description</Label><Textarea value={form.description || ""} onChange={e => setForm(p => ({ ...p, description: e.target.value }))} rows={2} /></div>
+            {editing && (
+              <div className="flex items-center gap-2">
+                <Switch checked={form.isActive ?? true} onCheckedChange={v => setForm(p => ({ ...p, isActive: v }))} />
+                <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+              <Button onClick={() => saveDept.mutate(form)} disabled={saveDept.isPending}>{saveDept.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export default function Administration() {
+  const [activeTab, setActiveTab] = useState("org");
+
+  return (
+    <div className="p-8 max-w-6xl">
+      <div className="mb-8">
+        <h1 className="text-2xl font-bold tracking-tight">Administration</h1>
+        <p className="text-muted-foreground">Manage organisation profile, branches, users, and departments.</p>
+      </div>
+
+      <div className="flex gap-1 bg-muted p-1 rounded-lg mb-6 w-fit">
+        {tabs.map(t => (
+          <button
+            key={t.value}
+            onClick={() => setActiveTab(t.value)}
+            className={`flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              activeTab === t.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t.icon}{t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === "org" && <OrgTab />}
+      {activeTab === "branches" && <BranchesTab />}
+      {activeTab === "users" && <UsersTab />}
+      {activeTab === "departments" && <DepartmentsTab />}
+    </div>
+  );
+}
