@@ -12,6 +12,7 @@ import {
   hrTrainingProgramsTable, hrCertificationsTable, hrTrainingAssignmentsTable,
   hrComplianceRecordsTable,
   hrSeparationsTable, hrClearanceItemsTable, hrFnfSettlementsTable,
+  hrAppraisalCyclesTable, hrKrasTable, hrAppraisalsTable,
   departmentsTable,
 } from "@workspace/db";
 
@@ -971,6 +972,267 @@ router.patch("/hr/fnf/:id", async (req, res) => {
     const [row] = await db.update(hrFnfSettlementsTable).set(updates).where(eq(hrFnfSettlementsTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Appraisal Cycles ───
+router.get("/hr/appraisal-cycles", async (_req, res) => {
+  try {
+    const rows = await db.select().from(hrAppraisalCyclesTable).orderBy(desc(hrAppraisalCyclesTable.createdAt));
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/appraisal-cycles", async (req, res) => {
+  try {
+    const body = z.object({
+      title: z.string().min(1),
+      type: z.string().optional(),
+      startDate: z.string().min(1),
+      endDate: z.string().min(1),
+      status: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const [row] = await db.insert(hrAppraisalCyclesTable).values(stripNulls(body.data)).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/appraisal-cycles/:id", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const allowed = ["title", "type", "startDate", "endDate", "status"];
+    const updates: any = {};
+    for (const k of allowed) { if (req.body[k] !== undefined) updates[k] = req.body[k]; }
+    const [row] = await db.update(hrAppraisalCyclesTable).set(updates).where(eq(hrAppraisalCyclesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Appraisals ───
+router.get("/hr/appraisals", async (req, res) => {
+  try {
+    const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
+    const status = req.query.status as string | undefined;
+
+    let query = db.select({
+      appraisal: hrAppraisalsTable,
+      employeeFirst: hrEmployeesTable.firstName,
+      employeeLast: hrEmployeesTable.lastName,
+      employeeCode: hrEmployeesTable.employeeCode,
+      department: departmentsTable.name,
+    }).from(hrAppraisalsTable)
+      .leftJoin(hrEmployeesTable, eq(hrAppraisalsTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .orderBy(desc(hrAppraisalsTable.createdAt))
+      .$dynamic();
+
+    const conditions = [];
+    if (cycleId) conditions.push(eq(hrAppraisalsTable.cycleId, cycleId));
+    if (status) conditions.push(eq(hrAppraisalsTable.status, status));
+    if (conditions.length) query = query.where(and(...conditions));
+
+    const rows = await query;
+    res.json(rows.map(r => ({ ...r.appraisal, employeeName: `${r.employeeFirst} ${r.employeeLast}`, employeeCode: r.employeeCode, department: r.department })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/appraisals", async (req, res) => {
+  try {
+    const body = z.object({
+      employeeId: z.number(),
+      cycleId: z.number(),
+      peerReviewerId: z.number().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const [row] = await db.insert(hrAppraisalsTable).values(stripNulls(body.data)).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/appraisals/bulk-create", async (req, res) => {
+  try {
+    const body = z.object({
+      cycleId: z.number(),
+      employeeIds: z.array(z.number()).min(1),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const values = body.data.employeeIds.map(eid => ({ employeeId: eid, cycleId: body.data.cycleId }));
+    const rows = await db.insert(hrAppraisalsTable).values(values).onConflictDoNothing().returning();
+    res.status(201).json({ created: rows.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/hr/appraisals/:id", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const rows = await db.select({
+      appraisal: hrAppraisalsTable,
+      employeeFirst: hrEmployeesTable.firstName,
+      employeeLast: hrEmployeesTable.lastName,
+      employeeCode: hrEmployeesTable.employeeCode,
+      department: departmentsTable.name,
+      designation: hrDesignationsTable.title,
+    }).from(hrAppraisalsTable)
+      .leftJoin(hrEmployeesTable, eq(hrAppraisalsTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
+      .where(eq(hrAppraisalsTable.id, id));
+    if (!rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const r = rows[0];
+    const kras = await db.select().from(hrKrasTable).where(and(eq(hrKrasTable.employeeId, r.appraisal.employeeId), eq(hrKrasTable.cycleId, r.appraisal.cycleId))).orderBy(hrKrasTable.id);
+
+    let peerName = null;
+    if (r.appraisal.peerReviewerId) {
+      const [peer] = await db.select({ firstName: hrEmployeesTable.firstName, lastName: hrEmployeesTable.lastName }).from(hrEmployeesTable).where(eq(hrEmployeesTable.id, r.appraisal.peerReviewerId));
+      if (peer) peerName = `${peer.firstName} ${peer.lastName}`;
+    }
+
+    res.json({
+      ...r.appraisal,
+      employeeName: `${r.employeeFirst} ${r.employeeLast}`,
+      employeeCode: r.employeeCode,
+      department: r.department,
+      designation: r.designation,
+      peerReviewerName: peerName,
+      kras,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/appraisals/:id/self-assess", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      selfRating: z.number().min(0).max(10),
+      selfComments: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    if (existing.status !== "pending") { res.status(400).json({ error: "Self-assessment only allowed in pending status" }); return; }
+
+    const [row] = await db.update(hrAppraisalsTable).set({
+      selfRating: body.data.selfRating.toFixed(2),
+      selfComments: body.data.selfComments || null,
+      selfSubmittedAt: new Date(),
+      status: "self-assessed",
+    }).where(eq(hrAppraisalsTable.id, id)).returning();
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/appraisals/:id/peer-review", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      peerReviewerId: z.number().optional(),
+      peerRating: z.number().min(0).max(10),
+      peerComments: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    if (existing.status !== "self-assessed") { res.status(400).json({ error: "Peer review only after self-assessment" }); return; }
+
+    const updates: any = {
+      peerRating: body.data.peerRating.toFixed(2),
+      peerComments: body.data.peerComments || null,
+      peerSubmittedAt: new Date(),
+      status: "peer-reviewed",
+    };
+    if (body.data.peerReviewerId) updates.peerReviewerId = body.data.peerReviewerId;
+
+    const [row] = await db.update(hrAppraisalsTable).set(updates).where(eq(hrAppraisalsTable.id, id)).returning();
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/appraisals/:id/hod-signoff", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      hodRating: z.number().min(0).max(10),
+      hodComments: z.string().optional(),
+      finalRating: z.number().min(0).max(10),
+      recommendation: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    if (existing.status !== "peer-reviewed") { res.status(400).json({ error: "HOD sign-off only after peer review" }); return; }
+
+    const [row] = await db.update(hrAppraisalsTable).set({
+      hodRating: body.data.hodRating.toFixed(2),
+      hodComments: body.data.hodComments || null,
+      hodSignedOffAt: new Date(),
+      finalRating: body.data.finalRating.toFixed(2),
+      recommendation: body.data.recommendation || null,
+      status: "completed",
+    }).where(eq(hrAppraisalsTable.id, id)).returning();
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── KRAs ───
+router.get("/hr/kras", async (req, res) => {
+  try {
+    const employeeId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+    const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
+    let query = db.select().from(hrKrasTable).orderBy(hrKrasTable.id).$dynamic();
+    const conditions = [];
+    if (employeeId) conditions.push(eq(hrKrasTable.employeeId, employeeId));
+    if (cycleId) conditions.push(eq(hrKrasTable.cycleId, cycleId));
+    if (conditions.length) query = query.where(and(...conditions));
+    const rows = await query;
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/kras", async (req, res) => {
+  try {
+    const body = z.object({
+      employeeId: z.number(),
+      cycleId: z.number(),
+      title: z.string().min(1),
+      description: optStr,
+      weightage: z.number().min(0).max(100).optional(),
+      target: optStr,
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const [row] = await db.insert(hrKrasTable).values(stripNulls(body.data)).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/kras/:id", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const allowed = ["title", "description", "weightage", "target", "achievement", "selfScore", "reviewerScore"];
+    const updates: any = {};
+    for (const k of allowed) { if (req.body[k] !== undefined) updates[k] = req.body[k]; }
+    const [row] = await db.update(hrKrasTable).set(updates).where(eq(hrKrasTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/hr/kras/:id", async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    await db.delete(hrKrasTable).where(eq(hrKrasTable.id, id));
+    res.json({ success: true });
   } catch (err) { dbError(res, err); }
 });
 

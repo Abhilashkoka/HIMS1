@@ -312,6 +312,54 @@ export const hrFnfSettlementsTable = pgTable("hr_fnf_settlements", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// ─── Performance Appraisal ───
+export const hrAppraisalCyclesTable = pgTable("hr_appraisal_cycles", {
+  id: serial("id").primaryKey(),
+  title: varchar("title", { length: 200 }).notNull(),
+  type: varchar("type", { length: 30 }).notNull().default("annual"),
+  startDate: date("start_date").notNull(),
+  endDate: date("end_date").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("draft"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hrKrasTable = pgTable("hr_kras", {
+  id: serial("id").primaryKey(),
+  employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
+  cycleId: integer("cycle_id").notNull().references(() => hrAppraisalCyclesTable.id),
+  title: varchar("title", { length: 300 }).notNull(),
+  description: text("description"),
+  weightage: numeric("weightage", { precision: 5, scale: 2 }).notNull().default("0"),
+  target: text("target"),
+  achievement: text("achievement"),
+  selfScore: numeric("self_score", { precision: 4, scale: 2 }),
+  reviewerScore: numeric("reviewer_score", { precision: 4, scale: 2 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hrAppraisalsTable = pgTable("hr_appraisals", {
+  id: serial("id").primaryKey(),
+  employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
+  cycleId: integer("cycle_id").notNull().references(() => hrAppraisalCyclesTable.id),
+  status: varchar("status", { length: 30 }).notNull().default("pending"),
+  selfRating: numeric("self_rating", { precision: 4, scale: 2 }),
+  selfComments: text("self_comments"),
+  selfSubmittedAt: timestamp("self_submitted_at", { withTimezone: true }),
+  peerReviewerId: integer("peer_reviewer_id").references(() => hrEmployeesTable.id),
+  peerRating: numeric("peer_rating", { precision: 4, scale: 2 }),
+  peerComments: text("peer_comments"),
+  peerSubmittedAt: timestamp("peer_submitted_at", { withTimezone: true }),
+  hodRating: numeric("hod_rating", { precision: 4, scale: 2 }),
+  hodComments: text("hod_comments"),
+  hodSignedOffAt: timestamp("hod_signed_off_at", { withTimezone: true }),
+  finalRating: numeric("final_rating", { precision: 4, scale: 2 }),
+  recommendation: varchar("recommendation", { length: 50 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type HrAppraisalCycle = typeof hrAppraisalCyclesTable.$inferSelect;
+export type HrKra = typeof hrKrasTable.$inferSelect;
+export type HrAppraisal = typeof hrAppraisalsTable.$inferSelect;
 export type HrSeparation = typeof hrSeparationsTable.$inferSelect;
 export type HrClearanceItem = typeof hrClearanceItemsTable.$inferSelect;
 export type HrFnfSettlement = typeof hrFnfSettlementsTable.$inferSelect;
