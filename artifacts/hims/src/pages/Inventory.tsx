@@ -4476,6 +4476,15 @@ const REPORT_LIST = [
   { id: "vendor-performance", label: "Vendor Performance", desc: "Delivery, quality and value analysis per vendor" },
 ];
 
+const GST_REPORT_LIST = [
+  { id: "purchase-register", label: "Purchase Register", desc: "GSTR-2A reconciliation ready -- invoice-wise purchase data with GST breakup" },
+  { id: "purchase-register-hsn", label: "HSN-wise Summary", desc: "HSN code grouped purchase summary for GST returns" },
+  { id: "itc-tracking", label: "ITC Tracking", desc: "Input Tax Credit claiming, reversal & GSTR-2A match status" },
+  { id: "itc-summary", label: "ITC Period Summary", desc: "Financial year / return period wise ITC summary" },
+  { id: "gst-rate-summary", label: "GST Rate Summary", desc: "Rate-wise (0%, 5%, 12%, 18%, 28%) tax aggregation" },
+  { id: "hsn-item-map", label: "HSN/SAC Mapping", desc: "Item master with HSN code and GST rate coverage" },
+];
+
 type ReportColumn = { key: string; label: string; align?: string; render?: (v: any, row: any) => React.ReactNode };
 
 function getPlainValue(col: ReportColumn, row: any): string | number {
@@ -4615,6 +4624,18 @@ function ReportsTab() {
 
   const setFilter = (key: string, val: string) => setFilters(prev => ({ ...prev, [key]: val }));
 
+  const gstApiPath = (rpt: string) => {
+    const gstPaths: Record<string, string> = {
+      "purchase-register": "inventory/reports/purchase-register",
+      "purchase-register-hsn": "inventory/reports/purchase-register-hsn",
+      "itc-tracking": "inventory/gst/itc",
+      "itc-summary": "inventory/gst/itc-summary",
+      "gst-rate-summary": "inventory/gst/rate-summary",
+      "hsn-item-map": "inventory/gst/hsn-items",
+    };
+    return gstPaths[rpt] || `inventory/reports/${rpt}`;
+  };
+
   const runReport = async (reportId?: string) => {
     const rpt = reportId || activeReport;
     if (!rpt) return;
@@ -4622,7 +4643,7 @@ function ReportsTab() {
     try {
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([k, v]) => { if (v && v !== "all") params.set(k, v); });
-      const resp = await fetch(`${API}/inventory/reports/${rpt}?${params}`);
+      const resp = await fetch(`${API}/${gstApiPath(rpt)}?${params}`);
       if (!resp.ok) throw new Error("Failed");
       setReportData(await resp.json());
       setReportError(null);
@@ -4644,21 +4665,37 @@ function ReportsTab() {
 
   if (!activeReport) {
     return (
-      <div className="space-y-4">
-        <h2 className="text-base font-semibold">Standard Reports</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {REPORT_LIST.map(r => (
-            <button key={r.id} onClick={() => selectReport(r.id)} className="text-left border rounded-lg p-4 hover:border-blue-400 hover:bg-blue-50/30 transition-all group">
-              <h3 className="text-sm font-semibold group-hover:text-blue-700">{r.label}</h3>
-              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{r.desc}</p>
-            </button>
-          ))}
+      <div className="space-y-6">
+        <div className="space-y-3">
+          <h2 className="text-base font-semibold">Standard Reports</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {REPORT_LIST.map(r => (
+              <button key={r.id} onClick={() => selectReport(r.id)} className="text-left border rounded-lg p-4 hover:border-blue-400 hover:bg-blue-50/30 transition-all group">
+                <h3 className="text-sm font-semibold group-hover:text-blue-700">{r.label}</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{r.desc}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold">GST Compliance</h2>
+            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-green-100 text-green-800">Indian GST</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {GST_REPORT_LIST.map(r => (
+              <button key={r.id} onClick={() => selectReport(r.id)} className="text-left border rounded-lg p-4 hover:border-green-400 hover:bg-green-50/30 transition-all group border-green-100">
+                <h3 className="text-sm font-semibold group-hover:text-green-700">{r.label}</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{r.desc}</p>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     );
   }
 
-  const rptMeta = REPORT_LIST.find(r => r.id === activeReport);
+  const rptMeta = REPORT_LIST.find(r => r.id === activeReport) || GST_REPORT_LIST.find(r => r.id === activeReport);
   const rows = Array.isArray(reportData) ? reportData : reportData?.rows || [];
   const summary = reportData?.summary;
 
@@ -4810,6 +4847,91 @@ function ReportsTab() {
         { key: "qc_failures", label: "QC Fail", align: "right" },
         { key: "quality_score", label: "Quality %", align: "right" },
         { key: "performance_score", label: "Score", align: "right" },
+      ];
+      case "purchase-register": return [
+        { key: "invoice_date", label: "Invoice Date" },
+        { key: "invoice_number", label: "Invoice #" },
+        { key: "grn_number", label: "GRN #" },
+        { key: "vendor_name", label: "Vendor" },
+        { key: "vendor_gstin", label: "GSTIN" },
+        { key: "place_of_supply", label: "Place of Supply" },
+        { key: "supply_type", label: "Supply Type" },
+        { key: "hsn_codes", label: "HSN Codes" },
+        { key: "taxable_amount", label: "Taxable", align: "right" },
+        { key: "cgst_amount", label: "CGST", align: "right" },
+        { key: "sgst_amount", label: "SGST", align: "right" },
+        { key: "igst_amount", label: "IGST", align: "right" },
+        { key: "total_gst", label: "Total GST", align: "right" },
+        { key: "invoice_amount", label: "Invoice Value", align: "right" },
+        { key: "itc_status", label: "ITC Status" },
+        { key: "gstr2a_matched", label: "GSTR-2A", render: (v: any) => v ? "Matched" : "Unmatched" },
+      ];
+      case "purchase-register-hsn": return [
+        { key: "hsn_code", label: "HSN/SAC" },
+        { key: "item_description", label: "Description" },
+        { key: "gst_rate", label: "GST Rate %", align: "right" },
+        { key: "uqc", label: "UQC" },
+        { key: "total_qty", label: "Qty", align: "right" },
+        { key: "taxable_value", label: "Taxable Value", align: "right" },
+        { key: "cgst_amount", label: "CGST", align: "right" },
+        { key: "sgst_amount", label: "SGST", align: "right" },
+        { key: "igst_amount", label: "IGST", align: "right" },
+        { key: "total_gst", label: "Total GST", align: "right" },
+        { key: "total_value", label: "Total Value", align: "right" },
+      ];
+      case "itc-tracking": return [
+        { key: "invoice_date", label: "Invoice Date" },
+        { key: "invoice_number", label: "Invoice #" },
+        { key: "grn_number", label: "GRN #" },
+        { key: "vendor_name", label: "Vendor" },
+        { key: "vendor_gstin", label: "GSTIN" },
+        { key: "taxable_amount", label: "Taxable", align: "right" },
+        { key: "cgst_amount", label: "CGST", align: "right" },
+        { key: "sgst_amount", label: "SGST", align: "right" },
+        { key: "igst_amount", label: "IGST", align: "right" },
+        { key: "total_gst", label: "Total GST", align: "right" },
+        { key: "itc_eligible", label: "Eligible", render: (v: any) => v ? "Yes" : "No" },
+        { key: "itc_claimed_amount", label: "Claimed", align: "right" },
+        { key: "itc_reversal_amount", label: "Reversal", align: "right" },
+        { key: "itc_status", label: "Status" },
+        { key: "gstr2a_matched", label: "GSTR-2A", render: (v: any) => v ? "Matched" : "Unmatched" },
+        { key: "financial_year", label: "FY" },
+        { key: "return_period", label: "Period" },
+      ];
+      case "itc-summary": return [
+        { key: "financial_year", label: "Financial Year" },
+        { key: "return_period", label: "Return Period" },
+        { key: "total_invoices", label: "Invoices", align: "right" },
+        { key: "taxable_amount", label: "Taxable", align: "right" },
+        { key: "cgst_amount", label: "CGST", align: "right" },
+        { key: "sgst_amount", label: "SGST", align: "right" },
+        { key: "igst_amount", label: "IGST", align: "right" },
+        { key: "total_gst", label: "Total GST", align: "right" },
+        { key: "itc_claimed", label: "ITC Claimed", align: "right" },
+        { key: "itc_reversal", label: "ITC Reversal", align: "right" },
+        { key: "itc_pending", label: "ITC Pending", align: "right" },
+        { key: "matched_count", label: "Matched", align: "right" },
+        { key: "unmatched_count", label: "Unmatched", align: "right" },
+      ];
+      case "gst-rate-summary": return [
+        { key: "gst_rate", label: "GST Rate %", align: "right" },
+        { key: "invoice_count", label: "Invoices", align: "right" },
+        { key: "total_qty", label: "Total Qty", align: "right" },
+        { key: "taxable_value", label: "Taxable Value", align: "right" },
+        { key: "cgst", label: "CGST", align: "right" },
+        { key: "sgst", label: "SGST", align: "right" },
+        { key: "igst", label: "IGST", align: "right" },
+        { key: "total_tax", label: "Total Tax", align: "right" },
+      ];
+      case "hsn-item-map": return [
+        { key: "item_code", label: "Item Code" },
+        { key: "name", label: "Item Name" },
+        { key: "hsn_code", label: "HSN/SAC" },
+        { key: "gst_rate", label: "GST Rate %", align: "right" },
+        { key: "item_type", label: "Type" },
+        { key: "unit_of_measure", label: "UOM" },
+        { key: "category_name", label: "Category" },
+        { key: "hsn_mapped", label: "HSN Mapped", render: (v: any) => v ? "Yes" : "No" },
       ];
       default: return [];
     }
@@ -5035,6 +5157,73 @@ function ReportsTab() {
             </Select>
           </FilterField>
         </ReportFilterBar>
+      )}
+
+      {/* ── GST Report Filters ── */}
+      {activeReport === "purchase-register" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Vendor">
+            <Select value={filters.vendorId || "all"} onValueChange={v => setFilter("vendorId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Vendors</SelectItem>{vendors.map((v: any) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Supply Type">
+            <Select value={filters.supplyType || "all"} onValueChange={v => setFilter("supplyType", v)}><SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="intra_state">Intra-State (CGST+SGST)</SelectItem><SelectItem value="inter_state">Inter-State (IGST)</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+      {(activeReport === "purchase-register-hsn" || activeReport === "gst-rate-summary") && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+      {activeReport === "itc-tracking" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Vendor">
+            <Select value={filters.vendorId || "all"} onValueChange={v => setFilter("vendorId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Vendors</SelectItem>{vendors.map((v: any) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="ITC Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Statuses</SelectItem><SelectItem value="pending">Pending</SelectItem><SelectItem value="eligible">Eligible</SelectItem><SelectItem value="claimed">Claimed</SelectItem><SelectItem value="reversed">Reversed</SelectItem><SelectItem value="ineligible">Ineligible</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Financial Year">
+            <Select value={filters.financialYear || "all"} onValueChange={v => setFilter("financialYear", v)}><SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Years</SelectItem><SelectItem value="2025-2026">2025-2026</SelectItem><SelectItem value="2024-2025">2024-2025</SelectItem><SelectItem value="2023-2024">2023-2024</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+      {activeReport === "itc-summary" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="Financial Year">
+            <Select value={filters.financialYear || "all"} onValueChange={v => setFilter("financialYear", v)}><SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Years</SelectItem><SelectItem value="2025-2026">2025-2026</SelectItem><SelectItem value="2024-2025">2024-2025</SelectItem><SelectItem value="2023-2024">2023-2024</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+      {activeReport === "hsn-item-map" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading} />
       )}
 
       {/* ── Summary Cards ── */}
@@ -5286,6 +5475,47 @@ function ReportsTab() {
           { key: "quality_score", label: "Quality %", align: "right", render: (v) => <span className={parseFloat(v) >= 90 ? "text-green-700 font-semibold" : parseFloat(v) >= 70 ? "text-orange-600" : "text-red-700"}>{v}%</span> },
           { key: "performance_score", label: "Score", align: "right", render: (v) => v ? <span className="font-bold">{parseFloat(v).toFixed(1)}</span> : "-" },
         ]} rows={rows} />
+      )}
+
+      {/* ── GST Summary Cards ── */}
+      {summary && activeReport === "purchase-register" && (
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          <SummaryCard label="Total Invoices" value={summary.totalInvoices} />
+          <SummaryCard label="Taxable Value" value={`Rs ${fmtCurrency(summary.totalTaxable)}`} />
+          <SummaryCard label="CGST" value={`Rs ${fmtCurrency(summary.totalCgst)}`} color="text-blue-700" />
+          <SummaryCard label="SGST" value={`Rs ${fmtCurrency(summary.totalSgst)}`} color="text-blue-700" />
+          <SummaryCard label="IGST" value={`Rs ${fmtCurrency(summary.totalIgst)}`} color="text-violet-700" />
+          <SummaryCard label="Total GST" value={`Rs ${fmtCurrency(summary.totalGst)}`} color="text-green-700" />
+          <SummaryCard label="Invoice Value" value={`Rs ${fmtCurrency(summary.totalInvoiceValue)}`} color="text-blue-800" />
+          <SummaryCard label="GSTR-2A Matched" value={summary.gstr2aMatched} color="text-green-700" />
+          <SummaryCard label="GSTR-2A Unmatched" value={summary.gstr2aUnmatched} color="text-orange-600" />
+        </div>
+      )}
+      {summary && activeReport === "itc-tracking" && (
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          <SummaryCard label="Total Records" value={summary.totalRecords} />
+          <SummaryCard label="Taxable Value" value={`Rs ${fmtCurrency(summary.totalTaxable)}`} />
+          <SummaryCard label="Total GST" value={`Rs ${fmtCurrency(summary.totalGst)}`} color="text-blue-700" />
+          <SummaryCard label="ITC Claimed" value={`Rs ${fmtCurrency(summary.totalClaimed)}`} color="text-green-700" />
+          <SummaryCard label="ITC Reversal" value={`Rs ${fmtCurrency(summary.totalReversal)}`} color="text-red-600" />
+          <SummaryCard label="Eligible" value={summary.eligible} color="text-green-700" />
+          <SummaryCard label="Pending" value={summary.byStatus?.pending || 0} color="text-orange-600" />
+          <SummaryCard label="Claimed" value={summary.byStatus?.claimed || 0} color="text-green-700" />
+          <SummaryCard label="GSTR-2A Matched" value={summary.gstr2aMatched} color="text-green-700" />
+          <SummaryCard label="GSTR-2A Unmatched" value={summary.gstr2aUnmatched} color="text-orange-600" />
+        </div>
+      )}
+      {summary && activeReport === "hsn-item-map" && (
+        <div className="grid grid-cols-3 gap-3">
+          <SummaryCard label="Total Items" value={summary.total} />
+          <SummaryCard label="HSN Mapped" value={summary.mapped} color="text-green-700" />
+          <SummaryCard label="HSN Unmapped" value={summary.unmapped} color="text-red-600" />
+        </div>
+      )}
+
+      {/* ── GST Report Tables (using currentColumns) ── */}
+      {reportData && ["purchase-register", "purchase-register-hsn", "itc-tracking", "itc-summary", "gst-rate-summary", "hsn-item-map"].includes(activeReport!) && (
+        <ReportTable columns={currentColumns} rows={rows} />
       )}
 
       {reportError && <div className="text-center py-8 text-sm text-red-600 border border-red-200 rounded-lg bg-red-50/50">{reportError}</div>}

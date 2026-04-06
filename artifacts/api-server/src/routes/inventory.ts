@@ -3557,4 +3557,266 @@ router.get("/inventory/reports/filter-options", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─────────── GST COMPLIANCE ───────────
+
+// 13. Purchase Register (GSTR-2A reconciliation ready)
+router.get("/inventory/reports/purchase-register", async (req, res) => {
+  const { fromDate, toDate, vendorId, branchId, supplyType } = req.query;
+  try {
+    const conds = [sql`g.status = 'approved'`];
+    if (fromDate) conds.push(sql`g.invoice_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`g.invoice_date <= ${toDate}`);
+    if (vendorId) conds.push(sql`g.vendor_id = ${parseInt(vendorId as string)}`);
+    if (branchId) conds.push(sql`g.branch_id = ${parseInt(branchId as string)}`);
+    if (supplyType && supplyType !== "all") conds.push(sql`COALESCE(g.supply_type, 'intra_state') = ${supplyType}`);
+
+    const rows = await db.execute(sql`
+      SELECT g.id, g.grn_number, g.invoice_number, g.invoice_date, g.receive_date,
+        v.name as vendor_name, COALESCE(g.vendor_gstin, v.gstin) as vendor_gstin,
+        v.state as vendor_state,
+        COALESCE(g.place_of_supply, v.state) as place_of_supply,
+        COALESCE(g.supply_type, 'intra_state') as supply_type,
+        COALESCE(g.taxable_amount, g.invoice_amount, 0)::numeric(14,2) as taxable_amount,
+        COALESCE(g.cgst_amount, 0)::numeric(14,2) as cgst_amount,
+        COALESCE(g.sgst_amount, 0)::numeric(14,2) as sgst_amount,
+        COALESCE(g.igst_amount, 0)::numeric(14,2) as igst_amount,
+        COALESCE(g.total_gst_amount, 0)::numeric(14,2) as total_gst,
+        COALESCE(g.tcs_amount, 0)::numeric(14,2) as tcs_amount,
+        COALESCE(g.round_off, 0)::numeric(8,2) as round_off,
+        COALESCE(g.invoice_amount, 0)::numeric(14,2) as invoice_amount,
+        g.e_invoice_number, g.irn_number,
+        b.name as branch_name,
+        po.po_number,
+        (SELECT string_agg(DISTINCT gi.hsn_code, ', ') FROM inv_grn_items gi WHERE gi.grn_id = g.id AND gi.hsn_code IS NOT NULL) as hsn_codes,
+        itc.itc_status, itc.gstr2a_matched, itc.itc_eligible,
+        COALESCE(itc.itc_claimed_amount, 0)::numeric(14,2) as itc_claimed
+      FROM inv_grn g
+      JOIN inv_vendors v ON v.id = g.vendor_id
+      LEFT JOIN auth_branches b ON b.id = g.branch_id
+      LEFT JOIN inv_purchase_orders po ON po.id = g.po_id
+      LEFT JOIN inv_itc_tracking itc ON itc.grn_id = g.id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY g.invoice_date DESC, g.id DESC
+    `);
+
+    const allRows = (rows as any).rows || [];
+    const summary = {
+      totalInvoices: allRows.length,
+      totalTaxable: allRows.reduce((s: number, r: any) => s + parseFloat(r.taxable_amount || 0), 0).toFixed(2),
+      totalCgst: allRows.reduce((s: number, r: any) => s + parseFloat(r.cgst_amount || 0), 0).toFixed(2),
+      totalSgst: allRows.reduce((s: number, r: any) => s + parseFloat(r.sgst_amount || 0), 0).toFixed(2),
+      totalIgst: allRows.reduce((s: number, r: any) => s + parseFloat(r.igst_amount || 0), 0).toFixed(2),
+      totalGst: allRows.reduce((s: number, r: any) => s + parseFloat(r.total_gst || 0), 0).toFixed(2),
+      totalInvoiceValue: allRows.reduce((s: number, r: any) => s + parseFloat(r.invoice_amount || 0), 0).toFixed(2),
+      gstr2aMatched: allRows.filter((r: any) => r.gstr2a_matched).length,
+      gstr2aUnmatched: allRows.filter((r: any) => !r.gstr2a_matched).length,
+    };
+
+    res.json({ rows: allRows, summary });
+  } catch (err) { dbError(res, err); }
+});
+
+// Purchase Register HSN-wise summary (for GSTR-2 filing)
+router.get("/inventory/reports/purchase-register-hsn", async (req, res) => {
+  const { fromDate, toDate, branchId } = req.query;
+  try {
+    const conds = [sql`g.status = 'approved'`];
+    if (fromDate) conds.push(sql`g.invoice_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`g.invoice_date <= ${toDate}`);
+    if (branchId) conds.push(sql`g.branch_id = ${parseInt(branchId as string)}`);
+
+    const rows = await db.execute(sql`
+      SELECT COALESCE(gi.hsn_code, i.hsn_code, 'N/A') as hsn_code,
+        i.name as item_description,
+        COALESCE(gi.gst_rate, i.gst_rate, 0)::numeric(5,2) as gst_rate,
+        i.unit_of_measure as uqc,
+        SUM(gi.quantity_accepted)::int as total_qty,
+        SUM(gi.taxable_amount)::numeric(14,2) as taxable_value,
+        SUM(gi.cgst_amount)::numeric(14,2) as cgst_amount,
+        SUM(gi.sgst_amount)::numeric(14,2) as sgst_amount,
+        SUM(gi.igst_amount)::numeric(14,2) as igst_amount,
+        (SUM(gi.cgst_amount) + SUM(gi.sgst_amount) + SUM(gi.igst_amount))::numeric(14,2) as total_gst,
+        SUM(gi.taxable_amount + gi.cgst_amount + gi.sgst_amount + gi.igst_amount)::numeric(14,2) as total_value
+      FROM inv_grn_items gi
+      JOIN inv_grn g ON g.id = gi.grn_id
+      JOIN inv_items i ON i.id = gi.item_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      GROUP BY COALESCE(gi.hsn_code, i.hsn_code, 'N/A'), i.name, COALESCE(gi.gst_rate, i.gst_rate, 0), i.unit_of_measure
+      ORDER BY hsn_code, item_description
+    `);
+    res.json({ rows: (rows as any).rows || [] });
+  } catch (err) { dbError(res, err); }
+});
+
+// ITC Tracking - List
+router.get("/inventory/gst/itc", async (req, res) => {
+  const { fromDate, toDate, status, financialYear, vendorId, branchId } = req.query;
+  try {
+    const conds: any[] = [sql`1=1`];
+    if (fromDate) conds.push(sql`itc.invoice_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`itc.invoice_date <= ${toDate}`);
+    if (status && status !== "all") conds.push(sql`itc.itc_status = ${status}`);
+    if (financialYear && financialYear !== "all") conds.push(sql`itc.financial_year = ${financialYear}`);
+    if (vendorId) conds.push(sql`itc.vendor_id = ${parseInt(vendorId as string)}`);
+    if (branchId) conds.push(sql`itc.branch_id = ${parseInt(branchId as string)}`);
+
+    const rows = await db.execute(sql`
+      SELECT itc.*, v.name as vendor_name, g.grn_number, g.invoice_number as grn_invoice,
+        b.name as branch_name
+      FROM inv_itc_tracking itc
+      JOIN inv_vendors v ON v.id = itc.vendor_id
+      JOIN inv_grn g ON g.id = itc.grn_id
+      LEFT JOIN auth_branches b ON b.id = itc.branch_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY itc.invoice_date DESC
+    `);
+
+    const allRows = (rows as any).rows || [];
+    const summary = {
+      totalRecords: allRows.length,
+      totalTaxable: allRows.reduce((s: number, r: any) => s + parseFloat(r.taxable_amount || 0), 0).toFixed(2),
+      totalGst: allRows.reduce((s: number, r: any) => s + parseFloat(r.total_gst || 0), 0).toFixed(2),
+      totalClaimed: allRows.reduce((s: number, r: any) => s + parseFloat(r.itc_claimed_amount || 0), 0).toFixed(2),
+      totalReversal: allRows.reduce((s: number, r: any) => s + parseFloat(r.itc_reversal_amount || 0), 0).toFixed(2),
+      eligible: allRows.filter((r: any) => r.itc_eligible).length,
+      ineligible: allRows.filter((r: any) => !r.itc_eligible).length,
+      byStatus: {
+        pending: allRows.filter((r: any) => r.itc_status === "pending").length,
+        claimed: allRows.filter((r: any) => r.itc_status === "claimed").length,
+        reversed: allRows.filter((r: any) => r.itc_status === "reversed").length,
+        rejected: allRows.filter((r: any) => r.itc_status === "rejected").length,
+      },
+      gstr2aMatched: allRows.filter((r: any) => r.gstr2a_matched).length,
+      gstr2aUnmatched: allRows.filter((r: any) => !r.gstr2a_matched).length,
+    };
+    res.json({ rows: allRows, summary });
+  } catch (err) { dbError(res, err); }
+});
+
+// ITC - Update status (claim/reverse/reject)
+router.put("/inventory/gst/itc/:id", async (req, res) => {
+  const id = parseInt(req.params.id);
+  const { itcStatus, itcClaimedAmount, itcReversalAmount, gstr2aMatched, gstr2aMatchDate, gstr2aDiscrepancy, remarks } = req.body;
+  try {
+    const setClauses: ReturnType<typeof sql>[] = [];
+    if (itcStatus) setClauses.push(sql`itc_status = ${itcStatus}`);
+    if (itcClaimedAmount !== undefined) setClauses.push(sql`itc_claimed_amount = ${itcClaimedAmount}`);
+    if (itcReversalAmount !== undefined) setClauses.push(sql`itc_reversal_amount = ${itcReversalAmount}`);
+    if (gstr2aMatched !== undefined) setClauses.push(sql`gstr2a_matched = ${gstr2aMatched}`);
+    if (gstr2aMatchDate) setClauses.push(sql`gstr2a_match_date = ${gstr2aMatchDate}`);
+    if (gstr2aDiscrepancy !== undefined) setClauses.push(sql`gstr2a_discrepancy = ${gstr2aDiscrepancy}`);
+    if (remarks !== undefined) setClauses.push(sql`remarks = ${remarks}`);
+
+    if (setClauses.length === 0) return res.status(400).json({ error: "No fields to update" });
+    setClauses.push(sql`updated_at = now()`);
+
+    await db.execute(sql`UPDATE inv_itc_tracking SET ${sql.join(setClauses, sql`, `)} WHERE id = ${id}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+// ITC - Auto-create ITC records from approved GRNs that don't have one yet
+router.post("/inventory/gst/itc/generate", async (_req, res) => {
+  try {
+    const result = await db.execute(sql`
+      INSERT INTO inv_itc_tracking (grn_id, vendor_id, branch_id, invoice_number, invoice_date, vendor_gstin,
+        taxable_amount, cgst_amount, sgst_amount, igst_amount, total_gst, financial_year, return_period)
+      SELECT g.id, g.vendor_id, g.branch_id, g.invoice_number, g.invoice_date,
+        COALESCE(g.vendor_gstin, v.gstin),
+        COALESCE(g.taxable_amount, g.invoice_amount, 0),
+        COALESCE(g.cgst_amount, 0), COALESCE(g.sgst_amount, 0), COALESCE(g.igst_amount, 0),
+        COALESCE(g.total_gst_amount, COALESCE(g.cgst_amount,0)+COALESCE(g.sgst_amount,0)+COALESCE(g.igst_amount,0), 0),
+        CASE WHEN EXTRACT(MONTH FROM COALESCE(g.invoice_date, g.receive_date)) >= 4
+          THEN EXTRACT(YEAR FROM COALESCE(g.invoice_date, g.receive_date))::text || '-' || (EXTRACT(YEAR FROM COALESCE(g.invoice_date, g.receive_date))+1)::text
+          ELSE (EXTRACT(YEAR FROM COALESCE(g.invoice_date, g.receive_date))-1)::text || '-' || EXTRACT(YEAR FROM COALESCE(g.invoice_date, g.receive_date))::text
+        END,
+        TO_CHAR(COALESCE(g.invoice_date, g.receive_date), 'MMYYYY')
+      FROM inv_grn g
+      JOIN inv_vendors v ON v.id = g.vendor_id
+      WHERE g.status = 'approved'
+        AND NOT EXISTS (SELECT 1 FROM inv_itc_tracking itc WHERE itc.grn_id = g.id)
+      RETURNING id
+    `);
+    const generated = (result as any).rows?.length || 0;
+    res.json({ success: true, generated, message: `${generated} ITC record(s) created` });
+  } catch (err) { dbError(res, err); }
+});
+
+// ITC Summary by financial year
+router.get("/inventory/gst/itc-summary", async (req, res) => {
+  const { financialYear } = req.query;
+  try {
+    const conds = [sql`1=1`];
+    if (financialYear && financialYear !== "all") conds.push(sql`financial_year = ${financialYear}`);
+
+    const rows = await db.execute(sql`
+      SELECT financial_year,
+        return_period,
+        COUNT(*)::int as total_invoices,
+        SUM(taxable_amount)::numeric(14,2) as taxable_amount,
+        SUM(cgst_amount)::numeric(14,2) as cgst_amount,
+        SUM(sgst_amount)::numeric(14,2) as sgst_amount,
+        SUM(igst_amount)::numeric(14,2) as igst_amount,
+        SUM(total_gst)::numeric(14,2) as total_gst,
+        SUM(itc_claimed_amount)::numeric(14,2) as itc_claimed,
+        SUM(itc_reversal_amount)::numeric(14,2) as itc_reversal,
+        (SUM(total_gst) - SUM(itc_claimed_amount) - SUM(itc_reversal_amount))::numeric(14,2) as itc_pending,
+        COUNT(CASE WHEN gstr2a_matched THEN 1 END)::int as matched_count,
+        COUNT(CASE WHEN NOT gstr2a_matched THEN 1 END)::int as unmatched_count
+      FROM inv_itc_tracking
+      WHERE ${sql.join(conds, sql` AND `)}
+      GROUP BY financial_year, return_period
+      ORDER BY financial_year DESC, return_period DESC
+    `);
+    res.json({ rows: (rows as any).rows || [] });
+  } catch (err) { dbError(res, err); }
+});
+
+// GST Rate-wise summary for a period
+router.get("/inventory/gst/rate-summary", async (req, res) => {
+  const { fromDate, toDate } = req.query;
+  try {
+    const conds = [sql`g.status = 'approved'`];
+    if (fromDate) conds.push(sql`g.invoice_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`g.invoice_date <= ${toDate}`);
+
+    const rows = await db.execute(sql`
+      SELECT COALESCE(gi.gst_rate, i.gst_rate, 0)::numeric(5,2) as gst_rate,
+        COUNT(DISTINCT g.id)::int as invoice_count,
+        SUM(gi.quantity_accepted)::int as total_qty,
+        SUM(gi.taxable_amount)::numeric(14,2) as taxable_value,
+        SUM(gi.cgst_amount)::numeric(14,2) as cgst,
+        SUM(gi.sgst_amount)::numeric(14,2) as sgst,
+        SUM(gi.igst_amount)::numeric(14,2) as igst,
+        (SUM(gi.cgst_amount)+SUM(gi.sgst_amount)+SUM(gi.igst_amount))::numeric(14,2) as total_tax
+      FROM inv_grn_items gi
+      JOIN inv_grn g ON g.id = gi.grn_id
+      JOIN inv_items i ON i.id = gi.item_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      GROUP BY COALESCE(gi.gst_rate, i.gst_rate, 0)
+      ORDER BY gst_rate
+    `);
+    res.json({ rows: (rows as any).rows || [] });
+  } catch (err) { dbError(res, err); }
+});
+
+// HSN-wise item master summary (for reference)
+router.get("/inventory/gst/hsn-items", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT i.id, i.item_code, i.name, i.hsn_code, i.gst_rate,
+        i.item_type, i.unit_of_measure, c.name as category_name,
+        CASE WHEN i.hsn_code IS NULL OR i.hsn_code = '' THEN false ELSE true END as hsn_mapped
+      FROM inv_items i
+      LEFT JOIN inv_categories c ON c.id = i.category_id
+      WHERE i.is_active = true
+      ORDER BY i.hsn_code NULLS LAST, i.name
+    `);
+    const allRows = (rows as any).rows || [];
+    const mapped = allRows.filter((r: any) => r.hsn_mapped).length;
+    const unmapped = allRows.filter((r: any) => !r.hsn_mapped).length;
+    res.json({ rows: allRows, summary: { total: allRows.length, mapped, unmapped } });
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;

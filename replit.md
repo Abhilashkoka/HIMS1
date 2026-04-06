@@ -62,6 +62,12 @@ Dashboard, Item Master (sub-category filtering, HSN/SAC, CSV import, expiry/batc
 ### Inventory Standard Reports
 12 standard reports with full backend endpoints (`/api/inventory/reports/<type>`) and frontend UI (report selector grid, per-report filter bars, summary metric cards, scrollable data tables with color-coded cells): Stock Ledger, Stock Statement, Expiry Report, Indent Status, PO Status, GRN Report, Issue Report, Slow/Non-moving Stock, Transfer Report, Disposal/Write-off, ABC Analysis, Vendor Performance (CTE-based aggregation). Filter options endpoint provides branches, vendors, departments, categories for all report filters. All reports exportable to Excel (xlsx with auto-sized columns) and PDF (jsPDF + autoTable with header, summary section, paginated tables, alternating row colors, MedCore HIMS footer). Dependencies: xlsx, jspdf, jspdf-autotable, file-saver.
 
+### Indian GST Compliance
+Full Indian GST compliance module with schema extensions and 6 dedicated reports:
+- **Schema**: `inv_grn` extended with taxable_amount, CGST/SGST/IGST breakup, TCS, round_off, vendor_gstin, place_of_supply, supply_type (intra/inter state), e-invoice/IRN fields. `inv_grn_items` extended with hsn_code, gst_rate, per-item tax breakup. New tables: `inv_itc_tracking` (ITC lifecycle: pending->eligible->claimed/reversed/ineligible, GSTR-2A matching), `inv_po_items_hsn` (PO-level HSN/GST detail).
+- **API Endpoints**: Purchase Register (`/api/inventory/reports/purchase-register`) with GSTR-2A reconciliation data; HSN-wise Summary (`/api/inventory/reports/purchase-register-hsn`); ITC Tracking CRUD (`/api/inventory/gst/itc`, PUT `/:id`); ITC Auto-generate from approved GRNs (`POST /api/inventory/gst/itc/generate`); ITC Period Summary (`/api/inventory/gst/itc-summary`); GST Rate Summary (`/api/inventory/gst/rate-summary`); HSN/SAC Item Mapping (`/api/inventory/gst/hsn-items`).
+- **Frontend**: GST Compliance section in Reports tab with 6 report cards (green-themed), per-report filter bars (date range, vendor, branch, supply type, ITC status, financial year), summary metric cards (taxable/CGST/SGST/IGST/total GST, GSTR-2A match status, ITC claimed/reversal), scrollable data tables. All GST reports support Excel and PDF export.
+
 ### Authentication & Authorization Module
 JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 
