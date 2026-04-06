@@ -181,6 +181,7 @@ export const invGrnTable = pgTable("inv_grn", {
   id: serial("id").primaryKey(),
   grnNumber: varchar("grn_number", { length: 30 }).notNull().unique(),
   poId: integer("po_id").references(() => invPurchaseOrdersTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
   receivedBy: varchar("received_by", { length: 150 }).notNull(),
   receiveDate: date("receive_date").notNull(),
@@ -188,6 +189,11 @@ export const invGrnTable = pgTable("inv_grn", {
   invoiceDate: date("invoice_date"),
   invoiceAmount: numeric("invoice_amount", { precision: 14, scale: 2 }),
   status: varchar("status", { length: 20 }).notNull().default("pending"),
+  qcStatus: varchar("qc_status", { length: 20 }).default("pending"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  returnNoteNumber: varchar("return_note_number", { length: 30 }),
+  grnType: varchar("grn_type", { length: 20 }).default("manual"),
   remarks: text("remarks"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -204,6 +210,11 @@ export const invGrnItemsTable = pgTable("inv_grn_items", {
   unitRate: numeric("unit_rate", { precision: 12, scale: 2 }).notNull(),
   mrp: numeric("mrp", { precision: 12, scale: 2 }),
   conditionOk: boolean("condition_ok").notNull().default(true),
+  qcConditionOk: boolean("qc_condition_ok").default(true),
+  qcQtyMatches: boolean("qc_qty_matches").default(true),
+  qcExpiryValid: boolean("qc_expiry_valid").default(true),
+  rejectionReason: text("rejection_reason"),
+  isExpiryTracked: boolean("is_expiry_tracked").default(false),
 });
 
 export const invStockLedgerTable = pgTable("inv_stock_ledger", {

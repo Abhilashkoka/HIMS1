@@ -80,6 +80,18 @@ A comprehensive inventory management module with sub-tabs for Dashboard, Item Ma
   - Partial delivery tracking: per-item received qty updates via `/inventory/purchase-orders/:id/delivery`, auto-calculates pending qty and delivery status (pending/partial/complete).
   - Status filter dropdown, from-indent source display, delivery status badges.
   - Schema: `inv_purchase_orders` has `branch_id`, `approval_comments`, `rejected_reason`, `delivery_status`, `created_by`; `inv_po_items` has `pending_qty`, `item_remarks`.
+- **Goods Receipt Note (GRN)**: Full GRN lifecycle (pending/partial -> complete on approval). Features:
+  - Manual GRN creation with vendor, branch, receiver, invoice details, and item search. Auto-number (GRN-YYYY-NNNN).
+  - GRN from approved PO: select PO via `/inventory/grn/from-po/:poId`, auto-loads pending items with ordered/received/pending qty, auto-sets vendor.
+  - Batch and expiry capture per item -- expiry date input only shown when item has `is_expiry_tracked = true`.
+  - Auto QC checklist per item: 3 checkboxes (Condition OK?, Quantity Matches?, Expiry Valid?) stored on `inv_grn_items`.
+  - Rejection handling: per-item rejected qty + rejection reason; any rejections auto-generate a Return Note (RN-YYYY-NNNN).
+  - Return Note generation: printable HTML via `/inventory/grn/:id/return-note` with vendor details, rejected items table, QC status, acknowledgement section.
+  - Approval workflow: pending/partial GRN must be approved; stock balance + stock ledger only updated on approval (not on creation).
+  - PO delivery tracking integration: GRN from PO updates `inv_po_items.received_qty` and PO `delivery_status`.
+  - List view with status filter, QC status badges, return note download.
+  - Detail view: full GRN info, item table with QC check results (green/red icons), approve button.
+  - Schema: `inv_grn` has `branch_id`, `qc_status`, `approved_by`, `approved_at`, `return_note_number`, `grn_type`; `inv_grn_items` has `qc_condition_ok`, `qc_qty_matches`, `qc_expiry_valid`, `rejection_reason`, `is_expiry_tracked`.
 
 ### Authentication & Authorization Module
 JWT-based authentication with role-based access control (RBAC) across 9 roles, branch scoping, and server-side session management.

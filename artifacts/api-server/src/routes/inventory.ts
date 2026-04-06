@@ -980,77 +980,330 @@ router.get("/inventory/purchase-orders/:id/pdf", async (req, res) => {
 });
 
 // ─── GRN ───
-router.get("/inventory/grn", async (_req, res) => {
+
+router.get("/inventory/grn", async (req, res) => {
   try {
+    const { status } = req.query;
+    const conds: any[] = [];
+    if (status && status !== "all") conds.push(eq(invGrnTable.status, status as string));
+
     const rows = await db.select({
       grn: invGrnTable,
       vendorName: invVendorsTable.name,
       poNumber: invPurchaseOrdersTable.poNumber,
+      branchName: authBranchesTable.name,
     }).from(invGrnTable)
       .leftJoin(invVendorsTable, eq(invGrnTable.vendorId, invVendorsTable.id))
       .leftJoin(invPurchaseOrdersTable, eq(invGrnTable.poId, invPurchaseOrdersTable.id))
+      .leftJoin(authBranchesTable, eq(invGrnTable.branchId, authBranchesTable.id))
+      .where(conds.length > 0 ? and(...conds) : undefined)
       .orderBy(desc(invGrnTable.createdAt));
-    res.json(rows.map(r => ({ ...r.grn, vendorName: r.vendorName, poNumber: r.poNumber })));
+    res.json(rows.map(r => ({ ...r.grn, vendorName: r.vendorName, poNumber: r.poNumber, branchName: r.branchName })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/grn/:id/items", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const rows = await db.select({
+      grnItem: invGrnItemsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+      itemIsExpiryTracked: invItemsTable.isExpiryTracked,
+    }).from(invGrnItemsTable)
+      .leftJoin(invItemsTable, eq(invGrnItemsTable.itemId, invItemsTable.id))
+      .where(eq(invGrnItemsTable.grnId, id));
+    res.json(rows.map(r => ({ ...r.grnItem, itemName: r.itemName, itemCode: r.itemCode, unitOfMeasure: r.unitOfMeasure, itemIsExpiryTracked: r.itemIsExpiryTracked })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/grn/from-po/:poId", async (req, res) => {
+  const poId = validId(req.params.poId);
+  if (!poId) { res.status(400).json({ error: "Invalid PO ID" }); return; }
+  try {
+    const [po] = await db.select({
+      po: invPurchaseOrdersTable,
+      vendorName: invVendorsTable.name,
+    }).from(invPurchaseOrdersTable)
+      .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
+      .where(eq(invPurchaseOrdersTable.id, poId));
+    if (!po) { res.status(404).json({ error: "PO not found" }); return; }
+
+    const poItems = await db.select({
+      poItem: invPoItemsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+      isExpiryTracked: invItemsTable.isExpiryTracked,
+    }).from(invPoItemsTable)
+      .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
+      .where(eq(invPoItemsTable.poId, poId));
+
+    res.json({
+      po: { ...po.po, vendorName: po.vendorName },
+      items: poItems.map(r => ({
+        itemId: r.poItem.itemId,
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        unitOfMeasure: r.unitOfMeasure,
+        orderedQty: r.poItem.quantity,
+        receivedQty: r.poItem.receivedQty ?? 0,
+        pendingQty: r.poItem.pendingQty ?? (r.poItem.quantity - (r.poItem.receivedQty ?? 0)),
+        unitRate: r.poItem.unitRate,
+        isExpiryTracked: r.isExpiryTracked ?? false,
+      })),
+    });
   } catch (err) { dbError(res, err); }
 });
 
 router.post("/inventory/grn", async (req, res) => {
   const body = z.object({
-    grnNumber: z.string(), poId: z.number().optional(), vendorId: z.number(),
-    receivedBy: z.string(), receiveDate: z.string(),
-    invoiceNumber: z.string().optional(), invoiceDate: z.string().optional(),
-    invoiceAmount: z.string().optional(), remarks: z.string().optional(),
+    grnNumber: z.string().optional(),
+    poId: z.number().optional(),
+    branchId: z.number().optional(),
+    vendorId: z.number(),
+    receivedBy: z.string(),
+    receiveDate: z.string(),
+    invoiceNumber: z.string().optional(),
+    invoiceDate: z.string().optional(),
+    invoiceAmount: z.string().optional(),
+    grnType: z.enum(["manual", "from_po"]).optional(),
+    remarks: z.string().optional(),
     items: z.array(z.object({
-      itemId: z.number(), batchNo: z.string().optional(), expiryDate: z.string().optional(),
-      quantityReceived: z.number(), quantityRejected: z.number().optional(),
-      unitRate: z.string(), mrp: z.string().optional(),
-    })),
+      itemId: z.number(),
+      batchNo: z.string().optional(),
+      expiryDate: z.string().optional(),
+      quantityReceived: z.number().min(0),
+      quantityRejected: z.number().min(0).optional(),
+      unitRate: z.string(),
+      mrp: z.string().optional(),
+      qcConditionOk: z.boolean().optional(),
+      qcQtyMatches: z.boolean().optional(),
+      qcExpiryValid: z.boolean().optional(),
+      rejectionReason: z.string().optional(),
+      isExpiryTracked: z.boolean().optional(),
+    })).min(1),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...grnData } = body.data;
-    const [grn] = await db.insert(invGrnTable).values(grnData).returning();
-    for (const it of items) {
-      const accepted = it.quantityReceived - (it.quantityRejected || 0);
+
+    if (!grnData.grnNumber) {
+      const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invGrnTable);
+      grnData.grnNumber = `GRN-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+    }
+
+    let totalRejected = 0;
+    let anyQcFail = false;
+    const processedItems = items.map(it => {
+      const rejected = it.quantityRejected || 0;
+      const accepted = it.quantityReceived - rejected;
+      totalRejected += rejected;
+      const qcOk = (it.qcConditionOk !== false) && (it.qcQtyMatches !== false) && (it.qcExpiryValid !== false);
+      if (!qcOk) anyQcFail = true;
+      return { ...it, quantityAccepted: accepted, qcConditionOk: it.qcConditionOk ?? true, qcQtyMatches: it.qcQtyMatches ?? true, qcExpiryValid: it.qcExpiryValid ?? true };
+    });
+
+    const qcStatus = anyQcFail ? "failed" : "passed";
+    const grnStatus = totalRejected > 0 ? "partial" : "pending";
+
+    const [grn] = await db.insert(invGrnTable).values({
+      ...grnData,
+      status: grnStatus,
+      qcStatus,
+    } as any).returning();
+
+    for (const it of processedItems) {
       await db.insert(invGrnItemsTable).values({
-        grnId: grn.id, itemId: it.itemId, batchNo: it.batchNo || null,
-        expiryDate: it.expiryDate || null, quantityReceived: it.quantityReceived,
-        quantityRejected: it.quantityRejected || 0, quantityAccepted: accepted,
+        grnId: grn.id, itemId: it.itemId,
+        batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
+        quantityReceived: it.quantityReceived, quantityRejected: it.quantityRejected || 0,
+        quantityAccepted: it.quantityAccepted,
         unitRate: it.unitRate, mrp: it.mrp || null,
+        qcConditionOk: it.qcConditionOk, qcQtyMatches: it.qcQtyMatches,
+        qcExpiryValid: it.qcExpiryValid, rejectionReason: it.rejectionReason || null,
+        isExpiryTracked: it.isExpiryTracked ?? false,
       });
+    }
+
+    if (grnData.poId) {
+      for (const it of processedItems) {
+        const [poItem] = await db.select().from(invPoItemsTable)
+          .where(and(eq(invPoItemsTable.poId, grnData.poId!), eq(invPoItemsTable.itemId, it.itemId)));
+        if (poItem) {
+          const newReceived = (poItem.receivedQty ?? 0) + it.quantityAccepted;
+          const pending = poItem.quantity - newReceived;
+          await db.update(invPoItemsTable).set({ receivedQty: newReceived, pendingQty: Math.max(0, pending) })
+            .where(eq(invPoItemsTable.id, poItem.id));
+        }
+      }
+      const allPoItems = await db.select().from(invPoItemsTable).where(eq(invPoItemsTable.poId, grnData.poId));
+      const allComplete = allPoItems.every(it => (it.receivedQty ?? 0) >= it.quantity);
+      const anyRecvd = allPoItems.some(it => (it.receivedQty ?? 0) > 0);
+      await db.update(invPurchaseOrdersTable).set({
+        deliveryStatus: allComplete ? "complete" : anyRecvd ? "partial" : "pending",
+      }).where(eq(invPurchaseOrdersTable.id, grnData.poId));
+    }
+
+    let returnNoteNumber: string | null = null;
+    if (totalRejected > 0) {
+      const [rnCount] = await db.select({ count: sql<number>`count(*)::int` }).from(invGrnTable).where(sql`return_note_number IS NOT NULL`);
+      returnNoteNumber = `RN-${new Date().getFullYear()}-${String((rnCount?.count ?? 0) + 1).padStart(4, "0")}`;
+      await db.update(invGrnTable).set({ returnNoteNumber }).where(eq(invGrnTable.id, grn.id));
+    }
+
+    res.status(201).json({ ...grn, returnNoteNumber, qcStatus, totalRejected });
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "GRN number already exists" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.patch("/inventory/grn/:id/approve", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    approvedBy: z.string(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [grn] = await db.select().from(invGrnTable).where(eq(invGrnTable.id, id));
+    if (!grn) { res.status(404).json({ error: "GRN not found" }); return; }
+    if (grn.status === "complete") { res.status(400).json({ error: "GRN already completed" }); return; }
+
+    const grnItems = await db.select().from(invGrnItemsTable).where(eq(invGrnItemsTable.grnId, id));
+
+    for (const it of grnItems) {
+      if (it.quantityAccepted <= 0) continue;
+
       const batchConds = [eq(invStockBalanceTable.itemId, it.itemId)];
       if (it.batchNo) {
         batchConds.push(eq(invStockBalanceTable.batchNo, it.batchNo));
       } else {
         batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
       }
+
       const existing = await db.select().from(invStockBalanceTable).where(and(...batchConds));
       if (existing.length > 0) {
         await db.update(invStockBalanceTable).set({
-          currentQty: sql`${invStockBalanceTable.currentQty} + ${accepted}`,
+          currentQty: sql`${invStockBalanceTable.currentQty} + ${it.quantityAccepted}`,
           unitCost: it.unitRate,
+          expiryDate: it.expiryDate || existing[0].expiryDate,
           lastUpdated: new Date(),
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
           itemId: it.itemId, batchNo: it.batchNo || null,
-          expiryDate: it.expiryDate || null, currentQty: accepted,
+          expiryDate: it.expiryDate || null, currentQty: it.quantityAccepted,
           unitCost: it.unitRate,
         });
       }
+
       const prevBalance = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` })
         .from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
       await db.insert(invStockLedgerTable).values({
         itemId: it.itemId, batchNo: it.batchNo || null,
         expiryDate: it.expiryDate || null, transactionType: "GRN",
-        transactionRefId: grn.id, transactionDate: body.data.receiveDate,
-        quantityIn: accepted, quantityOut: 0, balanceQty: prevBalance[0]?.total ?? accepted,
-        unitCost: it.unitRate, totalValue: (accepted * parseFloat(it.unitRate)).toFixed(2),
-        remarks: `GRN ${grn.grnNumber}`, createdBy: body.data.receivedBy,
+        transactionRefId: grn.id, transactionDate: grn.receiveDate,
+        quantityIn: it.quantityAccepted, quantityOut: 0,
+        balanceQty: prevBalance[0]?.total ?? it.quantityAccepted,
+        unitCost: it.unitRate,
+        totalValue: (it.quantityAccepted * parseFloat(it.unitRate)).toFixed(2),
+        remarks: `GRN ${grn.grnNumber} approved`, createdBy: body.data.approvedBy,
       });
     }
-    const [updatedGrn] = await db.update(invGrnTable).set({ status: "complete" }).where(eq(invGrnTable.id, grn.id)).returning();
-    res.status(201).json(updatedGrn);
+
+    const [updated] = await db.update(invGrnTable).set({
+      status: "complete", approvedBy: body.data.approvedBy, approvedAt: new Date(),
+    }).where(eq(invGrnTable.id, id)).returning();
+
+    res.json(updated);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/grn/:id/return-note", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const grnRows = await db.select({
+      grn: invGrnTable,
+      vendorName: invVendorsTable.name,
+      vendorAddress: invVendorsTable.address,
+      vendorPhone: invVendorsTable.phone,
+      vendorGstin: invVendorsTable.gstin,
+      branchName: authBranchesTable.name,
+    }).from(invGrnTable)
+      .leftJoin(invVendorsTable, eq(invGrnTable.vendorId, invVendorsTable.id))
+      .leftJoin(authBranchesTable, eq(invGrnTable.branchId, authBranchesTable.id))
+      .where(eq(invGrnTable.id, id));
+    if (grnRows.length === 0) { res.status(404).json({ error: "GRN not found" }); return; }
+    const g = grnRows[0];
+
+    const rejectedItems = await db.select({
+      grnItem: invGrnItemsTable,
+      itemName: invItemsTable.name,
+      itemCode: invItemsTable.itemCode,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+    }).from(invGrnItemsTable)
+      .leftJoin(invItemsTable, eq(invGrnItemsTable.itemId, invItemsTable.id))
+      .where(and(eq(invGrnItemsTable.grnId, id), sql`${invGrnItemsTable.quantityRejected} > 0`));
+
+    if (rejectedItems.length === 0) { res.status(400).json({ error: "No rejected items in this GRN" }); return; }
+
+    const orgRows = await db.execute(sql`SELECT * FROM org_settings LIMIT 1`);
+    const org = (orgRows as any).rows?.[0] || {};
+
+    res.setHeader("Content-Type", "text/html");
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Return Note ${g.grn.returnNoteNumber || ""}</title>
+    <style>body{font-family:Arial,sans-serif;margin:20px;color:#1e293b}h1{font-size:18px;margin:0}
+    .header{display:flex;justify-content:space-between;border-bottom:2px solid #dc2626;padding-bottom:12px;margin-bottom:16px}
+    table{width:100%;border-collapse:collapse;margin:12px 0}
+    th,td{border:1px solid #e2e8f0;padding:6px 8px;font-size:12px;text-align:left}
+    th{background:#fef2f2;font-size:11px;text-transform:uppercase}
+    .right{text-align:right} .section{margin:14px 0} .label{font-size:11px;color:#64748b;margin-bottom:2px}
+    .value{font-size:13px} .footer{margin-top:40px;border-top:1px solid #e2e8f0;padding-top:12px;font-size:11px;color:#64748b}
+    @media print{body{margin:0} .no-print{display:none}}</style></head><body>
+    <div class="header"><div><h1 style="color:#dc2626">REJECTED ITEM RETURN NOTE</h1>
+    <div style="font-size:11px;color:#64748b">${org.organization_name || "Hospital"}</div></div>
+    <div style="text-align:right"><div style="font-size:14px;font-weight:bold;color:#dc2626">${g.grn.returnNoteNumber || "RN-PENDING"}</div>
+    <div style="font-size:12px">GRN: ${g.grn.grnNumber}</div>
+    <div style="font-size:12px">Date: ${g.grn.receiveDate}</div></div></div>
+    <div style="display:flex;gap:40px" class="section">
+    <div style="flex:1"><div class="label">Vendor</div><div class="value"><strong>${g.vendorName}</strong><br/>
+    ${g.vendorAddress || ""}${g.vendorPhone ? "<br/>Ph: " + g.vendorPhone : ""}
+    ${g.vendorGstin ? "<br/>GSTIN: " + g.vendorGstin : ""}</div></div>
+    <div style="flex:1"><div class="label">Return From</div><div class="value">${g.branchName || "Main Branch"}<br/>
+    Received By: ${g.grn.receivedBy}</div></div></div>
+    <table><thead><tr><th>#</th><th>Code</th><th>Item</th><th>UoM</th><th class="right">Qty Rejected</th>
+    <th>QC: Condition</th><th>QC: Qty Match</th><th>QC: Expiry</th><th>Reason</th></tr></thead><tbody>
+    ${rejectedItems.map((r, i) => `<tr><td>${i + 1}</td><td>${r.itemCode}</td><td>${r.itemName}</td>
+    <td>${r.unitOfMeasure}</td><td class="right" style="color:#dc2626;font-weight:bold">${r.grnItem.quantityRejected}</td>
+    <td>${r.grnItem.qcConditionOk ? "OK" : "FAIL"}</td>
+    <td>${r.grnItem.qcQtyMatches ? "OK" : "FAIL"}</td>
+    <td>${r.grnItem.qcExpiryValid ? "OK" : "FAIL"}</td>
+    <td>${r.grnItem.rejectionReason || "-"}</td></tr>`).join("")}
+    </tbody></table>
+    <div class="footer"><div style="display:flex;justify-content:space-between">
+    <div>Prepared by: ${g.grn.receivedBy}</div><div>Vendor Acknowledgement: _______________</div></div>
+    <div style="margin-top:30px;text-align:center">This is a computer-generated document.</div></div>
+    <div class="no-print" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:8px 24px;background:#dc2626;color:white;border:none;border-radius:4px;cursor:pointer">Print / Save as PDF</button></div>
+    </body></html>`;
+    res.send(html);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/approved-pos-for-grn", async (_req, res) => {
+  try {
+    const rows = await db.select({
+      po: invPurchaseOrdersTable,
+      vendorName: invVendorsTable.name,
+    }).from(invPurchaseOrdersTable)
+      .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
+      .where(and(eq(invPurchaseOrdersTable.status, "approved"), sql`${invPurchaseOrdersTable.deliveryStatus} != 'complete'`))
+      .orderBy(desc(invPurchaseOrdersTable.createdAt));
+    res.json(rows.map(r => ({ ...r.po, vendorName: r.vendorName })));
   } catch (err) { dbError(res, err); }
 });
 
