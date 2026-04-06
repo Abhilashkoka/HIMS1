@@ -13,8 +13,12 @@ import {
   Plus, Search, AlertTriangle, TrendingUp, TrendingDown,
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
-  X, Printer, Bell, ShieldAlert,
+  X, Printer, Bell, ShieldAlert, FileSpreadsheet,
 } from "lucide-react";
+import * as XLSX from "xlsx";
+import { saveAs } from "file-saver";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell,
 } from "recharts";
@@ -4472,6 +4476,87 @@ const REPORT_LIST = [
   { id: "vendor-performance", label: "Vendor Performance", desc: "Delivery, quality and value analysis per vendor" },
 ];
 
+type ReportColumn = { key: string; label: string; align?: string; render?: (v: any, row: any) => React.ReactNode };
+
+function getPlainValue(col: ReportColumn, row: any): string | number {
+  if (col.key === "item_count_calc") return Array.isArray(row.items) ? row.items.length : 0;
+  if (col.key === "total_qty_calc") {
+    const items = Array.isArray(row.items) ? row.items : [];
+    return items.reduce((s: number, it: any) => s + (it.quantity || it.qty || 0), 0);
+  }
+  const v = row[col.key];
+  if (v === null || v === undefined) return "";
+  if (Array.isArray(v)) return v.length;
+  return v;
+}
+
+function exportToExcel(columns: ReportColumn[], rows: any[], title: string) {
+  const headers = columns.map(c => c.label);
+  const data = rows.map(row => columns.map(c => getPlainValue(c, row)));
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
+  const colWidths = columns.map((c, i) => {
+    const maxLen = Math.max(c.label.length, ...data.map(r => String(r[i] ?? "").length));
+    return { wch: Math.min(maxLen + 2, 40) };
+  });
+  ws["!cols"] = colWidths;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, title.substring(0, 31));
+  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  saveAs(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${title.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+function exportToPDF(columns: ReportColumn[], rows: any[], title: string, summary?: any) {
+  const doc = new jsPDF({ orientation: rows.length > 0 && columns.length > 8 ? "landscape" : "portrait", unit: "mm", format: "a4" });
+  const pageW = doc.internal.pageSize.getWidth();
+
+  doc.setFontSize(14);
+  doc.text(title, pageW / 2, 15, { align: "center" });
+  doc.setFontSize(8);
+  doc.setTextColor(120);
+  doc.text(`Generated: ${new Date().toLocaleString()} | Records: ${rows.length}`, pageW / 2, 21, { align: "center" });
+  doc.setTextColor(0);
+
+  let startY = 26;
+
+  if (summary) {
+    doc.setFontSize(9);
+    const entries = Object.entries(summary).filter(([, v]) => typeof v !== "object");
+    const objEntries = Object.entries(summary).filter(([, v]) => typeof v === "object" && v !== null);
+    const summaryParts: string[] = [];
+    entries.forEach(([k, v]) => summaryParts.push(`${k.replace(/_/g, " ")}: ${v}`));
+    objEntries.forEach(([k, v]) => {
+      if (typeof v === "object" && v !== null) {
+        const inner = Object.entries(v as Record<string, any>).map(([sk, sv]) => `${sk}: ${sv}`).join(", ");
+        summaryParts.push(`${k.replace(/_/g, " ")}: ${inner}`);
+      }
+    });
+    const summaryText = summaryParts.join("  |  ");
+    doc.text(summaryText, 14, startY);
+    startY += 6;
+  }
+
+  const head = [columns.map(c => c.label)];
+  const body = rows.map(row => columns.map(c => String(getPlainValue(c, row))));
+
+  autoTable(doc, {
+    head,
+    body,
+    startY,
+    styles: { fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
+    headStyles: { fillColor: [30, 30, 30], textColor: 255, fontSize: 7, fontStyle: "bold" },
+    alternateRowStyles: { fillColor: [248, 248, 248] },
+    margin: { top: 10, right: 10, bottom: 10, left: 10 },
+    didDrawPage: (data: any) => {
+      doc.setFontSize(7);
+      doc.setTextColor(150);
+      doc.text(`Page ${data.pageNumber}`, pageW - 14, doc.internal.pageSize.getHeight() - 6, { align: "right" });
+      doc.text("MedCore HIMS", 14, doc.internal.pageSize.getHeight() - 6);
+    },
+  });
+
+  doc.save(`${title.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
 function ReportFilterBar({ children, onRun, loading }: { children: React.ReactNode; onRun: () => void; loading?: boolean }) {
   return (
     <div className="border rounded-lg p-4 bg-muted/20">
@@ -4577,6 +4662,162 @@ function ReportsTab() {
   const rows = Array.isArray(reportData) ? reportData : reportData?.rows || [];
   const summary = reportData?.summary;
 
+  const currentColumns: ReportColumn[] = (() => {
+    switch (activeReport) {
+      case "stock-ledger": return [
+        { key: "transaction_date", label: "Date" },
+        { key: "item_code", label: "Code" },
+        { key: "item_name", label: "Item" },
+        { key: "transaction_type", label: "Type" },
+        { key: "batch_no", label: "Batch" },
+        { key: "opening_qty", label: "Opening", align: "right" },
+        { key: "quantity_in", label: "In", align: "right" },
+        { key: "quantity_out", label: "Out", align: "right" },
+        { key: "closing_qty", label: "Closing", align: "right" },
+        { key: "unit_cost", label: "Rate", align: "right" },
+        { key: "total_value", label: "Value", align: "right" },
+        { key: "branch_name", label: "Branch" },
+        { key: "remarks", label: "Remarks" },
+      ];
+      case "stock-statement": return [
+        { key: "item_code", label: "Code" },
+        { key: "item_name", label: "Item" },
+        { key: "item_type", label: "Type" },
+        { key: "category_name", label: "Category" },
+        { key: "batch_no", label: "Batch" },
+        { key: "expiry_date", label: "Expiry" },
+        { key: "current_qty", label: "Qty", align: "right" },
+        { key: "unit", label: "Unit" },
+        { key: "unit_cost", label: "Unit Cost", align: "right" },
+        { key: "stock_value", label: "Value", align: "right" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "expiry": return [
+        { key: "item_code", label: "Code" },
+        { key: "item_name", label: "Item" },
+        { key: "batch_no", label: "Batch" },
+        { key: "expiry_date", label: "Expiry Date" },
+        { key: "days_remaining", label: "Days Left", align: "right" },
+        { key: "risk_status", label: "Risk" },
+        { key: "current_qty", label: "Qty", align: "right" },
+        { key: "at_risk_value", label: "At-Risk Value", align: "right" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "indent-status": return [
+        { key: "indent_number", label: "Indent #" },
+        { key: "request_date", label: "Date" },
+        { key: "department_name", label: "Department" },
+        { key: "item_count", label: "Items", align: "right" },
+        { key: "priority", label: "Priority" },
+        { key: "status", label: "Status" },
+        { key: "requested_by", label: "Requested By" },
+        { key: "approved_by", label: "Approved By" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "po-status": return [
+        { key: "po_number", label: "PO #" },
+        { key: "order_date", label: "Order Date" },
+        { key: "vendor_name", label: "Vendor" },
+        { key: "item_count", label: "Items", align: "right" },
+        { key: "total_amount", label: "Amount", align: "right" },
+        { key: "grand_total", label: "Grand Total", align: "right" },
+        { key: "status", label: "Status" },
+        { key: "grn_count", label: "GRNs", align: "right" },
+        { key: "expected_delivery_date", label: "Expected Delivery" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "grn": return [
+        { key: "grn_number", label: "GRN #" },
+        { key: "receive_date", label: "Receive Date" },
+        { key: "vendor_name", label: "Vendor" },
+        { key: "po_number", label: "PO #" },
+        { key: "invoice_number", label: "Invoice #" },
+        { key: "invoice_date", label: "Invoice Date" },
+        { key: "invoice_amount", label: "Amount", align: "right" },
+        { key: "item_count", label: "Items", align: "right" },
+        { key: "qc_status", label: "QC" },
+        { key: "status", label: "Status" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "issue": return [
+        { key: "issue_number", label: "Issue #" },
+        { key: "issue_date", label: "Date" },
+        { key: "issue_type", label: "Type" },
+        { key: "department_name", label: "Department" },
+        { key: "patient_name", label: "Patient" },
+        { key: "item_count_calc", label: "Items", align: "right" },
+        { key: "total_qty_calc", label: "Total Qty", align: "right" },
+        { key: "issued_by", label: "Issued By" },
+        { key: "status", label: "Status" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "slow-moving": return [
+        { key: "item_code", label: "Code" },
+        { key: "item_name", label: "Item" },
+        { key: "category_name", label: "Category" },
+        { key: "item_type", label: "Type" },
+        { key: "current_qty", label: "Qty", align: "right" },
+        { key: "unit", label: "Unit" },
+        { key: "unit_cost", label: "Unit Cost", align: "right" },
+        { key: "stock_value", label: "Value", align: "right" },
+        { key: "movement_status", label: "Status" },
+        { key: "last_movement_date", label: "Last Movement" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "transfer": return [
+        { key: "transfer_number", label: "Transfer #" },
+        { key: "transfer_date", label: "Date" },
+        { key: "transfer_type", label: "Type" },
+        { key: "from_branch_name", label: "From Branch" },
+        { key: "to_branch_name", label: "To Branch" },
+        { key: "from_department", label: "From Dept" },
+        { key: "to_department", label: "To Dept" },
+        { key: "status", label: "Status" },
+        { key: "requested_by", label: "Requested By" },
+      ];
+      case "disposal": return [
+        { key: "disposal_number", label: "Disposal #" },
+        { key: "disposal_date", label: "Date" },
+        { key: "disposal_type", label: "Type" },
+        { key: "bmw_category", label: "BMW Category" },
+        { key: "write_off_value", label: "Write-off", align: "right" },
+        { key: "certificate_number", label: "Certificate #" },
+        { key: "status", label: "Status" },
+        { key: "disposed_by", label: "Disposed By" },
+        { key: "approved_by", label: "Approved By" },
+        { key: "branch_name", label: "Branch" },
+      ];
+      case "abc-analysis": return [
+        { key: "abc_class", label: "Class" },
+        { key: "item_code", label: "Code" },
+        { key: "item_name", label: "Item" },
+        { key: "category_name", label: "Category" },
+        { key: "consumption_qty", label: "Consumption Qty", align: "right" },
+        { key: "consumption_value", label: "Consumption Value", align: "right" },
+        { key: "cumulative_pct", label: "Cumulative %", align: "right" },
+        { key: "current_stock", label: "Current Stock", align: "right" },
+        { key: "stock_value", label: "Stock Value", align: "right" },
+      ];
+      case "vendor-performance": return [
+        { key: "vendor_name", label: "Vendor" },
+        { key: "contact_person", label: "Contact" },
+        { key: "total_pos", label: "POs", align: "right" },
+        { key: "total_grns", label: "GRNs", align: "right" },
+        { key: "total_po_value", label: "PO Value", align: "right" },
+        { key: "total_grn_value", label: "GRN Value", align: "right" },
+        { key: "avg_delivery_days", label: "Avg Delivery Days", align: "right" },
+        { key: "qc_passes", label: "QC Pass", align: "right" },
+        { key: "qc_failures", label: "QC Fail", align: "right" },
+        { key: "quality_score", label: "Quality %", align: "right" },
+        { key: "performance_score", label: "Score", align: "right" },
+      ];
+      default: return [];
+    }
+  })();
+
+  const handleExcelExport = () => { if (rows.length > 0 && rptMeta) exportToExcel(currentColumns, rows, rptMeta.label); };
+  const handlePDFExport = () => { if (rows.length > 0 && rptMeta) exportToPDF(currentColumns, rows, rptMeta.label, summary); };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
@@ -4585,7 +4826,21 @@ function ReportsTab() {
           <h2 className="text-base font-semibold">{rptMeta?.label}</h2>
           <p className="text-xs text-muted-foreground">{rptMeta?.desc}</p>
         </div>
-        {rows.length > 0 && <span className="ml-auto text-xs text-muted-foreground bg-muted px-2 py-1 rounded">{rows.length} records</span>}
+        <div className="ml-auto flex items-center gap-2">
+          {rows.length > 0 && (
+            <>
+              <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded">{rows.length} records</span>
+              <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={handleExcelExport}>
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span className="text-xs">Excel</span>
+              </Button>
+              <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={handlePDFExport}>
+                <FileText className="h-3.5 w-3.5" />
+                <span className="text-xs">PDF</span>
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* ── Filters per report type ── */}
