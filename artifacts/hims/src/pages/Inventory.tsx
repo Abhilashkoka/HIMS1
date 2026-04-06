@@ -4457,94 +4457,584 @@ function DisposalTab() {
 }
 
 // ────────── Reports Tab ──────────
-function ReportsTab() {
-  const { data: d } = useFetch<any>(["inv-dashboard"], "/inventory/dashboard");
-  const { data: stock = [] } = useFetch<any[]>(["inv-stock-all"], "/inventory/stock");
+const REPORT_LIST = [
+  { id: "stock-ledger", label: "Stock Ledger", desc: "Transaction-wise ledger with date range, item & branch filters" },
+  { id: "stock-statement", label: "Stock Statement", desc: "Item-wise current stock position with valuation" },
+  { id: "expiry", label: "Expiry Report", desc: "Batch-wise expiry tracking with risk classification" },
+  { id: "indent-status", label: "Indent Status", desc: "Indent tracking by status, priority & date range" },
+  { id: "po-status", label: "PO Status", desc: "Purchase order tracking -- open, partial, closed" },
+  { id: "grn", label: "GRN Report", desc: "Goods received notes -- vendor-wise, date-wise" },
+  { id: "issue", label: "Issue Report", desc: "Department-wise and patient-wise issuance" },
+  { id: "slow-moving", label: "Slow / Non-moving Stock", desc: "Items with no consumption in configurable period" },
+  { id: "transfer", label: "Transfer Report", desc: "Inter-branch and department transfer history" },
+  { id: "disposal", label: "Disposal / Write-off", desc: "Disposal notes with BMW category & write-off value" },
+  { id: "abc-analysis", label: "ABC Analysis", desc: "Pareto classification by consumption value" },
+  { id: "vendor-performance", label: "Vendor Performance", desc: "Delivery, quality and value analysis per vendor" },
+];
 
-  const totalValue = stock.reduce((sum: number, s: any) => sum + s.currentQty * parseFloat(s.unitCost || "0"), 0);
-  const lowStockItems = stock.filter((s: any) => s.currentQty <= s.reorderLevel);
-  const expiringItems = stock.filter((s: any) => s.expiryDate && new Date(s.expiryDate) <= new Date(Date.now() + 90 * 86400000));
-
-  const byCategory: Record<string, { qty: number; value: number }> = {};
-  stock.forEach((s: any) => {
-    const cat = s.categoryName || "Uncategorized";
-    if (!byCategory[cat]) byCategory[cat] = { qty: 0, value: 0 };
-    byCategory[cat].qty += s.currentQty;
-    byCategory[cat].value += s.currentQty * parseFloat(s.unitCost || "0");
-  });
-  const catReport = Object.entries(byCategory).map(([name, data]) => ({ name, ...data })).sort((a, b) => b.value - a.value);
-
+function ReportFilterBar({ children, onRun, loading }: { children: React.ReactNode; onRun: () => void; loading?: boolean }) {
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="border rounded-lg p-4">
-          <h3 className="text-sm font-semibold mb-4">Stock Valuation Summary</h3>
-          <div className="space-y-3">
-            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Total Stock Items</span><span className="font-medium">{stock.length}</span></div>
-            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Total Stock Value</span><span className="font-bold">Rs {totalValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></div>
-            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Low Stock Alerts</span><span className="font-medium text-amber-600">{lowStockItems.length}</span></div>
-            <div className="flex justify-between text-sm"><span className="text-muted-foreground">Expiring Soon (90d)</span><span className="font-medium text-red-600">{expiringItems.length}</span></div>
-          </div>
-        </div>
+    <div className="border rounded-lg p-4 bg-muted/20">
+      <div className="flex flex-wrap items-end gap-3">
+        {children}
+        <Button size="sm" onClick={onRun} disabled={loading} className="h-9 px-4">
+          {loading ? "Loading..." : "Generate Report"}
+        </Button>
+      </div>
+    </div>
+  );
+}
 
-        <div className="border rounded-lg p-4">
-          <h3 className="text-sm font-semibold mb-4">Value by Category</h3>
-          {catReport.length > 0 ? (
-            <ResponsiveContainer width="100%" height={200}>
-              <BarChart data={catReport} layout="vertical">
-                <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={v => fmtCurrency(v)} />
-                <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={120} />
-                <Tooltip formatter={(v: number) => `Rs ${v.toLocaleString()}`} />
-                <Bar dataKey="value" fill="#2563eb" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : <p className="text-sm text-muted-foreground text-center py-8">No data</p>}
+function ReportTable({ columns, rows, emptyMsg }: { columns: { key: string; label: string; align?: string; render?: (v: any, row: any) => React.ReactNode }[]; rows: any[]; emptyMsg?: string }) {
+  if (!rows || rows.length === 0) return <div className="text-center py-8 text-sm text-muted-foreground">{emptyMsg || "No data found. Adjust filters and try again."}</div>;
+  return (
+    <div className="border rounded-lg overflow-auto max-h-[600px]">
+      <table className="w-full text-sm">
+        <thead className="sticky top-0 bg-muted/80 backdrop-blur-sm z-10">
+          <tr className="border-b">
+            {columns.map((c, ci) => <th key={`${c.key}-${ci}`} className={`px-3 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap ${c.align === "right" ? "text-right" : "text-left"}`}>{c.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={row.id || i} className="border-b last:border-0 hover:bg-muted/30">
+              {columns.map((c, ci) => <td key={`${c.key}-${ci}`} className={`px-3 py-2 whitespace-nowrap ${c.align === "right" ? "text-right" : ""}`}>{c.render ? c.render(row[c.key], row) : (row[c.key] ?? "-")}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function SummaryCard({ label, value, color }: { label: string; value: string | number; color?: string }) {
+  return (
+    <div className="border rounded-lg p-3 bg-white">
+      <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">{label}</p>
+      <p className={`text-lg font-bold mt-1 ${color || ""}`}>{value}</p>
+    </div>
+  );
+}
+
+function FilterField({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="flex flex-col gap-1"><Label className="text-xs font-medium">{label}</Label>{children}</div>;
+}
+
+function ReportsTab() {
+  const [activeReport, setActiveReport] = useState<string | null>(null);
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [reportData, setReportData] = useState<any>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const { data: opts } = useFetch<any>(["report-filter-options"], "/inventory/reports/filter-options");
+
+  const setFilter = (key: string, val: string) => setFilters(prev => ({ ...prev, [key]: val }));
+
+  const runReport = async (reportId?: string) => {
+    const rpt = reportId || activeReport;
+    if (!rpt) return;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      Object.entries(filters).forEach(([k, v]) => { if (v && v !== "all") params.set(k, v); });
+      const resp = await fetch(`${API}/inventory/reports/${rpt}?${params}`);
+      if (!resp.ok) throw new Error("Failed");
+      setReportData(await resp.json());
+      setReportError(null);
+    } catch { setReportData(null); setReportError("Failed to generate report. Please check your filters and try again."); }
+    setLoading(false);
+  };
+
+  const selectReport = (id: string) => {
+    setActiveReport(id);
+    setFilters({});
+    setReportData(null);
+    setReportError(null);
+  };
+
+  const branches = opts?.branches || [];
+  const vendors = opts?.vendors || [];
+  const departments = opts?.departments || [];
+  const categories = opts?.categories || [];
+
+  if (!activeReport) {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-base font-semibold">Standard Reports</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {REPORT_LIST.map(r => (
+            <button key={r.id} onClick={() => selectReport(r.id)} className="text-left border rounded-lg p-4 hover:border-blue-400 hover:bg-blue-50/30 transition-all group">
+              <h3 className="text-sm font-semibold group-hover:text-blue-700">{r.label}</h3>
+              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{r.desc}</p>
+            </button>
+          ))}
         </div>
       </div>
+    );
+  }
 
-      {lowStockItems.length > 0 && (
-        <div className="border rounded-lg p-4 border-amber-200">
-          <h3 className="text-sm font-semibold mb-3 text-amber-700">Low Stock Items (at or below reorder level)</h3>
-          <table className="w-full text-sm">
-            <thead><tr className="border-b text-left text-xs text-muted-foreground">
-              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2 text-right">Current</th><th className="pb-2 text-right">Reorder Level</th><th className="pb-2 text-right">Min Level</th>
-            </tr></thead>
-            <tbody>
-              {lowStockItems.map((s: any) => (
-                <tr key={s.id} className="border-b last:border-0">
-                  <td className="py-2 font-mono text-xs">{s.itemCode}</td>
-                  <td className="py-2">{s.itemName}</td>
-                  <td className="py-2 text-right font-medium text-amber-600">{s.currentQty}</td>
-                  <td className="py-2 text-right">{s.reorderLevel}</td>
-                  <td className="py-2 text-right">{s.minLevel}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+  const rptMeta = REPORT_LIST.find(r => r.id === activeReport);
+  const rows = Array.isArray(reportData) ? reportData : reportData?.rows || [];
+  const summary = reportData?.summary;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <button onClick={() => { setActiveReport(null); setReportData(null); }} className="p-1.5 rounded hover:bg-muted"><ArrowLeft className="h-4 w-4" /></button>
+        <div>
+          <h2 className="text-base font-semibold">{rptMeta?.label}</h2>
+          <p className="text-xs text-muted-foreground">{rptMeta?.desc}</p>
+        </div>
+        {rows.length > 0 && <span className="ml-auto text-xs text-muted-foreground bg-muted px-2 py-1 rounded">{rows.length} records</span>}
+      </div>
+
+      {/* ── Filters per report type ── */}
+      {activeReport === "stock-ledger" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "stock-statement" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Category">
+            <Select value={filters.categoryId || "all"} onValueChange={v => setFilter("categoryId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Categories</SelectItem>{categories.map((c: any) => <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Item Type">
+            <Select value={filters.itemType || "all"} onValueChange={v => setFilter("itemType", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Types</SelectItem><SelectItem value="medicine">Medicine</SelectItem><SelectItem value="surgical">Surgical</SelectItem><SelectItem value="consumable">Consumable</SelectItem><SelectItem value="equipment">Equipment</SelectItem><SelectItem value="general">General</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "expiry" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="expired">Expired</SelectItem><SelectItem value="30days">Within 30 Days</SelectItem><SelectItem value="60days">Within 60 Days</SelectItem><SelectItem value="90days">Within 90 Days</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "indent-status" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="draft">Draft</SelectItem><SelectItem value="submitted">Submitted</SelectItem><SelectItem value="approved">Approved</SelectItem><SelectItem value="rejected">Rejected</SelectItem><SelectItem value="converted_to_po">Converted</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Priority">
+            <Select value={filters.priority || "all"} onValueChange={v => setFilter("priority", v)}><SelectTrigger className="h-9 w-32"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="normal">Normal</SelectItem><SelectItem value="high">High</SelectItem><SelectItem value="urgent">Urgent</SelectItem><SelectItem value="critical">Critical</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "po-status" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="draft">Draft</SelectItem><SelectItem value="approved">Approved</SelectItem><SelectItem value="partial">Partial</SelectItem><SelectItem value="complete">Complete</SelectItem><SelectItem value="cancelled">Cancelled</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Vendor">
+            <Select value={filters.vendorId || "all"} onValueChange={v => setFilter("vendorId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Vendors</SelectItem>{vendors.map((v: any) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "grn" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Vendor">
+            <Select value={filters.vendorId || "all"} onValueChange={v => setFilter("vendorId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Vendors</SelectItem>{vendors.map((v: any) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "issue" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Department">
+            <Select value={filters.departmentId || "all"} onValueChange={v => setFilter("departmentId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Departments</SelectItem>{departments.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Type">
+            <Select value={filters.issueType || "all"} onValueChange={v => setFilter("issueType", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="department">Department</SelectItem><SelectItem value="patient">Patient</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "slow-moving" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="No Movement Days">
+            <Select value={filters.days || "90"} onValueChange={v => setFilter("days", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="30">30 Days</SelectItem><SelectItem value="60">60 Days</SelectItem><SelectItem value="90">90 Days</SelectItem><SelectItem value="180">180 Days</SelectItem><SelectItem value="365">1 Year</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "transfer" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="requested">Requested</SelectItem><SelectItem value="approved">Approved</SelectItem><SelectItem value="dispatched">Dispatched</SelectItem><SelectItem value="received">Received</SelectItem><SelectItem value="rejected">Rejected</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "disposal" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Type">
+            <Select value={filters.disposalType || "all"} onValueChange={v => setFilter("disposalType", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="expired">Expired</SelectItem><SelectItem value="damaged">Damaged</SelectItem><SelectItem value="recalled">Recalled</SelectItem><SelectItem value="condemned">Condemned</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Status">
+            <Select value={filters.status || "all"} onValueChange={v => setFilter("status", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All</SelectItem><SelectItem value="draft">Draft</SelectItem><SelectItem value="approved">Approved</SelectItem><SelectItem value="rejected">Rejected</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "abc-analysis" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="Period (months)">
+            <Select value={filters.period || "12"} onValueChange={v => setFilter("period", v)}><SelectTrigger className="h-9 w-36"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="3">3 Months</SelectItem><SelectItem value="6">6 Months</SelectItem><SelectItem value="12">12 Months</SelectItem><SelectItem value="24">24 Months</SelectItem></SelectContent>
+            </Select>
+          </FilterField>
+          <FilterField label="Branch">
+            <Select value={filters.branchId || "all"} onValueChange={v => setFilter("branchId", v)}><SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Branches</SelectItem>{branches.map((b: any) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {activeReport === "vendor-performance" && (
+        <ReportFilterBar onRun={() => runReport()} loading={loading}>
+          <FilterField label="From Date"><Input type="date" className="h-9 w-40" value={filters.fromDate || ""} onChange={e => setFilter("fromDate", e.target.value)} /></FilterField>
+          <FilterField label="To Date"><Input type="date" className="h-9 w-40" value={filters.toDate || ""} onChange={e => setFilter("toDate", e.target.value)} /></FilterField>
+          <FilterField label="Vendor">
+            <Select value={filters.vendorId || "all"} onValueChange={v => setFilter("vendorId", v)}><SelectTrigger className="h-9 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All Vendors</SelectItem>{vendors.map((v: any) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </FilterField>
+        </ReportFilterBar>
+      )}
+
+      {/* ── Summary Cards ── */}
+      {summary && activeReport === "stock-statement" && (
+        <div className="grid grid-cols-3 gap-3">
+          <SummaryCard label="Total Items" value={summary.totalItems} />
+          <SummaryCard label="Total Quantity" value={summary.totalQty?.toLocaleString()} />
+          <SummaryCard label="Total Value" value={`Rs ${fmtCurrency(summary.totalValue)}`} color="text-blue-700" />
+        </div>
+      )}
+      {summary && activeReport === "expiry" && (
+        <div className="grid grid-cols-4 gap-3">
+          <SummaryCard label="Expired" value={summary.expired} color="text-red-700" />
+          <SummaryCard label="Critical (30d)" value={summary.critical} color="text-red-600" />
+          <SummaryCard label="Warning (60d)" value={summary.warning} color="text-orange-600" />
+          <SummaryCard label="At-Risk Value" value={`Rs ${fmtCurrency(summary.totalAtRisk)}`} color="text-red-700" />
+        </div>
+      )}
+      {summary && (activeReport === "indent-status" || activeReport === "po-status") && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <SummaryCard label="Total" value={summary.total} />
+          {summary.totalValue && <SummaryCard label="Total Value" value={`Rs ${fmtCurrency(summary.totalValue)}`} color="text-blue-700" />}
+          {Object.entries(summary.byStatus || {}).map(([k, v]) => <SummaryCard key={k} label={k.replace(/_/g, " ")} value={v as number} />)}
+        </div>
+      )}
+      {summary && activeReport === "grn" && (
+        <div className="grid grid-cols-2 gap-3">
+          <SummaryCard label="Total GRNs" value={summary.total} />
+          <SummaryCard label="Total Value" value={`Rs ${fmtCurrency(summary.totalValue)}`} color="text-blue-700" />
+        </div>
+      )}
+      {summary && activeReport === "issue" && (
+        <div className="grid grid-cols-2 gap-3">
+          <SummaryCard label="Total Issues" value={summary.total} />
+          <SummaryCard label="Total Qty Issued" value={summary.totalQtyIssued} />
+        </div>
+      )}
+      {summary && activeReport === "slow-moving" && (
+        <div className="grid grid-cols-4 gap-3">
+          <SummaryCard label="Total Items" value={summary.total} />
+          <SummaryCard label="Non-moving" value={summary.nonMoving} color="text-red-600" />
+          <SummaryCard label="Slow-moving" value={summary.slowMoving} color="text-orange-600" />
+          <SummaryCard label="Locked Value" value={`Rs ${fmtCurrency(summary.totalValue)}`} color="text-red-700" />
+        </div>
+      )}
+      {summary && activeReport === "transfer" && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <SummaryCard label="Total Transfers" value={summary.total} />
+          <SummaryCard label="Total Qty" value={summary.totalQty} />
+          {Object.entries(summary.byStatus || {}).map(([k, v]) => <SummaryCard key={k} label={k} value={v as number} />)}
+        </div>
+      )}
+      {summary && activeReport === "disposal" && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <SummaryCard label="Total Disposals" value={summary.total} />
+          <SummaryCard label="Write-off Value" value={`Rs ${fmtCurrency(summary.totalWriteOff)}`} color="text-red-700" />
+          {Object.entries(summary.byType || {}).map(([k, v]) => <SummaryCard key={k} label={k} value={v as number} />)}
+        </div>
+      )}
+      {summary && activeReport === "abc-analysis" && (
+        <div className="grid grid-cols-4 gap-3">
+          <SummaryCard label="Total Consumption" value={`Rs ${fmtCurrency(summary.totalConsumption)}`} color="text-blue-700" />
+          <SummaryCard label="Class A (80%)" value={`${summary.classA.count} items`} color="text-red-600" />
+          <SummaryCard label="Class B (15%)" value={`${summary.classB.count} items`} color="text-orange-600" />
+          <SummaryCard label="Class C (5%)" value={`${summary.classC.count} items`} color="text-green-600" />
         </div>
       )}
 
-      {expiringItems.length > 0 && (
-        <div className="border rounded-lg p-4 border-red-200">
-          <h3 className="text-sm font-semibold mb-3 text-red-700">Expiring Items (within 90 days)</h3>
-          <table className="w-full text-sm">
-            <thead><tr className="border-b text-left text-xs text-muted-foreground">
-              <th className="pb-2">Code</th><th className="pb-2">Item</th><th className="pb-2">Batch</th><th className="pb-2">Expiry</th><th className="pb-2 text-right">Qty</th>
-            </tr></thead>
-            <tbody>
-              {expiringItems.map((s: any) => (
-                <tr key={s.id} className="border-b last:border-0">
-                  <td className="py-2 font-mono text-xs">{s.itemCode}</td>
-                  <td className="py-2">{s.itemName}</td>
-                  <td className="py-2 font-mono text-xs">{s.batchNo || "-"}</td>
-                  <td className="py-2 text-red-600">{s.expiryDate}</td>
-                  <td className="py-2 text-right font-medium">{s.currentQty}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {/* ── Report Data Tables ── */}
+      {reportData && activeReport === "stock-ledger" && (
+        <ReportTable columns={[
+          { key: "transaction_date", label: "Date" },
+          { key: "item_code", label: "Code", render: (v) => <span className="font-mono text-xs">{v}</span> },
+          { key: "item_name", label: "Item" },
+          { key: "transaction_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "batch_no", label: "Batch" },
+          { key: "opening_qty", label: "Opening", align: "right" },
+          { key: "quantity_in", label: "In", align: "right", render: (v) => v ? <span className="text-green-700">+{v}</span> : "-" },
+          { key: "quantity_out", label: "Out", align: "right", render: (v) => v ? <span className="text-red-700">-{v}</span> : "-" },
+          { key: "closing_qty", label: "Closing", align: "right", render: (v, r) => <span className="font-semibold">{v ?? r.balance_qty}</span> },
+          { key: "unit_cost", label: "Rate", align: "right", render: (v) => v ? `Rs ${parseFloat(v).toFixed(2)}` : "-" },
+          { key: "total_value", label: "Value", align: "right", render: (v) => v ? `Rs ${parseFloat(v).toLocaleString()}` : "-" },
+          { key: "branch_name", label: "Branch" },
+          { key: "remarks", label: "Remarks" },
+        ]} rows={rows} />
       )}
+
+      {reportData && activeReport === "stock-statement" && (
+        <ReportTable columns={[
+          { key: "item_code", label: "Code", render: (v) => <span className="font-mono text-xs">{v}</span> },
+          { key: "item_name", label: "Item" },
+          { key: "item_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "category_name", label: "Category" },
+          { key: "batch_no", label: "Batch" },
+          { key: "expiry_date", label: "Expiry" },
+          { key: "current_qty", label: "Qty", align: "right", render: (v) => <span className="font-semibold">{v}</span> },
+          { key: "unit", label: "Unit" },
+          { key: "unit_cost", label: "Unit Cost", align: "right", render: (v) => `Rs ${parseFloat(v || "0").toFixed(2)}` },
+          { key: "stock_value", label: "Value", align: "right", render: (v) => <span className="font-semibold">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "expiry" && (
+        <ReportTable columns={[
+          { key: "item_code", label: "Code", render: (v) => <span className="font-mono text-xs">{v}</span> },
+          { key: "item_name", label: "Item" },
+          { key: "batch_no", label: "Batch" },
+          { key: "expiry_date", label: "Expiry Date" },
+          { key: "days_remaining", label: "Days Left", align: "right", render: (v) => <span className={parseInt(v) < 0 ? "text-red-700 font-bold" : parseInt(v) <= 30 ? "text-red-600" : parseInt(v) <= 60 ? "text-orange-600" : "text-amber-600"}>{v}</span> },
+          { key: "risk_status", label: "Risk", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "Expired" ? "bg-red-100 text-red-800" : v === "Critical" ? "bg-red-50 text-red-700" : v === "Warning" ? "bg-orange-50 text-orange-700" : "bg-amber-50 text-amber-700"}`}>{v}</span> },
+          { key: "current_qty", label: "Qty", align: "right" },
+          { key: "at_risk_value", label: "At-Risk Value", align: "right", render: (v) => <span className="text-red-700">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "indent-status" && (
+        <ReportTable columns={[
+          { key: "indent_number", label: "Indent #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "request_date", label: "Date" },
+          { key: "department_name", label: "Department" },
+          { key: "item_count", label: "Items", align: "right" },
+          { key: "priority", label: "Priority", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "urgent" || v === "critical" ? "bg-red-100 text-red-700" : v === "high" ? "bg-orange-100 text-orange-700" : "bg-gray-100 text-gray-700"}`}>{v || "normal"}</span> },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "requested_by", label: "Requested By" },
+          { key: "approved_by", label: "Approved By" },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "po-status" && (
+        <ReportTable columns={[
+          { key: "po_number", label: "PO #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "order_date", label: "Order Date" },
+          { key: "vendor_name", label: "Vendor" },
+          { key: "item_count", label: "Items", align: "right" },
+          { key: "total_amount", label: "Amount", align: "right", render: (v) => `Rs ${parseFloat(v || "0").toLocaleString()}` },
+          { key: "grand_total", label: "Grand Total", align: "right", render: (v) => <span className="font-semibold">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "grn_count", label: "GRNs", align: "right" },
+          { key: "expected_delivery_date", label: "Expected Delivery" },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "grn" && (
+        <ReportTable columns={[
+          { key: "grn_number", label: "GRN #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "receive_date", label: "Receive Date" },
+          { key: "vendor_name", label: "Vendor" },
+          { key: "po_number", label: "PO #", render: (v) => v ? <span className="font-mono text-xs">{v}</span> : "-" },
+          { key: "invoice_number", label: "Invoice #" },
+          { key: "invoice_date", label: "Invoice Date" },
+          { key: "invoice_amount", label: "Amount", align: "right", render: (v) => v ? <span className="font-semibold">Rs {parseFloat(v).toLocaleString()}</span> : "-" },
+          { key: "item_count", label: "Items", align: "right" },
+          { key: "qc_status", label: "QC", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "passed" ? "bg-green-100 text-green-700" : v === "failed" ? "bg-red-100 text-red-700" : "bg-gray-100"}`}>{v || "pending"}</span> },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "issue" && (
+        <ReportTable columns={[
+          { key: "issue_number", label: "Issue #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "issue_date", label: "Date" },
+          { key: "issue_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "department_name", label: "Department" },
+          { key: "patient_name", label: "Patient", render: (v) => v && v.trim() ? v : "-" },
+          { key: "item_count_calc", label: "Items", align: "right", render: (_v, r) => Array.isArray(r.items) ? r.items.length : 0 },
+          { key: "total_qty_calc", label: "Total Qty", align: "right", render: (_v, r) => { const items = Array.isArray(r.items) ? r.items : []; return items.reduce((s: number, it: any) => s + (it.quantity || it.qty || 0), 0); } },
+          { key: "issued_by", label: "Issued By" },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "slow-moving" && (
+        <ReportTable columns={[
+          { key: "item_code", label: "Code", render: (v) => <span className="font-mono text-xs">{v}</span> },
+          { key: "item_name", label: "Item" },
+          { key: "category_name", label: "Category" },
+          { key: "item_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "current_qty", label: "Qty", align: "right" },
+          { key: "unit", label: "Unit" },
+          { key: "unit_cost", label: "Unit Cost", align: "right", render: (v) => `Rs ${parseFloat(v || "0").toFixed(2)}` },
+          { key: "stock_value", label: "Value", align: "right", render: (v) => <span className="font-semibold text-red-700">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "movement_status", label: "Status", render: (v) => <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "Non-moving" ? "bg-red-100 text-red-700" : "bg-orange-100 text-orange-700"}`}>{v}</span> },
+          { key: "last_movement_date", label: "Last Movement" },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "transfer" && (
+        <ReportTable columns={[
+          { key: "transfer_number", label: "Transfer #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "transfer_date", label: "Date" },
+          { key: "transfer_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "from_branch_name", label: "From Branch" },
+          { key: "to_branch_name", label: "To Branch" },
+          { key: "from_department", label: "From Dept" },
+          { key: "to_department", label: "To Dept" },
+          { key: "items", label: "Items", align: "right", render: (v) => Array.isArray(v) ? v.length : 0 },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "requested_by", label: "Requested By" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "disposal" && (
+        <ReportTable columns={[
+          { key: "disposal_number", label: "Disposal #", render: (v) => <span className="font-mono font-medium">{v}</span> },
+          { key: "disposal_date", label: "Date" },
+          { key: "disposal_type", label: "Type", render: (v) => <span className="capitalize">{v}</span> },
+          { key: "bmw_category", label: "BMW Category", render: (v) => v ? <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${v === "yellow" ? "bg-yellow-100 text-yellow-800" : v === "red" ? "bg-red-100 text-red-700" : v === "blue" ? "bg-blue-100 text-blue-700" : v === "white" ? "bg-gray-100 text-gray-700" : "bg-purple-100 text-purple-700"}`}>{v}</span> : "-" },
+          { key: "write_off_value", label: "Write-off", align: "right", render: (v) => <span className="text-red-700 font-semibold">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "certificate_number", label: "Certificate #", render: (v) => v ? <span className="font-mono text-xs">{v}</span> : "-" },
+          { key: "status", label: "Status", render: (v) => <StatusBadge status={v} /> },
+          { key: "disposed_by", label: "Disposed By" },
+          { key: "approved_by", label: "Approved By" },
+          { key: "branch_name", label: "Branch" },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "abc-analysis" && (
+        <ReportTable columns={[
+          { key: "abc_class", label: "Class", render: (v) => <span className={`px-2 py-0.5 rounded text-xs font-bold ${v === "A" ? "bg-red-100 text-red-800" : v === "B" ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800"}`}>{v}</span> },
+          { key: "item_code", label: "Code", render: (v) => <span className="font-mono text-xs">{v}</span> },
+          { key: "item_name", label: "Item" },
+          { key: "category_name", label: "Category" },
+          { key: "consumption_qty", label: "Consumption Qty", align: "right" },
+          { key: "consumption_value", label: "Consumption Value", align: "right", render: (v) => <span className="font-semibold">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "cumulative_pct", label: "Cumulative %", align: "right", render: (v) => `${v}%` },
+          { key: "current_stock", label: "Current Stock", align: "right" },
+          { key: "stock_value", label: "Stock Value", align: "right", render: (v) => `Rs ${parseFloat(v || "0").toLocaleString()}` },
+        ]} rows={rows} />
+      )}
+
+      {reportData && activeReport === "vendor-performance" && (
+        <ReportTable columns={[
+          { key: "vendor_name", label: "Vendor" },
+          { key: "contact_person", label: "Contact" },
+          { key: "total_pos", label: "POs", align: "right" },
+          { key: "total_grns", label: "GRNs", align: "right" },
+          { key: "total_po_value", label: "PO Value", align: "right", render: (v) => <span className="font-semibold">Rs {parseFloat(v || "0").toLocaleString()}</span> },
+          { key: "total_grn_value", label: "GRN Value", align: "right", render: (v) => `Rs ${parseFloat(v || "0").toLocaleString()}` },
+          { key: "avg_delivery_days", label: "Avg Delivery Days", align: "right", render: (v) => <span className={parseInt(v) > 14 ? "text-red-600" : parseInt(v) > 7 ? "text-orange-600" : "text-green-600"}>{v} days</span> },
+          { key: "qc_passes", label: "QC Pass", align: "right", render: (v) => <span className="text-green-700">{v}</span> },
+          { key: "qc_failures", label: "QC Fail", align: "right", render: (v) => parseInt(v) > 0 ? <span className="text-red-700">{v}</span> : <span>{v}</span> },
+          { key: "quality_score", label: "Quality %", align: "right", render: (v) => <span className={parseFloat(v) >= 90 ? "text-green-700 font-semibold" : parseFloat(v) >= 70 ? "text-orange-600" : "text-red-700"}>{v}%</span> },
+          { key: "performance_score", label: "Score", align: "right", render: (v) => v ? <span className="font-bold">{parseFloat(v).toFixed(1)}</span> : "-" },
+        ]} rows={rows} />
+      )}
+
+      {reportError && <div className="text-center py-8 text-sm text-red-600 border border-red-200 rounded-lg bg-red-50/50">{reportError}</div>}
+      {!reportData && !reportError && <div className="text-center py-12 text-sm text-muted-foreground border rounded-lg">Click "Generate Report" to view data</div>}
     </div>
   );
 }

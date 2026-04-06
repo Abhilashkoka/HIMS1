@@ -3065,4 +3065,496 @@ router.patch("/inventory/notifications/mark-all-read", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ═══════════════════════════════════════════════════════════════════
+// ─── STANDARD REPORTS ─────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════
+
+// 1. Stock Ledger Report
+router.get("/inventory/reports/stock-ledger", async (req, res) => {
+  const { fromDate, toDate, itemId, branchId } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`sl.transaction_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`sl.transaction_date <= ${toDate}`);
+    if (itemId) conds.push(sql`sl.item_id = ${parseInt(itemId as string)}`);
+    if (branchId) conds.push(sql`sl.branch_id = ${parseInt(branchId as string)}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT sl.id, sl.item_id, i.name as item_name, i.item_code, sl.batch_no, sl.expiry_date,
+        sl.transaction_type, sl.transaction_ref_id, sl.transaction_date,
+        sl.opening_qty, sl.quantity_in, sl.quantity_out, sl.closing_qty, sl.balance_qty,
+        sl.unit_cost, sl.total_value, sl.remarks, sl.created_by,
+        COALESCE(b.name, 'Main Store') as branch_name
+      FROM inv_stock_ledger sl
+      JOIN inv_items i ON sl.item_id = i.id
+      LEFT JOIN auth_branches b ON sl.branch_id = b.id
+      ${whereSql}
+      ORDER BY sl.transaction_date DESC, sl.id DESC
+      LIMIT 500
+    `);
+    res.json((rows as any).rows || []);
+  } catch (err) { dbError(res, err); }
+});
+
+// 2. Item-wise Stock Statement
+router.get("/inventory/reports/stock-statement", async (req, res) => {
+  const { branchId, categoryId, itemType } = req.query;
+  try {
+    const conds = [sql`sb.current_qty > 0`];
+    if (branchId) conds.push(sql`sb.branch_id = ${parseInt(branchId as string)}`);
+    if (categoryId) conds.push(sql`i.category_id = ${parseInt(categoryId as string)}`);
+    if (itemType) conds.push(sql`i.item_type = ${itemType}`);
+    const rows = await db.execute(sql`
+      SELECT i.id as item_id, i.item_code, i.name as item_name, i.item_type, i.unit_of_measure as unit,
+        COALESCE(c.name, '') as category_name,
+        sb.batch_no, sb.expiry_date, sb.current_qty, sb.unit_cost,
+        (sb.current_qty * sb.unit_cost)::numeric(14,2) as stock_value,
+        sb.wac_value, sb.last_updated,
+        COALESCE(b.name, 'Main Store') as branch_name, sb.branch_id
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN inv_categories c ON i.category_id = c.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY i.item_code, sb.batch_no
+    `);
+    const data = (rows as any).rows || [];
+    const summary = {
+      totalItems: new Set(data.map((r: any) => r.item_id)).size,
+      totalQty: data.reduce((s: number, r: any) => s + (r.current_qty || 0), 0),
+      totalValue: data.reduce((s: number, r: any) => s + parseFloat(r.stock_value || "0"), 0).toFixed(2),
+    };
+    res.json({ rows: data, summary });
+  } catch (err) { dbError(res, err); }
+});
+
+// 3. Expiry Report
+router.get("/inventory/reports/expiry", async (req, res) => {
+  const { fromDate, toDate, branchId, status } = req.query;
+  try {
+    const conds = [sql`sb.current_qty > 0`, sql`sb.expiry_date IS NOT NULL`];
+    if (fromDate) conds.push(sql`sb.expiry_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`sb.expiry_date <= ${toDate}`);
+    if (branchId) conds.push(sql`sb.branch_id = ${parseInt(branchId as string)}`);
+    if (status === "expired") conds.push(sql`sb.expiry_date < CURRENT_DATE`);
+    else if (status === "30days") conds.push(sql`sb.expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE + interval '30 days'`);
+    else if (status === "60days") conds.push(sql`sb.expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE + interval '60 days'`);
+    else if (status === "90days") conds.push(sql`sb.expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE + interval '90 days'`);
+    else if (!fromDate && !toDate) conds.push(sql`sb.expiry_date <= CURRENT_DATE + interval '180 days'`);
+    const rows = await db.execute(sql`
+      SELECT i.item_code, i.name as item_name, i.item_type,
+        sb.batch_no, sb.expiry_date, sb.current_qty, sb.unit_cost,
+        (sb.current_qty * sb.unit_cost)::numeric(14,2) as at_risk_value,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        CASE
+          WHEN sb.expiry_date < CURRENT_DATE THEN 'Expired'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '30 days' THEN 'Critical'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '60 days' THEN 'Warning'
+          WHEN sb.expiry_date <= CURRENT_DATE + interval '90 days' THEN 'Caution'
+          ELSE 'Monitor'
+        END as risk_status,
+        sb.expiry_date::date - CURRENT_DATE as days_remaining
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY sb.expiry_date ASC
+    `);
+    const data = (rows as any).rows || [];
+    const summary = {
+      expired: data.filter((r: any) => r.risk_status === "Expired").length,
+      critical: data.filter((r: any) => r.risk_status === "Critical").length,
+      warning: data.filter((r: any) => r.risk_status === "Warning").length,
+      totalAtRisk: data.reduce((s: number, r: any) => s + parseFloat(r.at_risk_value || "0"), 0).toFixed(2),
+    };
+    res.json({ rows: data, summary });
+  } catch (err) { dbError(res, err); }
+});
+
+// 4. Indent Status Report
+router.get("/inventory/reports/indent-status", async (req, res) => {
+  const { fromDate, toDate, status, branchId, priority } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`ind.request_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`ind.request_date <= ${toDate}`);
+    if (status) conds.push(sql`ind.status = ${status}`);
+    if (branchId) conds.push(sql`ind.branch_id = ${parseInt(branchId as string)}`);
+    if (priority) conds.push(sql`ind.priority = ${priority}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ind.id, ind.indent_number, ind.request_date, ind.status, ind.priority,
+        ind.requested_by, ind.approved_by, ind.remarks,
+        COALESCE(d.name, '') as department_name,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        (SELECT count(*)::int FROM inv_indent_items ii WHERE ii.indent_id = ind.id) as item_count,
+        ind.created_at
+      FROM inv_indents ind
+      LEFT JOIN departments d ON ind.department_id = d.id
+      LEFT JOIN auth_branches b ON ind.branch_id = b.id
+      ${whereSql}
+      ORDER BY ind.request_date DESC, ind.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    const statusCounts: Record<string, number> = {};
+    data.forEach((r: any) => { statusCounts[r.status] = (statusCounts[r.status] || 0) + 1; });
+    res.json({ rows: data, summary: { total: data.length, byStatus: statusCounts } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 5. PO Status Report
+router.get("/inventory/reports/po-status", async (req, res) => {
+  const { fromDate, toDate, status, vendorId, branchId } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`po.order_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`po.order_date <= ${toDate}`);
+    if (status) conds.push(sql`po.status = ${status}`);
+    if (vendorId) conds.push(sql`po.vendor_id = ${parseInt(vendorId as string)}`);
+    if (branchId) conds.push(sql`po.branch_id = ${parseInt(branchId as string)}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT po.id, po.po_number, po.order_date, po.expected_delivery_date, po.status,
+        po.total_amount, po.gst_amount, po.grand_total,
+        po.approved_by, po.remarks,
+        v.name as vendor_name,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        (SELECT count(*)::int FROM inv_po_items pi WHERE pi.po_id = po.id) as item_count,
+        (SELECT count(*)::int FROM inv_grn g WHERE g.po_id = po.id) as grn_count
+      FROM inv_purchase_orders po
+      JOIN inv_vendors v ON po.vendor_id = v.id
+      LEFT JOIN auth_branches b ON po.branch_id = b.id
+      ${whereSql}
+      ORDER BY po.order_date DESC, po.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    const totalValue = data.reduce((s: number, r: any) => s + parseFloat(r.grand_total || r.total_amount || "0"), 0);
+    const statusCounts: Record<string, number> = {};
+    data.forEach((r: any) => { statusCounts[r.status] = (statusCounts[r.status] || 0) + 1; });
+    res.json({ rows: data, summary: { total: data.length, totalValue: totalValue.toFixed(2), byStatus: statusCounts } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 6. GRN Report
+router.get("/inventory/reports/grn", async (req, res) => {
+  const { fromDate, toDate, vendorId, branchId, status } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`g.receive_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`g.receive_date <= ${toDate}`);
+    if (vendorId) conds.push(sql`g.vendor_id = ${parseInt(vendorId as string)}`);
+    if (branchId) conds.push(sql`g.branch_id = ${parseInt(branchId as string)}`);
+    if (status) conds.push(sql`g.status = ${status}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT g.id, g.grn_number, g.receive_date, g.invoice_number, g.invoice_date,
+        g.invoice_amount, g.status, g.qc_status, g.remarks, g.received_by,
+        v.name as vendor_name,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        po.po_number,
+        (SELECT count(*)::int FROM inv_grn_items gi WHERE gi.grn_id = g.id) as item_count
+      FROM inv_grn g
+      LEFT JOIN inv_vendors v ON g.vendor_id = v.id
+      LEFT JOIN auth_branches b ON g.branch_id = b.id
+      LEFT JOIN inv_purchase_orders po ON g.po_id = po.id
+      ${whereSql}
+      ORDER BY g.receive_date DESC, g.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    const totalValue = data.reduce((s: number, r: any) => s + parseFloat(r.invoice_amount || "0"), 0);
+    res.json({ rows: data, summary: { total: data.length, totalValue: totalValue.toFixed(2) } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 7. Issue Report
+router.get("/inventory/reports/issue", async (req, res) => {
+  const { fromDate, toDate, departmentId, branchId, issueType } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`isn.issue_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`isn.issue_date <= ${toDate}`);
+    if (departmentId) conds.push(sql`isn.department_id = ${parseInt(departmentId as string)}`);
+    if (branchId) conds.push(sql`isn.branch_id = ${parseInt(branchId as string)}`);
+    if (issueType) conds.push(sql`isn.issue_type = ${issueType}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT isn.id, isn.issue_number, isn.issue_date, isn.issue_type, isn.status,
+        isn.issued_by, isn.items, isn.remarks,
+        COALESCE(d.name, '') as department_name,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        COALESCE(p.first_name || ' ' || p.last_name, '') as patient_name
+      FROM inv_issue_notes isn
+      LEFT JOIN departments d ON isn.department_id = d.id
+      LEFT JOIN auth_branches b ON isn.branch_id = b.id
+      LEFT JOIN patients p ON isn.patient_id = p.id
+      ${whereSql}
+      ORDER BY isn.issue_date DESC, isn.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    let totalQty = 0;
+    data.forEach((r: any) => {
+      const items = Array.isArray(r.items) ? r.items : [];
+      totalQty += items.reduce((s: number, it: any) => s + (it.quantity || it.qty || 0), 0);
+    });
+    res.json({ rows: data, summary: { total: data.length, totalQtyIssued: totalQty } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 8. Slow-moving & Non-moving Stock Report
+router.get("/inventory/reports/slow-moving", async (req, res) => {
+  const { days = "90", branchId } = req.query;
+  const dayCount = parseInt(days as string) || 90;
+  try {
+    const branchCond = branchId ? sql`AND sb.branch_id = ${parseInt(branchId as string)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT i.id as item_id, i.item_code, i.name as item_name, i.item_type, i.unit_of_measure as unit,
+        COALESCE(c.name, '') as category_name,
+        sb.current_qty, sb.unit_cost,
+        (sb.current_qty * sb.unit_cost)::numeric(14,2) as stock_value,
+        COALESCE(b.name, 'Main Store') as branch_name,
+        (SELECT MAX(sl.transaction_date) FROM inv_stock_ledger sl
+          WHERE sl.item_id = sb.item_id AND (sl.quantity_out > 0)
+          AND (sl.branch_id = sb.branch_id OR (sl.branch_id IS NULL AND sb.branch_id IS NULL))
+        ) as last_movement_date,
+        CASE
+          WHEN NOT EXISTS (
+            SELECT 1 FROM inv_stock_ledger sl2
+            WHERE sl2.item_id = sb.item_id AND sl2.quantity_out > 0
+            AND sl2.transaction_date >= CURRENT_DATE - (${dayCount} * interval '1 day')
+            AND (sl2.branch_id = sb.branch_id OR (sl2.branch_id IS NULL AND sb.branch_id IS NULL))
+          ) THEN
+            CASE
+              WHEN NOT EXISTS (
+                SELECT 1 FROM inv_stock_ledger sl3
+                WHERE sl3.item_id = sb.item_id AND sl3.quantity_out > 0
+                AND (sl3.branch_id = sb.branch_id OR (sl3.branch_id IS NULL AND sb.branch_id IS NULL))
+              ) THEN 'Non-moving'
+              ELSE 'Slow-moving'
+            END
+          ELSE 'Active'
+        END as movement_status
+      FROM inv_stock_balance sb
+      JOIN inv_items i ON sb.item_id = i.id
+      LEFT JOIN inv_categories c ON i.category_id = c.id
+      LEFT JOIN auth_branches b ON sb.branch_id = b.id
+      WHERE sb.current_qty > 0 ${branchCond}
+        AND NOT EXISTS (
+          SELECT 1 FROM inv_stock_ledger sl4
+          WHERE sl4.item_id = sb.item_id AND sl4.quantity_out > 0
+          AND sl4.transaction_date >= CURRENT_DATE - (${dayCount} * interval '1 day')
+          AND (sl4.branch_id = sb.branch_id OR (sl4.branch_id IS NULL AND sb.branch_id IS NULL))
+        )
+      ORDER BY stock_value DESC
+    `);
+    const data = (rows as any).rows || [];
+    const totalValue = data.reduce((s: number, r: any) => s + parseFloat(r.stock_value || "0"), 0);
+    const nonMoving = data.filter((r: any) => r.movement_status === "Non-moving").length;
+    res.json({ rows: data, summary: { total: data.length, nonMoving, slowMoving: data.length - nonMoving, totalValue: totalValue.toFixed(2) } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 9. Inter-branch Transfer Report
+router.get("/inventory/reports/transfer", async (req, res) => {
+  const { fromDate, toDate, fromBranchId, toBranchId, status } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`t.transfer_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`t.transfer_date <= ${toDate}`);
+    if (fromBranchId) conds.push(sql`t.from_branch_id = ${parseInt(fromBranchId as string)}`);
+    if (toBranchId) conds.push(sql`t.to_branch_id = ${parseInt(toBranchId as string)}`);
+    if (status) conds.push(sql`t.status = ${status}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT t.id, t.transfer_number, t.transfer_date, t.status, t.transfer_type,
+        t.from_department, t.to_department, t.items,
+        t.requested_by, t.approved_by, t.dispatched_by, t.received_by,
+        t.remarks,
+        COALESCE(fb.name, 'Main Store') as from_branch_name,
+        COALESCE(tb.name, 'Main Store') as to_branch_name
+      FROM inv_stock_transfers t
+      LEFT JOIN auth_branches fb ON t.from_branch_id = fb.id
+      LEFT JOIN auth_branches tb ON t.to_branch_id = tb.id
+      ${whereSql}
+      ORDER BY t.transfer_date DESC, t.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    let totalQty = 0;
+    data.forEach((r: any) => {
+      const items = Array.isArray(r.items) ? r.items : [];
+      totalQty += items.reduce((s: number, it: any) => s + (it.quantity || it.transferQty || 0), 0);
+    });
+    const statusCounts: Record<string, number> = {};
+    data.forEach((r: any) => { statusCounts[r.status] = (statusCounts[r.status] || 0) + 1; });
+    res.json({ rows: data, summary: { total: data.length, totalQty, byStatus: statusCounts } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 10. Disposal / Write-off Report
+router.get("/inventory/reports/disposal", async (req, res) => {
+  const { fromDate, toDate, disposalType, branchId, status } = req.query;
+  try {
+    const conds = [];
+    if (fromDate) conds.push(sql`dn.disposal_date >= ${fromDate}`);
+    if (toDate) conds.push(sql`dn.disposal_date <= ${toDate}`);
+    if (disposalType) conds.push(sql`dn.disposal_type = ${disposalType}`);
+    if (branchId) conds.push(sql`dn.branch_id = ${parseInt(branchId as string)}`);
+    if (status) conds.push(sql`dn.status = ${status}`);
+    const whereSql = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT dn.id, dn.disposal_number, dn.disposal_date, dn.disposal_type, dn.status,
+        dn.bmw_category, dn.write_off_value, dn.certificate_number,
+        dn.disposed_by, dn.approved_by, dn.rejected_by, dn.rejection_reason,
+        dn.items, dn.remarks,
+        COALESCE(b.name, 'Main Store') as branch_name
+      FROM inv_disposal_notes dn
+      LEFT JOIN auth_branches b ON dn.branch_id = b.id
+      ${whereSql}
+      ORDER BY dn.disposal_date DESC, dn.id DESC
+      LIMIT 500
+    `);
+    const data = (rows as any).rows || [];
+    const totalWriteOff = data.reduce((s: number, r: any) => s + parseFloat(r.write_off_value || "0"), 0);
+    const byType: Record<string, number> = {};
+    data.forEach((r: any) => { byType[r.disposal_type] = (byType[r.disposal_type] || 0) + 1; });
+    res.json({ rows: data, summary: { total: data.length, totalWriteOff: totalWriteOff.toFixed(2), byType } });
+  } catch (err) { dbError(res, err); }
+});
+
+// 11. ABC Analysis Report
+router.get("/inventory/reports/abc-analysis", async (req, res) => {
+  const { branchId, period = "12" } = req.query;
+  const months = parseInt(period as string) || 12;
+  try {
+    const branchCond = branchId ? sql`AND sl.branch_id = ${parseInt(branchId as string)}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT i.id as item_id, i.item_code, i.name as item_name, i.item_type, i.unit_of_measure as unit,
+        COALESCE(c.name, '') as category_name,
+        COALESCE(SUM(sl.quantity_out), 0)::int as consumption_qty,
+        COALESCE(SUM(CASE WHEN sl.quantity_out > 0 THEN sl.quantity_out * sl.unit_cost ELSE 0 END), 0)::numeric(14,2) as consumption_value,
+        COALESCE(sb_agg.current_qty, 0)::int as current_stock,
+        COALESCE(sb_agg.stock_value, 0)::numeric(14,2) as stock_value
+      FROM inv_items i
+      LEFT JOIN inv_categories c ON i.category_id = c.id
+      LEFT JOIN inv_stock_ledger sl ON sl.item_id = i.id
+        AND sl.transaction_date >= CURRENT_DATE - (${months} * interval '1 month')
+        ${branchCond}
+      LEFT JOIN (
+        SELECT item_id, SUM(current_qty) as current_qty,
+          SUM(current_qty * unit_cost)::numeric(14,2) as stock_value
+        FROM inv_stock_balance
+        ${branchId ? sql`WHERE branch_id = ${parseInt(branchId as string)}` : sql``}
+        GROUP BY item_id
+      ) sb_agg ON sb_agg.item_id = i.id
+      WHERE i.is_active = true
+      GROUP BY i.id, i.item_code, i.name, i.item_type, i.unit_of_measure, c.name, sb_agg.current_qty, sb_agg.stock_value
+      HAVING COALESCE(SUM(CASE WHEN sl.quantity_out > 0 THEN sl.quantity_out * sl.unit_cost ELSE 0 END), 0) > 0
+        OR COALESCE(sb_agg.current_qty, 0) > 0
+      ORDER BY consumption_value DESC
+    `);
+    const data = (rows as any).rows || [];
+    const totalConsumption = data.reduce((s: number, r: any) => s + parseFloat(r.consumption_value || "0"), 0);
+    let cumulative = 0;
+    const classified = data.map((r: any) => {
+      cumulative += parseFloat(r.consumption_value || "0");
+      const pct = totalConsumption > 0 ? (cumulative / totalConsumption) * 100 : 0;
+      return { ...r, cumulative_pct: pct.toFixed(1), abc_class: pct <= 80 ? "A" : pct <= 95 ? "B" : "C" };
+    });
+    const classA = classified.filter((r: any) => r.abc_class === "A");
+    const classB = classified.filter((r: any) => r.abc_class === "B");
+    const classC = classified.filter((r: any) => r.abc_class === "C");
+    res.json({
+      rows: classified,
+      summary: {
+        totalConsumption: totalConsumption.toFixed(2),
+        classA: { count: classA.length, value: classA.reduce((s: number, r: any) => s + parseFloat(r.consumption_value || "0"), 0).toFixed(2) },
+        classB: { count: classB.length, value: classB.reduce((s: number, r: any) => s + parseFloat(r.consumption_value || "0"), 0).toFixed(2) },
+        classC: { count: classC.length, value: classC.reduce((s: number, r: any) => s + parseFloat(r.consumption_value || "0"), 0).toFixed(2) },
+      },
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// 12. Vendor Performance Report
+router.get("/inventory/reports/vendor-performance", async (req, res) => {
+  const { vendorId, fromDate, toDate } = req.query;
+  try {
+    const conds = [sql`v.is_active = true`];
+    if (vendorId) conds.push(sql`v.id = ${parseInt(vendorId as string)}`);
+    const poDateCond = fromDate && toDate
+      ? sql`AND po.order_date BETWEEN ${fromDate} AND ${toDate}`
+      : fromDate ? sql`AND po.order_date >= ${fromDate}`
+      : toDate ? sql`AND po.order_date <= ${toDate}` : sql``;
+    const rows = await db.execute(sql`
+      WITH po_agg AS (
+        SELECT po.vendor_id,
+          count(*)::int as total_pos,
+          COALESCE(SUM(po.grand_total), 0)::numeric(14,2) as total_po_value
+        FROM inv_purchase_orders po
+        WHERE 1=1 ${poDateCond}
+        GROUP BY po.vendor_id
+      ),
+      grn_agg AS (
+        SELECT g.vendor_id,
+          count(*)::int as total_grns,
+          COALESCE(SUM(g.invoice_amount), 0)::numeric(14,2) as total_grn_value,
+          count(CASE WHEN g.qc_status = 'failed' THEN 1 END)::int as qc_failures,
+          count(CASE WHEN g.qc_status = 'passed' THEN 1 END)::int as qc_passes,
+          CASE WHEN count(*) > 0
+            THEN ROUND(count(CASE WHEN g.qc_status = 'passed' THEN 1 END)::numeric / count(*) * 100, 1)
+            ELSE 0 END as quality_score
+        FROM inv_grn g
+        WHERE g.status = 'approved'
+        GROUP BY g.vendor_id
+      ),
+      delivery_agg AS (
+        SELECT g.vendor_id,
+          COALESCE(AVG(g.receive_date::date - po.order_date::date), 0)::int as avg_delivery_days
+        FROM inv_grn g
+        JOIN inv_purchase_orders po ON po.id = g.po_id
+        WHERE g.receive_date IS NOT NULL AND po.order_date IS NOT NULL
+        GROUP BY g.vendor_id
+      )
+      SELECT v.id as vendor_id, v.name as vendor_name, v.contact_person, v.phone, v.email, v.gstin,
+        COALESCE(pa.total_pos, 0) as total_pos,
+        COALESCE(ga.total_grns, 0) as total_grns,
+        COALESCE(pa.total_po_value, 0) as total_po_value,
+        COALESCE(ga.total_grn_value, 0) as total_grn_value,
+        COALESCE(da.avg_delivery_days, 0) as avg_delivery_days,
+        COALESCE(ga.qc_failures, 0) as qc_failures,
+        COALESCE(ga.qc_passes, 0) as qc_passes,
+        COALESCE(ga.quality_score, 0) as quality_score,
+        (SELECT vp.overall_score FROM inv_vendor_performance vp WHERE vp.vendor_id = v.id ORDER BY vp.period_year DESC, vp.period_month DESC LIMIT 1) as performance_score
+      FROM inv_vendors v
+      LEFT JOIN po_agg pa ON pa.vendor_id = v.id
+      LEFT JOIN grn_agg ga ON ga.vendor_id = v.id
+      LEFT JOIN delivery_agg da ON da.vendor_id = v.id
+      WHERE ${sql.join(conds, sql` AND `)}
+        AND COALESCE(pa.total_pos, 0) > 0
+      ORDER BY total_po_value DESC
+    `);
+    res.json({ rows: (rows as any).rows || [] });
+  } catch (err) { dbError(res, err); }
+});
+
+// Report helper: branches list for filters
+router.get("/inventory/reports/filter-options", async (_req, res) => {
+  try {
+    const branches = await db.execute(sql`SELECT id, name FROM auth_branches WHERE is_active = true ORDER BY name`);
+    const vendors = await db.execute(sql`SELECT id, name FROM inv_vendors WHERE is_active = true ORDER BY name`);
+    const departments = await db.execute(sql`SELECT id, name FROM departments ORDER BY name`);
+    const categories = await db.execute(sql`SELECT id, name FROM inv_categories ORDER BY name`);
+    res.json({
+      branches: (branches as any).rows || [],
+      vendors: (vendors as any).rows || [],
+      departments: (departments as any).rows || [],
+      categories: (categories as any).rows || [],
+    });
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
