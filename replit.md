@@ -107,8 +107,9 @@ Full HR management system with 8 sub-modules:
 - **Recruitment**: Job posting and applicant tracking with stage progression (applied -> shortlisted -> interviewed -> selected/rejected).
 - **Training & Certifications**: Training program management, employee certifications with expiry alerts (90-day warning).
 - **Compliance**: Statutory compliance tracking (ESIC, PF, TDS, Professional Tax, Labor Law, POSH, etc.) with status management.
+- **Separation / Exit Management**: Full resignation workflow with 5-step status pipeline (initiated -> approved -> clearance -> fnf -> completed). Auto-generates 12 clearance checklist items across 6 departments (IT, Finance, HR, Admin, Library, Reporting Manager). Full & Final settlement with earnings (salary, leave encashment, bonus, gratuity) and deductions (PF, tax, notice recovery). Completing separation auto-marks employee as inactive.
 
-Key files: `lib/db/src/schema/hr.ts` (16 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend).
+Key files: `lib/db/src/schema/hr.ts` (19 tables), `artifacts/api-server/src/routes/hr.ts` (CRUD endpoints), `artifacts/hims/src/pages/HumanResources.tsx` (tabbed frontend).
 API base: `/api/hr/*`. Frontend route: `/hr`.
 
 ### Database Schema

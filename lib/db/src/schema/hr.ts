@@ -257,6 +257,65 @@ export const insertHrCertificationSchema = createInsertSchema(hrCertificationsTa
 export const insertHrTrainingAssignmentSchema = createInsertSchema(hrTrainingAssignmentsTable).omit({ id: true, createdAt: true });
 export const insertHrComplianceRecordSchema = createInsertSchema(hrComplianceRecordsTable).omit({ id: true, createdAt: true });
 
+// ─── Separation / Exit Management ───
+export const hrSeparationsTable = pgTable("hr_separations", {
+  id: serial("id").primaryKey(),
+  employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
+  type: varchar("type", { length: 30 }).notNull().default("resignation"),
+  reason: text("reason"),
+  resignationDate: date("resignation_date"),
+  lastWorkingDate: date("last_working_date"),
+  noticePeriodDays: integer("notice_period_days").notNull().default(30),
+  noticePeriodWaived: boolean("notice_period_waived").notNull().default(false),
+  exitInterviewDone: boolean("exit_interview_done").notNull().default(false),
+  exitInterviewNotes: text("exit_interview_notes"),
+  status: varchar("status", { length: 30 }).notNull().default("initiated"),
+  initiatedBy: varchar("initiated_by", { length: 100 }),
+  approvedBy: varchar("approved_by", { length: 100 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hrClearanceItemsTable = pgTable("hr_clearance_items", {
+  id: serial("id").primaryKey(),
+  separationId: integer("separation_id").notNull().references(() => hrSeparationsTable.id),
+  department: varchar("department", { length: 100 }).notNull(),
+  item: varchar("item", { length: 255 }).notNull(),
+  status: varchar("status", { length: 30 }).notNull().default("pending"),
+  clearedBy: varchar("cleared_by", { length: 100 }),
+  clearedAt: timestamp("cleared_at", { withTimezone: true }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hrFnfSettlementsTable = pgTable("hr_fnf_settlements", {
+  id: serial("id").primaryKey(),
+  separationId: integer("separation_id").notNull().references(() => hrSeparationsTable.id).unique(),
+  employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
+  lastSalary: numeric("last_salary", { precision: 12, scale: 2 }).notNull().default("0"),
+  leaveEncashment: numeric("leave_encashment", { precision: 12, scale: 2 }).notNull().default("0"),
+  bonus: numeric("bonus", { precision: 12, scale: 2 }).notNull().default("0"),
+  gratuity: numeric("gratuity", { precision: 12, scale: 2 }).notNull().default("0"),
+  otherEarnings: numeric("other_earnings", { precision: 12, scale: 2 }).notNull().default("0"),
+  pfDeduction: numeric("pf_deduction", { precision: 12, scale: 2 }).notNull().default("0"),
+  taxDeduction: numeric("tax_deduction", { precision: 12, scale: 2 }).notNull().default("0"),
+  noticePeriodRecovery: numeric("notice_period_recovery", { precision: 12, scale: 2 }).notNull().default("0"),
+  otherDeductions: numeric("other_deductions", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalEarnings: numeric("total_earnings", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalDeductions: numeric("total_deductions", { precision: 12, scale: 2 }).notNull().default("0"),
+  netPayable: numeric("net_payable", { precision: 12, scale: 2 }).notNull().default("0"),
+  status: varchar("status", { length: 30 }).notNull().default("draft"),
+  remarks: text("remarks"),
+  processedBy: varchar("processed_by", { length: 100 }),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type HrSeparation = typeof hrSeparationsTable.$inferSelect;
+export type HrClearanceItem = typeof hrClearanceItemsTable.$inferSelect;
+export type HrFnfSettlement = typeof hrFnfSettlementsTable.$inferSelect;
+
 export type HrEmployee = typeof hrEmployeesTable.$inferSelect;
 export type HrDesignation = typeof hrDesignationsTable.$inferSelect;
 export type HrShift = typeof hrShiftsTable.$inferSelect;

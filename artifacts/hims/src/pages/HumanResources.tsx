@@ -10,7 +10,8 @@ import {
   Users, Clock, CalendarDays, Wallet, ClipboardList,
   Briefcase, GraduationCap, Shield, Plus, Search,
   UserPlus, CheckCircle, XCircle, AlertTriangle, Building2,
-  ArrowUpDown, FileText, BadgeCheck, TrendingUp
+  ArrowUpDown, FileText, BadgeCheck, TrendingUp,
+  LogOut, ChevronRight, DollarSign, ArrowLeft
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -28,6 +29,7 @@ const tabs = [
   { value: "recruitment", label: "Recruitment", icon: <Briefcase className="h-3.5 w-3.5 mr-1" /> },
   { value: "training", label: "Training", icon: <GraduationCap className="h-3.5 w-3.5 mr-1" /> },
   { value: "compliance", label: "Compliance", icon: <Shield className="h-3.5 w-3.5 mr-1" /> },
+  { value: "separation", label: "Separation / Exit", icon: <LogOut className="h-3.5 w-3.5 mr-1" /> },
 ];
 
 export default function HumanResources() {
@@ -66,6 +68,7 @@ export default function HumanResources() {
       {activeTab === "recruitment" && <RecruitmentTab />}
       {activeTab === "training" && <TrainingTab />}
       {activeTab === "compliance" && <ComplianceTab />}
+      {activeTab === "separation" && <SeparationTab />}
     </div>
   );
 }
@@ -1029,6 +1032,442 @@ function ComplianceTab() {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+// ─── SEPARATION / EXIT MANAGEMENT TAB ───
+function SeparationTab() {
+  const qc = useQueryClient();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [showInitiate, setShowInitiate] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+
+  const { data: separations = [] } = useFetch<any[]>(["hr-separations", statusFilter],
+    `/hr/separations${statusFilter !== "all" ? `?status=${statusFilter}` : ""}`);
+  const { data: employees = [] } = useFetch<any[]>(["hr-employees-active"], "/hr/employees?status=active");
+  const { data: detail } = useQuery<any>({
+    queryKey: ["hr-separation-detail", selectedId],
+    queryFn: () => fetch(`${API}/hr/separations/${selectedId}`).then(r => r.json()),
+    enabled: !!selectedId,
+  });
+
+  const [form, setForm] = useState<any>({
+    employeeId: "", type: "resignation", reason: "",
+    resignationDate: new Date().toISOString().split("T")[0],
+    noticePeriodDays: 30,
+  });
+
+  const initiateMutation = useMutation({
+    mutationFn: (data: any) => fetch(`${API}/hr/separations`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId) }),
+    }).then(r => r.json()),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["hr-separations"] });
+      setShowInitiate(false);
+      setForm({ employeeId: "", type: "resignation", reason: "", resignationDate: new Date().toISOString().split("T")[0], noticePeriodDays: 30 });
+    },
+  });
+
+  const updateSepMutation = useMutation({
+    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/separations/${id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).then(r => r.json()),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["hr-separations"] });
+      qc.invalidateQueries({ queryKey: ["hr-separation-detail"] });
+      qc.invalidateQueries({ queryKey: ["hr-employees"] });
+      qc.invalidateQueries({ queryKey: ["hr-stats"] });
+    },
+  });
+
+  const clearItemMutation = useMutation({
+    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/clearance/${id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).then(r => r.json()),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-separation-detail"] }); },
+  });
+
+  const fnfMutation = useMutation({
+    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/fnf/${id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).then(r => r.json()),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-separation-detail"] }); },
+  });
+
+  if (selectedId && detail) {
+    return <SeparationDetail
+      detail={detail}
+      onBack={() => setSelectedId(null)}
+      onUpdateSep={updateSepMutation.mutate}
+      onClearItem={clearItemMutation.mutate}
+      onUpdateFnf={fnfMutation.mutate}
+    />;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Status</SelectItem>
+            <SelectItem value="initiated">Initiated</SelectItem>
+            <SelectItem value="approved">Approved</SelectItem>
+            <SelectItem value="clearance">Clearance</SelectItem>
+            <SelectItem value="fnf">F&F Pending</SelectItem>
+            <SelectItem value="completed">Completed</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="flex-1" />
+        <Dialog open={showInitiate} onOpenChange={setShowInitiate}>
+          <DialogTrigger asChild>
+            <Button><Plus className="h-4 w-4 mr-1" /> Initiate Separation</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Initiate Separation</DialogTitle></DialogHeader>
+            <div className="space-y-3">
+              <div><Label>Employee *</Label>
+                <Select value={form.employeeId} onValueChange={(v) => setForm({ ...form, employeeId: v })}>
+                  <SelectTrigger><SelectValue placeholder="Select employee" /></SelectTrigger>
+                  <SelectContent>
+                    {employees.map((e: any) => (
+                      <SelectItem key={e.id} value={e.id.toString()}>
+                        {e.firstName} {e.lastName} ({e.employeeCode})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Type</Label>
+                <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="resignation">Resignation</SelectItem>
+                    <SelectItem value="termination">Termination</SelectItem>
+                    <SelectItem value="retirement">Retirement</SelectItem>
+                    <SelectItem value="absconding">Absconding</SelectItem>
+                    <SelectItem value="contract-end">Contract End</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Resignation / Separation Date</Label>
+                <Input type="date" value={form.resignationDate} onChange={(e) => setForm({ ...form, resignationDate: e.target.value })} />
+              </div>
+              <div><Label>Notice Period (days)</Label>
+                <Input type="number" value={form.noticePeriodDays} onChange={(e) => setForm({ ...form, noticePeriodDays: parseInt(e.target.value) || 30 })} />
+              </div>
+              <div><Label>Reason</Label>
+                <Textarea value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Reason for separation..." />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 mt-4">
+              <Button variant="outline" onClick={() => setShowInitiate(false)}>Cancel</Button>
+              <Button onClick={() => initiateMutation.mutate(form)} disabled={!form.employeeId}>Initiate</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="bg-muted/40 text-xs text-muted-foreground">
+              <th className="text-left py-2.5 px-3 font-medium">Employee</th>
+              <th className="text-left py-2.5 px-3 font-medium">Code</th>
+              <th className="text-left py-2.5 px-3 font-medium">Type</th>
+              <th className="text-left py-2.5 px-3 font-medium">Resignation Date</th>
+              <th className="text-left py-2.5 px-3 font-medium">Last Working Day</th>
+              <th className="text-left py-2.5 px-3 font-medium">Notice</th>
+              <th className="text-center py-2.5 px-3 font-medium">Status</th>
+              <th className="text-center py-2.5 px-3 font-medium"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {separations.length === 0 && (
+              <tr><td colSpan={8} className="text-center py-8 text-muted-foreground">No separation records found.</td></tr>
+            )}
+            {separations.map((s: any) => (
+              <tr key={s.id} className="border-t hover:bg-muted/20 cursor-pointer" onClick={() => setSelectedId(s.id)}>
+                <td className="py-2.5 px-3 font-medium">{s.employeeName}</td>
+                <td className="py-2.5 px-3 text-muted-foreground font-mono text-xs">{s.employeeCode}</td>
+                <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-xs bg-slate-100 capitalize">{s.type}</span></td>
+                <td className="py-2.5 px-3">{s.resignationDate || "--"}</td>
+                <td className="py-2.5 px-3">{s.lastWorkingDate || "--"}</td>
+                <td className="py-2.5 px-3 text-center">{s.noticePeriodDays}d</td>
+                <td className="py-2.5 px-3 text-center"><StatusBadge status={s.status} /></td>
+                <td className="py-2.5 px-3 text-center"><ChevronRight className="h-4 w-4 text-muted-foreground inline" /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function SeparationDetail({ detail, onBack, onUpdateSep, onClearItem, onUpdateFnf }: {
+  detail: any; onBack: () => void;
+  onUpdateSep: (data: any) => void;
+  onClearItem: (data: any) => void;
+  onUpdateFnf: (data: any) => void;
+}) {
+  const [activeSection, setActiveSection] = useState<"overview" | "clearance" | "fnf">("overview");
+  const [showFnfEdit, setShowFnfEdit] = useState(false);
+  const [fnfForm, setFnfForm] = useState<any>(null);
+
+  const clearanceItems: any[] = detail.clearanceItems || [];
+  const fnf = detail.fnfSettlement;
+  const clearedCount = clearanceItems.filter((c: any) => c.status === "cleared").length;
+  const totalItems = clearanceItems.length;
+  const allCleared = totalItems > 0 && clearedCount === totalItems;
+
+  const groupedClearance: Record<string, any[]> = {};
+  clearanceItems.forEach((c: any) => {
+    if (!groupedClearance[c.department]) groupedClearance[c.department] = [];
+    groupedClearance[c.department].push(c);
+  });
+
+  const statusSteps = [
+    { key: "initiated", label: "Initiated" },
+    { key: "approved", label: "Approved" },
+    { key: "clearance", label: "Clearance" },
+    { key: "fnf", label: "F&F Settlement" },
+    { key: "completed", label: "Completed" },
+  ];
+  const currentStep = statusSteps.findIndex(s => s.key === detail.status);
+
+  const INR = (v: string) => parseFloat(v || "0").toLocaleString("en-IN", { style: "currency", currency: "INR" });
+
+  const openFnfEdit = () => {
+    setFnfForm({
+      lastSalary: fnf?.lastSalary || "0", leaveEncashment: fnf?.leaveEncashment || "0",
+      bonus: fnf?.bonus || "0", gratuity: fnf?.gratuity || "0", otherEarnings: fnf?.otherEarnings || "0",
+      pfDeduction: fnf?.pfDeduction || "0", taxDeduction: fnf?.taxDeduction || "0",
+      noticePeriodRecovery: fnf?.noticePeriodRecovery || "0", otherDeductions: fnf?.otherDeductions || "0",
+      remarks: fnf?.remarks || "",
+    });
+    setShowFnfEdit(true);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="h-4 w-4 mr-1" /> Back</Button>
+        <div>
+          <h3 className="text-lg font-semibold">{detail.employeeName}</h3>
+          <p className="text-xs text-muted-foreground">
+            {detail.employeeCode} | {detail.departmentName || "No Dept"} | {detail.designationTitle || "No Designation"} | Joined: {detail.dateOfJoining}
+          </p>
+        </div>
+        <div className="flex-1" />
+        <StatusBadge status={detail.status} />
+      </div>
+
+      <div className="flex items-center gap-0 border rounded-lg p-3 bg-muted/20">
+        {statusSteps.map((step, i) => (
+          <div key={step.key} className="flex items-center flex-1">
+            <div className={`flex items-center gap-1.5 ${i <= currentStep ? "text-primary" : "text-muted-foreground"}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold border-2 ${i < currentStep ? "bg-primary text-white border-primary" : i === currentStep ? "border-primary text-primary" : "border-muted-foreground/30"}`}>
+                {i < currentStep ? <CheckCircle className="h-3.5 w-3.5" /> : i + 1}
+              </div>
+              <span className="text-xs font-medium whitespace-nowrap">{step.label}</span>
+            </div>
+            {i < statusSteps.length - 1 && <div className={`flex-1 h-0.5 mx-2 ${i < currentStep ? "bg-primary" : "bg-muted-foreground/20"}`} />}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex gap-1 border-b pb-1">
+        {([
+          { key: "overview" as const, label: "Overview" },
+          { key: "clearance" as const, label: `Clearance (${clearedCount}/${totalItems})` },
+          { key: "fnf" as const, label: "F&F Settlement" },
+        ]).map((s) => (
+          <button key={s.key} onClick={() => setActiveSection(s.key)}
+            className={`px-3 py-2 text-sm font-medium rounded-t transition-colors ${activeSection === s.key ? "bg-white border-b-2 border-primary text-primary" : "text-muted-foreground hover:text-foreground"}`}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+
+      {activeSection === "overview" && (
+        <div className="grid grid-cols-2 gap-4">
+          <div className="border rounded-lg p-4 space-y-3">
+            <h4 className="font-semibold text-sm">Separation Details</h4>
+            <div className="grid grid-cols-2 gap-2 text-sm">
+              <div><span className="text-muted-foreground">Type:</span> <span className="capitalize font-medium">{detail.type}</span></div>
+              <div><span className="text-muted-foreground">Notice Period:</span> <span className="font-medium">{detail.noticePeriodDays} days</span></div>
+              <div><span className="text-muted-foreground">Resignation Date:</span> <span className="font-medium">{detail.resignationDate || "--"}</span></div>
+              <div><span className="text-muted-foreground">Last Working Day:</span> <span className="font-medium">{detail.lastWorkingDate || "--"}</span></div>
+              <div><span className="text-muted-foreground">Notice Waived:</span> <span className="font-medium">{detail.noticePeriodWaived ? "Yes" : "No"}</span></div>
+              <div><span className="text-muted-foreground">Exit Interview:</span> <span className="font-medium">{detail.exitInterviewDone ? "Done" : "Pending"}</span></div>
+            </div>
+            {detail.reason && <div className="text-sm"><span className="text-muted-foreground">Reason:</span> {detail.reason}</div>}
+          </div>
+          <div className="border rounded-lg p-4 space-y-3">
+            <h4 className="font-semibold text-sm">Actions</h4>
+            <div className="space-y-2">
+              {detail.status === "initiated" && (
+                <>
+                  <Button className="w-full" onClick={() => onUpdateSep({ id: detail.id, status: "approved", approvedBy: "HR Manager" })}>
+                    <CheckCircle className="h-4 w-4 mr-1" /> Approve Resignation
+                  </Button>
+                  <Button variant="outline" className="w-full" onClick={() => {
+                    const lwd = new Date(detail.resignationDate);
+                    lwd.setDate(lwd.getDate() + detail.noticePeriodDays);
+                    onUpdateSep({ id: detail.id, lastWorkingDate: lwd.toISOString().split("T")[0] });
+                  }}>
+                    <CalendarDays className="h-4 w-4 mr-1" /> Set Last Working Day (auto)
+                  </Button>
+                </>
+              )}
+              {detail.status === "approved" && (
+                <Button className="w-full" onClick={() => onUpdateSep({ id: detail.id, status: "clearance" })}>
+                  <ClipboardList className="h-4 w-4 mr-1" /> Begin Clearance Process
+                </Button>
+              )}
+              {detail.status === "clearance" && allCleared && (
+                <Button className="w-full" onClick={() => onUpdateSep({ id: detail.id, status: "fnf" })}>
+                  <DollarSign className="h-4 w-4 mr-1" /> Proceed to F&F Settlement
+                </Button>
+              )}
+              {detail.status === "clearance" && !allCleared && (
+                <div className="text-sm text-amber-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" /> Complete all clearance items before F&F</div>
+              )}
+              {detail.status === "fnf" && fnf?.status === "processed" && (
+                <Button className="w-full" onClick={() => onUpdateSep({ id: detail.id, status: "completed" })}>
+                  <CheckCircle className="h-4 w-4 mr-1" /> Complete Separation
+                </Button>
+              )}
+              {detail.status === "fnf" && fnf?.status !== "processed" && (
+                <div className="text-sm text-amber-600 flex items-center gap-1"><AlertTriangle className="h-4 w-4" /> Process F&F settlement first</div>
+              )}
+              {!detail.exitInterviewDone && detail.status !== "completed" && (
+                <Button variant="outline" className="w-full" onClick={() => onUpdateSep({ id: detail.id, exitInterviewDone: true })}>
+                  <FileText className="h-4 w-4 mr-1" /> Mark Exit Interview Done
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeSection === "clearance" && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2">
+            <div className="flex-1 bg-muted/40 rounded-full h-2.5 overflow-hidden">
+              <div className="bg-emerald-500 h-full rounded-full transition-all" style={{ width: `${totalItems ? (clearedCount / totalItems) * 100 : 0}%` }} />
+            </div>
+            <span className="text-xs font-medium text-muted-foreground">{clearedCount}/{totalItems} cleared</span>
+          </div>
+          {Object.entries(groupedClearance).map(([dept, items]) => (
+            <div key={dept} className="border rounded-lg overflow-hidden">
+              <div className="bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground flex items-center gap-1">
+                <Building2 className="h-3.5 w-3.5" /> {dept}
+              </div>
+              {items.map((item: any) => (
+                <div key={item.id} className="flex items-center gap-3 px-3 py-2.5 border-t">
+                  <div className={`w-5 h-5 rounded-full flex items-center justify-center ${item.status === "cleared" ? "bg-emerald-100" : "bg-muted/40"}`}>
+                    {item.status === "cleared" ? <CheckCircle className="h-3.5 w-3.5 text-emerald-600" /> : <div className="w-2 h-2 rounded-full bg-muted-foreground/30" />}
+                  </div>
+                  <div className="flex-1">
+                    <p className={`text-sm ${item.status === "cleared" ? "line-through text-muted-foreground" : ""}`}>{item.item}</p>
+                    {item.clearedBy && <p className="text-xs text-muted-foreground">Cleared by {item.clearedBy} on {item.clearedAt ? new Date(item.clearedAt).toLocaleDateString() : ""}</p>}
+                  </div>
+                  {item.status !== "cleared" && (detail.status === "clearance" || detail.status === "approved") && (
+                    <Button size="sm" variant="ghost" className="h-7 text-emerald-600 text-xs"
+                      onClick={() => onClearItem({ id: item.id, status: "cleared", clearedBy: "HR Admin" })}>
+                      <CheckCircle className="h-3.5 w-3.5 mr-1" /> Clear
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {activeSection === "fnf" && fnf && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            <h4 className="text-sm font-semibold">Full & Final Settlement</h4>
+            <StatusBadge status={fnf.status} />
+            <div className="flex-1" />
+            {fnf.status === "draft" && (
+              <>
+                <Button variant="outline" size="sm" onClick={openFnfEdit}><FileText className="h-3.5 w-3.5 mr-1" /> Edit Details</Button>
+                <Button size="sm" onClick={() => onUpdateFnf({ id: fnf.id, ...fnf, status: "processed", processedBy: "HR Manager" })}>
+                  <DollarSign className="h-3.5 w-3.5 mr-1" /> Process Settlement
+                </Button>
+              </>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-4">
+            <div className="border rounded-lg p-4 space-y-2">
+              <h5 className="text-xs font-semibold text-emerald-700 uppercase">Earnings</h5>
+              <div className="space-y-1 text-sm">
+                <div className="flex justify-between"><span className="text-muted-foreground">Last Salary</span><span>{INR(fnf.lastSalary)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Leave Encashment</span><span>{INR(fnf.leaveEncashment)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Bonus</span><span>{INR(fnf.bonus)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Gratuity</span><span>{INR(fnf.gratuity)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Other</span><span>{INR(fnf.otherEarnings)}</span></div>
+                <div className="flex justify-between font-semibold border-t pt-1"><span>Total</span><span className="text-emerald-700">{INR(fnf.totalEarnings)}</span></div>
+              </div>
+            </div>
+            <div className="border rounded-lg p-4 space-y-2">
+              <h5 className="text-xs font-semibold text-red-700 uppercase">Deductions</h5>
+              <div className="space-y-1 text-sm">
+                <div className="flex justify-between"><span className="text-muted-foreground">PF</span><span>{INR(fnf.pfDeduction)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span>{INR(fnf.taxDeduction)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Notice Recovery</span><span>{INR(fnf.noticePeriodRecovery)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Other</span><span>{INR(fnf.otherDeductions)}</span></div>
+                <div className="flex justify-between font-semibold border-t pt-1"><span>Total</span><span className="text-red-700">{INR(fnf.totalDeductions)}</span></div>
+              </div>
+            </div>
+            <div className="border rounded-lg p-4 flex flex-col items-center justify-center">
+              <p className="text-xs text-muted-foreground uppercase font-semibold mb-1">Net Payable</p>
+              <p className="text-3xl font-bold text-primary">{INR(fnf.netPayable)}</p>
+              {fnf.processedBy && <p className="text-xs text-muted-foreground mt-2">Processed by {fnf.processedBy}</p>}
+              {fnf.remarks && <p className="text-xs text-muted-foreground italic mt-1">{fnf.remarks}</p>}
+            </div>
+          </div>
+
+          <Dialog open={showFnfEdit} onOpenChange={setShowFnfEdit}>
+            <DialogContent className="max-w-lg">
+              <DialogHeader><DialogTitle>Edit F&F Settlement</DialogTitle></DialogHeader>
+              {fnfForm && (
+                <div className="space-y-3">
+                  <h5 className="text-xs font-semibold text-emerald-700 uppercase">Earnings</h5>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div><Label>Last Salary</Label><Input type="number" step="0.01" value={fnfForm.lastSalary} onChange={(e) => setFnfForm({ ...fnfForm, lastSalary: e.target.value })} /></div>
+                    <div><Label>Leave Encashment</Label><Input type="number" step="0.01" value={fnfForm.leaveEncashment} onChange={(e) => setFnfForm({ ...fnfForm, leaveEncashment: e.target.value })} /></div>
+                    <div><Label>Bonus</Label><Input type="number" step="0.01" value={fnfForm.bonus} onChange={(e) => setFnfForm({ ...fnfForm, bonus: e.target.value })} /></div>
+                    <div><Label>Gratuity</Label><Input type="number" step="0.01" value={fnfForm.gratuity} onChange={(e) => setFnfForm({ ...fnfForm, gratuity: e.target.value })} /></div>
+                    <div><Label>Other Earnings</Label><Input type="number" step="0.01" value={fnfForm.otherEarnings} onChange={(e) => setFnfForm({ ...fnfForm, otherEarnings: e.target.value })} /></div>
+                  </div>
+                  <h5 className="text-xs font-semibold text-red-700 uppercase pt-2">Deductions</h5>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div><Label>PF Deduction</Label><Input type="number" step="0.01" value={fnfForm.pfDeduction} onChange={(e) => setFnfForm({ ...fnfForm, pfDeduction: e.target.value })} /></div>
+                    <div><Label>Tax Deduction</Label><Input type="number" step="0.01" value={fnfForm.taxDeduction} onChange={(e) => setFnfForm({ ...fnfForm, taxDeduction: e.target.value })} /></div>
+                    <div><Label>Notice Recovery</Label><Input type="number" step="0.01" value={fnfForm.noticePeriodRecovery} onChange={(e) => setFnfForm({ ...fnfForm, noticePeriodRecovery: e.target.value })} /></div>
+                    <div><Label>Other Deductions</Label><Input type="number" step="0.01" value={fnfForm.otherDeductions} onChange={(e) => setFnfForm({ ...fnfForm, otherDeductions: e.target.value })} /></div>
+                  </div>
+                  <div><Label>Remarks</Label><Textarea value={fnfForm.remarks} onChange={(e) => setFnfForm({ ...fnfForm, remarks: e.target.value })} /></div>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 mt-4">
+                <Button variant="outline" onClick={() => setShowFnfEdit(false)}>Cancel</Button>
+                <Button onClick={() => { onUpdateFnf({ id: fnf.id, ...fnfForm }); setShowFnfEdit(false); }}>Save</Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
+      )}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   hrRecruitmentTable, hrApplicantsTable,
   hrTrainingProgramsTable, hrCertificationsTable, hrTrainingAssignmentsTable,
   hrComplianceRecordsTable,
+  hrSeparationsTable, hrClearanceItemsTable, hrFnfSettlementsTable,
   departmentsTable,
 } from "@workspace/db";
 
@@ -631,6 +632,181 @@ router.patch("/hr/compliance/:id", async (req, res) => {
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const [row] = await db.update(hrComplianceRecordsTable).set(req.body).where(eq(hrComplianceRecordsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Separation / Exit Management ───
+
+const DEFAULT_CLEARANCE_ITEMS = [
+  { department: "IT Department", item: "Return laptop, access card, and revoke system access" },
+  { department: "IT Department", item: "Revoke email and application credentials" },
+  { department: "Finance", item: "Settle pending expense claims and advances" },
+  { department: "Finance", item: "Return corporate credit card" },
+  { department: "HR Department", item: "Collect resignation letter and acceptance" },
+  { department: "HR Department", item: "Update employee records and exit formalities" },
+  { department: "HR Department", item: "Conduct exit interview" },
+  { department: "Admin / Facilities", item: "Return ID badge, keys, and parking pass" },
+  { department: "Admin / Facilities", item: "Vacate company accommodation (if applicable)" },
+  { department: "Library / Records", item: "Return any borrowed books or materials" },
+  { department: "Reporting Manager", item: "Knowledge transfer and handover completed" },
+  { department: "Reporting Manager", item: "Pending work reassigned" },
+];
+
+router.get("/hr/separations", async (req, res) => {
+  try {
+    const statusFilter = req.query.status as string | undefined;
+    let q = db.select({
+      separation: hrSeparationsTable,
+      employeeFirstName: hrEmployeesTable.firstName,
+      employeeLastName: hrEmployeesTable.lastName,
+      employeeCode: hrEmployeesTable.employeeCode,
+    }).from(hrSeparationsTable)
+      .leftJoin(hrEmployeesTable, eq(hrSeparationsTable.employeeId, hrEmployeesTable.id))
+      .orderBy(desc(hrSeparationsTable.createdAt)).$dynamic();
+    if (statusFilter && statusFilter !== "all") q = q.where(eq(hrSeparationsTable.status, statusFilter));
+    const rows = await q;
+    res.json(rows.map(r => ({
+      ...r.separation,
+      employeeName: `${r.employeeFirstName} ${r.employeeLastName}`,
+      employeeCode: r.employeeCode,
+    })));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/hr/separations/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [sep] = await db.select({
+      separation: hrSeparationsTable,
+      employeeFirstName: hrEmployeesTable.firstName,
+      employeeLastName: hrEmployeesTable.lastName,
+      employeeCode: hrEmployeesTable.employeeCode,
+      departmentName: departmentsTable.name,
+      designationTitle: hrDesignationsTable.title,
+      baseSalary: hrEmployeesTable.baseSalary,
+      dateOfJoining: hrEmployeesTable.dateOfJoining,
+    }).from(hrSeparationsTable)
+      .leftJoin(hrEmployeesTable, eq(hrSeparationsTable.employeeId, hrEmployeesTable.id))
+      .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
+      .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
+      .where(eq(hrSeparationsTable.id, id));
+    if (!sep) { res.status(404).json({ error: "Not found" }); return; }
+
+    const clearanceItems = await db.select().from(hrClearanceItemsTable)
+      .where(eq(hrClearanceItemsTable.separationId, id))
+      .orderBy(hrClearanceItemsTable.department, hrClearanceItemsTable.id);
+
+    const [fnf] = await db.select().from(hrFnfSettlementsTable)
+      .where(eq(hrFnfSettlementsTable.separationId, id));
+
+    res.json({
+      ...sep.separation,
+      employeeName: `${sep.employeeFirstName} ${sep.employeeLastName}`,
+      employeeCode: sep.employeeCode,
+      departmentName: sep.departmentName,
+      designationTitle: sep.designationTitle,
+      baseSalary: sep.baseSalary,
+      dateOfJoining: sep.dateOfJoining,
+      clearanceItems,
+      fnfSettlement: fnf || null,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/separations", async (req, res) => {
+  const body = z.object({
+    employeeId: z.number(),
+    type: z.string().optional(),
+    reason: optStr,
+    resignationDate: optDate,
+    lastWorkingDate: optDate,
+    noticePeriodDays: z.number().optional(),
+    initiatedBy: optStr,
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [sep] = await db.insert(hrSeparationsTable).values(stripNulls(body.data) as any).returning();
+
+    const clearanceValues = DEFAULT_CLEARANCE_ITEMS.map(ci => ({
+      separationId: sep.id,
+      department: ci.department,
+      item: ci.item,
+    }));
+    await db.insert(hrClearanceItemsTable).values(clearanceValues);
+
+    await db.insert(hrFnfSettlementsTable).values({
+      separationId: sep.id,
+      employeeId: body.data.employeeId,
+    });
+
+    res.status(201).json(sep);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/separations/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const allowed = ["type","reason","resignationDate","lastWorkingDate","noticePeriodDays","noticePeriodWaived","exitInterviewDone","exitInterviewNotes","status","approvedBy"];
+    const updates: any = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowed.includes(k)));
+    if (updates.status === "approved") { updates.approvedAt = new Date(); }
+    updates.updatedAt = new Date();
+    const [row] = await db.update(hrSeparationsTable).set(updates).where(eq(hrSeparationsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+
+    if (updates.status === "completed") {
+      await db.update(hrEmployeesTable).set({
+        status: "inactive",
+        dateOfLeaving: row.lastWorkingDate || new Date().toISOString().split("T")[0],
+      }).where(eq(hrEmployeesTable.id, row.employeeId));
+    }
+
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/clearance/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const updates: any = {};
+    if (req.body.status) updates.status = req.body.status;
+    if (req.body.clearedBy) updates.clearedBy = req.body.clearedBy;
+    if (req.body.remarks) updates.remarks = req.body.remarks;
+    if (req.body.status === "cleared") updates.clearedAt = new Date();
+    const [row] = await db.update(hrClearanceItemsTable).set(updates).where(eq(hrClearanceItemsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/hr/fnf/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const allowed = ["lastSalary","leaveEncashment","bonus","gratuity","otherEarnings","pfDeduction","taxDeduction","noticePeriodRecovery","otherDeductions","remarks","status","processedBy"];
+    const updates: any = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowed.includes(k)));
+
+    const ls = parseFloat(updates.lastSalary || req.body.lastSalary || "0");
+    const le = parseFloat(updates.leaveEncashment || req.body.leaveEncashment || "0");
+    const bn = parseFloat(updates.bonus || req.body.bonus || "0");
+    const gr = parseFloat(updates.gratuity || req.body.gratuity || "0");
+    const oe = parseFloat(updates.otherEarnings || req.body.otherEarnings || "0");
+    const pf = parseFloat(updates.pfDeduction || req.body.pfDeduction || "0");
+    const tx = parseFloat(updates.taxDeduction || req.body.taxDeduction || "0");
+    const np = parseFloat(updates.noticePeriodRecovery || req.body.noticePeriodRecovery || "0");
+    const od = parseFloat(updates.otherDeductions || req.body.otherDeductions || "0");
+
+    updates.totalEarnings = (ls + le + bn + gr + oe).toFixed(2);
+    updates.totalDeductions = (pf + tx + np + od).toFixed(2);
+    updates.netPayable = (parseFloat(updates.totalEarnings) - parseFloat(updates.totalDeductions)).toFixed(2);
+
+    if (updates.status === "processed") updates.processedAt = new Date();
+
+    const [row] = await db.update(hrFnfSettlementsTable).set(updates).where(eq(hrFnfSettlementsTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
