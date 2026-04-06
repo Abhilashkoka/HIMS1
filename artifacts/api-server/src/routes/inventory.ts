@@ -3800,6 +3800,460 @@ router.get("/inventory/gst/rate-summary", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─────────── INTEGRATION HOOKS ───────────
+
+// HOOK 1: Patient Module — Issue items against patient_id (called from OPD/IPD/Pharmacy)
+router.post("/inventory/integration/issue-to-patient", async (req, res) => {
+  const body = z.object({
+    patientId: z.number(),
+    branchId: z.number().optional(),
+    issuedBy: z.string().default("system"),
+    remarks: z.string().optional(),
+    items: z.array(z.object({
+      itemId: z.number(),
+      qty: z.number().min(1),
+      batchNo: z.string().optional(),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const { patientId, branchId, issuedBy, remarks, items } = body.data;
+
+    const patientResult = await db.execute(sql`SELECT id, first_name, last_name, mrn FROM patients WHERE id = ${patientId}`);
+    const patient = (patientResult as any).rows?.[0];
+    if (!patient) { res.status(404).json({ error: "Patient not found" }); return; }
+
+    const itemIds = items.map(it => it.itemId);
+    const idConds = itemIds.map(id => sql`id = ${id}`);
+    const itemRows = await db.execute(sql`SELECT id, name, item_code, hsn_code, gst_rate FROM inv_items WHERE ${sql.join(idConds, sql` OR `)}`);
+    const itemMap = Object.fromEntries(((itemRows as any).rows || []).map((r: any) => [r.id, r]));
+
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invIssueNotesTable);
+    const issueNumber = `ISS-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
+    const issueDate = new Date().toISOString().split("T")[0];
+
+    const issuedItems: any[] = [];
+    const ledgerEntries: any[] = [];
+    const billingItems: any[] = [];
+
+    for (const it of items) {
+      const itemInfo = itemMap[it.itemId];
+      if (!itemInfo) { res.status(400).json({ error: `Item ID ${it.itemId} not found` }); return; }
+
+      let remaining = it.qty;
+      const branchCond = branchId ? sql`AND (branch_id = ${branchId} OR branch_id IS NULL)` : sql``;
+      const batchesResult = await db.execute(sql`
+        SELECT * FROM inv_stock_balance
+        WHERE item_id = ${it.itemId} AND current_qty > 0 ${branchCond}
+        ORDER BY CASE WHEN expiry_date IS NOT NULL THEN 0 ELSE 1 END, COALESCE(expiry_date, '9999-12-31') ASC, last_updated ASC
+      `);
+      const batches = (batchesResult as any).rows || [];
+      const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
+      if (totalAvail < it.qty) { res.status(400).json({ error: `Insufficient stock for ${itemInfo.name} (available: ${totalAvail}, requested: ${it.qty})` }); return; }
+
+      for (const batch of batches) {
+        if (remaining <= 0) break;
+        const deduct = Math.min(remaining, batch.current_qty);
+        remaining -= deduct;
+
+        await db.update(invStockBalanceTable).set({ currentQty: sql`current_qty - ${deduct}`, lastUpdated: new Date() }).where(eq(invStockBalanceTable.id, batch.id));
+        issuedItems.push({ itemId: it.itemId, itemName: itemInfo.name, qty: deduct, batchNo: batch.batch_no || undefined, expiryDate: batch.expiry_date || undefined, unitCost: batch.unit_cost || undefined });
+
+        const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
+        ledgerEntries.push({
+          itemId: it.itemId, branchId: branchId || null,
+          batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
+          transactionType: "issue", transactionDate: issueDate,
+          openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,
+          closingQty: afterBal[0]?.total ?? 0, balanceQty: afterBal[0]?.total ?? 0,
+          unitCost: batch.unit_cost || "0",
+          totalValue: (deduct * parseFloat(batch.unit_cost || "0")).toFixed(2),
+          remarks: `Patient Issue ${issueNumber} - ${patient.first_name} ${patient.last_name} (MRN: ${patient.mrn})`,
+          createdBy: issuedBy,
+        });
+
+        billingItems.push({
+          patientId, itemId: it.itemId, itemName: itemInfo.name,
+          quantity: deduct, unitCost: parseFloat(batch.unit_cost || "0"),
+          totalAmount: deduct * parseFloat(batch.unit_cost || "0"),
+          hsnCode: itemInfo.hsn_code, gstRate: parseFloat(itemInfo.gst_rate || "0"),
+          gstAmount: (deduct * parseFloat(batch.unit_cost || "0") * parseFloat(itemInfo.gst_rate || "0") / 100),
+        });
+      }
+    }
+
+    const [issue] = await db.insert(invIssueNotesTable).values({
+      issueNumber, branchId: branchId || null, patientId,
+      issueType: "patient", issuedBy, issueDate, remarks: remarks || null,
+      manualOverride: false, items: issuedItems,
+    }).returning();
+
+    for (const entry of ledgerEntries) {
+      entry.transactionRefId = issue.id;
+      await db.insert(invStockLedgerTable).values(entry);
+    }
+
+    for (const bItem of billingItems) {
+      await db.execute(sql`
+        INSERT INTO inv_billing_queue (issue_note_id, patient_id, item_id, item_name, quantity, unit_cost, total_amount, hsn_code, gst_rate, gst_amount)
+        VALUES (${issue.id}, ${bItem.patientId}, ${bItem.itemId}, ${bItem.itemName}, ${bItem.quantity},
+          ${bItem.unitCost}, ${bItem.totalAmount}, ${bItem.hsnCode}, ${bItem.gstRate}, ${bItem.gstAmount})
+      `);
+    }
+
+    res.status(201).json({
+      success: true, issueNumber, issueId: issue.id,
+      patient: { id: patient.id, name: `${patient.first_name} ${patient.last_name}`, mrn: patient.mrn },
+      itemsIssued: issuedItems.length,
+      billingItemsQueued: billingItems.length,
+      totalValue: billingItems.reduce((s, b) => s + b.totalAmount, 0).toFixed(2),
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 2: Billing Module — Get pending billing queue items for a patient
+router.get("/inventory/integration/billing-queue", async (req, res) => {
+  const { patientId, status } = req.query;
+  try {
+    const conds = [sql`1=1`];
+    if (patientId) conds.push(sql`bq.patient_id = ${parseInt(patientId as string)}`);
+    if (status && status !== "all") conds.push(sql`bq.billing_status = ${status}`);
+    else conds.push(sql`bq.billing_status = 'pending'`);
+
+    const rows = await db.execute(sql`
+      SELECT bq.*, p.first_name || ' ' || p.last_name as patient_name, p.mrn,
+        isn.issue_number
+      FROM inv_billing_queue bq
+      JOIN patients p ON p.id = bq.patient_id
+      JOIN inv_issue_notes isn ON isn.id = bq.issue_note_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY bq.posted_at DESC
+    `);
+    const allRows = (rows as any).rows || [];
+    const totalAmount = allRows.reduce((s: number, r: any) => s + parseFloat(r.total_amount || 0), 0);
+    res.json({ rows: allRows, summary: { totalItems: allRows.length, totalAmount: totalAmount.toFixed(2) } });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 2b: Billing Module — Mark billing queue items as billed
+router.put("/inventory/integration/billing-queue/mark-billed", async (req, res) => {
+  const body = z.object({
+    itemIds: z.array(z.number()).min(1),
+    billId: z.number().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const { itemIds, billId } = body.data;
+    const idConds = itemIds.map(id => sql`id = ${id}`);
+    await db.execute(sql`
+      UPDATE inv_billing_queue SET billing_status = 'billed', bill_id = ${billId || null}, billed_at = now()
+      WHERE (${sql.join(idConds, sql` OR `)}) AND billing_status = 'pending'
+    `);
+    res.json({ success: true, updated: itemIds.length });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 3: Finance/Accounts — Post GRN to accounts payable
+router.post("/inventory/integration/post-to-accounts", async (req, res) => {
+  const body = z.object({
+    grnId: z.number(),
+    dueDate: z.string().optional(),
+    tdsAmount: z.number().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const { grnId, dueDate, tdsAmount, remarks } = body.data;
+
+    const existing = await db.execute(sql`SELECT id FROM inv_accounts_payable WHERE grn_id = ${grnId}`);
+    if (((existing as any).rows || []).length > 0) {
+      res.status(409).json({ error: "GRN already posted to accounts payable" }); return;
+    }
+
+    const grnResult = await db.execute(sql`
+      SELECT g.*, v.name as vendor_name, v.gstin as vendor_gstin, b.name as branch_name
+      FROM inv_grn g
+      JOIN inv_vendors v ON v.id = g.vendor_id
+      LEFT JOIN auth_branches b ON b.id = g.branch_id
+      WHERE g.id = ${grnId} AND g.status = 'approved'
+    `);
+    const grn = (grnResult as any).rows?.[0];
+    if (!grn) { res.status(404).json({ error: "Approved GRN not found" }); return; }
+
+    const invoiceAmount = parseFloat(grn.invoice_amount || "0");
+    const taxable = parseFloat(grn.taxable_amount || grn.invoice_amount || "0");
+    const gstAmount = parseFloat(grn.total_gst_amount || "0");
+    const tds = tdsAmount || 0;
+    const netPayable = invoiceAmount - tds;
+
+    const result = await db.execute(sql`
+      INSERT INTO inv_accounts_payable (grn_id, vendor_id, branch_id, invoice_number, invoice_date,
+        invoice_amount, taxable_amount, gst_amount, tds_amount, net_payable, balance_amount, due_date, remarks)
+      VALUES (${grnId}, ${grn.vendor_id}, ${grn.branch_id}, ${grn.invoice_number}, ${grn.invoice_date},
+        ${invoiceAmount}, ${taxable}, ${gstAmount}, ${tds}, ${netPayable}, ${netPayable},
+        ${dueDate || null}, ${remarks || null})
+      RETURNING *
+    `);
+    const posted = (result as any).rows?.[0];
+    res.status(201).json({
+      success: true, apId: posted.id,
+      vendor: grn.vendor_name, invoiceNumber: grn.invoice_number,
+      invoiceAmount: invoiceAmount.toFixed(2), netPayable: netPayable.toFixed(2),
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 3b: Finance — List accounts payable
+router.get("/inventory/integration/accounts-payable", async (req, res) => {
+  const { status, vendorId } = req.query;
+  try {
+    const conds = [sql`1=1`];
+    if (status && status !== "all") conds.push(sql`ap.payment_status = ${status}`);
+    if (vendorId) conds.push(sql`ap.vendor_id = ${parseInt(vendorId as string)}`);
+
+    const rows = await db.execute(sql`
+      SELECT ap.*, v.name as vendor_name, g.grn_number
+      FROM inv_accounts_payable ap
+      JOIN inv_vendors v ON v.id = ap.vendor_id
+      JOIN inv_grn g ON g.id = ap.grn_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY ap.posted_at DESC
+    `);
+    const allRows = (rows as any).rows || [];
+    const totalPayable = allRows.reduce((s: number, r: any) => s + parseFloat(r.net_payable || 0), 0);
+    const totalPaid = allRows.reduce((s: number, r: any) => s + parseFloat(r.paid_amount || 0), 0);
+    const totalBalance = allRows.reduce((s: number, r: any) => s + parseFloat(r.balance_amount || 0), 0);
+    res.json({
+      rows: allRows,
+      summary: { totalRecords: allRows.length, totalPayable: totalPayable.toFixed(2), totalPaid: totalPaid.toFixed(2), totalBalance: totalBalance.toFixed(2) },
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 3c: Finance — Record payment against accounts payable
+router.put("/inventory/integration/accounts-payable/:id/pay", async (req, res) => {
+  const id = parseInt(req.params.id);
+  const body = z.object({
+    amount: z.number().positive(),
+    paymentReference: z.string().optional(),
+    paymentDate: z.string().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const apResult = await db.execute(sql`SELECT * FROM inv_accounts_payable WHERE id = ${id}`);
+    const ap = (apResult as any).rows?.[0];
+    if (!ap) { res.status(404).json({ error: "AP record not found" }); return; }
+
+    const newPaid = parseFloat(ap.paid_amount || "0") + body.data.amount;
+    const newBalance = parseFloat(ap.net_payable || "0") - newPaid;
+    const newStatus = newBalance <= 0 ? "paid" : "partial";
+
+    await db.execute(sql`
+      UPDATE inv_accounts_payable
+      SET paid_amount = ${newPaid}, balance_amount = ${Math.max(newBalance, 0)},
+        payment_status = ${newStatus}, payment_reference = ${body.data.paymentReference || ap.payment_reference},
+        payment_date = ${body.data.paymentDate || new Date().toISOString().split("T")[0]},
+        remarks = ${body.data.remarks || ap.remarks}, updated_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true, paymentStatus: newStatus, paidAmount: newPaid.toFixed(2), balance: Math.max(newBalance, 0).toFixed(2) });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 3d: Finance — Auto-post all un-posted approved GRNs to accounts payable
+router.post("/inventory/integration/post-all-grns", async (_req, res) => {
+  try {
+    const result = await db.execute(sql`
+      INSERT INTO inv_accounts_payable (grn_id, vendor_id, branch_id, invoice_number, invoice_date,
+        invoice_amount, taxable_amount, gst_amount, net_payable, balance_amount)
+      SELECT g.id, g.vendor_id, g.branch_id, g.invoice_number, g.invoice_date,
+        COALESCE(g.invoice_amount, 0), COALESCE(g.taxable_amount, g.invoice_amount, 0),
+        COALESCE(g.total_gst_amount, 0), COALESCE(g.invoice_amount, 0), COALESCE(g.invoice_amount, 0)
+      FROM inv_grn g
+      WHERE g.status = 'approved'
+        AND NOT EXISTS (SELECT 1 FROM inv_accounts_payable ap WHERE ap.grn_id = g.id)
+      RETURNING id
+    `);
+    const posted = (result as any).rows?.length || 0;
+    res.json({ success: true, posted, message: `${posted} GRN(s) posted to accounts payable` });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 4: POS (Retail) — Deduct stock for retail sale
+router.post("/inventory/integration/pos-deduct", async (req, res) => {
+  const body = z.object({
+    transactionNumber: z.string().optional(),
+    branchId: z.number().optional(),
+    cashierId: z.number().optional(),
+    paymentMode: z.enum(["cash", "card", "upi", "mixed"]).default("cash"),
+    items: z.array(z.object({
+      itemId: z.number().optional(),
+      barcode: z.string().optional(),
+      qty: z.number().min(1),
+      unitPrice: z.number().optional(),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const { transactionNumber, branchId, cashierId, paymentMode, items } = body.data;
+    const txnNum = transactionNumber || `POS-${Date.now()}`;
+
+    const posItems: any[] = [];
+    const ledgerEntries: any[] = [];
+
+    for (const it of items) {
+      let itemInfo: any;
+      if (it.barcode) {
+        const r = await db.execute(sql`SELECT id, name, item_code, barcode, hsn_code, gst_rate FROM inv_items WHERE barcode = ${it.barcode} AND is_active = true LIMIT 1`);
+        itemInfo = (r as any).rows?.[0];
+        if (!itemInfo) { res.status(404).json({ error: `Item with barcode ${it.barcode} not found` }); return; }
+      } else if (it.itemId) {
+        const r = await db.execute(sql`SELECT id, name, item_code, barcode, hsn_code, gst_rate FROM inv_items WHERE id = ${it.itemId} AND is_active = true LIMIT 1`);
+        itemInfo = (r as any).rows?.[0];
+        if (!itemInfo) { res.status(404).json({ error: `Item ID ${it.itemId} not found` }); return; }
+      } else {
+        res.status(400).json({ error: "Each item must have either itemId or barcode" }); return;
+      }
+
+      const branchCond = branchId ? sql`AND (branch_id = ${branchId} OR branch_id IS NULL)` : sql``;
+      const batchesResult = await db.execute(sql`
+        SELECT * FROM inv_stock_balance
+        WHERE item_id = ${itemInfo.id} AND current_qty > 0 ${branchCond}
+        ORDER BY CASE WHEN expiry_date IS NOT NULL THEN 0 ELSE 1 END, COALESCE(expiry_date, '9999-12-31') ASC
+      `);
+      const batches = (batchesResult as any).rows || [];
+      const totalAvail = batches.reduce((s: number, b: any) => s + b.current_qty, 0);
+      if (totalAvail < it.qty) { res.status(400).json({ error: `Insufficient stock for ${itemInfo.name} (available: ${totalAvail}, requested: ${it.qty})` }); return; }
+
+      let remaining = it.qty;
+      for (const batch of batches) {
+        if (remaining <= 0) break;
+        const deduct = Math.min(remaining, batch.current_qty);
+        remaining -= deduct;
+
+        await db.update(invStockBalanceTable).set({ currentQty: sql`current_qty - ${deduct}`, lastUpdated: new Date() }).where(eq(invStockBalanceTable.id, batch.id));
+
+        const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, itemInfo.id));
+
+        ledgerEntries.push({
+          itemId: itemInfo.id, branchId: branchId || null,
+          batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
+          transactionType: "sale", transactionDate: new Date().toISOString().split("T")[0],
+          openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,
+          closingQty: afterBal[0]?.total ?? 0, balanceQty: afterBal[0]?.total ?? 0,
+          unitCost: batch.unit_cost || "0",
+          totalValue: (deduct * parseFloat(batch.unit_cost || "0")).toFixed(2),
+          remarks: `POS Sale ${txnNum} - ${itemInfo.name} (Batch: ${batch.batch_no || "N/A"})`,
+          createdBy: cashierId ? String(cashierId) : "pos-system",
+        });
+
+        const unitPrice = it.unitPrice ?? parseFloat(batch.unit_cost || "0");
+        const gstRate = parseFloat(itemInfo.gst_rate || "0");
+        const totalAmt = deduct * unitPrice;
+        posItems.push({
+          itemId: itemInfo.id, itemName: itemInfo.name, barcode: itemInfo.barcode,
+          batchNo: batch.batch_no, quantity: deduct, unitPrice, totalAmount: totalAmt,
+          gstRate, gstAmount: totalAmt * gstRate / 100,
+        });
+      }
+    }
+
+    for (const entry of ledgerEntries) {
+      await db.insert(invStockLedgerTable).values(entry);
+    }
+
+    for (const pos of posItems) {
+      await db.execute(sql`
+        INSERT INTO inv_pos_transactions (transaction_number, item_id, item_name, barcode, batch_no, quantity,
+          unit_price, total_amount, gst_rate, gst_amount, branch_id, cashier_id, payment_mode, stock_deducted)
+        VALUES (${txnNum}, ${pos.itemId}, ${pos.itemName}, ${pos.barcode}, ${pos.batchNo}, ${pos.quantity},
+          ${pos.unitPrice}, ${pos.totalAmount}, ${pos.gstRate}, ${pos.gstAmount},
+          ${branchId || null}, ${cashierId || null}, ${paymentMode}, true)
+      `);
+    }
+
+    const totalAmount = posItems.reduce((s, p) => s + p.totalAmount, 0);
+    const totalGst = posItems.reduce((s, p) => s + p.gstAmount, 0);
+    res.status(201).json({
+      success: true, transactionNumber: txnNum,
+      items: posItems, totalItems: posItems.length,
+      totalAmount: totalAmount.toFixed(2), totalGst: totalGst.toFixed(2),
+      grandTotal: (totalAmount + totalGst).toFixed(2),
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 5: Barcode/RFID Scanner — Item lookup by barcode
+router.get("/inventory/integration/barcode-lookup", async (req, res) => {
+  const { code } = req.query;
+  if (!code) { res.status(400).json({ error: "Barcode/code is required" }); return; }
+  try {
+    const result = await db.execute(sql`
+      SELECT i.id, i.item_code, i.name, i.barcode, i.hsn_code, i.gst_rate, i.unit_of_measure,
+        i.item_type, i.reorder_level, i.min_level, i.max_level,
+        c.name as category_name,
+        COALESCE((SELECT SUM(sb.current_qty) FROM inv_stock_balance sb WHERE sb.item_id = i.id), 0)::int as total_stock,
+        (SELECT json_agg(batch_row ORDER BY batch_row->>'expiryDate' ASC NULLS LAST)
+         FROM (
+           SELECT json_build_object(
+             'batchNo', sb.batch_no, 'expiryDate', sb.expiry_date, 'qty', sb.current_qty,
+             'unitCost', sb.unit_cost, 'branchId', sb.branch_id
+           ) as batch_row
+           FROM inv_stock_balance sb WHERE sb.item_id = i.id AND sb.current_qty > 0
+         ) sub
+        ) as batches
+      FROM inv_items i
+      LEFT JOIN inv_categories c ON c.id = i.category_id
+      WHERE (i.barcode = ${code} OR i.item_code = ${code}) AND i.is_active = true
+      LIMIT 1
+    `);
+    const item = (result as any).rows?.[0];
+    if (!item) { res.status(404).json({ error: "Item not found for barcode/code: " + code }); return; }
+    res.json(item);
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 5b: Barcode — Bulk lookup (for scanner batch mode)
+router.post("/inventory/integration/barcode-lookup-bulk", async (req, res) => {
+  const body = z.object({ codes: z.array(z.string()).min(1).max(100) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const codes = body.data.codes;
+    const codeConditions = codes.map(c => sql`i.barcode = ${c} OR i.item_code = ${c}`);
+    const result = await db.execute(sql`
+      SELECT i.id, i.item_code, i.name, i.barcode, i.hsn_code, i.gst_rate, i.unit_of_measure,
+        c.name as category_name,
+        COALESCE((SELECT SUM(sb.current_qty) FROM inv_stock_balance sb WHERE sb.item_id = i.id), 0)::int as total_stock
+      FROM inv_items i
+      LEFT JOIN inv_categories c ON c.id = i.category_id
+      WHERE (${sql.join(codeConditions, sql` OR `)}) AND i.is_active = true
+    `);
+    const found = (result as any).rows || [];
+    const notFound = codes.filter(c => !found.some((r: any) => r.barcode === c || r.item_code === c));
+    res.json({ found, notFound });
+  } catch (err) { dbError(res, err); }
+});
+
+// HOOK 5c: Barcode — Update/assign barcode to item
+router.put("/inventory/integration/barcode-assign/:itemId", async (req, res) => {
+  const itemId = parseInt(req.params.itemId);
+  const body = z.object({ barcode: z.string().min(1).max(50) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const dupCheck = await db.execute(sql`SELECT id FROM inv_items WHERE barcode = ${body.data.barcode} AND id != ${itemId}`);
+    if (((dupCheck as any).rows || []).length > 0) { res.status(409).json({ error: "Barcode already assigned to another item" }); return; }
+
+    await db.execute(sql`UPDATE inv_items SET barcode = ${body.data.barcode} WHERE id = ${itemId}`);
+    res.json({ success: true, itemId, barcode: body.data.barcode });
+  } catch (err) { dbError(res, err); }
+});
+
 // HSN-wise item master summary (for reference)
 router.get("/inventory/gst/hsn-items", async (_req, res) => {
   try {

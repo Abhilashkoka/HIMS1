@@ -68,6 +68,15 @@ Full Indian GST compliance module with schema extensions and 6 dedicated reports
 - **API Endpoints**: Purchase Register (`/api/inventory/reports/purchase-register`) with GSTR-2A reconciliation data; HSN-wise Summary (`/api/inventory/reports/purchase-register-hsn`); ITC Tracking CRUD (`/api/inventory/gst/itc`, PUT `/:id`); ITC Auto-generate from approved GRNs (`POST /api/inventory/gst/itc/generate`); ITC Period Summary (`/api/inventory/gst/itc-summary`); GST Rate Summary (`/api/inventory/gst/rate-summary`); HSN/SAC Item Mapping (`/api/inventory/gst/hsn-items`).
 - **Frontend**: GST Compliance section in Reports tab with 6 report cards (green-themed), per-report filter bars (date range, vendor, branch, supply type, ITC status, financial year), summary metric cards (taxable/CGST/SGST/IGST/total GST, GSTR-2A match status, ITC claimed/reversal), scrollable data tables. All GST reports support Excel and PDF export.
 
+### Integration Hooks (Cross-Module APIs)
+Ready-to-connect APIs under `/api/inventory/integration/` for linking inventory with other hospital modules:
+- **Patient Module** (`POST /issue-to-patient`): Issue items against patient_id with FEFO auto-pick, auto-creates billing queue entries. Returns issue number, patient info, billing items queued.
+- **Billing Module** (`GET /billing-queue`, `PUT /billing-queue/mark-billed`): Pending billing items queue from patient issuance; mark items as billed with bill_id reference. Table: `inv_billing_queue`.
+- **Finance/Accounts** (`POST /post-to-accounts`, `GET /accounts-payable`, `PUT /accounts-payable/:id/pay`, `POST /post-all-grns`): Auto-post approved GRNs to accounts payable ledger with TDS support, track payment status (pending/partial/paid). Table: `inv_accounts_payable`.
+- **POS Retail** (`POST /pos-deduct`): Stock deduction for retail sales with barcode or item ID lookup, FEFO batch selection, GST calculation, payment mode tracking. Table: `inv_pos_transactions`.
+- **Barcode/RFID** (`GET /barcode-lookup`, `POST /barcode-lookup-bulk`, `PUT /barcode-assign/:itemId`): Single/bulk item lookup by barcode or item_code with batch details; barcode assignment with uniqueness check. Column: `inv_items.barcode` (indexed).
+- **Schema**: `inv_items.barcode` (varchar(50), indexed); `inv_billing_queue`, `inv_accounts_payable`, `inv_pos_transactions` tables.
+
 ### Authentication & Authorization Module
 JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 
