@@ -1,0 +1,36 @@
+Drug License & Narcotic/Controlled Substance Register
+
+DATABASE TABLES:
+- drug_licenses (id, org_id, branch_id, license_type: retail_drug | wholesale_drug | 
+  manufacturing | pharmacy, license_number, issued_by, issued_date, 
+  valid_upto, status: active | expired | suspended, document_url)
+- controlled_substance_register (id, branch_id, item_id FK, batch_no, 
+  transaction_type: receipt | issue | return | destruction, 
+  transaction_date, quantity, balance_after, patient_id nullable, 
+  prescription_number, doctor_name, witness_name, entered_by, remarks)
+- schedule_classifications (id, item_id FK, 
+  schedule_type: H | H1 | X | G | narcotic | psychotropic | OTC)
+- prescription_links (id, issue_note_id FK, prescription_number, 
+  doctor_name, doctor_reg_number, patient_name, verified_by)
+
+FEATURES:
+- Drug license register: store all licenses with expiry alerts 90 days in advance
+- Schedule classification at item master (H, H1, X, G, Narcotic, Psychotropic, OTC)
+- Narcotic & Psychotropic Register (mandatory legal document):
+  * Every receipt and issue of Schedule X / narcotic items must be logged
+  * Running balance maintained per item per batch
+  * Each issue requires: prescription number, doctor name, patient name, 
+    doctor registration number, witness name
+  * Register cannot be edited after entry — only corrections with countersignature
+  * Print register in government-prescribed format (Form 6 / Narcotic Register format)
+- Schedule H1 drug issue requires mandatory prescription linkage
+- Monthly narcotic balance reconciliation report
+- Alert if narcotic balance goes negative (data entry error detection)
+- CDSCO inspection report: complete transaction history for any controlled item 
+  in any date range, printable
+
+UI:
+- Drug license dashboard with validity status per license
+- Narcotic register as a formal ledger-style table (date | receipt | issue | balance)
+- Prescription linkage popup during Schedule H1/X issue
+- Print register button generates formatted PDF matching government register format

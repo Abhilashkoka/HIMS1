@@ -118,6 +118,18 @@ Consignment tab in Inventory for vendor-owned stock tracking:
 - **Tables**: `consignment_agreements`, `consignment_items`, `consignment_receipts`, `consignment_consumption`, `consignment_invoices`.
 - **Column note**: `inv_items` uses `item_code` (not `sku`) and `unit_of_measure` (not `unit`).
 
+### Drug License & Narcotic Register
+Drug Register tab in Inventory for drug license management and controlled substance tracking:
+- **Drug Licenses**: CRUD for retail/wholesale/manufacturing/pharmacy licenses with expiry tracking (90-day alert), status management (active/expired/suspended).
+- **Schedule Classifications**: Assign drug schedules (OTC, G, H, H1, X, Narcotic, Psychotropic) to inventory items. Auto-sets prescription/register requirements based on schedule type.
+- **Narcotic / Controlled Substance Register**: Immutable ledger for all Schedule X, narcotic, and psychotropic substance transactions (receipt/issue/return/destruction). Running balance per item+batch+branch. Negative balance guard. Witness required for issue/destruction. Prescription+doctor+patient required for issue. Correction entries only (no edits/deletes) with countersignature and correction reason.
+- **Monthly Reconciliation**: Opening balance, total received, total issued, closing balance per item/batch. Balance match verification.
+- **CDSCO Inspection Report**: Full transaction history for any controlled item with date range filter. Includes prescription linkage, doctor registration numbers. PDF export with official format.
+- **Print Register (Form 6)**: PDF export of narcotic register in statutory format with signature blocks.
+- **Dashboard**: Active licenses, expiring soon (90d), controlled items count, recent transactions, negative balance alerts. License expiry alert banner.
+- **Tables**: `drug_licenses`, `schedule_classifications`, `controlled_substance_register`, `prescription_links`.
+- **Business Rules**: Balance queries partitioned by item_id + batch_no + branch_id. Corrections blocked if result is negative balance.
+
 ### Demand Forecasting & Auto-Indent
 Forecasting tab in Inventory with 4 sub-views:
 - **Forecast Dashboard**: Projected consumption for 30/60/90 days per item. Shows ADC (avg daily consumption), days of stock, stock status (critical/low/adequate/surplus), recommended purchase qty & estimated value. Sparkline trend charts per item.

@@ -6418,4 +6418,357 @@ router.get("/inventory/consignment/stock-balance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── Drug License & Narcotic Register ───
+
+router.get("/inventory/drug-licenses", async (req, res) => {
+  try {
+    const { status, type } = req.query;
+    const sc = status && status !== "all" ? sql`AND dl.status = ${status}` : sql``;
+    const tc = type && type !== "all" ? sql`AND dl.license_type = ${type}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT dl.*, (dl.valid_upto - CURRENT_DATE) as days_until_expiry
+      FROM drug_licenses dl
+      WHERE 1=1 ${sc} ${tc}
+      ORDER BY dl.valid_upto ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/drug-licenses/stats", async (_req, res) => {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM drug_licenses WHERE status = 'active') as active_licenses,
+        (SELECT COUNT(*) FROM drug_licenses WHERE status = 'expired') as expired_licenses,
+        (SELECT COUNT(*) FROM drug_licenses WHERE status = 'active' AND valid_upto <= CURRENT_DATE + INTERVAL '90 days') as expiring_soon,
+        (SELECT COUNT(*) FROM schedule_classifications WHERE schedule_type IN ('narcotic','psychotropic','X')) as controlled_items,
+        (SELECT COUNT(*) FROM controlled_substance_register WHERE transaction_date >= CURRENT_DATE - INTERVAL '30 days') as recent_transactions,
+        (SELECT COUNT(*) FROM controlled_substance_register WHERE balance_after < 0) as negative_balance_alerts
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/drug-licenses", async (req, res) => {
+  try {
+    const body = z.object({
+      licenseType: z.enum(["retail_drug", "wholesale_drug", "manufacturing", "pharmacy"]),
+      licenseNumber: z.string().min(1),
+      issuedBy: z.string().optional(),
+      issuedDate: z.string().optional(),
+      validUpto: z.string(),
+      documentUrl: z.string().optional(),
+      remarks: z.string().optional(),
+      branchId: z.number().nullable().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const result = await db.execute(sql`
+      INSERT INTO drug_licenses (branch_id, license_type, license_number, issued_by, issued_date, valid_upto, status, document_url, remarks)
+      VALUES (${d.branchId || null}, ${d.licenseType}, ${d.licenseNumber}, ${d.issuedBy || null},
+        ${d.issuedDate || null}, ${d.validUpto}, 'active', ${d.documentUrl || null}, ${d.remarks || null})
+      RETURNING *
+    `);
+    res.json({ success: true, license: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/drug-licenses/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { status, validUpto, documentUrl, remarks } = req.body;
+    await db.execute(sql`
+      UPDATE drug_licenses SET
+        status = COALESCE(${status || null}, status),
+        valid_upto = COALESCE(${validUpto || null}, valid_upto),
+        document_url = COALESCE(${documentUrl || null}, document_url),
+        remarks = COALESCE(${remarks || null}, remarks),
+        updated_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/schedule-classifications", async (req, res) => {
+  try {
+    const { scheduleType } = req.query;
+    const sc = scheduleType && scheduleType !== "all" ? sql`AND sc.schedule_type = ${scheduleType}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT sc.*, i.name as item_name, i.item_code, i.unit_of_measure
+      FROM schedule_classifications sc
+      JOIN inv_items i ON i.id = sc.item_id
+      WHERE 1=1 ${sc}
+      ORDER BY sc.schedule_type, i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/schedule-classifications", async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      scheduleType: z.enum(["H", "H1", "X", "G", "narcotic", "psychotropic", "OTC"]),
+      requiresPrescription: z.boolean().optional(),
+      requiresRegisterEntry: z.boolean().optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const reqPrsc = d.requiresPrescription ?? ["H", "H1", "X", "narcotic", "psychotropic"].includes(d.scheduleType);
+    const reqReg = d.requiresRegisterEntry ?? ["X", "narcotic", "psychotropic"].includes(d.scheduleType);
+    const exists = await db.execute(sql`SELECT id FROM schedule_classifications WHERE item_id = ${d.itemId}`);
+    if (exists.rows.length > 0) {
+      await db.execute(sql`
+        UPDATE schedule_classifications SET schedule_type = ${d.scheduleType},
+          requires_prescription = ${reqPrsc}, requires_register_entry = ${reqReg},
+          remarks = ${d.remarks || null} WHERE item_id = ${d.itemId}
+      `);
+    } else {
+      await db.execute(sql`
+        INSERT INTO schedule_classifications (item_id, schedule_type, requires_prescription, requires_register_entry, remarks)
+        VALUES (${d.itemId}, ${d.scheduleType}, ${reqPrsc}, ${reqReg}, ${d.remarks || null})
+      `);
+    }
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/inventory/schedule-classifications/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    if (isNaN(itemId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    await db.execute(sql`DELETE FROM schedule_classifications WHERE item_id = ${itemId}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/controlled-register", async (req, res) => {
+  try {
+    const { itemId, batchNo, dateFrom, dateTo, branchId } = req.query;
+    const ic = itemId ? sql`AND csr.item_id = ${itemId}` : sql``;
+    const bc = batchNo ? sql`AND csr.batch_no = ${batchNo}` : sql``;
+    const df = dateFrom ? sql`AND csr.transaction_date >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND csr.transaction_date <= ${dateTo}::date` : sql``;
+    const brc = branchId ? sql`AND csr.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT csr.*, i.name as item_name, i.item_code,
+        sc.schedule_type
+      FROM controlled_substance_register csr
+      JOIN inv_items i ON i.id = csr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = csr.item_id
+      WHERE 1=1 ${ic} ${bc} ${df} ${dt} ${brc}
+      ORDER BY csr.transaction_date ASC, csr.id ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/controlled-register/items", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT DISTINCT i.id, i.name, i.item_code, sc.schedule_type
+      FROM controlled_substance_register csr
+      JOIN inv_items i ON i.id = csr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = i.id
+      ORDER BY i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/controlled-register", async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      branchId: z.number().nullable().optional(),
+      batchNo: z.string().optional(),
+      transactionType: z.enum(["receipt", "issue", "return", "destruction"]),
+      transactionDate: z.string().optional(),
+      quantity: z.number().positive(),
+      patientId: z.string().optional(),
+      patientName: z.string().optional(),
+      prescriptionNumber: z.string().optional(),
+      doctorName: z.string().optional(),
+      doctorRegNumber: z.string().optional(),
+      witnessName: z.string().optional(),
+      enteredBy: z.string().optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    if (["issue", "destruction"].includes(d.transactionType)) {
+      if (!d.witnessName) { res.status(400).json({ error: "Witness name is required for issue/destruction" }); return; }
+      if (d.transactionType === "issue") {
+        if (!d.prescriptionNumber) { res.status(400).json({ error: "Prescription number is required for controlled substance issue" }); return; }
+        if (!d.doctorName) { res.status(400).json({ error: "Doctor name is required" }); return; }
+        if (!d.patientName) { res.status(400).json({ error: "Patient name is required" }); return; }
+      }
+    }
+
+    const batchCond = d.batchNo ? sql`AND batch_no = ${d.batchNo}` : sql`AND (batch_no IS NULL OR batch_no = '')`;
+    const branchCond = d.branchId ? sql`AND branch_id = ${d.branchId}` : sql`AND branch_id IS NULL`;
+    const lastBalance = await db.execute(sql`
+      SELECT balance_after FROM controlled_substance_register
+      WHERE item_id = ${d.itemId} ${batchCond} ${branchCond}
+      ORDER BY transaction_date DESC, id DESC LIMIT 1
+    `);
+    const currentBalance = lastBalance.rows.length > 0 ? parseFloat((lastBalance.rows[0] as any).balance_after) : 0;
+
+    let newBalance: number;
+    if (d.transactionType === "receipt" || d.transactionType === "return") {
+      newBalance = currentBalance + d.quantity;
+    } else {
+      newBalance = currentBalance - d.quantity;
+    }
+
+    if (newBalance < 0) {
+      res.status(400).json({
+        error: `Insufficient balance. Current: ${currentBalance}, Requested: ${d.quantity}. This would result in negative balance.`,
+        currentBalance,
+        requestedQty: d.quantity,
+      });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO controlled_substance_register
+        (item_id, branch_id, batch_no, transaction_type, transaction_date, quantity, balance_after,
+         patient_id, patient_name, prescription_number, doctor_name, doctor_reg_number,
+         witness_name, entered_by, remarks)
+      VALUES (${d.itemId}, ${d.branchId || null}, ${d.batchNo || null}, ${d.transactionType},
+        ${d.transactionDate || new Date().toISOString().split("T")[0]}, ${d.quantity}, ${newBalance},
+        ${d.patientId || null}, ${d.patientName || null}, ${d.prescriptionNumber || null},
+        ${d.doctorName || null}, ${d.doctorRegNumber || null},
+        ${d.witnessName || null}, ${d.enteredBy || null}, ${d.remarks || null})
+      RETURNING *
+    `);
+
+    if (d.transactionType === "issue" && d.prescriptionNumber) {
+      await db.execute(sql`
+        INSERT INTO prescription_links (controlled_register_id, prescription_number, doctor_name, doctor_reg_number, patient_name, patient_id, verified_by)
+        VALUES (${(result.rows[0] as any).id}, ${d.prescriptionNumber}, ${d.doctorName || null},
+          ${d.doctorRegNumber || null}, ${d.patientName || null}, ${d.patientId || null}, ${d.enteredBy || null})
+      `);
+    }
+
+    res.json({ success: true, entry: result.rows[0], newBalance });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/controlled-register/:id/correction", async (req, res) => {
+  try {
+    const refId = parseInt(req.params.id);
+    if (isNaN(refId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      correctionReason: z.string().min(1),
+      countersignedBy: z.string().min(1),
+      correctedQuantity: z.number().positive(),
+      transactionType: z.enum(["receipt", "issue", "return", "destruction"]),
+      enteredBy: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    const origRow = await db.execute(sql`SELECT * FROM controlled_substance_register WHERE id = ${refId}`);
+    if (!origRow.rows[0]) { res.status(404).json({ error: "Original entry not found" }); return; }
+    const orig = origRow.rows[0] as any;
+
+    const batchCond = orig.batch_no ? sql`AND batch_no = ${orig.batch_no}` : sql`AND (batch_no IS NULL OR batch_no = '')`;
+    const branchCond = orig.branch_id ? sql`AND branch_id = ${orig.branch_id}` : sql`AND branch_id IS NULL`;
+    const lastBalance = await db.execute(sql`
+      SELECT balance_after FROM controlled_substance_register
+      WHERE item_id = ${orig.item_id} ${batchCond} ${branchCond}
+      ORDER BY transaction_date DESC, id DESC LIMIT 1
+    `);
+    const currentBalance = lastBalance.rows.length > 0 ? parseFloat((lastBalance.rows[0] as any).balance_after) : 0;
+
+    let newBalance: number;
+    if (d.transactionType === "receipt" || d.transactionType === "return") {
+      newBalance = currentBalance + d.correctedQuantity;
+    } else {
+      newBalance = currentBalance - d.correctedQuantity;
+    }
+
+    if (newBalance < 0) {
+      res.status(400).json({
+        error: `Correction would result in negative balance. Current: ${currentBalance}, Correction qty: ${d.correctedQuantity}`,
+        currentBalance,
+      });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO controlled_substance_register
+        (item_id, branch_id, batch_no, transaction_type, transaction_date, quantity, balance_after,
+         entered_by, is_correction, correction_ref_id, correction_reason, countersigned_by, remarks)
+      VALUES (${orig.item_id}, ${orig.branch_id}, ${orig.batch_no}, ${d.transactionType},
+        CURRENT_DATE, ${d.correctedQuantity}, ${newBalance},
+        ${d.enteredBy || null}, true, ${refId}, ${d.correctionReason}, ${d.countersignedBy},
+        ${'Correction to entry #' + refId})
+      RETURNING *
+    `);
+    res.json({ success: true, entry: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/controlled-register/reconciliation", async (req, res) => {
+  try {
+    const { month, year } = req.query;
+    const m = parseInt(month as string) || new Date().getMonth() + 1;
+    const y = parseInt(year as string) || new Date().getFullYear();
+    const startDate = `${y}-${String(m).padStart(2, "0")}-01`;
+    const endDate = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+
+    const rows = await db.execute(sql`
+      SELECT csr.item_id, i.name as item_name, i.item_code, csr.batch_no,
+        sc.schedule_type,
+        (SELECT COALESCE(balance_after, 0) FROM controlled_substance_register
+         WHERE item_id = csr.item_id AND (batch_no IS NOT DISTINCT FROM csr.batch_no)
+           AND transaction_date < ${startDate}::date
+         ORDER BY transaction_date DESC, id DESC LIMIT 1) as opening_balance,
+        COALESCE(SUM(CASE WHEN csr.transaction_type IN ('receipt','return') THEN csr.quantity ELSE 0 END), 0) as total_received,
+        COALESCE(SUM(CASE WHEN csr.transaction_type IN ('issue','destruction') THEN csr.quantity ELSE 0 END), 0) as total_issued,
+        (SELECT COALESCE(balance_after, 0) FROM controlled_substance_register
+         WHERE item_id = csr.item_id AND (batch_no IS NOT DISTINCT FROM csr.batch_no)
+           AND transaction_date < ${endDate}::date
+         ORDER BY transaction_date DESC, id DESC LIMIT 1) as closing_balance
+      FROM controlled_substance_register csr
+      JOIN inv_items i ON i.id = csr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = csr.item_id
+      WHERE csr.transaction_date >= ${startDate}::date AND csr.transaction_date < ${endDate}::date
+      GROUP BY csr.item_id, i.name, i.item_code, csr.batch_no, sc.schedule_type
+      ORDER BY i.name, csr.batch_no
+    `);
+    res.json({ month: m, year: y, items: rows.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/controlled-register/cdsco-report", async (req, res) => {
+  try {
+    const { itemId, dateFrom, dateTo } = req.query;
+    if (!itemId) { res.status(400).json({ error: "itemId required" }); return; }
+    const df = dateFrom ? sql`AND csr.transaction_date >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND csr.transaction_date <= ${dateTo}::date` : sql``;
+    const itemRow = await db.execute(sql`
+      SELECT i.*, sc.schedule_type FROM inv_items i
+      LEFT JOIN schedule_classifications sc ON sc.item_id = i.id
+      WHERE i.id = ${itemId}
+    `);
+    if (!itemRow.rows[0]) { res.status(404).json({ error: "Item not found" }); return; }
+    const rows = await db.execute(sql`
+      SELECT csr.*, pl.doctor_reg_number as pl_doctor_reg
+      FROM controlled_substance_register csr
+      LEFT JOIN prescription_links pl ON pl.controlled_register_id = csr.id
+      WHERE csr.item_id = ${itemId} ${df} ${dt}
+      ORDER BY csr.transaction_date ASC, csr.id ASC
+    `);
+    res.json({ item: itemRow.rows[0], transactions: rows.rows });
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
