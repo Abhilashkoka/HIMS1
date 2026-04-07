@@ -5540,4 +5540,506 @@ router.get("/inventory/forecasting/dashboard-stats", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ===== ASSET & EQUIPMENT INVENTORY =====
+
+router.get("/inventory/assets", async (req, res) => {
+  try {
+    const { branchId, status, category, search } = req.query;
+    let conds = [sql`1=1`];
+    if (branchId) conds.push(sql`a.branch_id = ${branchId}`);
+    if (status && status !== "all") conds.push(sql`a.status = ${status}`);
+    if (category && category !== "all") conds.push(sql`a.category = ${category}`);
+    if (search) conds.push(sql`(a.name ILIKE ${"%" + search + "%"} OR a.asset_tag ILIKE ${"%" + search + "%"} OR a.serial_number ILIKE ${"%" + search + "%"} OR a.make ILIKE ${"%" + search + "%"} OR a.model ILIKE ${"%" + search + "%"})`);
+    const where = sql.join(conds, sql` AND `);
+    const rows = await db.execute(sql`
+      SELECT a.*, b.name as branch_name,
+        (SELECT COUNT(*)::int FROM asset_amc am WHERE am.asset_id = a.id AND am.status = 'active') as active_amc_count,
+        (SELECT COUNT(*)::int FROM asset_maintenance m WHERE m.asset_id = a.id AND m.status != 'resolved') as open_tickets
+      FROM assets a
+      LEFT JOIN auth_branches b ON b.id = a.branch_id
+      WHERE ${where}
+      ORDER BY a.created_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/stats", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const bc = branchId ? sql`AND a.branch_id = ${branchId}` : sql``;
+    const total = await db.execute(sql`SELECT count(*)::int as cnt FROM assets a WHERE 1=1 ${bc}`);
+    const active = await db.execute(sql`SELECT count(*)::int as cnt FROM assets a WHERE status = 'active' ${bc}`);
+    const underRepair = await db.execute(sql`SELECT count(*)::int as cnt FROM assets a WHERE status = 'under_repair' ${bc}`);
+    const condemned = await db.execute(sql`SELECT count(*)::int as cnt FROM assets a WHERE status = 'condemned' ${bc}`);
+    const totalValue = await db.execute(sql`SELECT COALESCE(SUM(current_book_value),0) as val FROM assets a WHERE status != 'disposed' ${bc}`);
+    const amcDue = await db.execute(sql`SELECT count(*)::int as cnt FROM asset_amc WHERE status = 'active' AND end_date <= now() + interval '60 days'`);
+    const openTickets = await db.execute(sql`SELECT count(*)::int as cnt FROM asset_maintenance WHERE status != 'resolved'`);
+    const calibrationDue = await db.execute(sql`
+      SELECT count(DISTINCT a.id)::int as cnt FROM assets a
+      JOIN asset_maintenance m ON m.asset_id = a.id AND m.maintenance_type = 'calibration'
+      WHERE a.status = 'active' ${bc}
+      AND NOT EXISTS (SELECT 1 FROM asset_maintenance m2 WHERE m2.asset_id = a.id AND m2.maintenance_type = 'calibration' AND m2.status != 'resolved')
+    `);
+    res.json({
+      total: (total.rows[0] as any).cnt,
+      active: (active.rows[0] as any).cnt,
+      underRepair: (underRepair.rows[0] as any).cnt,
+      condemned: (condemned.rows[0] as any).cnt,
+      totalBookValue: parseFloat((totalValue.rows[0] as any).val),
+      amcRenewalDue: (amcDue.rows[0] as any).cnt,
+      openTickets: (openTickets.rows[0] as any).cnt,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/categories", async (req, res) => {
+  try {
+    const rows = await db.execute(sql`SELECT DISTINCT category FROM assets WHERE category IS NOT NULL ORDER BY category`);
+    res.json(rows.rows.map((r: any) => r.category));
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const row = await db.execute(sql`
+      SELECT a.*, b.name as branch_name FROM assets a
+      LEFT JOIN auth_branches b ON b.id = a.branch_id WHERE a.id = ${id}
+    `);
+    if (!row.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    const amcs = await db.execute(sql`SELECT am.*, v.name as vendor_name FROM asset_amc am LEFT JOIN inv_vendors v ON v.id = am.vendor_id WHERE am.asset_id = ${id} ORDER BY am.end_date DESC`);
+    const maintenance = await db.execute(sql`SELECT m.*, v.name as vendor_name FROM asset_maintenance m LEFT JOIN inv_vendors v ON v.id = m.assigned_to_vendor_id WHERE m.asset_id = ${id} ORDER BY m.reported_at DESC`);
+    const depreciation = await db.execute(sql`SELECT * FROM asset_depreciation_schedule WHERE asset_id = ${id} ORDER BY financial_year`);
+    const asset = row.rows[0] as any;
+    res.json({ ...asset, amcs: amcs.rows, maintenance: maintenance.rows, depreciation: depreciation.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/assets", async (req, res) => {
+  try {
+    const body = z.object({
+      name: z.string().min(1),
+      branchId: z.number().nullable().optional(),
+      departmentId: z.number().nullable().optional(),
+      category: z.string().optional(),
+      make: z.string().optional(),
+      model: z.string().optional(),
+      serialNumber: z.string().optional(),
+      purchaseDate: z.string().optional(),
+      purchaseValue: z.number().optional(),
+      vendorId: z.number().nullable().optional(),
+      warrantyExpiry: z.string().optional(),
+      usefulLifeYears: z.number().optional(),
+      depreciationMethod: z.enum(["SLM", "WDV"]).optional(),
+      depreciationRate: z.number().optional(),
+      locationDescription: z.string().optional(),
+      createdBy: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    const catPrefix = (d.category || "GEN").substring(0, 3).toUpperCase();
+    const yr = new Date().getFullYear();
+    let assetTag = "";
+    let tagAttempts = 0;
+    while (tagAttempts < 5) {
+      const seqRes = await db.execute(sql`SELECT COALESCE(MAX(id),0)+1 as next FROM assets`);
+      const seq = (seqRes.rows[0] as any).next + tagAttempts;
+      assetTag = `AST-${catPrefix}-${yr}-${String(seq).padStart(5, "0")}`;
+      const exists = await db.execute(sql`SELECT 1 FROM assets WHERE asset_tag = ${assetTag}`);
+      if (exists.rows.length === 0) break;
+      tagAttempts++;
+    }
+
+    const purchaseValue = d.purchaseValue || 0;
+    const depRate = d.depreciationRate || (d.usefulLifeYears ? (100 / d.usefulLifeYears) : 10);
+
+    const result = await db.execute(sql`
+      INSERT INTO assets (branch_id, department_id, asset_tag, name, category, make, model, serial_number,
+        purchase_date, purchase_value, vendor_id, warranty_expiry, useful_life_years, depreciation_method,
+        depreciation_rate, current_book_value, status, location_description, qr_code_data, created_by)
+      VALUES (${d.branchId || null}, ${d.departmentId || null}, ${assetTag}, ${d.name}, ${d.category || null},
+        ${d.make || null}, ${d.model || null}, ${d.serialNumber || null},
+        ${d.purchaseDate || null}, ${purchaseValue}, ${d.vendorId || null}, ${d.warrantyExpiry || null},
+        ${d.usefulLifeYears || 5}, ${d.depreciationMethod || "SLM"}, ${depRate},
+        ${purchaseValue}, 'active', ${d.locationDescription || null},
+        ${JSON.stringify({ tag: assetTag, name: d.name, serial: d.serialNumber || "" })},
+        ${d.createdBy || null})
+      RETURNING *
+    `);
+    res.json({ success: true, asset: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/assets/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      name: z.string().optional(),
+      category: z.string().optional(),
+      make: z.string().optional(),
+      model: z.string().optional(),
+      serialNumber: z.string().optional(),
+      purchaseDate: z.string().optional(),
+      purchaseValue: z.number().optional(),
+      warrantyExpiry: z.string().optional(),
+      usefulLifeYears: z.number().optional(),
+      depreciationMethod: z.enum(["SLM", "WDV"]).optional(),
+      depreciationRate: z.number().optional(),
+      locationDescription: z.string().optional(),
+      status: z.enum(["active", "under_repair", "condemned", "disposed"]).optional(),
+      branchId: z.number().nullable().optional(),
+      departmentId: z.number().nullable().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    await db.execute(sql`
+      UPDATE assets SET
+        name = COALESCE(${d.name}, name),
+        category = COALESCE(${d.category}, category),
+        make = COALESCE(${d.make}, make),
+        model = COALESCE(${d.model}, model),
+        serial_number = COALESCE(${d.serialNumber}, serial_number),
+        purchase_date = COALESCE(${d.purchaseDate}, purchase_date),
+        purchase_value = COALESCE(${d.purchaseValue}, purchase_value),
+        warranty_expiry = COALESCE(${d.warrantyExpiry}, warranty_expiry),
+        useful_life_years = COALESCE(${d.usefulLifeYears}, useful_life_years),
+        depreciation_method = COALESCE(${d.depreciationMethod}, depreciation_method),
+        depreciation_rate = COALESCE(${d.depreciationRate}, depreciation_rate),
+        location_description = COALESCE(${d.locationDescription}, location_description),
+        status = COALESCE(${d.status}, status),
+        branch_id = COALESCE(${d.branchId}, branch_id),
+        department_id = COALESCE(${d.departmentId}, department_id),
+        updated_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/assets/:id/transfer", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { toBranchId, toDepartmentId, newLocation, transferredBy } = req.body;
+    const check = await db.execute(sql`SELECT status FROM assets WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "active") {
+      res.status(400).json({ error: "Only active assets can be transferred" }); return;
+    }
+    await db.execute(sql`
+      UPDATE assets SET branch_id = ${toBranchId || null}, department_id = ${toDepartmentId || null},
+        location_description = ${newLocation || null}, updated_at = now() WHERE id = ${id}
+    `);
+    await db.execute(sql`
+      INSERT INTO asset_maintenance (asset_id, maintenance_type, reported_by, description, status, resolved_at)
+      VALUES (${id}, 'preventive', ${transferredBy || 'system'}, ${'Asset transferred to branch ' + (toBranchId || 'N/A')}, 'resolved', now())
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/assets/:id/condemn", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { reason, condemnedBy } = req.body;
+    const check = await db.execute(sql`SELECT status FROM assets WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    const st = (check.rows[0] as any).status;
+    if (st !== "active" && st !== "under_repair") { res.status(400).json({ error: `Cannot condemn asset with status '${st}'` }); return; }
+    await db.execute(sql`UPDATE assets SET status = 'condemned', updated_at = now() WHERE id = ${id}`);
+    await db.execute(sql`
+      INSERT INTO asset_maintenance (asset_id, maintenance_type, reported_by, description, status, resolved_at)
+      VALUES (${id}, 'breakdown', ${condemnedBy || 'system'}, ${'Condemned: ' + (reason || 'N/A')}, 'resolved', now())
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/assets/:id/dispose", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const check = await db.execute(sql`SELECT status, current_book_value FROM assets WHERE id = ${id}`);
+    if (!check.rows[0] || (check.rows[0] as any).status !== "condemned") {
+      res.status(400).json({ error: "Only condemned assets can be disposed" }); return;
+    }
+    await db.execute(sql`UPDATE assets SET status = 'disposed', current_book_value = 0, updated_at = now() WHERE id = ${id}`);
+    res.json({ success: true, writeOffValue: parseFloat((check.rows[0] as any).current_book_value) });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/asset-amc", async (req, res) => {
+  try {
+    const body = z.object({
+      assetId: z.number(),
+      vendorId: z.number().nullable().optional(),
+      amcNumber: z.string().optional(),
+      startDate: z.string(),
+      endDate: z.string(),
+      amcValue: z.number().optional(),
+      coverage: z.enum(["comprehensive", "non_comprehensive"]).optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const result = await db.execute(sql`
+      INSERT INTO asset_amc (asset_id, vendor_id, amc_number, start_date, end_date, amc_value, coverage, status, remarks)
+      VALUES (${d.assetId}, ${d.vendorId || null}, ${d.amcNumber || null}, ${d.startDate}, ${d.endDate},
+        ${d.amcValue || 0}, ${d.coverage || "comprehensive"}, 'active', ${d.remarks || null})
+      RETURNING *
+    `);
+    res.json({ success: true, amc: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/asset-amc/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { status, endDate, amcValue, remarks } = req.body;
+    await db.execute(sql`
+      UPDATE asset_amc SET
+        status = COALESCE(${status || null}, status),
+        end_date = COALESCE(${endDate || null}, end_date),
+        amc_value = COALESCE(${amcValue != null ? amcValue : null}, amc_value),
+        remarks = COALESCE(${remarks || null}, remarks)
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/asset-amc/renewal-due", async (req, res) => {
+  try {
+    const days = parseInt(req.query.days as string) || 60;
+    const rows = await db.execute(sql`
+      SELECT am.*, a.asset_tag, a.name as asset_name, a.category, v.name as vendor_name,
+        (am.end_date - CURRENT_DATE) as days_until_expiry
+      FROM asset_amc am
+      JOIN assets a ON a.id = am.asset_id
+      LEFT JOIN inv_vendors v ON v.id = am.vendor_id
+      WHERE am.status = 'active' AND am.end_date <= CURRENT_DATE + ${days}::int * interval '1 day'
+      ORDER BY am.end_date ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/asset-maintenance", async (req, res) => {
+  try {
+    const body = z.object({
+      assetId: z.number(),
+      maintenanceType: z.enum(["preventive", "breakdown", "calibration"]),
+      reportedBy: z.string().optional(),
+      description: z.string().optional(),
+      assignedToVendorId: z.number().nullable().optional(),
+      assignedToName: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const assetCheck = await db.execute(sql`SELECT status FROM assets WHERE id = ${d.assetId}`);
+    if (!assetCheck.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    const assetStatus = (assetCheck.rows[0] as any).status;
+    if (assetStatus === "condemned" || assetStatus === "disposed") {
+      res.status(400).json({ error: `Cannot create ticket for ${assetStatus} asset` }); return;
+    }
+    if (d.maintenanceType === "breakdown") {
+      await db.execute(sql`UPDATE assets SET status = 'under_repair', updated_at = now() WHERE id = ${d.assetId}`);
+    }
+    const result = await db.execute(sql`
+      INSERT INTO asset_maintenance (asset_id, maintenance_type, reported_by, description, assigned_to_vendor_id, assigned_to_name, status)
+      VALUES (${d.assetId}, ${d.maintenanceType}, ${d.reportedBy || null}, ${d.description || null},
+        ${d.assignedToVendorId || null}, ${d.assignedToName || null}, 'open')
+      RETURNING *
+    `);
+    res.json({ success: true, ticket: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/asset-maintenance/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      status: z.enum(["open", "in_progress", "resolved"]).optional(),
+      resolutionNotes: z.string().optional(),
+      cost: z.number().optional(),
+      downtime_hours: z.number().optional(),
+      assignedToName: z.string().optional(),
+      assignedToVendorId: z.number().nullable().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const resolvedAt = d.status === "resolved" ? sql`now()` : sql`resolved_at`;
+    await db.execute(sql`
+      UPDATE asset_maintenance SET
+        status = COALESCE(${d.status || null}, status),
+        resolution_notes = COALESCE(${d.resolutionNotes || null}, resolution_notes),
+        cost = COALESCE(${d.cost != null ? d.cost : null}, cost),
+        downtime_hours = COALESCE(${d.downtime_hours != null ? d.downtime_hours : null}, downtime_hours),
+        assigned_to_name = COALESCE(${d.assignedToName || null}, assigned_to_name),
+        assigned_to_vendor_id = COALESCE(${d.assignedToVendorId}, assigned_to_vendor_id),
+        resolved_at = ${resolvedAt}
+      WHERE id = ${id}
+    `);
+    if (d.status === "resolved") {
+      const ticketRow = await db.execute(sql`SELECT asset_id, maintenance_type FROM asset_maintenance WHERE id = ${id}`);
+      if (ticketRow.rows[0]) {
+        const ticket = ticketRow.rows[0] as any;
+        if (ticket.maintenance_type === "breakdown") {
+          const otherOpen = await db.execute(sql`
+            SELECT COUNT(*) as cnt FROM asset_maintenance
+            WHERE asset_id = ${ticket.asset_id} AND maintenance_type = 'breakdown'
+              AND status IN ('open', 'in_progress') AND id != ${id}
+          `);
+          if (parseInt((otherOpen.rows[0] as any).cnt) === 0) {
+            await db.execute(sql`UPDATE assets SET status = 'active', updated_at = now() WHERE id = ${ticket.asset_id} AND status = 'under_repair'`);
+          }
+        }
+      }
+    }
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/asset-maintenance/board", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const bc = branchId ? sql`AND a.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT m.*, a.asset_tag, a.name as asset_name, a.category, v.name as vendor_name
+      FROM asset_maintenance m
+      JOIN assets a ON a.id = m.asset_id
+      LEFT JOIN inv_vendors v ON v.id = m.assigned_to_vendor_id
+      WHERE m.status != 'resolved' ${bc}
+      ORDER BY m.reported_at DESC
+    `);
+    const resolved = await db.execute(sql`
+      SELECT m.*, a.asset_tag, a.name as asset_name, a.category, v.name as vendor_name
+      FROM asset_maintenance m
+      JOIN assets a ON a.id = m.asset_id
+      LEFT JOIN inv_vendors v ON v.id = m.assigned_to_vendor_id
+      WHERE m.status = 'resolved' ${bc}
+      ORDER BY m.resolved_at DESC LIMIT 20
+    `);
+    const open = (rows.rows as any[]).filter(r => r.status === "open");
+    const inProgress = (rows.rows as any[]).filter(r => r.status === "in_progress");
+    res.json({ open, inProgress, resolved: resolved.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/assets/:id/depreciation/generate", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const assetRow = await db.execute(sql`SELECT * FROM assets WHERE id = ${id}`);
+    if (!assetRow.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    const asset = assetRow.rows[0] as any;
+    const purchaseValue = parseFloat(asset.purchase_value);
+    const rate = parseFloat(asset.depreciation_rate) / 100;
+    const method = asset.depreciation_method;
+    const years = parseInt(asset.useful_life_years) || 5;
+    const purchaseYear = asset.purchase_date ? new Date(asset.purchase_date).getFullYear() : new Date().getFullYear();
+
+    let openingValue = purchaseValue;
+    const schedules: { fy: string; opening: number; dep: number; closing: number }[] = [];
+
+    for (let i = 0; i < years; i++) {
+      const fyStart = purchaseYear + i;
+      const fy = `${fyStart}-${(fyStart + 1).toString().slice(-2)}`;
+      let depAmount: number;
+      if (method === "SLM") {
+        depAmount = purchaseValue * rate;
+      } else {
+        depAmount = openingValue * rate;
+      }
+      depAmount = Math.min(depAmount, openingValue);
+      const closingValue = Math.max(0, openingValue - depAmount);
+      schedules.push({ fy, opening: openingValue, dep: depAmount, closing: closingValue });
+      openingValue = closingValue;
+      if (openingValue <= 0) break;
+    }
+
+    for (const s of schedules) {
+      await db.execute(sql`
+        INSERT INTO asset_depreciation_schedule (asset_id, financial_year, opening_value, depreciation_amount, closing_value)
+        VALUES (${id}, ${s.fy}, ${s.opening.toFixed(2)}, ${s.dep.toFixed(2)}, ${s.closing.toFixed(2)})
+        ON CONFLICT (asset_id, financial_year) DO UPDATE SET
+          opening_value = ${s.opening.toFixed(2)}, depreciation_amount = ${s.dep.toFixed(2)}, closing_value = ${s.closing.toFixed(2)}
+      `);
+    }
+
+    const currentFy = new Date().getMonth() >= 3
+      ? `${new Date().getFullYear()}-${(new Date().getFullYear() + 1).toString().slice(-2)}`
+      : `${new Date().getFullYear() - 1}-${new Date().getFullYear().toString().slice(-2)}`;
+    const currentSchedule = schedules.find(s => s.fy === currentFy);
+    if (currentSchedule) {
+      await db.execute(sql`UPDATE assets SET current_book_value = ${currentSchedule.closing.toFixed(2)}, updated_at = now() WHERE id = ${id}`);
+    }
+
+    res.json({ success: true, schedules, yearsGenerated: schedules.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/report/register", async (req, res) => {
+  try {
+    const { branchId, category } = req.query;
+    let conds = [sql`a.status != 'disposed'`];
+    if (branchId) conds.push(sql`a.branch_id = ${branchId}`);
+    if (category && category !== "all") conds.push(sql`a.category = ${category}`);
+    const where = sql.join(conds, sql` AND `);
+    const rows = await db.execute(sql`
+      SELECT a.*, b.name as branch_name,
+        (SELECT string_agg(am.amc_number || ' (' || am.status || ')', ', ') FROM asset_amc am WHERE am.asset_id = a.id) as amc_info
+      FROM assets a
+      LEFT JOIN auth_branches b ON b.id = a.branch_id
+      WHERE ${where}
+      ORDER BY a.category, a.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/report/maintenance-cost", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const bc = branchId ? sql`AND a.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT a.id, a.asset_tag, a.name, a.category, a.purchase_value,
+        COUNT(m.id)::int as total_tickets,
+        SUM(CASE WHEN m.status = 'resolved' THEN 1 ELSE 0 END)::int as resolved_tickets,
+        COALESCE(SUM(m.cost), 0) as total_cost,
+        COALESCE(SUM(m.downtime_hours), 0) as total_downtime_hours
+      FROM assets a
+      LEFT JOIN asset_maintenance m ON m.asset_id = a.id
+      WHERE 1=1 ${bc}
+      GROUP BY a.id, a.asset_tag, a.name, a.category, a.purchase_value
+      HAVING COUNT(m.id) > 0
+      ORDER BY COALESCE(SUM(m.cost), 0) DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/assets/report/depreciation", async (req, res) => {
+  try {
+    const { financialYear } = req.query;
+    let fyCond = sql`1=1`;
+    if (financialYear) fyCond = sql`ds.financial_year = ${financialYear}`;
+    const rows = await db.execute(sql`
+      SELECT a.asset_tag, a.name, a.category, a.purchase_value, a.depreciation_method, a.depreciation_rate,
+        ds.financial_year, ds.opening_value, ds.depreciation_amount, ds.closing_value
+      FROM asset_depreciation_schedule ds
+      JOIN assets a ON a.id = ds.asset_id
+      WHERE ${fyCond}
+      ORDER BY ds.financial_year, a.category, a.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;

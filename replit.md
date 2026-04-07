@@ -90,6 +90,20 @@ Full procurement lifecycle management including:
 - **Award & Convert**: Award to L1 vendor, auto-convert to Rate Contract or Purchase Order.
 - **Expiry Alerts**: Alerts for expiring contracts.
 
+### Asset & Equipment Inventory
+Assets tab in Inventory for tracking hospital equipment lifecycle:
+- **Asset Register**: CRUD with auto-tag (`AST-{CAT}-YYYY-NNNNN`), QR code data, search/filter by status/category. 8 seeded demo assets (ventilator, monitors, X-ray, beds, autoclave, etc).
+- **Asset Detail**: Tabbed view (Details | AMC | Maintenance | Depreciation). Shows asset info, financial data, purchase/warranty dates.
+- **AMC Management**: Add/view AMC contracts per asset. Tracks coverage (comprehensive/non-comprehensive), expiry dates, renewal alerts (60-day warning banner). Status: active/expired/pending_renewal.
+- **Maintenance Tracking**: Log breakdown/preventive/calibration tickets. Status flow: open -> in_progress -> resolved. Breakdown auto-sets asset to "under_repair", resolve auto-restores to "active".
+- **Maintenance Board**: 3-column Kanban view (Open | In Progress | Resolved) across all assets.
+- **Depreciation**: Auto-generate SLM (Straight Line) or WDV (Written Down Value) schedule across useful life years. Updates current book value.
+- **Asset Transfer**: Move assets between branches/departments with audit trail.
+- **Condemnation & Disposal**: Condemn -> Dispose workflow with book value write-off.
+- **QR Code Print**: Generate printable QR label per asset (jsPDF).
+- **Reports**: Asset register (category/branch), AMC renewal due, maintenance cost, depreciation schedule.
+- **Tables**: `assets`, `asset_amc`, `asset_maintenance`, `asset_depreciation_schedule`.
+
 ### Demand Forecasting & Auto-Indent
 Forecasting tab in Inventory with 4 sub-views:
 - **Forecast Dashboard**: Projected consumption for 30/60/90 days per item. Shows ADC (avg daily consumption), days of stock, stock status (critical/low/adequate/surplus), recommended purchase qty & estimated value. Sparkline trend charts per item.

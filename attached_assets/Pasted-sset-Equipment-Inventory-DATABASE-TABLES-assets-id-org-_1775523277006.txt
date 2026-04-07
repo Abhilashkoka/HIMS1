@@ -1,0 +1,39 @@
+sset & Equipment Inventory
+
+DATABASE TABLES:
+- assets (id, org_id, branch_id, department_id, asset_tag AUTO, name, category_id, 
+  make, model, serial_number, purchase_date, purchase_value, vendor_id FK, 
+  warranty_expiry, useful_life_years, depreciation_method: SLM | WDV, 
+  depreciation_rate, current_book_value, status: active | under_repair | 
+  condemned | disposed, location_description, qr_code_url)
+- asset_amc (id, asset_id FK, vendor_id FK, amc_number, start_date, end_date, 
+  amc_value, coverage: comprehensive | non_comprehensive, 
+  status: active | expired | pending_renewal)
+- asset_maintenance (id, asset_id FK, maintenance_type: preventive | breakdown | 
+  calibration, reported_by, reported_at, description, assigned_to_vendor_id FK, 
+  resolved_at, cost, status: open | in_progress | resolved)
+- asset_depreciation_schedule (id, asset_id FK, financial_year, 
+  opening_value, depreciation_amount, closing_value)
+
+FEATURES:
+- Asset registration with unique QR code auto-generated and printable
+- Asset tagging: scan QR to view asset details, AMC status, maintenance history
+- AMC management: track coverage, expiry alerts 60 days before renewal
+- Preventive maintenance scheduling (auto-create maintenance task based on frequency)
+- Breakdown/repair log with downtime tracking
+- Calibration due alerts for medical equipment (e.g., BP machines, weighing scales)
+- Depreciation auto-calculation: SLM (straight line) and WDV (written-down value) 
+  with annual depreciation schedule
+- Asset transfer between departments/branches with approval
+- Asset condemnation and disposal workflow with write-off entry
+- Reports:
+  * Asset Register (department-wise, branch-wise)
+  * AMC Renewal Due Report
+  * Maintenance Cost Report (asset-wise)
+  * Depreciation Schedule Report (for finance/auditor)
+
+UI:
+- Asset register list with QR code print button per row
+- Asset detail page: tabs for Details | AMC | Maintenance History | Depreciation
+- Maintenance ticket creation and tracking board (Kanban: Open → In Progress → Resolved)
+- AMC calendar view with renewal due dates
