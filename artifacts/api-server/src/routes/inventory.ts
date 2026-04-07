@@ -6042,4 +6042,380 @@ router.get("/inventory/assets/report/depreciation", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── Consignment Stock Management ───
+
+router.get("/inventory/consignment/agreements", async (req, res) => {
+  try {
+    const { status, vendorId } = req.query;
+    const sc = status && status !== "all" ? sql`AND ca.status = ${status}` : sql``;
+    const vc = vendorId ? sql`AND ca.vendor_id = ${vendorId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ca.*, v.name as vendor_name, v.contact_person as vendor_contact,
+        (SELECT COUNT(*) FROM consignment_items ci WHERE ci.agreement_id = ca.id) as item_count,
+        (SELECT COALESCE(SUM(ci.current_consignment_qty * ci.agreed_rate),0)
+         FROM consignment_items ci WHERE ci.agreement_id = ca.id) as active_stock_value,
+        (SELECT COUNT(*) FROM consignment_receipts cr WHERE cr.agreement_id = ca.id) as receipt_count,
+        (SELECT COALESCE(SUM(
+          (SELECT COALESCE(SUM((elem->>'qty')::int),0) FROM jsonb_array_elements(cr.items) elem)
+        ),0) FROM consignment_receipts cr WHERE cr.agreement_id = ca.id) as total_received_qty
+      FROM consignment_agreements ca
+      LEFT JOIN inv_vendors v ON v.id = ca.vendor_id
+      WHERE 1=1 ${sc} ${vc}
+      ORDER BY ca.created_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/consignment/agreements/stats", async (_req, res) => {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM consignment_agreements WHERE status = 'active') as active_agreements,
+        (SELECT COUNT(*) FROM consignment_agreements WHERE status = 'closed') as closed_agreements,
+        (SELECT COALESCE(SUM(ci.current_consignment_qty * ci.agreed_rate),0)
+         FROM consignment_items ci
+         JOIN consignment_agreements ca ON ca.id = ci.agreement_id WHERE ca.status = 'active') as total_consignment_value,
+        (SELECT COUNT(DISTINCT ca.vendor_id) FROM consignment_agreements ca WHERE ca.status = 'active') as active_vendors,
+        (SELECT COUNT(*) FROM consignment_invoices WHERE status = 'draft') as pending_invoices,
+        (SELECT COALESCE(SUM(grand_total),0) FROM consignment_invoices WHERE status = 'draft') as pending_invoice_value
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/consignment/agreements/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const agr = await db.execute(sql`
+      SELECT ca.*, v.name as vendor_name, v.contact_person as vendor_contact, v.phone as vendor_phone, v.email as vendor_email
+      FROM consignment_agreements ca
+      LEFT JOIN inv_vendors v ON v.id = ca.vendor_id
+      WHERE ca.id = ${id}
+    `);
+    if (!agr.rows[0]) { res.status(404).json({ error: "Agreement not found" }); return; }
+    const items = await db.execute(sql`
+      SELECT ci.*, i.name as item_name, i.item_code, i.unit_of_measure as unit
+      FROM consignment_items ci
+      JOIN inv_items i ON i.id = ci.item_id
+      WHERE ci.agreement_id = ${id}
+      ORDER BY i.name
+    `);
+    const receipts = await db.execute(sql`
+      SELECT * FROM consignment_receipts WHERE agreement_id = ${id} ORDER BY received_date DESC
+    `);
+    const consumption = await db.execute(sql`
+      SELECT * FROM consignment_consumption WHERE agreement_id = ${id} ORDER BY consumed_date DESC
+    `);
+    const invoices = await db.execute(sql`
+      SELECT * FROM consignment_invoices WHERE agreement_id = ${id} ORDER BY invoice_period_to DESC
+    `);
+    res.json({
+      ...agr.rows[0],
+      items: items.rows,
+      receipts: receipts.rows,
+      consumption: consumption.rows,
+      invoices: invoices.rows,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/consignment/agreements", async (req, res) => {
+  try {
+    const body = z.object({
+      vendorId: z.number(),
+      startDate: z.string(),
+      endDate: z.string(),
+      billingCycle: z.enum(["on_consumption", "weekly", "monthly"]).optional(),
+      termsAndConditions: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const yr = new Date().getFullYear();
+    const seqRes = await db.execute(sql`SELECT COUNT(*)+1 as next FROM consignment_agreements WHERE EXTRACT(YEAR FROM created_at) = ${yr}`);
+    const seq = (seqRes.rows[0] as any).next;
+    const agreementNumber = `CSA-${yr}-${String(seq).padStart(4, "0")}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO consignment_agreements (vendor_id, agreement_number, start_date, end_date, billing_cycle, terms_and_conditions, status)
+      VALUES (${d.vendorId}, ${agreementNumber}, ${d.startDate}, ${d.endDate},
+        ${d.billingCycle || "on_consumption"}, ${d.termsAndConditions || null}, 'active')
+      RETURNING *
+    `);
+    res.json({ success: true, agreement: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/consignment/agreements/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { status, endDate, billingCycle, termsAndConditions } = req.body;
+    await db.execute(sql`
+      UPDATE consignment_agreements SET
+        status = COALESCE(${status || null}, status),
+        end_date = COALESCE(${endDate || null}, end_date),
+        billing_cycle = COALESCE(${billingCycle || null}, billing_cycle),
+        terms_and_conditions = COALESCE(${termsAndConditions || null}, terms_and_conditions),
+        updated_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/consignment/items", async (req, res) => {
+  try {
+    const body = z.object({
+      agreementId: z.number(),
+      items: z.array(z.object({
+        itemId: z.number(),
+        agreedRate: z.number(),
+        gstRate: z.number().optional(),
+        maxConsignmentQty: z.number().optional(),
+      })),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const check = await db.execute(sql`SELECT status FROM consignment_agreements WHERE id = ${d.agreementId}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Agreement not found" }); return; }
+    if ((check.rows[0] as any).status !== "active") { res.status(400).json({ error: "Agreement is not active" }); return; }
+    const inserted = [];
+    for (const item of d.items) {
+      const exists = await db.execute(sql`SELECT id FROM consignment_items WHERE agreement_id = ${d.agreementId} AND item_id = ${item.itemId}`);
+      if (exists.rows.length > 0) {
+        await db.execute(sql`
+          UPDATE consignment_items SET agreed_rate = ${item.agreedRate}, gst_rate = ${item.gstRate || 0},
+            max_consignment_qty = ${item.maxConsignmentQty || 0} WHERE id = ${(exists.rows[0] as any).id}
+        `);
+        inserted.push({ updated: true, itemId: item.itemId });
+      } else {
+        const r = await db.execute(sql`
+          INSERT INTO consignment_items (agreement_id, item_id, agreed_rate, gst_rate, max_consignment_qty, current_consignment_qty)
+          VALUES (${d.agreementId}, ${item.itemId}, ${item.agreedRate}, ${item.gstRate || 0}, ${item.maxConsignmentQty || 0}, 0)
+          RETURNING *
+        `);
+        inserted.push(r.rows[0]);
+      }
+    }
+    res.json({ success: true, items: inserted });
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/inventory/consignment/items/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const check = await db.execute(sql`SELECT current_consignment_qty FROM consignment_items WHERE id = ${id}`);
+    if (check.rows[0] && parseInt((check.rows[0] as any).current_consignment_qty) > 0) {
+      res.status(400).json({ error: "Cannot remove item with consignment stock. Return stock first." }); return;
+    }
+    await db.execute(sql`DELETE FROM consignment_items WHERE id = ${id}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/consignment/receipts", async (req, res) => {
+  try {
+    const body = z.object({
+      agreementId: z.number(),
+      branchId: z.number().nullable().optional(),
+      receivedDate: z.string().optional(),
+      receivedBy: z.string().optional(),
+      grnReference: z.string().optional(),
+      items: z.array(z.object({
+        itemId: z.number(),
+        batchNo: z.string().optional(),
+        expiryDate: z.string().optional(),
+        qty: z.number().int().positive(),
+      })),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const agrCheck = await db.execute(sql`SELECT status FROM consignment_agreements WHERE id = ${d.agreementId}`);
+    if (!agrCheck.rows[0] || (agrCheck.rows[0] as any).status !== "active") {
+      res.status(400).json({ error: "Agreement not found or not active" }); return;
+    }
+    for (const item of d.items) {
+      const ciCheck = await db.execute(sql`SELECT id FROM consignment_items WHERE agreement_id = ${d.agreementId} AND item_id = ${item.itemId}`);
+      if (ciCheck.rows.length === 0) {
+        res.status(400).json({ error: `Item ${item.itemId} is not part of this agreement` }); return;
+      }
+    }
+    const result = await db.execute(sql`
+      INSERT INTO consignment_receipts (agreement_id, branch_id, received_date, received_by, grn_reference, items, remarks)
+      VALUES (${d.agreementId}, ${d.branchId || null}, ${d.receivedDate || new Date().toISOString().split("T")[0]},
+        ${d.receivedBy || null}, ${d.grnReference || null}, ${JSON.stringify(d.items)}, ${d.remarks || null})
+      RETURNING *
+    `);
+    for (const item of d.items) {
+      await db.execute(sql`
+        UPDATE consignment_items SET current_consignment_qty = current_consignment_qty + ${item.qty}
+        WHERE agreement_id = ${d.agreementId} AND item_id = ${item.itemId}
+      `);
+    }
+    res.json({ success: true, receipt: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/consignment/consumption", async (req, res) => {
+  try {
+    const body = z.object({
+      agreementId: z.number(),
+      branchId: z.number().nullable().optional(),
+      consumedDate: z.string().optional(),
+      items: z.array(z.object({
+        itemId: z.number(),
+        qty: z.number().int().positive(),
+      })),
+      patientId: z.string().optional(),
+      patientName: z.string().optional(),
+      linkedIssueNoteId: z.number().nullable().optional(),
+      consumedBy: z.string().optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const agrCheck = await db.execute(sql`SELECT status, billing_cycle FROM consignment_agreements WHERE id = ${d.agreementId}`);
+    if (!agrCheck.rows[0] || (agrCheck.rows[0] as any).status !== "active") {
+      res.status(400).json({ error: "Agreement not found or not active" }); return;
+    }
+    for (const item of d.items) {
+      const ciCheck = await db.execute(sql`
+        SELECT current_consignment_qty FROM consignment_items
+        WHERE agreement_id = ${d.agreementId} AND item_id = ${item.itemId}
+      `);
+      if (!ciCheck.rows[0] || parseInt((ciCheck.rows[0] as any).current_consignment_qty) < item.qty) {
+        res.status(400).json({ error: `Insufficient consignment stock for item ${item.itemId}. Available: ${ciCheck.rows[0] ? (ciCheck.rows[0] as any).current_consignment_qty : 0}` });
+        return;
+      }
+    }
+    const result = await db.execute(sql`
+      INSERT INTO consignment_consumption (agreement_id, branch_id, consumed_date, items, patient_id, patient_name, linked_issue_note_id, consumed_by, remarks)
+      VALUES (${d.agreementId}, ${d.branchId || null}, ${d.consumedDate || new Date().toISOString().split("T")[0]},
+        ${JSON.stringify(d.items)}, ${d.patientId || null}, ${d.patientName || null},
+        ${d.linkedIssueNoteId || null}, ${d.consumedBy || null}, ${d.remarks || null})
+      RETURNING *
+    `);
+    for (const item of d.items) {
+      await db.execute(sql`
+        UPDATE consignment_items SET current_consignment_qty = current_consignment_qty - ${item.qty}
+        WHERE agreement_id = ${d.agreementId} AND item_id = ${item.itemId}
+      `);
+    }
+    res.json({ success: true, consumption: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/consignment/invoices/generate", async (req, res) => {
+  try {
+    const body = z.object({
+      agreementId: z.number(),
+      branchId: z.number().nullable().optional(),
+      periodFrom: z.string(),
+      periodTo: z.string(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const agrRow = await db.execute(sql`
+      SELECT ca.*, v.name as vendor_name
+      FROM consignment_agreements ca LEFT JOIN inv_vendors v ON v.id = ca.vendor_id
+      WHERE ca.id = ${d.agreementId}
+    `);
+    if (!agrRow.rows[0]) { res.status(404).json({ error: "Agreement not found" }); return; }
+    const bic = d.branchId ? sql`AND branch_id = ${d.branchId}` : sql``;
+    const overlap = await db.execute(sql`
+      SELECT id, invoice_number FROM consignment_invoices
+      WHERE agreement_id = ${d.agreementId}
+        AND invoice_period_from <= ${d.periodTo}::date AND invoice_period_to >= ${d.periodFrom}::date
+        ${bic}
+    `);
+    if (overlap.rows.length > 0) {
+      res.status(400).json({ error: `Overlapping invoice exists: ${(overlap.rows[0] as any).invoice_number}. Adjust the period.` }); return;
+    }
+    const bc = d.branchId ? sql`AND cc.branch_id = ${d.branchId}` : sql``;
+    const consumptionRows = await db.execute(sql`
+      SELECT cc.items FROM consignment_consumption cc
+      WHERE cc.agreement_id = ${d.agreementId}
+        AND cc.consumed_date >= ${d.periodFrom}::date AND cc.consumed_date <= ${d.periodTo}::date
+        ${bc}
+    `);
+    const itemTotals: Record<number, number> = {};
+    for (const row of consumptionRows.rows as any[]) {
+      const items = typeof row.items === "string" ? JSON.parse(row.items) : row.items;
+      for (const it of items) {
+        itemTotals[it.itemId] = (itemTotals[it.itemId] || 0) + it.qty;
+      }
+    }
+    if (Object.keys(itemTotals).length === 0) {
+      res.status(400).json({ error: "No consumption found in the specified period" }); return;
+    }
+    const invoiceItems = [];
+    let totalAmount = 0;
+    let gstAmount = 0;
+    for (const [itemId, qty] of Object.entries(itemTotals)) {
+      const ciRow = await db.execute(sql`
+        SELECT ci.*, i.name as item_name, i.item_code
+        FROM consignment_items ci JOIN inv_items i ON i.id = ci.item_id
+        WHERE ci.agreement_id = ${d.agreementId} AND ci.item_id = ${parseInt(itemId)}
+      `);
+      if (ciRow.rows[0]) {
+        const ci = ciRow.rows[0] as any;
+        const amount = qty * parseFloat(ci.agreed_rate);
+        const gst = amount * (parseFloat(ci.gst_rate) / 100);
+        totalAmount += amount;
+        gstAmount += gst;
+        invoiceItems.push({
+          itemId: parseInt(itemId), itemName: ci.item_name, itemCode: ci.item_code,
+          consumedQty: qty, rate: parseFloat(ci.agreed_rate),
+          amount, gstRate: parseFloat(ci.gst_rate), gstAmount: gst,
+        });
+      }
+    }
+    const invNum = `CINV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+    const result = await db.execute(sql`
+      INSERT INTO consignment_invoices (agreement_id, branch_id, invoice_number, invoice_period_from, invoice_period_to,
+        items, total_amount, gst_amount, grand_total, status)
+      VALUES (${d.agreementId}, ${d.branchId || null}, ${invNum}, ${d.periodFrom}, ${d.periodTo},
+        ${JSON.stringify(invoiceItems)}, ${totalAmount}, ${gstAmount}, ${totalAmount + gstAmount}, 'draft')
+      RETURNING *
+    `);
+    res.json({ success: true, invoice: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/consignment/invoices/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { status } = req.body;
+    if (!["draft", "sent", "paid"].includes(status)) { res.status(400).json({ error: "Invalid status" }); return; }
+    const result = await db.execute(sql`UPDATE consignment_invoices SET status = ${status} WHERE id = ${id} RETURNING *`);
+    if (!result.rows[0]) { res.status(404).json({ error: "Invoice not found" }); return; }
+    res.json({ success: true, invoice: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/consignment/stock-balance", async (req, res) => {
+  try {
+    const { agreementId, vendorId } = req.query;
+    const ac = agreementId ? sql`AND ci.agreement_id = ${agreementId}` : sql``;
+    const vc = vendorId ? sql`AND ca.vendor_id = ${vendorId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ci.*, i.name as item_name, i.item_code, i.unit_of_measure as unit, ca.agreement_number, v.name as vendor_name,
+        ci.current_consignment_qty * ci.agreed_rate as stock_value
+      FROM consignment_items ci
+      JOIN inv_items i ON i.id = ci.item_id
+      JOIN consignment_agreements ca ON ca.id = ci.agreement_id
+      LEFT JOIN inv_vendors v ON v.id = ca.vendor_id
+      WHERE ca.status = 'active' AND ci.current_consignment_qty > 0
+        ${ac} ${vc}
+      ORDER BY v.name, i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;

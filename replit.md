@@ -104,6 +104,20 @@ Assets tab in Inventory for tracking hospital equipment lifecycle:
 - **Reports**: Asset register (category/branch), AMC renewal due, maintenance cost, depreciation schedule.
 - **Tables**: `assets`, `asset_amc`, `asset_maintenance`, `asset_depreciation_schedule`.
 
+### Consignment Stock Management
+Consignment tab in Inventory for vendor-owned stock tracking:
+- **Agreements**: CRUD with auto-number (CSA-YYYY-NNNN), vendor selection, billing cycle (on_consumption/weekly/monthly), start/end dates.
+- **Agreement Items**: Add/remove items with agreed rate, GST rate, max consignment qty. Tracks current on-hand qty.
+- **Consignment Receipts**: Record incoming consignment stock (like GRN but not added to owned inventory). Updates item on-hand quantities.
+- **Consumption Recording**: Record item usage linked to patients. Validates available stock. Deducts from consignment qty.
+- **Invoice Generation**: Auto-generate invoices for a date period. Aggregates consumption, calculates amounts and GST from agreed rates.
+- **Invoice Lifecycle**: draft -> sent -> paid status workflow.
+- **Stock Balance Report**: Cross-agreement view of all consignment stock on hand per vendor/item with values.
+- **Dashboard Stats**: Active agreements, vendors, total consignment value, pending invoices.
+- **Close Agreement**: Prevents further receipts/consumption once closed.
+- **Tables**: `consignment_agreements`, `consignment_items`, `consignment_receipts`, `consignment_consumption`, `consignment_invoices`.
+- **Column note**: `inv_items` uses `item_code` (not `sku`) and `unit_of_measure` (not `unit`).
+
 ### Demand Forecasting & Auto-Indent
 Forecasting tab in Inventory with 4 sub-views:
 - **Forecast Dashboard**: Projected consumption for 30/60/90 days per item. Shows ADC (avg daily consumption), days of stock, stock status (critical/low/adequate/surplus), recommended purchase qty & estimated value. Sparkline trend charts per item.
