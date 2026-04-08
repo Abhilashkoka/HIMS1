@@ -1,0 +1,64 @@
+High-Alert Drug Management
+
+DATABASE TABLES:
+- high_alert_drugs (id, org_id, drug_master_id FK,
+  alert_category: concentrated_electrolyte | anticoagulant | insulin | 
+                  chemotherapy | neuromuscular_blocker | opioid | 
+                  sedative | thrombolytic | custom,
+  risk_rationale text,
+  double_check_required: bool,
+  special_storage_required: bool,
+  special_storage_notes text,
+  warning_label_text text,
+  added_by, approved_by, is_active: bool,
+  reference_source: ISMP | NABH | internal)
+
+- high_alert_double_checks (id, dispense_item_id FK,
+  first_check_by FK → users, first_check_at,
+  first_check_notes,
+  second_check_by FK → users, second_check_at,
+  second_check_notes,
+  both_checks_passed: bool,
+  override_reason nullable, override_approved_by nullable)
+
+- high_alert_storage_log (id, branch_id, drug_master_id FK,
+  storage_location_id FK, verified_by, verified_at,
+  is_separately_stored: bool, is_labeled: bool,
+  remarks)
+
+FEATURES:
+- High-alert drug master: flag drugs as high-alert with category and rationale
+- Seed with ISMP (Institute for Safe Medication Practices) high-alert drug list:
+  concentrated KCl, heparin, warfarin, insulin, methotrexate, 
+  neuromuscular blockers, concentrated NaCl, opioids, chemotherapy agents
+- HIGH-ALERT visual treatment throughout UI:
+  * Red "HIGH ALERT" badge on drug in all views (search, pick list, dispense screen)
+  * Cannot be hidden or dismissed
+- Mandatory double-check workflow:
+  * First pharmacist prepares and signs off
+  * System blocks dispensing and demands second pharmacist login + scan
+  * Second pharmacist independently verifies: drug, strength, dose, patient
+  * Both verifications recorded with timestamp and user ID
+  * Override only by pharmacy_manager with mandatory reason (creates audit entry)
+- Special storage enforcement:
+  * High-alert drugs must be stored in designated area (e.g., red-lidded bins, 
+    locked cabinet for concentrated electrolytes)
+  * Storage compliance check: daily checklist for high-alert drug storage area
+  * Alert if high-alert drug is assigned to general storage rack
+- Warning labels auto-printed:
+  * "HIGH ALERT MEDICATION — Double Check Required"
+  * Category-specific warnings: 
+    "CONCENTRATED ELECTROLYTE — Must be diluted before use"
+    "CHEMOTHERAPY — Handle with PPE"
+- High-alert drug list published: accessible to all clinical staff via read-only view
+  (doctors, nurses, pharmacists)
+- High-alert dispense log: every high-alert dispensing event with both verifiers recorded
+- Monthly high-alert compliance report (double-check compliance rate %)
+
+UI:
+- High-alert drug list management screen (add/edit/deactivate)
+- Red banner on dispense screen when high-alert drug is in order
+- Double-check modal: step 1 (first pharmacist confirms) → step 2 (second pharmacist 
+  scans their badge/enters PIN → confirms independently)
+- Storage compliance daily checklist screen
+- High-alert dispense log with filter by drug/date/pharmacist
