@@ -19,6 +19,7 @@ import PharmacyBilling from "./PharmacyBilling";
 import PharmacyReturns from "./PharmacyReturns";
 import PharmacyInventory from "./PharmacyInventory";
 import PharmacyCounselling from "./PharmacyCounselling";
+import PharmacyReports from "./PharmacyReports";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -54,7 +55,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -64,6 +65,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "returns", label: "Returns & Refunds", icon: Download },
   { id: "inventory", label: "Inventory", icon: Package },
   { id: "counselling", label: "Counselling", icon: Shield },
+  { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
   { id: "categories", label: "Categories", icon: ListTree },
@@ -128,6 +130,7 @@ export default function Pharmacy() {
       {tab === "returns" && <PharmacyReturns />}
       {tab === "inventory" && <PharmacyInventory />}
       {tab === "counselling" && <PharmacyCounselling />}
+      {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
       {tab === "categories" && <CategoriesTab />}

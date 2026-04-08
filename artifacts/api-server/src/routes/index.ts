@@ -27,6 +27,7 @@ import pharmacyBillingRouter from "./pharmacy-billing";
 import pharmacyReturnsRouter from "./pharmacy-returns";
 import pharmacyInventoryRouter from "./pharmacy-inventory";
 import pharmacyCounsellingRouter from "./pharmacy-counselling";
+import pharmacyReportsRouter from "./pharmacy-reports";
 
 const router: IRouter = Router();
 
@@ -58,5 +59,6 @@ router.use(pharmacyBillingRouter);
 router.use(pharmacyReturnsRouter);
 router.use(pharmacyInventoryRouter);
 router.use(pharmacyCounsellingRouter);
+router.use(pharmacyReportsRouter);
 
 export default router;

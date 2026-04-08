@@ -1,0 +1,54 @@
+Reporting, Analytics & Compliance Dashboard
+
+DATABASE TABLES:
+- pharmacy_reports_config (id, org_id, report_name, report_type, 
+  schedule: daily | weekly | monthly, recipients JSON, last_run_at)
+
+REPORTS TO BUILD:
+
+OPERATIONAL REPORTS:
+1. Daily Dispensing Report — prescription count, items dispensed, qty, value
+2. Counter-wise Sales Report — per counter per shift
+3. Pharmacist-wise Performance — prescriptions handled, avg TAT, errors
+4. Pending Prescriptions Report — unresolved prescriptions older than X hours
+5. Partial Dispensing Report — items not fully dispensed with pending qty
+
+INVENTORY REPORTS:
+6. Drug-wise Stock Statement — current stock, batch, expiry, rack
+7. Near-Expiry Report (30/60/90 days) — with recommended action
+8. Dead Stock Report — no movement in 60/90/120 days
+9. Consumption Report — drug-wise monthly consumption with trend
+10. ABC Analysis Report — A/B/C classification by consumption value
+11. Stock Valuation Report — total inventory value at cost and MRP
+
+FINANCIAL REPORTS:
+12. Daily Sales Register — mandatory for drug store license (date, bill no, 
+    patient, items, amounts, tax)
+13. GST Sales Register — GSTR-1 data (taxable value, CGST, SGST per HSN code)
+14. GST Purchase Register — GSTR-2A reconciliation data
+15. Revenue Report — gross sales, returns, net revenue, discount, net collections
+16. Insurance/TPA Claim Report — claim-wise status and aging
+17. Credit Account Outstanding Report
+
+COMPLIANCE REPORTS:
+18. Narcotic Register — print-ready Form 6 format
+19. Annual Narcotic Return — Form 1 (NDPS Act)
+20. Drug License Validity Report
+21. Schedule H/H1 Dispensing Log — prescription-linked audit trail
+22. NABH Pharmacy Audit Report — dispensing accuracy, near-miss events, 
+    counselling compliance rate
+23. Drug Interaction Override Log — all cases where pharmacist overrode interaction alert
+
+MANAGEMENT DASHBOARD:
+- KPI cards: Today's Revenue | Prescriptions Processed | Avg TAT | 
+  Near-Expiry Items | Stockout Risk Items | Pending Claims
+- Revenue trend chart (last 30 days — bar chart)
+- Top 20 drugs by sales value (horizontal bar chart)
+- Dispensing TAT trend (target: <15 mins OPD, <30 mins IPD)
+- Patient satisfaction score trend (from feedback module)
+- Drug-wise stock health matrix
+
+ALL REPORTS:
+- Date range filter, branch filter, drug/category filter
+- Export to Excel and PDF
+- Schedule auto-email to configured recipients (daily/weekly/monthly)
