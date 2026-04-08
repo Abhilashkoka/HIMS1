@@ -6771,4 +6771,380 @@ router.get("/inventory/controlled-register/cdsco-report", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ─── Cold Chain & Storage Condition Tracking ───
+
+router.get("/inventory/cold-chain/zones", async (req, res) => {
+  try {
+    const { branchId } = req.query;
+    const bc = branchId ? sql`AND sz.branch_id = ${branchId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT sz.*,
+        (SELECT json_build_object(
+          'temperature_celsius', tl.temperature_celsius,
+          'humidity_percent', tl.humidity_percent,
+          'logged_at', tl.logged_at,
+          'is_breach', tl.is_breach
+        ) FROM temperature_logs tl WHERE tl.zone_id = sz.id ORDER BY tl.logged_at DESC LIMIT 1) as latest_reading,
+        (SELECT COUNT(*) FROM cold_chain_alerts ca WHERE ca.zone_id = sz.id AND ca.resolved_at IS NULL) as open_alerts,
+        (SELECT COUNT(*) FROM item_storage_zone_mapping ism WHERE ism.required_zone_type = sz.zone_type) as mapped_items_count
+      FROM storage_zones sz
+      WHERE sz.is_active = true ${bc}
+      ORDER BY sz.zone_name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/zones/stats", async (_req, res) => {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM storage_zones WHERE is_active = true) as total_zones,
+        (SELECT COUNT(*) FROM cold_chain_alerts WHERE resolved_at IS NULL) as open_alerts,
+        (SELECT COUNT(*) FROM temperature_logs WHERE is_breach = true AND logged_at >= CURRENT_DATE - INTERVAL '24 hours') as breaches_24h,
+        (SELECT COUNT(*) FROM temperature_logs WHERE logged_at >= CURRENT_DATE) as readings_today,
+        (SELECT COUNT(*) FROM item_storage_zone_mapping) as mapped_items,
+        (SELECT COUNT(DISTINCT zone_type) FROM storage_zones WHERE is_active = true) as zone_types
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/cold-chain/zones", async (req, res) => {
+  try {
+    const body = z.object({
+      branchId: z.number().nullable().optional(),
+      zoneName: z.string().min(1),
+      zoneType: z.enum(["ambient", "refrigerated", "frozen", "controlled_room_temp"]),
+      minTempCelsius: z.number().nullable().optional(),
+      maxTempCelsius: z.number().nullable().optional(),
+      minHumidityPercent: z.number().nullable().optional(),
+      maxHumidityPercent: z.number().nullable().optional(),
+      locationDescription: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    if (d.minTempCelsius != null && d.maxTempCelsius != null && d.minTempCelsius >= d.maxTempCelsius) {
+      res.status(400).json({ error: "Min temperature must be less than max temperature" }); return;
+    }
+    const result = await db.execute(sql`
+      INSERT INTO storage_zones (branch_id, zone_name, zone_type, min_temp_celsius, max_temp_celsius, min_humidity_percent, max_humidity_percent, location_description)
+      VALUES (${d.branchId || null}, ${d.zoneName}, ${d.zoneType}, ${d.minTempCelsius ?? null}, ${d.maxTempCelsius ?? null},
+        ${d.minHumidityPercent ?? null}, ${d.maxHumidityPercent ?? null}, ${d.locationDescription || null})
+      RETURNING *
+    `);
+    res.json({ success: true, zone: result.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/cold-chain/zones/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { zoneName, minTempCelsius, maxTempCelsius, minHumidityPercent, maxHumidityPercent, locationDescription, isActive } = req.body;
+    await db.execute(sql`
+      UPDATE storage_zones SET
+        zone_name = COALESCE(${zoneName || null}, zone_name),
+        min_temp_celsius = COALESCE(${minTempCelsius ?? null}, min_temp_celsius),
+        max_temp_celsius = COALESCE(${maxTempCelsius ?? null}, max_temp_celsius),
+        min_humidity_percent = COALESCE(${minHumidityPercent ?? null}, min_humidity_percent),
+        max_humidity_percent = COALESCE(${maxHumidityPercent ?? null}, max_humidity_percent),
+        location_description = COALESCE(${locationDescription || null}, location_description),
+        is_active = COALESCE(${isActive ?? null}, is_active),
+        updated_at = now()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/item-mappings", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT ism.*, i.name as item_name, i.item_code, i.unit_of_measure
+      FROM item_storage_zone_mapping ism
+      JOIN inv_items i ON i.id = ism.item_id
+      ORDER BY ism.required_zone_type, i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/cold-chain/item-mappings", async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      requiredZoneType: z.enum(["ambient", "refrigerated", "frozen", "controlled_room_temp"]),
+      specialInstructions: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+    const exists = await db.execute(sql`SELECT id FROM item_storage_zone_mapping WHERE item_id = ${d.itemId}`);
+    if (exists.rows.length > 0) {
+      await db.execute(sql`UPDATE item_storage_zone_mapping SET required_zone_type = ${d.requiredZoneType}, special_instructions = ${d.specialInstructions || null} WHERE item_id = ${d.itemId}`);
+    } else {
+      await db.execute(sql`INSERT INTO item_storage_zone_mapping (item_id, required_zone_type, special_instructions) VALUES (${d.itemId}, ${d.requiredZoneType}, ${d.specialInstructions || null})`);
+    }
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.delete("/inventory/cold-chain/item-mappings/:itemId", async (req, res) => {
+  try {
+    const itemId = parseInt(req.params.itemId);
+    if (isNaN(itemId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    await db.execute(sql`DELETE FROM item_storage_zone_mapping WHERE item_id = ${itemId}`);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/temperature-logs", async (req, res) => {
+  try {
+    const { zoneId, dateFrom, dateTo, breachOnly } = req.query;
+    const zc = zoneId ? sql`AND tl.zone_id = ${zoneId}` : sql``;
+    const df = dateFrom ? sql`AND tl.logged_at >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND tl.logged_at <= (${dateTo}::date + INTERVAL '1 day')` : sql``;
+    const bc = breachOnly === "true" ? sql`AND tl.is_breach = true` : sql``;
+    const rows = await db.execute(sql`
+      SELECT tl.*, sz.zone_name, sz.zone_type, sz.min_temp_celsius, sz.max_temp_celsius
+      FROM temperature_logs tl
+      JOIN storage_zones sz ON sz.id = tl.zone_id
+      WHERE 1=1 ${zc} ${df} ${dt} ${bc}
+      ORDER BY tl.logged_at DESC
+      LIMIT 500
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/cold-chain/temperature-logs", async (req, res) => {
+  try {
+    const body = z.object({
+      zoneId: z.number(),
+      temperatureCelsius: z.number(),
+      humidityPercent: z.number().nullable().optional(),
+      loggedBy: z.enum(["manual", "sensor"]).optional(),
+      deviceId: z.string().optional(),
+      loggedAt: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${d.zoneId}`);
+    if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
+    const z2 = zone.rows[0] as any;
+
+    let isBreach = false;
+    const alerts: string[] = [];
+    if (z2.min_temp_celsius != null && d.temperatureCelsius < parseFloat(z2.min_temp_celsius)) {
+      isBreach = true; alerts.push("temp_low");
+    }
+    if (z2.max_temp_celsius != null && d.temperatureCelsius > parseFloat(z2.max_temp_celsius)) {
+      isBreach = true; alerts.push("temp_high");
+    }
+    if (d.humidityPercent != null) {
+      if (z2.min_humidity_percent != null && d.humidityPercent < parseFloat(z2.min_humidity_percent)) {
+        isBreach = true; alerts.push("humidity_low");
+      }
+      if (z2.max_humidity_percent != null && d.humidityPercent > parseFloat(z2.max_humidity_percent)) {
+        isBreach = true; alerts.push("humidity_high");
+      }
+    }
+
+    const loggedAt = d.loggedAt || new Date().toISOString();
+    const result = await db.execute(sql`
+      INSERT INTO temperature_logs (zone_id, branch_id, logged_at, temperature_celsius, humidity_percent, logged_by, device_id, is_breach)
+      VALUES (${d.zoneId}, ${z2.branch_id}, ${loggedAt}::timestamptz, ${d.temperatureCelsius}, ${d.humidityPercent ?? null},
+        ${d.loggedBy || "manual"}, ${d.deviceId || null}, ${isBreach})
+      RETURNING *
+    `);
+
+    if (isBreach) {
+      const affectedItems = await db.execute(sql`
+        SELECT i.id, i.name, i.item_code FROM inv_items i
+        JOIN item_storage_zone_mapping ism ON ism.item_id = i.id
+        WHERE ism.required_zone_type = ${z2.zone_type}
+      `);
+      for (const alertType of alerts) {
+        await db.execute(sql`
+          INSERT INTO cold_chain_alerts (zone_id, branch_id, alert_type, triggered_at, affected_items, temperature_logged, humidity_logged)
+          VALUES (${d.zoneId}, ${z2.branch_id}, ${alertType}, ${loggedAt}::timestamptz,
+            ${JSON.stringify(affectedItems.rows)}::jsonb,
+            ${d.temperatureCelsius}, ${d.humidityPercent ?? null})
+        `);
+      }
+      try {
+        await db.execute(sql`
+          INSERT INTO inv_notifications (branch_id, type, title, message, severity, module, reference_type, reference_id)
+          VALUES (${z2.branch_id}, 'cold_chain_breach',
+            ${'Cold Chain Breach: ' + z2.zone_name},
+            ${'Temperature ' + d.temperatureCelsius + '°C recorded in ' + z2.zone_name + ' (Acceptable: ' + z2.min_temp_celsius + '–' + z2.max_temp_celsius + '°C). ' + affectedItems.rows.length + ' item(s) may be affected.'},
+            'critical', 'inventory', 'cold_chain', ${String(d.zoneId)})
+        `);
+      } catch (_) {}
+    }
+
+    res.json({ success: true, log: result.rows[0], isBreach, alerts });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/temperature/log", async (req, res) => {
+  try {
+    const body = z.object({
+      deviceId: z.string(),
+      zoneId: z.number(),
+      temperature: z.number(),
+      humidity: z.number().nullable().optional(),
+      timestamp: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${d.zoneId}`);
+    if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
+    const z2 = zone.rows[0] as any;
+
+    let isBreach = false;
+    const alerts: string[] = [];
+    if (z2.min_temp_celsius != null && d.temperature < parseFloat(z2.min_temp_celsius)) { isBreach = true; alerts.push("temp_low"); }
+    if (z2.max_temp_celsius != null && d.temperature > parseFloat(z2.max_temp_celsius)) { isBreach = true; alerts.push("temp_high"); }
+    if (d.humidity != null) {
+      if (z2.min_humidity_percent != null && d.humidity < parseFloat(z2.min_humidity_percent)) { isBreach = true; alerts.push("humidity_low"); }
+      if (z2.max_humidity_percent != null && d.humidity > parseFloat(z2.max_humidity_percent)) { isBreach = true; alerts.push("humidity_high"); }
+    }
+
+    const loggedAt = d.timestamp || new Date().toISOString();
+    const result = await db.execute(sql`
+      INSERT INTO temperature_logs (zone_id, branch_id, logged_at, temperature_celsius, humidity_percent, logged_by, device_id, is_breach)
+      VALUES (${d.zoneId}, ${z2.branch_id}, ${loggedAt}::timestamptz, ${d.temperature}, ${d.humidity ?? null}, 'sensor', ${d.deviceId}, ${isBreach})
+      RETURNING *
+    `);
+
+    if (isBreach) {
+      const affectedItems = await db.execute(sql`
+        SELECT i.id, i.name, i.item_code FROM inv_items i
+        JOIN item_storage_zone_mapping ism ON ism.item_id = i.id WHERE ism.required_zone_type = ${z2.zone_type}
+      `);
+      for (const alertType of alerts) {
+        await db.execute(sql`
+          INSERT INTO cold_chain_alerts (zone_id, branch_id, alert_type, triggered_at, affected_items, temperature_logged, humidity_logged)
+          VALUES (${d.zoneId}, ${z2.branch_id}, ${alertType}, ${loggedAt}::timestamptz, ${JSON.stringify(affectedItems.rows)}::jsonb, ${d.temperature}, ${d.humidity ?? null})
+        `);
+      }
+    }
+
+    res.json({ success: true, log: result.rows[0], isBreach, alerts });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/alerts", async (req, res) => {
+  try {
+    const { zoneId, openOnly } = req.query;
+    const zc = zoneId ? sql`AND ca.zone_id = ${zoneId}` : sql``;
+    const oc = openOnly === "true" ? sql`AND ca.resolved_at IS NULL` : sql``;
+    const rows = await db.execute(sql`
+      SELECT ca.*, sz.zone_name, sz.zone_type, sz.min_temp_celsius, sz.max_temp_celsius
+      FROM cold_chain_alerts ca
+      JOIN storage_zones sz ON sz.id = ca.zone_id
+      WHERE 1=1 ${zc} ${oc}
+      ORDER BY ca.triggered_at DESC
+      LIMIT 200
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/cold-chain/alerts/:id/resolve", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { actionTaken } = req.body;
+    if (!actionTaken) { res.status(400).json({ error: "Action taken is required" }); return; }
+    await db.execute(sql`
+      UPDATE cold_chain_alerts SET resolved_at = now(), action_taken = ${actionTaken} WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/cold-chain/temperature-logs/:id/acknowledge", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { acknowledgedBy } = req.body;
+    if (!acknowledgedBy) { res.status(400).json({ error: "Acknowledged by is required" }); return; }
+    await db.execute(sql`
+      UPDATE temperature_logs SET breach_acknowledged_by = ${acknowledgedBy}, breach_acknowledged_at = now() WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/breach-impact/:zoneId", async (req, res) => {
+  try {
+    const zoneId = parseInt(req.params.zoneId);
+    if (isNaN(zoneId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${zoneId}`);
+    if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
+    const z2 = zone.rows[0] as any;
+
+    const affectedBatches = await db.execute(sql`
+      SELECT i.id as item_id, i.name as item_name, i.item_code,
+        sb.batch_no, sb.expiry_date, sb.current_qty,
+        ism.special_instructions,
+        CASE
+          WHEN ${z2.zone_type} IN ('refrigerated','frozen') THEN 'quarantine'
+          ELSE 'continue_with_documentation'
+        END as recommended_action
+      FROM item_storage_zone_mapping ism
+      JOIN inv_items i ON i.id = ism.item_id
+      LEFT JOIN inv_stock_balance sb ON sb.item_id = i.id AND sb.current_qty > 0
+      WHERE ism.required_zone_type = ${z2.zone_type}
+      ORDER BY i.name
+    `);
+
+    const recentBreaches = await db.execute(sql`
+      SELECT * FROM temperature_logs
+      WHERE zone_id = ${zoneId} AND is_breach = true
+      ORDER BY logged_at DESC LIMIT 10
+    `);
+
+    res.json({ zone: z2, affectedBatches: affectedBatches.rows, recentBreaches: recentBreaches.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/trend/:zoneId", async (req, res) => {
+  try {
+    const zoneId = parseInt(req.params.zoneId);
+    if (isNaN(zoneId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { days } = req.query;
+    const d = parseInt(days as string) || 7;
+    const rows = await db.execute(sql`
+      SELECT tl.logged_at, tl.temperature_celsius, tl.humidity_percent, tl.is_breach,
+        sz.min_temp_celsius, sz.max_temp_celsius
+      FROM temperature_logs tl
+      JOIN storage_zones sz ON sz.id = tl.zone_id
+      WHERE tl.zone_id = ${zoneId} AND tl.logged_at >= CURRENT_DATE - (${d} || ' days')::interval
+      ORDER BY tl.logged_at ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/cold-chain/compliance-log", async (req, res) => {
+  try {
+    const { zoneId, date } = req.query;
+    if (!zoneId) { res.status(400).json({ error: "zoneId required" }); return; }
+    const targetDate = date || new Date().toISOString().split("T")[0];
+    const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${zoneId}`);
+    if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
+    const logs = await db.execute(sql`
+      SELECT tl.* FROM temperature_logs tl
+      WHERE tl.zone_id = ${zoneId} AND tl.logged_at::date = ${targetDate}::date
+      ORDER BY tl.logged_at ASC
+    `);
+    res.json({ zone: zone.rows[0], date: targetDate, logs: logs.rows });
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;

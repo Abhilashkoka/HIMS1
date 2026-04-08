@@ -130,6 +130,20 @@ Drug Register tab in Inventory for drug license management and controlled substa
 - **Tables**: `drug_licenses`, `schedule_classifications`, `controlled_substance_register`, `prescription_links`.
 - **Business Rules**: Balance queries partitioned by item_id + batch_no + branch_id. Corrections blocked if result is negative balance.
 
+### Cold Chain & Storage Condition Tracking
+Cold Chain tab in Inventory for temperature/humidity monitoring and compliance:
+- **Storage Zones**: CRUD for zones per branch (ambient, refrigerated, frozen, controlled_room_temp). Configurable min/max temp and humidity ranges. Location descriptions.
+- **Zone Dashboard**: Color-coded status cards (Green=Normal, Yellow=Warning, Red=Breach) with live temperature readings and open alert counts.
+- **Temperature Logs**: Manual entry (4x daily) with zone selection, auto-breach detection on submit. Filterable by zone, date range, breach-only. Shows source (manual/sensor), range, and acknowledgement status.
+- **IoT Sensor Hook**: POST `/api/temperature/log` accepts sensor payloads (device_id, zone_id, temperature, humidity, timestamp) for future automation. Auto-creates breach alerts.
+- **Auto-Breach Detection**: On temperature log, checks against zone thresholds. If outside range, creates cold_chain_alert, marks log as breach, sends in-app notification to store_keeper/branch_manager.
+- **Breach Impact Assessment**: Dialog showing all active batches stored in breached zone with recommended action (quarantine for refrigerated/frozen, continue with documentation for ambient).
+- **Item Zone Mappings**: Map items to required storage zone type at item master level. Supports special instructions. Upsert on item_id.
+- **Temperature Trend Chart**: Line chart (Recharts) per zone for last 7/30 days with min/max reference lines.
+- **Compliance Log**: Daily temperature record for any zone/date. Print PDF for CDSCO/NABH audit with signature blocks.
+- **Alert Timeline**: Chronological breach alerts with resolve workflow (action_taken required). Shows affected items per alert.
+- **Tables**: `storage_zones`, `item_storage_zone_mapping`, `temperature_logs`, `cold_chain_alerts`.
+
 ### Demand Forecasting & Auto-Indent
 Forecasting tab in Inventory with 4 sub-views:
 - **Forecast Dashboard**: Projected consumption for 30/60/90 days per item. Shows ADC (avg daily consumption), days of stock, stock status (critical/low/adequate/surplus), recommended purchase qty & estimated value. Sparkline trend charts per item.
