@@ -1,0 +1,51 @@
+LASA Drug Management
+(Look-Alike Sound-Alike Drug Safety)
+
+DATABASE TABLES:
+- lasa_pairs (id, org_id, drug_a_id FK → drug_master, drug_b_id FK → drug_master,
+  similarity_type: look_alike | sound_alike | both,
+  risk_level: high | medium,
+  tall_man_drug_a varchar (e.g., "hydrOXYzine"),
+  tall_man_drug_b varchar (e.g., "hydrALAzine"),
+  segregation_required: bool,
+  added_by, approved_by, is_active: bool)
+
+- lasa_incidents (id, org_id, branch_id, reported_by, incident_date,
+  drug_intended_id FK, drug_picked_id FK,
+  caught_at_stage: picking | verification | dispensing | administration,
+  patient_id FK nullable, outcome: no_harm | near_miss | adverse_event,
+  corrective_action, status: open | closed)
+
+FEATURES:
+- LASA pair master: create and manage LASA drug pairs with risk level
+- Seed with WHO and Indian standard LASA drug pairs (minimum 100 pairs)
+- TALL MAN lettering stored per drug and displayed on:
+  * Drug master detail page
+  * Pick list (pharmacist workstation)
+  * Dispensing label
+  * Drug search autocomplete (show TALL MAN format in dropdown)
+- LASA alert during dispensing:
+  * When pharmacist picks a drug → check if picked drug has a LASA pair
+  * If LASA pair exists in same branch → show yellow warning banner:
+    "⚠ LASA Alert: [Drug A] looks/sounds like [Drug B]. Verify carefully."
+  * For high-risk LASA pairs → mandatory second pharmacist barcode 
+    verification before dispensing clears
+- Rack segregation enforcement:
+  * During rack/bin assignment of LASA drugs → system warns if LASA pair 
+    is assigned to adjacent rack/shelf
+  * Suggest minimum 2-shelf gap between LASA pairs
+  * Segregation compliance report: LASA pairs currently in adjacent locations
+- LASA incident reporting:
+  * Pharmacist can report a LASA near-miss or error after an event
+  * Captured: which drug was intended, which was picked, at which stage caught
+  * Monthly LASA incident trend report for quality committee
+- LASA drug list printable: formatted for physical display at pharmacy counter
+  and drug storage area
+
+UI:
+- LASA pairs management screen with risk-level badges
+- TALL MAN display: render bold uppercase portions in drug name throughout UI
+  (e.g., hydr<strong>OXY</strong>zine)
+- LASA alert overlay during pick list confirmation (color: amber)
+- Rack segregation warning on drug-rack assignment screen
+- LASA incident report form accessible from pharmacist dashboard
