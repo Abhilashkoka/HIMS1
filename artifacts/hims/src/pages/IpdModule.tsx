@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useLocation } from "wouter";
 import {
   useListBeds,
@@ -11,16 +11,45 @@ import {
   getListIpdAdmissionsQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { BedDouble, Plus, UserPlus } from "lucide-react";
+import { BedDouble, UserPlus, ChevronDown, Building2, Layers, DoorOpen, Stethoscope } from "lucide-react";
+
+type BedItem = {
+  id: number;
+  bedNumber: string;
+  wardId: number;
+  wardName?: string | null;
+  block?: string | null;
+  floor?: number | null;
+  status: string;
+  patientId?: number | null;
+  patientName?: string | null;
+  doctorName?: string | null;
+  admissionId?: number | null;
+};
+
+function buildHierarchy(beds: BedItem[]) {
+  const blocks: Record<string, Record<number, Record<string, BedItem[]>>> = {};
+  for (const bed of beds) {
+    const blockName = bed.block || "Unassigned";
+    const floorNum = bed.floor ?? 0;
+    const wardName = bed.wardName || "Unknown Ward";
+    if (!blocks[blockName]) blocks[blockName] = {};
+    if (!blocks[blockName][floorNum]) blocks[blockName][floorNum] = {};
+    if (!blocks[blockName][floorNum][wardName]) blocks[blockName][floorNum][wardName] = [];
+    blocks[blockName][floorNum][wardName].push(bed);
+  }
+  return blocks;
+}
 
 export default function IpdModule() {
   const [, navigate] = useLocation();
@@ -40,6 +69,9 @@ export default function IpdModule() {
     occupied: "bg-red-100 text-red-700 border-red-300",
     maintenance: "bg-yellow-100 text-yellow-700 border-yellow-300",
   };
+
+  const hierarchy = useMemo(() => beds ? buildHierarchy(beds) : {}, [beds]);
+  const sortedBlocks = useMemo(() => Object.keys(hierarchy).sort(), [hierarchy]);
 
   const handleAdmit = () => {
     if (!form.patientId || !form.doctorId) return;
@@ -66,6 +98,11 @@ export default function IpdModule() {
   };
 
   const availableBeds = beds?.filter((b) => b.status === "available") || [];
+
+  const totalAvailable = beds?.filter((b) => b.status === "available").length || 0;
+  const totalOccupied = beds?.filter((b) => b.status === "occupied").length || 0;
+  const totalMaintenance = beds?.filter((b) => b.status === "maintenance").length || 0;
+  const totalBeds = beds?.length || 0;
 
   return (
     <div className="p-8 space-y-6" data-testid="ipd-page">
@@ -138,41 +175,107 @@ export default function IpdModule() {
               {[...Array(12)].map((_, i) => <div key={i} className="h-24 bg-muted animate-pulse rounded-lg" />)}
             </div>
           ) : (
-            <div>
-              <div className="flex gap-4 mb-4">
+            <div className="space-y-4">
+              <div className="flex items-center gap-6 p-3 bg-muted/40 rounded-lg border">
+                <div className="text-sm font-medium">Total: {totalBeds} beds</div>
                 <div className="flex items-center gap-2 text-sm">
-                  <div className="h-3 w-3 rounded bg-green-400" /> Available ({beds?.filter((b) => b.status === "available").length})
+                  <div className="h-3 w-3 rounded bg-green-400" /> Available ({totalAvailable})
                 </div>
                 <div className="flex items-center gap-2 text-sm">
-                  <div className="h-3 w-3 rounded bg-red-400" /> Occupied ({beds?.filter((b) => b.status === "occupied").length})
+                  <div className="h-3 w-3 rounded bg-red-400" /> Occupied ({totalOccupied})
                 </div>
                 <div className="flex items-center gap-2 text-sm">
-                  <div className="h-3 w-3 rounded bg-yellow-400" /> Maintenance ({beds?.filter((b) => b.status === "maintenance").length})
+                  <div className="h-3 w-3 rounded bg-yellow-400" /> Maintenance ({totalMaintenance})
                 </div>
               </div>
-              <div className="grid grid-cols-6 gap-3">
-                {beds?.map((bed) => {
-                  const bedAdmission = bed.status === "occupied" && bed.patientId
-                    ? admissions?.find((a) => a.patientId === bed.patientId && a.status === "admitted")
-                    : null;
-                  const isClickable = !!bedAdmission;
-                  return (
-                    <Card
-                      key={bed.id}
-                      className={`border-2 ${bedStatusColor[bed.status] || ""} ${isClickable ? "cursor-pointer hover:shadow-md hover:scale-[1.02] transition-all" : ""}`}
-                      data-testid={`bed-card-${bed.id}`}
-                      onClick={() => { if (bedAdmission) navigate(`/ipd/patient/${bedAdmission.id}`); }}
-                    >
-                      <CardContent className="p-3 text-center">
-                        <BedDouble className="h-5 w-5 mx-auto mb-1" />
-                        <p className="font-semibold text-sm">{bed.bedNumber}</p>
-                        <p className="text-xs">{bed.wardName}</p>
-                        {bed.patientName && <p className="text-xs mt-1 font-medium">{bed.patientName}</p>}
-                      </CardContent>
-                    </Card>
-                  );
-                })}
-              </div>
+
+              {sortedBlocks.map((blockName) => {
+                const floors = hierarchy[blockName];
+                const sortedFloors = Object.keys(floors).map(Number).sort((a, b) => a - b);
+                const blockBeds = Object.values(floors).flatMap((f) => Object.values(f).flat());
+                const blockOccupied = blockBeds.filter((b) => b.status === "occupied").length;
+                const blockAvailable = blockBeds.filter((b) => b.status === "available").length;
+
+                return (
+                  <Collapsible key={blockName} defaultOpen>
+                    <CollapsibleTrigger className="flex items-center gap-3 w-full p-3 rounded-lg bg-primary/5 hover:bg-primary/10 transition-colors border border-primary/20 group">
+                      <ChevronDown className="h-5 w-5 text-primary transition-transform group-data-[state=closed]:-rotate-90" />
+                      <Building2 className="h-5 w-5 text-primary" />
+                      <span className="font-semibold text-lg">{blockName}</span>
+                      <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
+                        <span>{blockBeds.length} beds</span>
+                        <Badge variant="outline" className="bg-green-50 text-green-700 border-green-200">{blockAvailable} available</Badge>
+                        <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200">{blockOccupied} occupied</Badge>
+                      </div>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="ml-4 mt-2 space-y-2">
+                      {sortedFloors.map((floorNum) => {
+                        const wards = floors[floorNum];
+                        const sortedWards = Object.keys(wards).sort();
+                        const floorBeds = Object.values(wards).flat();
+                        const floorOccupied = floorBeds.filter((b) => b.status === "occupied").length;
+                        const floorAvailable = floorBeds.filter((b) => b.status === "available").length;
+
+                        return (
+                          <Collapsible key={floorNum} defaultOpen>
+                            <CollapsibleTrigger className="flex items-center gap-3 w-full p-2.5 rounded-md bg-blue-50/50 hover:bg-blue-50 transition-colors border border-blue-100 group">
+                              <ChevronDown className="h-4 w-4 text-blue-600 transition-transform group-data-[state=closed]:-rotate-90" />
+                              <Layers className="h-4 w-4 text-blue-600" />
+                              <span className="font-medium">Floor {floorNum}</span>
+                              <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+                                <span>{floorBeds.length} beds</span>
+                                <span className="text-green-600">{floorAvailable} avail</span>
+                                <span className="text-red-600">{floorOccupied} occ</span>
+                              </div>
+                            </CollapsibleTrigger>
+                            <CollapsibleContent className="ml-4 mt-2 space-y-3">
+                              {sortedWards.map((wardName) => {
+                                const wardBeds = wards[wardName];
+                                return (
+                                  <div key={wardName} className="border rounded-lg p-3">
+                                    <div className="flex items-center gap-2 mb-3">
+                                      <DoorOpen className="h-4 w-4 text-muted-foreground" />
+                                      <span className="font-medium text-sm">{wardName}</span>
+                                      <span className="text-xs text-muted-foreground">({wardBeds.length} beds)</span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                                      {wardBeds.map((bed) => {
+                                        const isClickable = bed.status === "occupied" && !!bed.admissionId;
+                                        return (
+                                          <Card
+                                            key={bed.id}
+                                            className={`border-2 ${bedStatusColor[bed.status] || ""} ${isClickable ? "cursor-pointer hover:shadow-md hover:scale-[1.02] transition-all" : ""}`}
+                                            data-testid={`bed-card-${bed.id}`}
+                                            onClick={() => { if (isClickable && bed.admissionId) navigate(`/ipd/patient/${bed.admissionId}`); }}
+                                          >
+                                            <CardContent className="p-2.5 text-center">
+                                              <BedDouble className="h-4 w-4 mx-auto mb-1" />
+                                              <p className="font-semibold text-xs">{bed.bedNumber}</p>
+                                              {bed.patientName && (
+                                                <p className="text-[11px] mt-1 font-medium truncate" title={bed.patientName}>{bed.patientName}</p>
+                                              )}
+                                              {bed.doctorName && (
+                                                <p className="text-[10px] text-muted-foreground truncate flex items-center justify-center gap-0.5" title={`Dr. ${bed.doctorName}`}>
+                                                  <Stethoscope className="h-2.5 w-2.5 inline-block flex-shrink-0" />
+                                                  Dr. {bed.doctorName}
+                                                </p>
+                                              )}
+                                            </CardContent>
+                                          </Card>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </CollapsibleContent>
+                          </Collapsible>
+                        );
+                      })}
+                    </CollapsibleContent>
+                  </Collapsible>
+                );
+              })}
             </div>
           )}
         </TabsContent>

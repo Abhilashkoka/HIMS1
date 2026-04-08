@@ -9,6 +9,8 @@ import { casesTable } from "./cases";
 export const wardsTable = pgTable("wards", {
   id: serial("id").primaryKey(),
   name: varchar("name", { length: 100 }).notNull(),
+  block: varchar("block", { length: 50 }),
+  floor: integer("floor"),
   departmentId: integer("department_id").references(() => departmentsTable.id),
   totalBeds: integer("total_beds").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

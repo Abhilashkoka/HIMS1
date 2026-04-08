@@ -13,9 +13,17 @@ export interface Bed {
   wardId: number;
   /** @nullable */
   wardName?: string | null;
+  /** @nullable */
+  block?: string | null;
+  /** @nullable */
+  floor?: number | null;
   status: BedStatus;
   /** @nullable */
   patientId?: number | null;
   /** @nullable */
   patientName?: string | null;
+  /** @nullable */
+  doctorName?: string | null;
+  /** @nullable */
+  admissionId?: number | null;
 }

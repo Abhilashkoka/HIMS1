@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql } from "drizzle-orm";
+import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
 import {
   ListIpdAdmissionsQueryParams,
@@ -197,16 +197,25 @@ router.get("/ipd/beds", async (req, res): Promise<void> => {
       bedNumber: bedsTable.bedNumber,
       wardId: bedsTable.wardId,
       wardName: wardsTable.name,
+      block: wardsTable.block,
+      floor: wardsTable.floor,
       status: bedsTable.status,
       patientId: bedsTable.patientId,
       patientName: sql<string>`CASE WHEN ${patientsTable.id} IS NOT NULL THEN concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName}) ELSE NULL END`,
+      doctorName: sql<string>`CASE WHEN ${ipdAdmissionsTable.doctorId} IS NOT NULL THEN concat(${doctorsTable.firstName}, ' ', ${doctorsTable.lastName}) ELSE NULL END`,
+      admissionId: ipdAdmissionsTable.id,
     })
     .from(bedsTable)
     .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
-    .leftJoin(patientsTable, eq(bedsTable.patientId, patientsTable.id));
+    .leftJoin(patientsTable, eq(bedsTable.patientId, patientsTable.id))
+    .leftJoin(
+      ipdAdmissionsTable,
+      sql`${ipdAdmissionsTable.bedId} = ${bedsTable.id} AND ${ipdAdmissionsTable.status} = 'admitted'`
+    )
+    .leftJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id));
 
   const beds = conditions.length > 0
-    ? await baseQuery.where(conditions[0])
+    ? await baseQuery.where(and(...conditions))
     : await baseQuery;
 
   res.json(ListBedsResponse.parse(beds));

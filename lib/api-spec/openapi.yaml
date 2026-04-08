@@ -3096,6 +3096,10 @@ components:
           type: integer
         wardName:
           type: ["string", "null"]
+        block:
+          type: ["string", "null"]
+        floor:
+          type: ["integer", "null"]
         status:
           type: string
           enum: [available, occupied, maintenance]
@@ -3103,6 +3107,10 @@ components:
           type: ["integer", "null"]
         patientName:
           type: ["string", "null"]
+        doctorName:
+          type: ["string", "null"]
+        admissionId:
+          type: ["integer", "null"]
       required:
         - id
         - bedNumber

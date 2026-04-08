@@ -52,6 +52,7 @@ The frontend employs a Swiss minimalist design with a pastel color palette (blue
 - **Cold Chain & Storage Condition Tracking**: Monitors temperature/humidity across Storage Zones, logs temperatures, detects breaches, and assesses impact. Includes IoT sensor hook.
 - **Demand Forecasting & Auto-Indent**: Provides consumption forecasts, PAR level management, dead stock detection, and auto-generation of draft indents.
 - **Budget Control Module**: Governs procurement budgets with allocation, real-time utilization tracking, budget gates on indents, mid-year revision workflow, and utilization dashboards.
+- **IPD Bed Management Hierarchy**: Beds are displayed in a Block → Floor → Ward hierarchy with collapsible sections. The `wards` table has `block` (varchar) and `floor` (integer) columns. Each bed card shows bed number, patient name, and attending doctor name. Occupied beds are clickable and navigate to the patient's IPD overview. The beds API returns `block`, `floor`, `doctorName`, and `admissionId` via joins with wards, ipd_admissions, and doctors tables.
 - **Authentication & Authorization Module**: JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 - **Administration / Master Setup Module**: Dedicated `/admin` page for Organization Profile, Branch Management, User Management, and Department Master.
 

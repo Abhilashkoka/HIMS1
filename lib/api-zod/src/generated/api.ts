@@ -916,9 +916,13 @@ export const ListBedsResponseItem = zod.object({
   bedNumber: zod.string(),
   wardId: zod.number(),
   wardName: zod.string().nullish(),
+  block: zod.string().nullish(),
+  floor: zod.number().nullish(),
   status: zod.enum(["available", "occupied", "maintenance"]),
   patientId: zod.number().nullish(),
   patientName: zod.string().nullish(),
+  doctorName: zod.string().nullish(),
+  admissionId: zod.number().nullish(),
 });
 export const ListBedsResponse = zod.array(ListBedsResponseItem);
 
@@ -947,9 +951,13 @@ export const UpdateBedResponse = zod.object({
   bedNumber: zod.string(),
   wardId: zod.number(),
   wardName: zod.string().nullish(),
+  block: zod.string().nullish(),
+  floor: zod.number().nullish(),
   status: zod.enum(["available", "occupied", "maintenance"]),
   patientId: zod.number().nullish(),
   patientName: zod.string().nullish(),
+  doctorName: zod.string().nullish(),
+  admissionId: zod.number().nullish(),
 });
 
 /**
