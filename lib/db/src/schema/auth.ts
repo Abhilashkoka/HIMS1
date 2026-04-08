@@ -90,13 +90,13 @@ export type UserRole = (typeof ROLES)[number];
 
 export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   org_admin: ["*"],
-  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "hr", "settings", "billing", "ot"],
-  doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "ot"],
+  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot"],
+  doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "pharmacy", "ot"],
   nurse: ["dashboard", "patients", "ipd", "opd", "vitals", "appointments"],
   receptionist: ["dashboard", "patients", "opd", "appointments", "billing"],
-  pharmacist: ["dashboard", "prescriptions", "inventory"],
+  pharmacist: ["dashboard", "prescriptions", "inventory", "pharmacy"],
   lab_tech: ["dashboard", "pathology", "radiology", "lab_reports"],
-  store_keeper: ["dashboard", "inventory"],
+  store_keeper: ["dashboard", "inventory", "pharmacy"],
   accountant: ["dashboard", "billing", "hr"],
 };
 

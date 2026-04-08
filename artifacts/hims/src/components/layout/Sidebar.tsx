@@ -17,6 +17,7 @@ import {
   Shield,
   Wallet,
   Smartphone,
+  Pill,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -44,6 +45,7 @@ const MODULE_MAP: Record<string, string> = {
   "/radiology": "radiology",
   "/doctors": "doctors",
   "/inventory": "inventory",
+  "/pharmacy": "pharmacy",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -61,6 +63,7 @@ const navigation = [
   { name: "Radiology", href: "/radiology", icon: ScanLine },
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Inventory", href: "/inventory", icon: Package },
+  { name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Administration", href: "/admin", icon: Shield },

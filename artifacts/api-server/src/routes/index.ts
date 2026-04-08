@@ -22,6 +22,7 @@ import inventoryRouter from "./inventory";
 import budgetRouter from "./budget";
 import authRouter from "./auth";
 import adminRouter from "./admin";
+import pharmacyRouter from "./pharmacy";
 
 const router: IRouter = Router();
 
@@ -48,5 +49,6 @@ router.use(aiRouter);
 router.use(hrRouter);
 router.use(inventoryRouter);
 router.use(budgetRouter);
+router.use(pharmacyRouter);
 
 export default router;

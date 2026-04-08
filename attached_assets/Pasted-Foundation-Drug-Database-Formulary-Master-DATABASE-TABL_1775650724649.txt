@@ -1,0 +1,52 @@
+Foundation — Drug Database & Formulary Master
+
+DATABASE TABLES:
+- drug_master (id, org_id, brand_name, generic_name, manufacturer, 
+  drug_category_id FK, dosage_form: tablet | capsule | syrup | injection | 
+  cream | drops | inhaler | patch | powder | solution,
+  strength, unit_of_measure, hsn_code, gst_rate, mrp, 
+  schedule_type: OTC | G | H | H1 | X | narcotic | psychotropic,
+  is_habit_forming: bool, is_cold_chain: bool, 
+  storage_condition, reorder_level, min_stock, max_stock,
+  is_formulary: bool, formulary_notes, is_active: bool)
+
+- drug_categories (id, org_id, name, parent_category_id nullable,
+  examples: Antibiotics | Analgesics | Antidiabetics | Cardiovascular | 
+  Vitamins | Vaccines | Biologics | Oncology | Psychotropics)
+
+- generic_brand_mapping (id, generic_name, brand_name, manufacturer, 
+  strength, form, is_preferred_generic: bool)
+
+- drug_interactions (id, drug_a_generic, drug_b_generic, 
+  severity: mild | moderate | severe | contraindicated,
+  interaction_description, clinical_effect, management_recommendation)
+
+- drug_allergies_db (id, drug_generic, allergen_class, 
+  cross_reactivity_drugs JSON, reaction_type, severity)
+
+- rack_locations (id, branch_id, rack_code, shelf, bin, 
+  zone_type: ambient | refrigerated | frozen | narcotic_safe,
+  capacity, current_occupancy)
+
+- drug_rack_mapping (id, drug_master_id FK, branch_id, rack_location_id FK,
+  primary_location: bool)
+
+FEATURES:
+- Drug master creation with all fields above
+- Bulk drug import via Excel/CSV with template download
+- Generic-brand cross-reference lookup
+- Drug interaction database seeded with common interactions 
+  (load standard WHO/Indian drug interaction dataset or allow manual entry)
+- Allergen class mapping for allergy checking
+- Rack/bin location assignment per drug per branch
+- Formulary management: mark drugs as in-formulary; non-formulary drugs 
+  require override with reason
+- Drug category hierarchy (e.g., Antibiotics → Penicillins → Amoxicillin)
+- Schedule classification enforced across all dispensing workflows
+
+UI:
+- Drug master list with search by brand/generic/category/schedule
+- Drug detail page: tabs for Details | Interactions | Stock | Rack Location | History
+- Formulary management screen (toggle in/out of formulary with notes)
+- Rack location map (visual grid of racks with occupancy status)
+- Interaction checker tool: input two or more drugs → show interaction matrix

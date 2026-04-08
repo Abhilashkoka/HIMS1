@@ -69,7 +69,7 @@ The frontend employs a Swiss minimalist design with a pastel color palette (blue
 
 ## Raw SQL Tables (not in Drizzle schema)
 These tables exist in the database but are managed via raw SQL, not Drizzle schema:
-`stock_count_schedules`, `stock_count_sheets`, `stock_count_approvals`, `consumption_history`, `par_levels`, `auto_indents`, `dead_stock_flags`, `assets`, `asset_amc`, `asset_maintenance`, `asset_depreciation_schedule`, `consignment_agreements`, `consignment_items`, `consignment_receipts`, `consignment_consumption`, `consignment_invoices`, `drug_licenses`, `schedule_classifications`, `controlled_substance_register`, `prescription_links`, `storage_zones`, `item_storage_zone_mapping`, `temperature_logs`, `cold_chain_alerts`, `patient_embeddings`, `inv_pos_transactions`, `inv_accounts_payable`, `inv_billing_queue`, `recall_notices`, `recall_branch_actions`
+`stock_count_schedules`, `stock_count_sheets`, `stock_count_approvals`, `consumption_history`, `par_levels`, `auto_indents`, `dead_stock_flags`, `assets`, `asset_amc`, `asset_maintenance`, `asset_depreciation_schedule`, `consignment_agreements`, `consignment_items`, `consignment_receipts`, `consignment_consumption`, `consignment_invoices`, `drug_licenses`, `schedule_classifications`, `controlled_substance_register`, `prescription_links`, `storage_zones`, `item_storage_zone_mapping`, `temperature_logs`, `cold_chain_alerts`, `patient_embeddings`, `inv_pos_transactions`, `inv_accounts_payable`, `inv_billing_queue`, `recall_notices`, `recall_branch_actions`, `drug_categories`, `drug_master`, `generic_brand_mapping`, `drug_interactions`, `drug_allergies_db`, `rack_locations`, `drug_rack_mapping`
 
 ## Inventory Column Names
 - `inv_items`: `name` (NOT `item_name`), `item_code` (NOT `sku`), `unit_of_measure`
@@ -88,6 +88,19 @@ Recalls tab in Inventory for product recall and lot management:
 - **Reports**: Active Recall Dashboard, Recall Register with filters, Recall History Report.
 - **Tables**: `recall_notices`, `recall_branch_actions`
 - **API Routes**: `/api/inventory/recalls/*` (dashboard/stats, check-batch, report/history, CRUD, branch-action, verify-branch, resolve, patient-impact)
+
+## Pharmacy Module (Drug Database & Formulary Master)
+Accessible at `/pharmacy` route. Full drug database management with 7 tabs:
+- **Drug Master**: CRUD for drugs with search/filter by category, schedule, formulary status. Drug detail dialog with 4 sub-tabs (Details, Interactions, Alternatives, Rack Location). Bulk import via JSON.
+- **Categories**: Tree view of drug categories (parent-child hierarchy). CRUD with parent category selection.
+- **Formulary**: Toggle drugs in/out of formulary with filter buttons (All, In Formulary, Non-Formulary).
+- **Interactions DB**: CRUD for drug-drug interactions with severity levels (severe/moderate/minor).
+- **Interaction Checker**: Select 2+ drugs via native HTML selects to check for known interactions and allergy cross-reactivity. Uses base-name fuzzy matching for drug names.
+- **Allergies DB**: CRUD for drug allergy/cross-reactivity database.
+- **Rack Locations**: Visual rack/shelf/bin grid map with zone type badges and occupancy bars. CRUD for racks and drug-rack mappings.
+- **Tables**: `drug_categories`, `drug_master`, `generic_brand_mapping`, `drug_interactions`, `drug_allergies_db`, `rack_locations`, `drug_rack_mapping`
+- **API Routes**: `/api/pharmacy/*` (drugs, categories, formulary, interactions, check-interactions, allergies, racks, rack-mappings, stats, bulk-import)
+- **Permissions**: `branch_admin`, `doctor`, `pharmacist`, `store_keeper`, `org_admin`
 
 ## Mobile PWA
 Progressive Web App accessible at `/mobile` route (outside desktop Layout wrapper, no sidebar). Features:
