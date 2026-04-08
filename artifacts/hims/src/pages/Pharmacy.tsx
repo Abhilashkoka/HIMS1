@@ -18,6 +18,7 @@ import OtcSales from "./OtcSales";
 import PharmacyBilling from "./PharmacyBilling";
 import PharmacyReturns from "./PharmacyReturns";
 import PharmacyInventory from "./PharmacyInventory";
+import PharmacyCounselling from "./PharmacyCounselling";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -53,7 +54,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -62,6 +63,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "billing", label: "Billing & Insurance", icon: ArrowRight },
   { id: "returns", label: "Returns & Refunds", icon: Download },
   { id: "inventory", label: "Inventory", icon: Package },
+  { id: "counselling", label: "Counselling", icon: Shield },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
   { id: "categories", label: "Categories", icon: ListTree },
@@ -125,6 +127,7 @@ export default function Pharmacy() {
       {tab === "billing" && <PharmacyBilling />}
       {tab === "returns" && <PharmacyReturns />}
       {tab === "inventory" && <PharmacyInventory />}
+      {tab === "counselling" && <PharmacyCounselling />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
       {tab === "categories" && <CategoriesTab />}

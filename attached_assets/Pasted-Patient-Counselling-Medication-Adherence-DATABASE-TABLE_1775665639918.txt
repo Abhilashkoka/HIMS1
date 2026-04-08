@@ -1,0 +1,47 @@
+Patient Counselling & Medication Adherence
+
+DATABASE TABLES:
+- counselling_sessions (id, patient_id FK, dispense_order_id FK, branch_id,
+  pharmacist_id FK, counselling_date,
+  drugs_counselled JSON (drug_id, points_covered JSON),
+  patient_understanding_level: good | partial | poor,
+  language_used, follow_up_required: bool, follow_up_date nullable,
+  notes, duration_minutes)
+
+- medication_reminders (id, patient_id FK, drug_master_id FK,
+  dispense_order_id FK, reminder_times JSON (array of HH:MM),
+  start_date, end_date, channel: sms | whatsapp | app_push,
+  is_active: bool, last_sent_at)
+
+- patient_feedback (id, patient_id FK, dispense_order_id FK, branch_id,
+  rating: 1-5, feedback_text, submitted_at)
+
+FEATURES:
+- Counselling checklist per drug category:
+  * Antibiotics: complete full course, do not share
+  * Inhalers: demonstration of technique, spacer usage
+  * Insulin: injection technique, storage, hypoglycemia management
+  * Anticoagulants: bleeding signs, food interactions (warfarin + vitamin K)
+  * Steroids: do not stop abruptly, side effects
+  * Custom checklists configurable per drug or drug category
+- Counselling session recording with patient comprehension level
+- Language selection (English, Telugu, Hindi — for Andhra Pradesh context)
+- Medication reminder setup:
+  * Patient opts in for SMS/WhatsApp reminders
+  * Reminders sent at scheduled dose times for chronic medications
+  * Refill reminder: 3 days before estimated medicine finish date
+- Adherence tracking: 
+  * For chronic disease patients (diabetics, hypertensive, cardiac)
+  * Track refill history → calculate medication possession ratio (MPR)
+  * Low adherence flag → pharmacist follow-up call prompt
+- Patient feedback collection: star rating + comment after dispense
+  * Negative feedback (1-2 stars) → auto-alert to branch_manager
+- WhatsApp integration hook: 
+  POST /api/notifications/whatsapp — sends prescription ready, reminder, refill alerts
+
+UI:
+- Counselling checklist modal during dispensing (per drug, collapsible)
+- Patient counselling history page
+- Medication reminder setup form (after dispense, before handover)
+- Adherence dashboard (for chronic patients — grid showing refill regularity)
+- Feedback collection screen (shown on patient-facing display or sent via SMS link)
