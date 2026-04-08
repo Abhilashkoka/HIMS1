@@ -1,0 +1,45 @@
+Narcotic & Controlled Substance Register
+
+(Extends existing Stage 15 from Inventory Module — pharmacy-specific enhancements)
+
+DATABASE TABLES:
+- narcotic_register (id, branch_id, drug_master_id FK, batch_no,
+  transaction_type: receipt | issue | return | destruction | transfer,
+  transaction_date, transaction_time,
+  qty_in, qty_out, balance_qty,
+  patient_id FK nullable, patient_name, patient_age,
+  prescription_number, doctor_name, doctor_reg_number,
+  witness_name, witness_designation,
+  dispense_order_id FK nullable,
+  entered_by, entered_at,
+  is_locked: bool (true after entry — no edits allowed),
+  correction_note nullable, correction_by nullable)
+
+- narcotic_stock_reconciliation (id, branch_id, drug_master_id FK,
+  reconciliation_date, system_balance, physical_balance, variance,
+  reconciled_by, witnessed_by, remarks)
+
+FEATURES:
+- Every Schedule X / narcotic / psychotropic transaction MUST create a register entry
+- Register is write-once: entries cannot be edited after submission; 
+  corrections require new entry with cross-reference and dual signature
+- Auto-running balance per drug per batch per branch
+- Mandatory fields enforced: prescription number, doctor reg number, 
+  patient details, witness name for every issue
+- Daily/monthly physical reconciliation: pharmacist enters physical count → 
+  system shows variance → requires witness sign-off
+- Variance alert: if system balance ≠ physical balance → immediate alert to 
+  branch_manager and compliance_officer
+- Print register in government-prescribed format:
+  * Narcotic Register (Form 6 under NDPS Rules)
+  * Columns: Date | Patient | Doctor | Prescription No | Qty Received | Qty Issued | Balance
+  * Each page numbered; register can be exported as PDF for inspection
+- Annual return preparation (Form 1 under NDPS Act — annual narcotic consumption report)
+- Destruction record: for expired/damaged narcotics — requires two witnesses, 
+  destruction method, and regulatory notification
+
+UI:
+- Narcotic register as formal ledger table (read-only rows after submission)
+- Daily reconciliation entry form with witness field
+- Print register button (generates multi-page PDF in legal format)
+- Variance alert dashboard widget
