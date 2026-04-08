@@ -111,12 +111,12 @@ export default function IpdModule() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-ipd-title">IPD Module</h1>
           <p className="text-muted-foreground">Ward management, bed allocation, and admissions.</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={open} onOpenChange={(v) => { if (!v) setForm({ patientId: "", doctorId: "", bedId: "", diagnosis: "", notes: "" }); setOpen(v); }}>
           <DialogTrigger asChild>
-            <Button data-testid="button-new-admission"><UserPlus className="h-4 w-4 mr-2" /> Admit Patient</Button>
+            <Button data-testid="button-new-admission" onClick={() => setForm({ patientId: "", doctorId: "", bedId: "", diagnosis: "", notes: "" })}><UserPlus className="h-4 w-4 mr-2" /> Admit Patient</Button>
           </DialogTrigger>
           <DialogContent>
-            <DialogHeader><DialogTitle>New Admission</DialogTitle></DialogHeader>
+            <DialogHeader><DialogTitle>{form.bedId ? `Admit Patient to Bed ${beds?.find(b => String(b.id) === form.bedId)?.bedNumber || form.bedId}` : "New Admission"}</DialogTitle></DialogHeader>
             <div className="space-y-4 pt-4">
               <div className="space-y-2">
                 <Label>Patient</Label>
@@ -141,7 +141,7 @@ export default function IpdModule() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label>Bed (Optional)</Label>
+                <Label>Bed</Label>
                 <Select value={form.bedId} onValueChange={(v) => setForm({ ...form, bedId: v })}>
                   <SelectTrigger data-testid="select-admit-bed"><SelectValue placeholder="Select bed" /></SelectTrigger>
                   <SelectContent>
@@ -240,13 +240,22 @@ export default function IpdModule() {
                                     </div>
                                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
                                       {wardBeds.map((bed) => {
-                                        const isClickable = bed.status === "occupied" && !!bed.admissionId;
+                                        const isOccupiedClickable = bed.status === "occupied" && !!bed.admissionId;
+                                        const isAvailableClickable = bed.status === "available";
+                                        const isClickable = isOccupiedClickable || isAvailableClickable;
                                         return (
                                           <Card
                                             key={bed.id}
                                             className={`border-2 ${bedStatusColor[bed.status] || ""} ${isClickable ? "cursor-pointer hover:shadow-md hover:scale-[1.02] transition-all" : ""}`}
                                             data-testid={`bed-card-${bed.id}`}
-                                            onClick={() => { if (isClickable && bed.admissionId) navigate(`/ipd/patient/${bed.admissionId}`); }}
+                                            onClick={() => {
+                                              if (isOccupiedClickable && bed.admissionId) {
+                                                navigate(`/ipd/patient/${bed.admissionId}`);
+                                              } else if (isAvailableClickable) {
+                                                setForm({ patientId: "", doctorId: "", bedId: String(bed.id), diagnosis: "", notes: "" });
+                                                setOpen(true);
+                                              }
+                                            }}
                                           >
                                             <CardContent className="p-2.5 text-center">
                                               <BedDouble className="h-4 w-4 mx-auto mb-1" />
