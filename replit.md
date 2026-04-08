@@ -186,3 +186,12 @@ Dedicated `/admin` page for:
 - **PDF Generation**: `pdfkit`, `bwip-js`
 - **Authentication**: `bcryptjs`, `jsonwebtoken`
 - **SMS Integration**: Twilio
+
+# Development Notes
+
+## Post-Merge Script
+`scripts/post-merge.sh` runs `pnpm install --frozen-lockfile` only. Drizzle push is NOT used because many tables are created via raw SQL (not in the Drizzle schema) and Drizzle's interactive prompt hangs. All new tables must be created via raw SQL in the backend or seed scripts.
+
+## Raw SQL Tables (not in Drizzle schema)
+These tables exist in the database but are managed via raw SQL, not Drizzle schema:
+`stock_count_schedules`, `stock_count_sheets`, `stock_count_approvals`, `consumption_history`, `par_levels`, `auto_indents`, `dead_stock_flags`, `assets`, `asset_amc`, `asset_maintenance`, `asset_depreciation_schedule`, `consignment_agreements`, `consignment_items`, `consignment_receipts`, `consignment_consumption`, `consignment_invoices`, `drug_licenses`, `schedule_classifications`, `controlled_substance_register`, `prescription_links`, `storage_zones`, `item_storage_zone_mapping`, `temperature_logs`, `cold_chain_alerts`, `patient_embeddings`, `inv_pos_transactions`, `inv_accounts_payable`, `inv_billing_queue`
