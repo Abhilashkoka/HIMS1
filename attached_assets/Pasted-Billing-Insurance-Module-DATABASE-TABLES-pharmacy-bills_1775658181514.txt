@@ -1,0 +1,65 @@
+Billing & Insurance Module
+
+DATABASE TABLES:
+- pharmacy_bills (id, org_id, branch_id, bill_number AUTO,
+  patient_id FK, prescription_id FK nullable,
+  bill_type: OPD | IPD | retail | insurance,
+  admission_id FK nullable (for IPD — links to existing IPD admission),
+  items JSON (drug, batch, qty, mrp, discount, gst, amount),
+  subtotal, discount, gst_amount, net_amount, 
+  payment_status: paid | credit | insurance_pending | partially_paid,
+  payment_mode, payment_reference,
+  tpa_id FK nullable, policy_number, preauth_code,
+  created_by, created_at)
+
+- tpa_insurance_master (id, org_id, tpa_name, insurance_company, 
+  contact_person, phone, email, empanelment_number,
+  claim_submission_mode: online | offline,
+  payment_cycle_days, is_active)
+
+- insurance_claims (id, pharmacy_bill_id FK, tpa_id FK,
+  claim_number, claim_amount, approved_amount, 
+  rejected_amount, rejection_reason,
+  status: submitted | under_review | approved | partially_approved | 
+          rejected | paid,
+  submitted_at, approved_at, paid_at)
+
+- credit_accounts (id, org_id, account_name, account_type: corporate | govt | staff,
+  credit_limit, current_outstanding, payment_cycle_days,
+  contact_person, phone, is_active)
+
+FEATURES:
+- HOSPITAL IPD MODE:
+  * Pharmacy charges auto-post to patient's running IPD bill via billing API hook
+    POST /api/billing/patient/{admission_id}/add_charges
+  * Pharmacy items visible in patient's consolidated bill
+  * Medicines issued during IPD auto-deducted from pharmacy stock
+  * At discharge, unused medicines returned and credited back
+
+- HOSPITAL OPD / RETAIL MODE:
+  * Immediate counter billing with GST invoice
+  * Print thermal receipt or A4 GST invoice
+  
+- Insurance/TPA workflow:
+  * Pre-authorization request generation
+  * Bill tagging with TPA and policy details
+  * Claim package generation (bill + prescription + patient details PDF)
+  * Claim status tracking and follow-up
+  * Partial approval handling: patient pays balance
+
+- Corporate/Staff credit accounts:
+  * Bill against credit account
+  * Monthly statement generation
+  * Payment collection and ledger update
+
+- Discount management:
+  * Staff discount (configurable %)
+  * Senior citizen discount
+  * Loyalty points earning and redemption
+  * Scheme-based discounts (buy X get Y, flat % on category)
+
+UI:
+- IPD pharmacy charges view (within existing IPD module context)
+- Insurance claim tracker with status pipeline
+- Credit account ledger
+- Bill reprint and duplicate invoice generation

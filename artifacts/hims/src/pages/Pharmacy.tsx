@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import DispensingCounter from "./DispensingCounter";
 import OtcSales from "./OtcSales";
+import PharmacyBilling from "./PharmacyBilling";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -50,12 +51,13 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
   { id: "dispensing", label: "Dispensing", icon: FileSpreadsheet },
   { id: "otc", label: "OTC Sales", icon: Eye },
+  { id: "billing", label: "Billing & Insurance", icon: ArrowRight },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
   { id: "categories", label: "Categories", icon: ListTree },
@@ -116,6 +118,7 @@ export default function Pharmacy() {
       {tab === "prescriptions" && <PrescriptionsTab />}
       {tab === "dispensing" && <DispensingCounter />}
       {tab === "otc" && <OtcSales />}
+      {tab === "billing" && <PharmacyBilling />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
       {tab === "categories" && <CategoriesTab />}

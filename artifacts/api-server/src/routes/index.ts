@@ -23,6 +23,7 @@ import budgetRouter from "./budget";
 import authRouter from "./auth";
 import adminRouter from "./admin";
 import pharmacyRouter from "./pharmacy";
+import pharmacyBillingRouter from "./pharmacy-billing";
 
 const router: IRouter = Router();
 
@@ -50,5 +51,6 @@ router.use(hrRouter);
 router.use(inventoryRouter);
 router.use(budgetRouter);
 router.use(pharmacyRouter);
+router.use(pharmacyBillingRouter);
 
 export default router;
