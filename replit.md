@@ -39,6 +39,7 @@ The frontend employs a Swiss minimalist design with a pastel color palette (blue
 - **Billing System**: Auto-generated bills with JSONB items, payment tracking, invoice generation.
 - **Government ID & Case System**: Integration of `aadhaarNumber` and `abhaId`; `cases` table for sequential numbering.
 - **Pathology LIS - Result Entry & QC**: Age/gender-adjusted reference ranges, delta checks, two-level authorization, QC Log, Critical Value Alerts, PDF report generation.
+- **Pathology Module Consolidation**: All pathology analytics, reports, and critical alerts consolidated into `/pathology` page. Analytics tab with KPI cards + 6 charts via `/api/pathology/analytics`. Reports tab includes embedded lab reports. Critical Alerts tab accessible via `?tab=alerts`. Dashboard links to it via a small badge. Standalone Lab Reports page removed; API endpoints remain for IPD/Consultation/PatientDetail.
 - **Human Resources Module**: Employee Master, Attendance, Leave, Payroll, Duty Roster, Recruitment, Training, Compliance, Separation, Analytics, and Performance Appraisal.
 - **Inventory Management System**: Item Master, Vendors, Indents/Purchase Requisitions, Purchase Orders, Goods Receipt Note (GRN), Stock Ledger & Balance, Stock Transfers, Stock Issuance, Department Returns, Expiry Tracking, Disposal. Includes 12 standard reports and Indian GST compliance module with 6 dedicated reports.
 - **Integration Hooks**: APIs under `/api/inventory/integration/` for connecting inventory with other modules.

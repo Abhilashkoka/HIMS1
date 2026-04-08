@@ -34,6 +34,8 @@ import {
   useListPatients,
   useListDoctors,
   useListCases,
+  useGetPathologyAnalytics,
+  useListLabReports,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -79,7 +81,13 @@ import {
   RefreshCw,
   BarChart3,
   TrendingUp,
+  DollarSign,
+  XCircle,
+  ShieldCheck,
+  Filter,
+  Target,
 } from "lucide-react";
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell, Legend } from "recharts";
 
 const statusColors: Record<string, string> = {
   pending: "bg-amber-50 text-amber-700 border-amber-200",
@@ -115,7 +123,8 @@ function mutOpts(toast: any, qc: any, successMsg: string, keys: string[], extra?
 }
 
 export default function Pathology() {
-  const [activeTab, setActiveTab] = useState("orders");
+  const initialTab = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("tab") || "orders" : "orders";
+  const [activeTab, setActiveTab] = useState(initialTab);
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -234,6 +243,10 @@ export default function Pathology() {
               </span>
             )}
           </TabsTrigger>
+          <TabsTrigger value="analytics" className="gap-1.5">
+            <TrendingUp className="h-3.5 w-3.5" />
+            Analytics
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="orders" className="mt-4">
@@ -265,6 +278,9 @@ export default function Pathology() {
         </TabsContent>
         <TabsContent value="alerts" className="mt-4">
           <AlertsTab toast={toast} qc={qc} alerts={alerts} />
+        </TabsContent>
+        <TabsContent value="analytics" className="mt-4">
+          <AnalyticsTab />
         </TabsContent>
       </Tabs>
     </div>
@@ -1995,6 +2011,95 @@ function ReportsTab({ toast, qc, reports, orders }: any) {
           </div>
         </DialogContent>
       </Dialog>
+
+      <LabReportsSection />
+    </div>
+  );
+}
+
+function LabReportsSection() {
+  const [searchTerm, setSearchTerm] = useState("");
+  const { data: labReports, isLoading } = useListLabReports();
+
+  const filteredReports = labReports?.filter(report =>
+    report.patientName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    report.testName.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  const getStatusBadge = (status: string) => {
+    switch (status) {
+      case "completed": return <Badge className="bg-green-50 text-green-700 border-green-200 text-[10px]">Completed</Badge>;
+      case "processing": return <Badge className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]">Processing</Badge>;
+      default: return <Badge variant="secondary" className="text-[10px]">Pending</Badge>;
+    }
+  };
+
+  return (
+    <div className="mt-6 border-t pt-4">
+      <div className="flex items-center justify-between mb-3">
+        <p className="text-xs font-semibold text-foreground flex items-center gap-1">
+          <FlaskConical className="h-3.5 w-3.5" />
+          Lab Reports (Legacy)
+        </p>
+        <div className="relative w-64">
+          <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            placeholder="Search by patient or test..."
+            className="pl-8 h-8 text-xs"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="border rounded-lg overflow-hidden">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="bg-muted/40 text-xs text-muted-foreground">
+              <th className="text-left py-2.5 px-3 font-medium">Test ID</th>
+              <th className="text-left py-2.5 px-3 font-medium">Patient</th>
+              <th className="text-left py-2.5 px-3 font-medium">Test Name</th>
+              <th className="text-left py-2.5 px-3 font-medium">Category</th>
+              <th className="text-left py-2.5 px-3 font-medium">Ordered By</th>
+              <th className="text-left py-2.5 px-3 font-medium">Date</th>
+              <th className="text-left py-2.5 px-3 font-medium">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {isLoading ? (
+              Array.from({ length: 3 }).map((_, i) => (
+                <tr key={i} className="border-t">
+                  {Array.from({ length: 7 }).map((_, j) => (
+                    <td key={j} className="py-2.5 px-3">
+                      <div className="h-4 w-20 rounded bg-muted animate-pulse" />
+                    </td>
+                  ))}
+                </tr>
+              ))
+            ) : filteredReports?.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="h-16 text-center text-xs text-muted-foreground">
+                  No lab reports found.
+                </td>
+              </tr>
+            ) : (
+              filteredReports?.map((report) => (
+                <tr key={report.id} className="border-t hover:bg-muted/20">
+                  <td className="py-2.5 px-3 font-mono text-xs">LAB-{report.id}</td>
+                  <td className="py-2.5 px-3 text-xs font-medium">{report.patientName}</td>
+                  <td className="py-2.5 px-3 text-xs">{report.testName}</td>
+                  <td className="py-2.5 px-3">
+                    <Badge variant="outline" className="text-[10px]">{report.testCategory}</Badge>
+                  </td>
+                  <td className="py-2.5 px-3 text-xs">Dr. {report.doctorName}</td>
+                  <td className="py-2.5 px-3 text-xs">{format(new Date(report.orderedAt), "MMM d, yyyy")}</td>
+                  <td className="py-2.5 px-3">{getStatusBadge(report.status)}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -2531,6 +2636,327 @@ function AlertsTab({ toast, qc, alerts }: any) {
               </div>
             </div>
           )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const ANALYTICS_DEPT_COLORS: Record<string, string> = {
+  Biochemistry: "#10b981",
+  Hematology: "#3b82f6",
+  Microbiology: "#f59e0b",
+  Histopathology: "#8b5cf6",
+  Serology: "#14b8a6",
+  Cytology: "#ec4899",
+  "Clinical Pathology": "#6366f1",
+  Immunology: "#f97316",
+};
+
+function AnalyticsTab() {
+  const [analyticsRange, setAnalyticsRange] = useState<string>("daily");
+  const { data: pathAnalytics, isLoading: pathLoading } = useGetPathologyAnalytics({ range: analyticsRange as any });
+
+  const pa = pathAnalytics as any;
+  const summary = pa?.summary || { totalSamples: 0, pending: 0, completed: 0, rejected: 0 };
+  const revenue = pa?.revenue || { totalRevenue: 0, collected: 0, pending: 0, dailyTrend: [] };
+  const qcData = pa?.qc || { pass: 0, fail: 0, passPct: 100, trends: [] };
+  const rejection = pa?.sampleRejection || { total: 0, rate: 0, reasons: [] };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <FlaskConical className="h-5 w-5 text-primary" />
+          <h3 className="text-lg font-bold">Pathology Analytics</h3>
+        </div>
+        <div className="flex gap-1 bg-muted rounded-lg p-0.5">
+          {(["daily", "weekly", "monthly"] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => setAnalyticsRange(r)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${analyticsRange === r ? "bg-white shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            >
+              {r.charAt(0).toUpperCase() + r.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {pathLoading ? (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-28 w-full rounded-lg bg-muted animate-pulse" />
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <Card className="border-l-4 border-l-blue-500">
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Samples Received</p>
+                  <TestTubes className="h-4 w-4 text-blue-500" />
+                </div>
+                <p className="text-2xl font-bold mt-1">{summary.totalSamples}</p>
+                <div className="flex gap-3 mt-1">
+                  <span className="text-[10px] text-amber-600">{summary.pending} pending</span>
+                  <span className="text-[10px] text-emerald-600">{summary.completed} done</span>
+                  <span className="text-[10px] text-red-600">{summary.rejected} rejected</span>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-l-4 border-l-emerald-500">
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Revenue Collected</p>
+                  <DollarSign className="h-4 w-4 text-emerald-500" />
+                </div>
+                <p className="text-2xl font-bold mt-1 text-emerald-600">{revenue.collected.toLocaleString("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0 })}</p>
+                <div className="flex gap-3 mt-1">
+                  <span className="text-[10px] text-muted-foreground">Total: {revenue.totalRevenue.toLocaleString("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0 })}</span>
+                  {revenue.pending > 0 && <span className="text-[10px] text-amber-600">Pending: {revenue.pending.toLocaleString("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0 })}</span>}
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-l-4 border-l-indigo-500">
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">QC Pass Rate</p>
+                  <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                </div>
+                <p className={`text-2xl font-bold mt-1 ${qcData.passPct >= 90 ? "text-emerald-600" : qcData.passPct >= 70 ? "text-amber-600" : "text-red-600"}`}>{qcData.passPct}%</p>
+                <div className="flex gap-3 mt-1">
+                  <span className="text-[10px] text-emerald-600">{qcData.pass} passed</span>
+                  <span className="text-[10px] text-red-600">{qcData.fail} failed</span>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-l-4 border-l-red-500">
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Sample Rejection Rate</p>
+                  <XCircle className="h-4 w-4 text-red-500" />
+                </div>
+                <p className={`text-2xl font-bold mt-1 ${rejection.rate <= 2 ? "text-emerald-600" : rejection.rate <= 5 ? "text-amber-600" : "text-red-600"}`}>{rejection.rate}%</p>
+                <p className="text-[10px] text-muted-foreground mt-1">{rejection.total} rejected of {summary.totalSamples} total</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">Sample Trends (7 Days)</p>
+                <div className="h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={pa?.dailySampleTrend || []} margin={{ top: 5, right: 5, left: -10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="date" tickFormatter={(v) => format(new Date(v), "MMM d")} axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <RechartsTooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px', fontSize: 12 }} />
+                      <Bar dataKey="received" name="Received" fill="#3b82f6" radius={[3, 3, 0, 0]} />
+                      <Bar dataKey="completed" name="Completed" fill="#10b981" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">Revenue Trend (7 Days)</p>
+                <div className="h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={revenue.dailyTrend || []} margin={{ top: 5, right: 5, left: -10, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="date" tickFormatter={(v) => format(new Date(v), "MMM d")} axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <RechartsTooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px', fontSize: 12 }} />
+                      <Area type="monotone" dataKey="collected" name="Collected" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
+                      <Area type="monotone" dataKey="total" name="Billed" stroke="#6366f1" strokeWidth={1.5} fillOpacity={0} strokeDasharray="4 4" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">QC Pass/Fail Trend (7 Days)</p>
+                <div className="h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={qcData.trends || []} margin={{ top: 5, right: 5, left: -10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="date" tickFormatter={(v) => format(new Date(v), "MMM d")} axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                      <RechartsTooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px', fontSize: 12 }} />
+                      <Bar dataKey="pass" name="Pass" fill="#10b981" radius={[3, 3, 0, 0]} stackId="qc" />
+                      <Bar dataKey="fail" name="Fail" fill="#ef4444" radius={[3, 3, 0, 0]} stackId="qc" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">TAT Compliance by Department</p>
+                {(pa?.tatCompliance || []).length === 0 ? (
+                  <p className="text-sm text-muted-foreground text-center py-8">No data available</p>
+                ) : (
+                  <div className="space-y-3">
+                    {(pa?.tatCompliance || []).map((dept: any, i: number) => (
+                      <div key={i}>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-medium">{dept.department}</span>
+                          <span className={`text-xs font-bold ${dept.compliancePct >= 90 ? "text-emerald-600" : dept.compliancePct >= 70 ? "text-amber-600" : "text-red-600"}`}>{dept.compliancePct}%</span>
+                        </div>
+                        <div className="h-2 w-full bg-gray-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${dept.compliancePct >= 90 ? "bg-emerald-500" : dept.compliancePct >= 70 ? "bg-amber-500" : "bg-red-500"}`}
+                            style={{ width: `${dept.compliancePct}%` }}
+                          />
+                        </div>
+                        <p className="text-[9px] text-muted-foreground mt-0.5">{dept.compliant}/{dept.total} within target</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">Most Ordered Tests</p>
+                {(pa?.testVolume || []).length === 0 ? (
+                  <p className="text-sm text-muted-foreground text-center py-8">No data available</p>
+                ) : (
+                  <div className="space-y-2 max-h-[250px] overflow-y-auto">
+                    {(pa?.testVolume || []).slice(0, 10).map((test: any, i: number) => {
+                      const maxCount = Math.max(...(pa?.testVolume || []).map((t: any) => t.count));
+                      return (
+                        <div key={i} className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground w-4 text-right">{i + 1}.</span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium truncate">{test.testName}</span>
+                              <span className="text-xs font-bold ml-2">{test.count}</span>
+                            </div>
+                            <div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden mt-0.5">
+                              <div
+                                className="h-full rounded-full bg-blue-500"
+                                style={{ width: `${(test.count / maxCount) * 100}%`, backgroundColor: ANALYTICS_DEPT_COLORS[test.department] || "#6366f1" }}
+                              />
+                            </div>
+                            <span className="text-[9px] text-muted-foreground">{test.department}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">Sample Rejection Reasons</p>
+                {rejection.reasons.length === 0 ? (
+                  <div className="text-center py-8">
+                    <CheckCircle2 className="h-8 w-8 mx-auto mb-2 text-emerald-500 opacity-40" />
+                    <p className="text-sm text-muted-foreground">No rejections</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {rejection.reasons.map((r: any, i: number) => (
+                      <div key={i} className="flex items-center justify-between p-2 rounded bg-red-50/50 border border-red-100">
+                        <span className="text-xs">{r.reason}</span>
+                        <Badge variant="outline" className="text-[10px] bg-red-100 text-red-700 border-0">{r.count}</Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">Lab Volume by Department</p>
+                {(pa?.departmentVolume || []).length === 0 ? (
+                  <p className="text-sm text-muted-foreground text-center py-8">No data available</p>
+                ) : (
+                  <div className="h-[220px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={(pa?.departmentVolume || []).map((d: any) => ({ name: d.department, value: d.count }))}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={50}
+                          outerRadius={80}
+                          paddingAngle={2}
+                          dataKey="value"
+                        >
+                          {(pa?.departmentVolume || []).map((d: any, i: number) => (
+                            <Cell key={i} fill={ANALYTICS_DEPT_COLORS[d.department] || Object.values(ANALYTICS_DEPT_COLORS)[i % Object.values(ANALYTICS_DEPT_COLORS).length]} />
+                          ))}
+                        </Pie>
+                        <RechartsTooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px', fontSize: 12 }} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4">
+                <p className="text-sm font-semibold mb-2">{analyticsRange === "monthly" ? "Monthly" : analyticsRange === "weekly" ? "Weekly" : "Daily"} Summary</p>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-blue-50 border border-blue-100">
+                    <div className="flex items-center gap-2">
+                      <TestTubes className="h-4 w-4 text-blue-600" />
+                      <span className="text-sm font-medium text-blue-800">Samples Received</span>
+                    </div>
+                    <span className="text-lg font-bold text-blue-700">{summary.totalSamples}</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-amber-50 border border-amber-100">
+                    <div className="flex items-center gap-2">
+                      <Clock className="h-4 w-4 text-amber-600" />
+                      <span className="text-sm font-medium text-amber-800">Pending</span>
+                    </div>
+                    <span className="text-lg font-bold text-amber-700">{summary.pending}</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50 border border-emerald-100">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      <span className="text-sm font-medium text-emerald-800">Completed</span>
+                    </div>
+                    <span className="text-lg font-bold text-emerald-700">{summary.completed}</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-red-50 border border-red-100">
+                    <div className="flex items-center gap-2">
+                      <XCircle className="h-4 w-4 text-red-600" />
+                      <span className="text-sm font-medium text-red-800">Rejected</span>
+                    </div>
+                    <span className="text-lg font-bold text-red-700">{summary.rejected}</span>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
         </>
       )}
     </div>

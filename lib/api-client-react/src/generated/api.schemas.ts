@@ -1884,6 +1884,68 @@ export type GetRecentActivityParams = {
   limit?: number;
 };
 
+export type ListBillsParams = {
+  patientId?: number;
+  paymentStatus?: ListBillsPaymentStatus;
+};
+
+export type ListBillsPaymentStatus =
+  (typeof ListBillsPaymentStatus)[keyof typeof ListBillsPaymentStatus];
+
+export const ListBillsPaymentStatus = {
+  pending: "pending",
+  partial: "partial",
+  paid: "paid",
+} as const;
+
+export type ListPathTestMasterParams = {
+  department?: string;
+  active?: boolean;
+};
+
+export type ListPathOrdersParams = {
+  patientId?: number;
+  status?: string;
+  priority?: string;
+};
+
+export type ListPathSamplesParams = {
+  orderId?: number;
+};
+
+export type ListPathWorkQueueParams = {
+  department?: string;
+  status?: string;
+};
+
+export type ListPathResultsParams = {
+  sampleId: number;
+};
+
+export type ListPathReferenceRangesParams = {
+  testId: number;
+  parameter?: string;
+  age?: number;
+  gender?: string;
+};
+
+export type GetPathDeltaCheckParams = {
+  patientId: number;
+};
+
+export type ListPathBillingParams = {
+  orderId?: number;
+  status?: string;
+};
+
+export type ListPathReportsParams = {
+  orderId?: number;
+};
+
+export type ListPathQcLogParams = {
+  testId?: number;
+};
+
 export type GetPathologyAnalyticsParams = {
   range?: GetPathologyAnalyticsRange;
 };
@@ -1974,68 +2036,6 @@ export type GetPathologyAnalytics200 = {
   qc?: GetPathologyAnalytics200Qc;
   sampleRejection?: GetPathologyAnalytics200SampleRejection;
   dailySampleTrend?: GetPathologyAnalytics200DailySampleTrendItem[];
-};
-
-export type ListBillsParams = {
-  patientId?: number;
-  paymentStatus?: ListBillsPaymentStatus;
-};
-
-export type ListBillsPaymentStatus =
-  (typeof ListBillsPaymentStatus)[keyof typeof ListBillsPaymentStatus];
-
-export const ListBillsPaymentStatus = {
-  pending: "pending",
-  partial: "partial",
-  paid: "paid",
-} as const;
-
-export type ListPathTestMasterParams = {
-  department?: string;
-  active?: boolean;
-};
-
-export type ListPathOrdersParams = {
-  patientId?: number;
-  status?: string;
-  priority?: string;
-};
-
-export type ListPathSamplesParams = {
-  orderId?: number;
-};
-
-export type ListPathWorkQueueParams = {
-  department?: string;
-  status?: string;
-};
-
-export type ListPathResultsParams = {
-  sampleId: number;
-};
-
-export type ListPathReferenceRangesParams = {
-  testId: number;
-  parameter?: string;
-  age?: number;
-  gender?: string;
-};
-
-export type GetPathDeltaCheckParams = {
-  patientId: number;
-};
-
-export type ListPathBillingParams = {
-  orderId?: number;
-  status?: string;
-};
-
-export type ListPathReportsParams = {
-  orderId?: number;
-};
-
-export type ListPathQcLogParams = {
-  testId?: number;
 };
 
 export type ListPathSampleEventsParams = {
