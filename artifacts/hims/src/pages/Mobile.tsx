@@ -11,8 +11,10 @@ import {
   ScanLine, Package, ClipboardCheck, Thermometer, CheckCircle,
   Search, Bell, ArrowLeft, Send, AlertTriangle, Clock, XCircle,
   ChevronRight, Loader2, WifiOff, Wifi, RefreshCw, Box, Truck,
+  Pill, ListChecks, Shield, FileText, ClipboardList,
 } from "lucide-react";
 import { addToQueue, getQueue, syncQueue, isOnline } from "@/lib/offlineQueue";
+import { PrescriptionQueue, QuickDispense, PharmStockLookup, NearExpiryAlerts, NarcoticLogEntry, CounsellingChecklist, PharmTempLog, MyPharmTasks } from "./MobilePharmacy";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -25,7 +27,7 @@ function useMobileFetch<T>(key: string[], url: string, enabled = true) {
   });
 }
 
-type MobileView = "home" | "grn-scan" | "stock-issue" | "stock-count" | "temp-log" | "approvals" | "stock-lookup" | "notifications";
+type MobileView = "home" | "grn-scan" | "stock-issue" | "stock-count" | "temp-log" | "approvals" | "stock-lookup" | "notifications" | "rx-queue" | "quick-dispense" | "pharm-stock" | "near-expiry" | "narcotic-log" | "counsel-checklist" | "pharm-temp" | "my-tasks";
 
 export default function Mobile() {
   const { user } = useAuth();
@@ -66,6 +68,14 @@ export default function Mobile() {
     approvals: <MyApprovals />,
     "stock-lookup": <StockLookup />,
     notifications: <NotificationCenter />,
+    "rx-queue": <PrescriptionQueue />,
+    "quick-dispense": <QuickDispense />,
+    "pharm-stock": <PharmStockLookup />,
+    "near-expiry": <NearExpiryAlerts />,
+    "narcotic-log": <NarcoticLogEntry />,
+    "counsel-checklist": <CounsellingChecklist />,
+    "pharm-temp": <PharmTempLog />,
+    "my-tasks": <MyPharmTasks />,
   };
 
   const titles: Record<MobileView, string> = {
@@ -73,6 +83,10 @@ export default function Mobile() {
     "stock-count": "Stock Count", "temp-log": "Temperature Log",
     approvals: "My Approvals", "stock-lookup": "Stock Lookup",
     notifications: "Notifications",
+    "rx-queue": "Prescription Queue", "quick-dispense": "Quick Dispense",
+    "pharm-stock": "Drug Stock Lookup", "near-expiry": "Near-Expiry Alerts",
+    "narcotic-log": "Narcotic Log", "counsel-checklist": "Counselling Checklist",
+    "pharm-temp": "Pharmacy Temp Log", "my-tasks": "My Pharmacy Tasks",
   };
 
   return (
@@ -88,14 +102,28 @@ export default function Mobile() {
 }
 
 function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
-  const menuItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
+  const inventoryItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
     { id: "grn-scan", label: "Quick GRN Scan", icon: <ScanLine className="h-6 w-6" />, color: "bg-blue-500", desc: "Scan and receive items" },
     { id: "stock-issue", label: "Stock Issue", icon: <Package className="h-6 w-6" />, color: "bg-green-500", desc: "Issue items to departments" },
     { id: "stock-count", label: "Stock Count", icon: <ClipboardCheck className="h-6 w-6" />, color: "bg-purple-500", desc: "Physical count entry" },
     { id: "temp-log", label: "Temperature Log", icon: <Thermometer className="h-6 w-6" />, color: "bg-orange-500", desc: "Record zone temperatures" },
     { id: "approvals", label: "My Approvals", icon: <CheckCircle className="h-6 w-6" />, color: "bg-indigo-500", desc: "Pending approvals" },
     { id: "stock-lookup", label: "Stock Lookup", icon: <Search className="h-6 w-6" />, color: "bg-teal-500", desc: "Check stock levels" },
-    { id: "notifications", label: "Notifications", icon: <Bell className="h-6 w-6" />, color: "bg-red-500", desc: "Alerts and notices" },
+  ];
+
+  const pharmacyItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
+    { id: "rx-queue", label: "Prescription Queue", icon: <ClipboardList className="h-6 w-6" />, color: "bg-blue-600", desc: "Live prescription queue" },
+    { id: "quick-dispense", label: "Quick Dispense", icon: <Pill className="h-6 w-6" />, color: "bg-green-600", desc: "Scan & dispense Rx" },
+    { id: "pharm-stock", label: "Drug Lookup", icon: <Search className="h-6 w-6" />, color: "bg-teal-600", desc: "Cross-pharmacy stock" },
+    { id: "near-expiry", label: "Near-Expiry Alerts", icon: <AlertTriangle className="h-6 w-6" />, color: "bg-red-600", desc: "Expiring drugs alert" },
+    { id: "narcotic-log", label: "Narcotic Log", icon: <Shield className="h-6 w-6" />, color: "bg-rose-700", desc: "NDPS register entry" },
+    { id: "counsel-checklist", label: "Counselling", icon: <ListChecks className="h-6 w-6" />, color: "bg-purple-600", desc: "Patient checklist" },
+    { id: "pharm-temp", label: "Pharm Temp Log", icon: <Thermometer className="h-6 w-6" />, color: "bg-cyan-600", desc: "Cold chain logging" },
+    { id: "my-tasks", label: "My Tasks", icon: <FileText className="h-6 w-6" />, color: "bg-slate-600", desc: "Dashboard & pending" },
+  ];
+
+  const menuItems = [
+    { id: "notifications" as MobileView, label: "Notifications", icon: <Bell className="h-6 w-6" />, color: "bg-red-500", desc: "Alerts and notices" },
   ];
 
   return (
@@ -130,16 +158,38 @@ function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
         </div>
       )}
 
-      <div className="max-w-lg mx-auto px-4 py-4 grid grid-cols-2 gap-3">
-        {menuItems.map((item) => (
-          <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">
-            <div className={`${item.color} text-white rounded-lg w-10 h-10 flex items-center justify-center mb-3`}>
-              {item.icon}
-            </div>
-            <div className="font-medium text-sm">{item.label}</div>
-            <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
-          </button>
-        ))}
+      <div className="max-w-lg mx-auto px-4 py-4 space-y-4">
+        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1">Pharmacy</div>
+        <div className="grid grid-cols-2 gap-3">
+          {pharmacyItems.map((item) => (
+            <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">
+              <div className={`${item.color} text-white rounded-lg w-10 h-10 flex items-center justify-center mb-3`}>{item.icon}</div>
+              <div className="font-medium text-sm">{item.label}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1 pt-2">Inventory</div>
+        <div className="grid grid-cols-2 gap-3">
+          {inventoryItems.map((item) => (
+            <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">
+              <div className={`${item.color} text-white rounded-lg w-10 h-10 flex items-center justify-center mb-3`}>{item.icon}</div>
+              <div className="font-medium text-sm">{item.label}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          {menuItems.map((item) => (
+            <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">
+              <div className={`${item.color} text-white rounded-lg w-10 h-10 flex items-center justify-center mb-3`}>{item.icon}</div>
+              <div className="font-medium text-sm">{item.label}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );

@@ -400,4 +400,29 @@ router.get("/pharmacy/pharmacists", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+router.post("/pharmacy/narcotic-log", async (req, res) => {
+  const body = z.object({
+    drug_name: z.string(),
+    batch_no: z.string().optional(),
+    transaction_type: z.enum(["receipt", "issue", "return", "destruction"]),
+    quantity: z.number(),
+    patient_name: z.string().optional(),
+    patient_id: z.string().optional(),
+    prescriber: z.string().optional(),
+    witness: z.string().optional(),
+    remarks: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+    const user = (req as any).user?.username || 'system';
+    const result = await db.execute(sql`
+      INSERT INTO narcotic_mobile_log (drug_name, batch_no, transaction_type, quantity, patient_name, patient_id, prescriber, witness, remarks, recorded_by, created_at)
+      VALUES (${d.drug_name}, ${d.batch_no || null}, ${d.transaction_type}, ${d.quantity}, ${d.patient_name || null}, ${d.patient_id || null}, ${d.prescriber || null}, ${d.witness || null}, ${d.remarks || null}, ${user}, now())
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
