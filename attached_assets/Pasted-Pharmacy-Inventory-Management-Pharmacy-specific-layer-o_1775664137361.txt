@@ -1,0 +1,50 @@
+Pharmacy Inventory Management
+(Pharmacy-specific layer on top of existing Inventory Module)
+
+DATABASE TABLES:
+- pharmacy_stock (id, branch_id, drug_master_id FK, batch_no, expiry_date,
+  rack_location_id FK, qty_available, qty_reserved (in dispense queue),
+  qty_quarantined, unit_cost, mrp, supplier_id FK, grn_id FK,
+  last_movement_date, is_cold_chain: bool)
+
+- pharmacy_indent (id, branch_id, requested_by, indent_date,
+  items JSON (drug_id, current_stock, reorder_level, requested_qty),
+  status: draft | submitted | approved | converted_to_po)
+
+- drug_consumption_analytics (id, branch_id, drug_master_id FK,
+  period_month, period_year, qty_dispensed, qty_returned, 
+  net_consumption, avg_daily_consumption, days_stock_on_hand)
+
+FEATURES:
+- Pharmacy stock ledger (separate view from general inventory — 
+  drug-centric with batch/expiry/rack details)
+- Real-time stock deduction on every dispense transaction
+- Stock reservation: when dispense order is created, qty reserved from 
+  available stock (prevents double-dispensing)
+- Near-expiry dashboard:
+  * 0–30 days: critical (red)
+  * 31–60 days: warning (orange)  
+  * 61–90 days: watch (yellow)
+  * Action buttons: return to vendor | transfer to high-consumption branch | 
+    mark for accelerated use
+- Auto-indent trigger: when drug stock falls below reorder_level, 
+  auto-create draft indent for pharmacist review
+- Consumption analytics:
+  * Drug-wise monthly consumption trend
+  * Days Stock on Hand (DSoH) per drug: qty_available ÷ avg_daily_consumption
+  * Drugs with DSoH < 7 days = critical stockout risk (highlighted)
+  * Drugs with DSoH > 180 days = overstocked (highlighted)
+- ABC analysis for pharmacy: rank drugs by consumption value 
+  (A class = top 70% value = tight control)
+- Rack optimization suggestion: high-frequency drugs should be at eye-level racks
+- Cold chain drugs separate dashboard with temp monitoring integration 
+  (links to Stage 14 cold chain module)
+- Inter-pharmacy transfer: if hospital has multiple pharmacy counters or branches, 
+  transfer stock between them
+
+UI:
+- Pharmacy stock dashboard: drug cards with stock level indicator bars
+- Near-expiry action center
+- Auto-indent review screen
+- Consumption trend chart (line chart per drug — last 12 months)
+- DSoH risk matrix (scatter plot: DSoH vs consumption value)

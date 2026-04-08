@@ -11,12 +11,13 @@ import {
   Thermometer, MapPin, BookOpen, CheckCircle, XCircle,
   ListTree, Beaker, FileSpreadsheet, Eye, Pencil, Trash2,
   ToggleLeft, ToggleRight, Grid3X3, ClipboardList, Users,
-  Clock, Pause, Ban, ArrowRight, Phone, Download, Upload
+  Clock, Pause, Ban, ArrowRight, Phone, Download, Upload, Package
 } from "lucide-react";
 import DispensingCounter from "./DispensingCounter";
 import OtcSales from "./OtcSales";
 import PharmacyBilling from "./PharmacyBilling";
 import PharmacyReturns from "./PharmacyReturns";
+import PharmacyInventory from "./PharmacyInventory";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -52,7 +53,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -60,6 +61,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "otc", label: "OTC Sales", icon: Eye },
   { id: "billing", label: "Billing & Insurance", icon: ArrowRight },
   { id: "returns", label: "Returns & Refunds", icon: Download },
+  { id: "inventory", label: "Inventory", icon: Package },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
   { id: "categories", label: "Categories", icon: ListTree },
@@ -122,6 +124,7 @@ export default function Pharmacy() {
       {tab === "otc" && <OtcSales />}
       {tab === "billing" && <PharmacyBilling />}
       {tab === "returns" && <PharmacyReturns />}
+      {tab === "inventory" && <PharmacyInventory />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
       {tab === "categories" && <CategoriesTab />}
