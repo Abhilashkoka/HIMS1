@@ -16,6 +16,7 @@ import {
   Package,
   LogOut,
   Shield,
+  Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -44,6 +45,7 @@ const MODULE_MAP: Record<string, string> = {
   "/lab-reports": "lab_reports",
   "/doctors": "doctors",
   "/inventory": "inventory",
+  "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
   "/settings": "settings",
@@ -61,6 +63,7 @@ const navigation = [
   { name: "Lab Reports", href: "/lab-reports", icon: FlaskConical },
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Inventory", href: "/inventory", icon: Package },
+  { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Administration", href: "/admin", icon: Shield },
   { name: "Settings", href: "/settings", icon: Settings },

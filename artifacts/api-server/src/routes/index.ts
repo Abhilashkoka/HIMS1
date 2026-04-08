@@ -19,6 +19,7 @@ import casesRouter from "./cases";
 import otRouter from "./operation-theater";
 import hrRouter from "./hr";
 import inventoryRouter from "./inventory";
+import budgetRouter from "./budget";
 import authRouter from "./auth";
 import adminRouter from "./admin";
 
@@ -46,5 +47,6 @@ router.use(dashboardRouter);
 router.use(aiRouter);
 router.use(hrRouter);
 router.use(inventoryRouter);
+router.use(budgetRouter);
 
 export default router;

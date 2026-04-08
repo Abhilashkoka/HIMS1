@@ -12,6 +12,7 @@ import {
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable, invDepartmentReturnsTable,
   invHsnCodesTable, invNotificationsTable,
   invQuotationsTable, invQuotationResponsesTable, invComparativeStatementsTable,
+  budgetAllocationsTable, budgetUtilizationTable,
   departmentsTable,
   authBranchesTable, authUsersTable,
   patientsTable,
@@ -774,6 +775,9 @@ router.patch("/inventory/indents/:id", async (req, res) => {
     rejectedReason: z.string().optional(),
     remarks: z.string().optional(),
     priority: z.enum(["normal", "urgent", "critical"]).optional(),
+    budgetOverride: z.boolean().optional(),
+    budgetOverrideBy: z.string().optional(),
+    budgetOverrideRole: z.string().optional(),
     items: z.array(z.object({
       id: z.number(), approvedQty: z.number().min(0),
     })).optional(),
@@ -786,6 +790,68 @@ router.patch("/inventory/indents/:id", async (req, res) => {
     if (updateData.status === "rejected" && !updateData.rejectedReason) {
       res.status(400).json({ error: "Rejection reason is required" });
       return;
+    }
+
+    if (updateData.status === "approved") {
+      const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, id));
+      if (indent && indent.departmentId) {
+        const now = new Date();
+        const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+        const fy = `${fyYear}-${(fyYear + 1).toString().slice(2)}`;
+
+        const budgetCheck = await db.execute(sql`
+          SELECT 
+            ba.id as allocation_id,
+            ba.budget_head,
+            COALESCE(ba.revised_amount, ba.allocated_amount)::numeric as effective_amount,
+            COALESCE(SUM(bu.amount), 0)::numeric as utilized_amount,
+            CASE 
+              WHEN COALESCE(ba.revised_amount, ba.allocated_amount)::numeric > 0 
+              THEN ROUND(COALESCE(SUM(bu.amount), 0)::numeric / COALESCE(ba.revised_amount, ba.allocated_amount)::numeric * 100, 2)
+              ELSE 0 
+            END as utilization_pct
+          FROM budget_allocations ba
+          LEFT JOIN budget_utilization bu ON bu.allocation_id = ba.id
+          WHERE ba.department_id = ${indent.departmentId}
+            AND ba.financial_year = ${fy}
+            AND ba.is_active = true
+            ${indent.branchId ? sql`AND ba.branch_id = ${indent.branchId}` : sql``}
+          GROUP BY ba.id, ba.budget_head, ba.allocated_amount, ba.revised_amount
+        `);
+
+        const budgetWarnings: any[] = [];
+        const budgetBlocks: any[] = [];
+        for (const row of budgetCheck.rows as any[]) {
+          const pct = parseFloat(row.utilization_pct);
+          if (pct > 100) budgetBlocks.push({ budgetHead: row.budget_head, utilization: pct });
+          else if (pct > 90) budgetWarnings.push({ budgetHead: row.budget_head, utilization: pct });
+        }
+
+        if (budgetBlocks.length > 0 && !(updateData as any).budgetOverride) {
+          res.status(200).json({
+            budgetGate: "blocked",
+            message: "Budget exceeded (>100%). Requires org_admin override.",
+            blocks: budgetBlocks,
+            warnings: budgetWarnings,
+          });
+          return;
+        }
+
+        if (budgetBlocks.length > 0 && (updateData as any).budgetOverride) {
+          const overrideRole = (updateData as any).budgetOverrideRole;
+          if (overrideRole !== "org_admin") {
+            res.status(403).json({ error: "Only org_admin can override budget blocks" });
+            return;
+          }
+          updates.approvalComments = (updates.approvalComments || "") +
+            ` [Budget Override by ${(updateData as any).budgetOverrideBy || "admin"}: ${budgetBlocks.map(b => `${b.budgetHead} at ${b.utilization}%`).join(", ")}]`;
+        }
+
+        if (budgetWarnings.length > 0) {
+          updates.approvalComments = (updates.approvalComments || "") +
+            ` [Budget Warning: ${budgetWarnings.map(w => `${w.budgetHead} at ${w.utilization}%`).join(", ")}]`;
+        }
+      }
     }
 
     const [row] = await db.update(invIndentsTable).set(updates).where(eq(invIndentsTable.id, id)).returning();
@@ -1061,6 +1127,36 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
         updates.approvalComments = (updates.approvalComments || "") + ` [High-value PO: Rs ${parseFloat(po.grandTotal || "0").toLocaleString()} -- requires org_admin approval]`;
       }
       updates.approvedAt = new Date();
+
+      if (po && po.indentId) {
+        const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, po.indentId));
+        if (indent && indent.departmentId) {
+          const now = new Date();
+          const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+          const fy = `${fyYear}-${(fyYear + 1).toString().slice(2)}`;
+          const poAmount = parseFloat(po.grandTotal || "0");
+
+          if (poAmount > 0) {
+            const allocations = await db.select().from(budgetAllocationsTable).where(and(
+              eq(budgetAllocationsTable.departmentId, indent.departmentId),
+              eq(budgetAllocationsTable.financialYear, fy),
+              eq(budgetAllocationsTable.isActive, true),
+              indent.branchId ? eq(budgetAllocationsTable.branchId, indent.branchId) : sql`${budgetAllocationsTable.branchId} IS NULL`,
+            ));
+
+            if (allocations.length > 0) {
+              const alloc = allocations[0];
+              await db.insert(budgetUtilizationTable).values({
+                allocationId: alloc.id,
+                referenceType: "PO",
+                referenceId: po.id,
+                amount: poAmount.toFixed(2),
+                description: `PO ${po.poNumber} approved - Rs ${poAmount.toLocaleString()}`,
+              });
+            }
+          }
+        }
+      }
     }
 
     if (body.data.status === "rejected" && !body.data.rejectedReason) {
@@ -1427,6 +1523,73 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
         totalValue: (it.quantityAccepted * parseFloat(it.unitRate)).toFixed(2),
         remarks: `GRN ${grn.grnNumber} approved`, createdBy: body.data.approvedBy,
       });
+    }
+
+    if (grn.poId) {
+      const [po] = await db.select().from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, grn.poId));
+      if (po && po.indentId) {
+        const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, po.indentId));
+        if (indent && indent.departmentId) {
+          const now = new Date();
+          const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+          const fy = `${fyYear}-${(fyYear + 1).toString().slice(2)}`;
+          const grnAmount = parseFloat(grn.invoiceAmount || "0");
+          const poAmount = parseFloat(po.grandTotal || "0");
+
+          const existingPoUtil = await db.select().from(budgetUtilizationTable).where(and(
+            eq(budgetUtilizationTable.referenceType, "PO"),
+            eq(budgetUtilizationTable.referenceId, po.id),
+          ));
+
+          const delta = grnAmount - (existingPoUtil.length > 0 ? poAmount : 0);
+
+          if (delta !== 0) {
+            const allocations = await db.select().from(budgetAllocationsTable).where(and(
+              eq(budgetAllocationsTable.departmentId, indent.departmentId),
+              eq(budgetAllocationsTable.financialYear, fy),
+              eq(budgetAllocationsTable.isActive, true),
+              indent.branchId ? eq(budgetAllocationsTable.branchId, indent.branchId) : sql`${budgetAllocationsTable.branchId} IS NULL`,
+            ));
+
+            if (allocations.length > 0) {
+              const alloc = allocations[0];
+              await db.insert(budgetUtilizationTable).values({
+                allocationId: alloc.id,
+                referenceType: "GRN",
+                referenceId: grn.id,
+                amount: delta.toFixed(2),
+                description: delta > 0
+                  ? `GRN ${grn.grnNumber} - additional cost over PO: Rs ${delta.toLocaleString()}`
+                  : `GRN ${grn.grnNumber} - cost adjustment from PO: Rs ${delta.toLocaleString()}`,
+              });
+            }
+          }
+        }
+      }
+    } else if (!grn.poId && grn.branchId) {
+      const grnAmount = parseFloat(grn.invoiceAmount || "0");
+      if (grnAmount > 0) {
+        const now = new Date();
+        const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+        const fy = `${fyYear}-${(fyYear + 1).toString().slice(2)}`;
+
+        const allocations = await db.select().from(budgetAllocationsTable).where(and(
+          eq(budgetAllocationsTable.financialYear, fy),
+          eq(budgetAllocationsTable.isActive, true),
+          eq(budgetAllocationsTable.branchId, grn.branchId),
+        ));
+
+        if (allocations.length > 0) {
+          const alloc = allocations[0];
+          await db.insert(budgetUtilizationTable).values({
+            allocationId: alloc.id,
+            referenceType: "GRN",
+            referenceId: grn.id,
+            amount: grnAmount.toFixed(2),
+            description: `Direct GRN ${grn.grnNumber} approved - Rs ${grnAmount.toLocaleString()}`,
+          });
+        }
+      }
     }
 
     const [updated] = await db.update(invGrnTable).set({

@@ -154,6 +154,18 @@ Forecasting tab in Inventory with 4 sub-views:
 - **Tables**: `consumption_history`, `par_levels`, `auto_indents`, `dead_stock_flags`.
 - **API Endpoints**: `/api/inventory/consumption-history/compute`, `/consumption-history`, `/consumption-history/mac/:itemId`, `/par-levels`, `/par-levels/:itemId` (PUT), `/par-levels/auto-revise`, `/par-levels/recommendations`, `/auto-indents/generate`, `/auto-indents` (list), `/auto-indents/:id`, `/auto-indents/:id/submit`, `/auto-indents/:id/approve`, `/dead-stock/detect`, `/dead-stock`, `/dead-stock/:id/resolve`, `/forecasting/projections`, `/forecasting/trends/:itemId`, `/forecasting/dashboard-stats`.
 
+### Budget Control Module
+Procurement budget governance system with:
+- **Budget Allocation**: Editable grid (departments × budget heads) scoped by branch and financial year (April–March). Budget heads: Pharmaceuticals, Surgical Consumables, Capital Assets, Maintenance, General Stores.
+- **Real-time Utilization Tracking**: PO/GRN approvals auto-deduct from department budgets. GRN-linked-to-PO tracks only cost deltas to prevent double-counting.
+- **Budget Gate on Indents**: Indent approval checks budget utilization — yellow warning at >90%, blocks at >100% (requires org_admin override with role validation).
+- **Mid-year Revision Workflow**: Department heads request revisions with justification. Org admins approve/reject with remarks. Approved revisions update effective budget.
+- **Utilization Dashboard**: Gauge charts per department (color-coded), monthly spend trend bar chart, top 5 items by spend.
+- **Reports**: Budget vs Actual, Over-budget Departments, Budget Revision History — all on-screen.
+- **Navigation**: Separate sidebar entry at `/budget-control` with Wallet icon.
+- **Tables**: `budget_allocations`, `budget_utilization`, `budget_revision_requests`.
+- **API Routes**: `/api/budget/allocations`, `/api/budget/allocations/bulk`, `/api/budget/utilization-summary`, `/api/budget/gate-check`, `/api/budget/revision-requests`, `/api/budget/dashboard`, `/api/budget/reports/*`, `/api/budget/financial-years`, `/api/budget/heads`.
+
 ### Authentication & Authorization Module
 JWT-based authentication, 9-role RBAC, branch scoping, server-side session management.
 

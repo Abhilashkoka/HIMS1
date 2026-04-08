@@ -444,6 +444,57 @@ export const insertInvIssueNoteSchema = createInsertSchema(invIssueNotesTable).o
 export const insertInvDisposalNoteSchema = createInsertSchema(invDisposalNotesTable).omit({ id: true, createdAt: true });
 export const insertInvDepartmentReturnSchema = createInsertSchema(invDepartmentReturnsTable).omit({ id: true, createdAt: true });
 
+export const budgetAllocationsTable = pgTable("budget_allocations", {
+  id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  departmentId: integer("department_id").notNull().references(() => departmentsTable.id),
+  financialYear: varchar("financial_year", { length: 10 }).notNull(),
+  budgetHead: varchar("budget_head", { length: 50 }).notNull(),
+  allocatedAmount: numeric("allocated_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  revisedAmount: numeric("revised_amount", { precision: 14, scale: 2 }),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const budgetUtilizationTable = pgTable("budget_utilization", {
+  id: serial("id").primaryKey(),
+  allocationId: integer("allocation_id").notNull().references(() => budgetAllocationsTable.id),
+  referenceType: varchar("reference_type", { length: 30 }).notNull(),
+  referenceId: integer("reference_id").notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  description: text("description"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const budgetRevisionRequestsTable = pgTable("budget_revision_requests", {
+  id: serial("id").primaryKey(),
+  allocationId: integer("allocation_id").notNull().references(() => budgetAllocationsTable.id),
+  requestedBy: varchar("requested_by", { length: 150 }).notNull(),
+  currentAmount: numeric("current_amount", { precision: 14, scale: 2 }).notNull(),
+  requestedAmount: numeric("requested_amount", { precision: 14, scale: 2 }).notNull(),
+  justification: text("justification").notNull(),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  approvedBy: varchar("approved_by", { length: 150 }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const insertBudgetAllocationSchema = createInsertSchema(budgetAllocationsTable).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertBudgetUtilizationSchema = createInsertSchema(budgetUtilizationTable).omit({ id: true, createdAt: true });
+export const insertBudgetRevisionRequestSchema = createInsertSchema(budgetRevisionRequestsTable).omit({ id: true, createdAt: true });
+
+export const BUDGET_HEADS = [
+  "Pharmaceuticals",
+  "Surgical Consumables",
+  "Capital Assets",
+  "Maintenance",
+  "General Stores",
+] as const;
+export type BudgetHead = (typeof BUDGET_HEADS)[number];
+
 export const invQuotationsTable = pgTable("inv_quotations", {
   id: serial("id").primaryKey(),
   orgId: integer("org_id").default(1),
