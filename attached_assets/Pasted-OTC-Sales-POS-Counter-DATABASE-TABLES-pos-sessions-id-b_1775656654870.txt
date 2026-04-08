@@ -1,0 +1,51 @@
+OTC Sales & POS Counter
+
+DATABASE TABLES:
+- pos_sessions (id, branch_id, counter_id, cashier_id FK,
+  session_open_at, session_close_at, opening_cash, closing_cash,
+  total_sales, total_returns, status: open | closed)
+
+- pos_transactions (id, session_id FK, branch_id, transaction_number AUTO,
+  patient_id FK nullable, transaction_type: sale | return | exchange,
+  prescription_id FK nullable,
+  items JSON (drug_id, batch, qty, mrp, discount, gst_amount, line_total),
+  subtotal, discount_amount, gst_total, net_amount,
+  payment_mode: cash | upi | card | insurance | credit | split,
+  payment_reference nullable, 
+  status: completed | voided | refunded,
+  cashier_id FK, created_at)
+
+- pos_returns (id, original_transaction_id FK, branch_id, 
+  return_reason, items JSON, refund_amount, 
+  refund_mode: cash | upi | store_credit,
+  return_condition: good | damaged | expired,
+  approved_by, created_at)
+
+FEATURES:
+- Fast barcode-scan POS interface (scan item → auto-fill drug, batch, MRP, GST)
+- Manual item search if no barcode (search by brand/generic/category)
+- Schedule H/H1 prescription gate: system blocks sale of Schedule H/H1 drugs 
+  without valid prescription linkage (pharmacy_type = hospital or retail)
+- OTC item sale without prescription (Schedule G, OTC category)
+- Discount management: item-level discount, bill-level discount, 
+  loyalty discount, corporate discount
+- GST auto-calculation per item HSN code and applicable slab
+- Split payment support (e.g., part UPI + part cash)
+- Insurance/TPA billing:
+  * Select TPA/insurance company
+  * Enter policy number and pre-auth code
+  * Mark items as insurance-covered vs patient-payable
+  * Generate insurance claim summary
+- Cash register management: opening balance, closing balance, cash reconciliation
+- Session-wise sales summary at counter close
+- Void transaction (manager override required)
+- Return processing: scan original bill → select items to return → 
+  condition check → refund or store credit
+- Receipt print: thermal printer format (80mm) with GST invoice details
+
+UI:
+- Full-screen POS interface (optimised for touchscreen / barcode scanner)
+- Item cart with line-by-line edit
+- Payment panel with mode selection and amount entry
+- Receipt preview before print
+- Session summary dashboard (opens at login, closes at logout)

@@ -1436,4 +1436,321 @@ router.post("/pharmacy/dispensing/emergency", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// ===================== OTC SALES & POS COUNTER =====================
+
+// POS Session management
+router.get("/pharmacy/pos/sessions", async (req, res) => {
+  const status = req.query.status as string || null;
+  try {
+    let cond = sql`1=1`;
+    if (status) cond = sql`s.status = ${status}`;
+    const rows = await db.execute(sql`
+      SELECT s.*, c.counter_name, c.counter_type
+      FROM pos_sessions s
+      LEFT JOIN counters c ON s.counter_id = c.id
+      WHERE ${cond}
+      ORDER BY s.session_open_at DESC LIMIT 50
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/pharmacy/pos/sessions/active", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT s.*, c.counter_name, c.counter_type
+      FROM pos_sessions s
+      LEFT JOIN counters c ON s.counter_id = c.id
+      WHERE s.status = 'open'
+      ORDER BY s.session_open_at DESC LIMIT 1
+    `);
+    res.json(rows.rows[0] || null);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/pharmacy/pos/sessions", async (req, res) => {
+  const body = z.object({
+    counter_id: z.number().optional(),
+    cashier_name: z.string().min(1),
+    opening_cash: z.number().default(0),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const existing = await db.execute(sql`SELECT id FROM pos_sessions WHERE status = 'open' LIMIT 1`);
+    if (existing.rows.length) { res.status(409).json({ error: "An active session already exists. Close it first.", session_id: existing.rows[0].id }); return; }
+    const d = body.data;
+    const result = await db.execute(sql`
+      INSERT INTO pos_sessions (branch_id, counter_id, cashier_name, opening_cash, status)
+      VALUES (1, ${d.counter_id || null}, ${d.cashier_name}, ${d.opening_cash}, 'open')
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/pharmacy/pos/sessions/:id/close", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  const body = z.object({ closing_cash: z.number() }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        COALESCE(SUM(CASE WHEN status='completed' AND transaction_type='sale' THEN net_amount ELSE 0 END),0) as total_sales,
+        COALESCE(SUM(CASE WHEN status='completed' AND transaction_type='return' THEN net_amount ELSE 0 END),0) as total_returns,
+        COUNT(*) FILTER (WHERE status='completed') as transaction_count
+      FROM pos_transactions WHERE session_id = ${id}
+    `);
+    const s = stats.rows[0] as any;
+    const result = await db.execute(sql`
+      UPDATE pos_sessions SET status = 'closed', session_close_at = now(),
+        closing_cash = ${body.data.closing_cash},
+        total_sales = ${s.total_sales}, total_returns = ${s.total_returns},
+        transaction_count = ${s.transaction_count}
+      WHERE id = ${id} RETURNING *
+    `);
+    res.json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// POS session summary
+router.get("/pharmacy/pos/sessions/:id/summary", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  try {
+    const session = await db.execute(sql`
+      SELECT s.*, c.counter_name FROM pos_sessions s
+      LEFT JOIN counters c ON s.counter_id = c.id WHERE s.id = ${id}
+    `);
+    if (!session.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const txns = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE transaction_type='sale' AND status='completed') as sale_count,
+        COUNT(*) FILTER (WHERE transaction_type='return') as return_count,
+        COUNT(*) FILTER (WHERE status='voided') as void_count,
+        COALESCE(SUM(CASE WHEN transaction_type='sale' AND status='completed' THEN net_amount ELSE 0 END),0) as total_sales,
+        COALESCE(SUM(CASE WHEN transaction_type='return' THEN net_amount ELSE 0 END),0) as total_returns,
+        COALESCE(SUM(CASE WHEN payment_mode='cash' AND status='completed' THEN net_amount ELSE 0 END),0) as cash_sales,
+        COALESCE(SUM(CASE WHEN payment_mode='upi' AND status='completed' THEN net_amount ELSE 0 END),0) as upi_sales,
+        COALESCE(SUM(CASE WHEN payment_mode='card' AND status='completed' THEN net_amount ELSE 0 END),0) as card_sales,
+        COALESCE(SUM(gst_total),0) as total_gst,
+        COALESCE(SUM(discount_amount),0) as total_discount
+      FROM pos_transactions WHERE session_id = ${id}
+    `);
+    res.json({ ...session.rows[0], ...txns.rows[0] });
+  } catch (err) { dbError(res, err); }
+});
+
+// Drug search for POS (fast, returns batch/price info)
+router.get("/pharmacy/pos/drug-search", async (req, res) => {
+  const q = (req.query.q as string || '').trim();
+  if (!q) { res.json([]); return; }
+  try {
+    const rows = await db.execute(sql`
+      SELECT dm.id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
+        dm.mrp, dm.gst_rate, dm.hsn_code, dm.schedule_type, dm.is_formulary,
+        dm.unit_of_measure, dc.name as category_name,
+        (SELECT json_agg(json_build_object('rack_code', rl.rack_code, 'shelf', rl.shelf, 'bin', rl.bin))
+         FROM drug_rack_mapping drm JOIN rack_locations rl ON rl.id = drm.rack_location_id
+         WHERE drm.drug_master_id = dm.id) as rack_info
+      FROM drug_master dm
+      LEFT JOIN drug_categories dc ON dm.drug_category_id = dc.id
+      WHERE dm.is_active = true AND (
+        dm.brand_name ILIKE ${'%' + q + '%'} OR dm.generic_name ILIKE ${'%' + q + '%'}
+        OR dm.hsn_code ILIKE ${'%' + q + '%'} OR CAST(dm.id AS TEXT) = ${q}
+      )
+      ORDER BY dm.brand_name LIMIT 20
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+// Create POS transaction (sale)
+router.post("/pharmacy/pos/transactions", async (req, res) => {
+  const body = z.object({
+    session_id: z.number(),
+    customer_name: z.string().optional(),
+    customer_phone: z.string().optional(),
+    patient_id: z.number().optional(),
+    prescription_id: z.number().optional(),
+    items: z.array(z.object({
+      drug_id: z.number().optional(),
+      brand_name: z.string(),
+      generic_name: z.string().optional(),
+      strength: z.string().optional(),
+      batch_no: z.string().optional(),
+      qty: z.number().min(1),
+      mrp: z.number(),
+      discount: z.number().default(0),
+      gst_rate: z.number().default(0),
+      hsn_code: z.string().optional(),
+      schedule_type: z.string().optional(),
+    })).min(1),
+    discount_amount: z.number().default(0),
+    discount_type: z.string().optional(),
+    payment_mode: z.enum(["cash","upi","card","insurance","credit","split"]),
+    payment_reference: z.string().optional(),
+    split_payments: z.array(z.object({ mode: z.string(), amount: z.number(), reference: z.string().optional() })).optional(),
+    insurance_company: z.string().optional(),
+    policy_number: z.string().optional(),
+    preauth_code: z.string().optional(),
+    cashier_name: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+
+    const sessionCheck = await db.execute(sql`SELECT id, status FROM pos_sessions WHERE id = ${d.session_id} AND status = 'open' LIMIT 1`);
+    if (!sessionCheck.rows.length) { res.status(400).json({ error: "No active POS session found. Open a session first." }); return; }
+
+    // Schedule gate: block H/H1 without prescription
+    const scheduleBlocked = d.items.filter(it => ['H','H1','X','narcotic','psychotropic'].includes(it.schedule_type || ''));
+    if (scheduleBlocked.length > 0 && !d.prescription_id) {
+      res.status(400).json({
+        error: "Schedule H/H1/X drugs require a valid prescription",
+        blocked_items: scheduleBlocked.map(it => it.brand_name),
+      });
+      return;
+    }
+
+    const itemsWithTotals = d.items.map(it => {
+      const lineSubtotal = it.qty * it.mrp;
+      const lineDiscount = it.discount || 0;
+      const taxableAmount = lineSubtotal - lineDiscount;
+      const gstAmount = taxableAmount * (it.gst_rate / 100);
+      const lineTotal = taxableAmount + gstAmount;
+      return { ...it, line_subtotal: lineSubtotal, gst_amount: gstAmount, line_total: lineTotal };
+    });
+
+    const subtotal = itemsWithTotals.reduce((s, it) => s + it.line_subtotal, 0);
+    const gstTotal = itemsWithTotals.reduce((s, it) => s + it.gst_amount, 0);
+    const netAmount = subtotal - d.discount_amount + gstTotal;
+
+    const seqResult = await db.execute(sql`SELECT nextval('pos_txn_number_seq') as num`);
+    const txnNum = `INV-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO pos_transactions (session_id, branch_id, transaction_number, patient_id, customer_name, customer_phone,
+        transaction_type, prescription_id, items, subtotal, discount_amount, discount_type, gst_total, net_amount,
+        payment_mode, payment_reference, split_payments, insurance_company, policy_number, preauth_code, cashier_name, status)
+      VALUES (${d.session_id}, 1, ${txnNum}, ${d.patient_id || null}, ${d.customer_name || null}, ${d.customer_phone || null},
+        'sale', ${d.prescription_id || null}, ${JSON.stringify(itemsWithTotals)}::jsonb,
+        ${subtotal}, ${d.discount_amount}, ${d.discount_type || null}, ${gstTotal}, ${netAmount},
+        ${d.payment_mode}, ${d.payment_reference || null},
+        ${d.split_payments ? JSON.stringify(d.split_payments) : null}::jsonb,
+        ${d.insurance_company || null}, ${d.policy_number || null}, ${d.preauth_code || null},
+        ${d.cashier_name || null}, 'completed')
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// List POS transactions
+router.get("/pharmacy/pos/transactions", async (req, res) => {
+  const sessionId = req.query.session_id ? validId(req.query.session_id as string) : null;
+  try {
+    let cond = sql`1=1`;
+    if (sessionId) cond = sql`t.session_id = ${sessionId}`;
+    const rows = await db.execute(sql`
+      SELECT t.*, pp.name as patient_name FROM pos_transactions t
+      LEFT JOIN pharm_patients pp ON t.patient_id = pp.id
+      WHERE ${cond} ORDER BY t.created_at DESC LIMIT 100
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+// Get single transaction
+router.get("/pharmacy/pos/transactions/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  try {
+    const row = await db.execute(sql`
+      SELECT t.*, pp.name as patient_name, pp.phone as patient_phone_record
+      FROM pos_transactions t LEFT JOIN pharm_patients pp ON t.patient_id = pp.id
+      WHERE t.id = ${id}
+    `);
+    if (!row.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Void transaction
+router.patch("/pharmacy/pos/transactions/:id/void", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  const body = z.object({ voided_by: z.string().min(1), void_reason: z.string().min(1) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const txn = await db.execute(sql`SELECT t.*, s.status as session_status FROM pos_transactions t LEFT JOIN pos_sessions s ON t.session_id = s.id WHERE t.id = ${id} AND t.status = 'completed' LIMIT 1`);
+    if (!txn.rows.length) { res.status(404).json({ error: "Transaction not found or already voided" }); return; }
+    const result = await db.execute(sql`
+      UPDATE pos_transactions SET status = 'voided', voided_by = ${body.data.voided_by}, void_reason = ${body.data.void_reason}
+      WHERE id = ${id} AND status = 'completed' RETURNING *
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Transaction not found or already voided" }); return; }
+    res.json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Process return
+router.post("/pharmacy/pos/returns", async (req, res) => {
+  const body = z.object({
+    original_transaction_id: z.number(),
+    return_reason: z.string().min(1),
+    items: z.array(z.object({
+      brand_name: z.string(),
+      qty: z.number(),
+      mrp: z.number(),
+      refund_line_total: z.number(),
+    })).min(1),
+    refund_mode: z.enum(["cash","upi","store_credit"]),
+    return_condition: z.enum(["good","damaged","expired"]).default("good"),
+    approved_by: z.string().min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+
+    const origTxn = await db.execute(sql`SELECT * FROM pos_transactions WHERE id = ${d.original_transaction_id} AND status = 'completed' LIMIT 1`);
+    if (!origTxn.rows.length) { res.status(400).json({ error: "Original transaction not found or not eligible for return" }); return; }
+    const orig = origTxn.rows[0] as any;
+
+    const refundAmount = d.items.reduce((s, it) => s + it.refund_line_total, 0);
+    const result = await db.execute(sql`
+      INSERT INTO pos_returns (original_transaction_id, branch_id, return_reason, items, refund_amount, refund_mode, return_condition, approved_by)
+      VALUES (${d.original_transaction_id}, 1, ${d.return_reason}, ${JSON.stringify(d.items)}::jsonb, ${refundAmount}, ${d.refund_mode}, ${d.return_condition}, ${d.approved_by})
+      RETURNING *
+    `);
+    await db.execute(sql`UPDATE pos_transactions SET status = 'refunded' WHERE id = ${d.original_transaction_id}`);
+
+    const seqResult = await db.execute(sql`SELECT nextval('pos_txn_number_seq') as num`);
+    const txnNum = `INV-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
+    await db.execute(sql`
+      INSERT INTO pos_transactions (session_id, branch_id, transaction_number, patient_id, customer_name, customer_phone,
+        transaction_type, items, subtotal, discount_amount, gst_total, net_amount, payment_mode, cashier_name, status)
+      VALUES (${orig.session_id}, 1, ${txnNum}, ${orig.patient_id}, ${orig.customer_name}, ${orig.customer_phone},
+        'return', ${JSON.stringify(d.items)}::jsonb, ${refundAmount}, 0, 0, ${refundAmount},
+        ${d.refund_mode === 'store_credit' ? 'cash' : d.refund_mode}, ${d.approved_by}, 'completed')
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// POS Stats
+router.get("/pharmacy/pos/stats", async (_req, res) => {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT count(*) FROM pos_transactions WHERE status='completed' AND created_at > now() - interval '24 hours') as today_transactions,
+        (SELECT COALESCE(SUM(net_amount),0) FROM pos_transactions WHERE status='completed' AND transaction_type='sale' AND created_at > now() - interval '24 hours') as today_sales,
+        (SELECT count(*) FROM pos_returns WHERE created_at > now() - interval '24 hours') as today_returns,
+        (SELECT count(*) FROM pos_sessions WHERE status='open') as active_sessions
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
 export default router;
