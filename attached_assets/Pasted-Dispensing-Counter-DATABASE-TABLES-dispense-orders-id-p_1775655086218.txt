@@ -1,0 +1,61 @@
+Dispensing Counter
+
+DATABASE TABLES:
+- dispense_orders (id, prescription_id FK, branch_id, counter_id,
+  dispense_number AUTO, patient_id FK,
+  status: queued | in_progress | ready_for_pickup | dispensed | partially_dispensed,
+  pick_list JSON (item, batch, rack_location, qty),
+  prepared_by, verified_by, dispensed_by,
+  prepared_at, verified_at, dispensed_at,
+  counselling_required: bool, counselling_done: bool,
+  patient_signature_url nullable, otp_verified: bool)
+
+- dispense_items (id, dispense_order_id FK, prescription_item_id FK,
+  drug_master_id FK, batch_no, expiry_date, rack_location_id FK,
+  qty_dispensed, unit_cost, mrp, label_printed: bool)
+
+- dispensing_labels (id, dispense_item_id FK, label_data JSON,
+  printed_at, printed_by)
+
+- counters (id, branch_id, counter_name, counter_type: OPD | IPD | emergency | OTC,
+  is_active: bool, assigned_pharmacist_id FK)
+
+FEATURES:
+- Dispensing queue: prescriptions flow from verification → dispensing counter queue
+- Counter assignment: OPD counter, IPD counter, Emergency counter, OTC counter
+- Pick list auto-generation:
+  * FEFO batch auto-selection per item
+  * Rack location shown for each item (rack code + shelf + bin)
+  * Pick list printable / viewable on mobile
+- Barcode verification at dispensing:
+  * Pharmacist scans item barcode → system confirms correct drug, batch, expiry
+  * Mismatch = hard block with alert
+- Label printing per dispensed item:
+  * Patient name, drug name (brand + generic), strength
+  * Dose: "Take 1 tablet twice daily after food"
+  * Duration, quantity dispensed
+  * Batch number, expiry date
+  * Dispensing pharmacy name, date, pharmacist name
+  * Warning labels (e.g., "Do not take with alcohol", "May cause drowsiness")
+  * Barcode/QR of dispense record for traceability
+- Partial dispensing: if full qty not available, dispense available qty and 
+  keep balance as pending (patient notified when balance stock arrives)
+- Pharmacist verification step (two-pharmacist check for high-risk drugs: 
+  narcotics, chemotherapy, anticoagulants, insulin)
+- Patient counselling:
+  * System flags drugs requiring counselling (steroids, anticoagulants, inhalers, insulin)
+  * Counselling checklist popup (pharmacist confirms each point covered)
+  * Record counselling completion
+- Patient handover:
+  * OTP-based confirmation (send OTP to patient phone → patient/attendant confirms receipt)
+  * OR physical signature capture on tablet
+- Emergency dispensing: bypass prescription for emergency situations with 
+  mandatory reason + doctor verbal order documentation
+
+UI:
+- Dispensing workstation: split screen — left: prescription details | 
+  right: pick list with scan verification
+- Scan-to-verify interface (large barcode input field, auto-submit on scan)
+- Label preview before printing
+- Counselling checklist modal
+- Counter dashboard: queued | in_progress | ready_for_pickup counts

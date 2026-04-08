@@ -13,6 +13,7 @@ import {
   ToggleLeft, ToggleRight, Grid3X3, ClipboardList, Users,
   Clock, Pause, Ban, ArrowRight, Phone, Download, Upload
 } from "lucide-react";
+import DispensingCounter from "./DispensingCounter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -48,10 +49,11 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
+  { id: "dispensing", label: "Dispensing", icon: FileSpreadsheet },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
   { id: "categories", label: "Categories", icon: ListTree },
@@ -110,6 +112,7 @@ export default function Pharmacy() {
       </div>
 
       {tab === "prescriptions" && <PrescriptionsTab />}
+      {tab === "dispensing" && <DispensingCounter />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
       {tab === "categories" && <CategoriesTab />}
@@ -382,6 +385,16 @@ function PrescriptionDetailDialog({ rx, onClose }: { rx: any; onClose: () => voi
             <div className="flex gap-2 justify-end pt-2 border-t">
               {(detail?.status === 'received') && (
                 <Button size="sm" variant="outline" onClick={() => statusMut.mutate({ status: "verified", verified_by: "pharmacist" })}><CheckCircle className="h-4 w-4 mr-1" />Verify</Button>
+              )}
+              {detail?.status === 'verified' && (
+                <Button size="sm" variant="default" onClick={async () => {
+                  try {
+                    await apiPost("/pharmacy/dispensing/orders", { prescription_id: detail.id });
+                    toast({ title: "Sent to dispensing counter" });
+                    qc.invalidateQueries({ queryKey: ["disp-orders"] });
+                    qc.invalidateQueries({ queryKey: ["disp-stats"] });
+                  } catch (e: any) { toast({ title: e.message || "Failed", variant: "destructive" }); }
+                }}><FileSpreadsheet className="h-4 w-4 mr-1" />Send to Dispensing</Button>
               )}
               {['verified', 'partially_dispensed'].includes(detail?.status) && (
                 <Button size="sm" onClick={handleDispenseAll}><Pill className="h-4 w-4 mr-1" />Dispense All Pending</Button>

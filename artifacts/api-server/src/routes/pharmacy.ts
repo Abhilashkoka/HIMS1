@@ -719,7 +719,7 @@ router.get("/pharmacy/prescriptions/:id", async (req, res) => {
     `);
     if (!rx.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     const items = await db.execute(sql`
-      SELECT pi.*, dm.schedule_category, dm.is_controlled, dm.is_formulary,
+      SELECT pi.*, dm.schedule_type, dm.is_habit_forming, dm.is_formulary,
         dm.drug_category_id, dc.name as category_name
       FROM pharm_prescription_items pi
       LEFT JOIN drug_master dm ON pi.drug_master_id = dm.id
@@ -1037,6 +1037,402 @@ router.get("/pharmacy/prescriptions/stats/summary", async (_req, res) => {
         (SELECT count(*) FROM pharm_patients) as total_patients
     `);
     res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// ===================== DISPENSING COUNTER =====================
+
+// List counters
+router.get("/pharmacy/counters", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT c.*, ab.name as branch_name
+      FROM counters c
+      LEFT JOIN auth_branches ab ON ab.id = c.branch_id
+      ORDER BY c.counter_type, c.counter_name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+// Create counter
+router.post("/pharmacy/counters", async (req, res) => {
+  const body = z.object({
+    counter_name: z.string().min(1),
+    counter_type: z.enum(["OPD","IPD","emergency","OTC"]),
+    branch_id: z.number().optional(),
+    assigned_pharmacist_id: z.number().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+    const result = await db.execute(sql`
+      INSERT INTO counters (counter_name, counter_type, branch_id, assigned_pharmacist_id)
+      VALUES (${d.counter_name}, ${d.counter_type}, ${d.branch_id || null}, ${d.assigned_pharmacist_id || null})
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Toggle counter active
+router.patch("/pharmacy/counters/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  const body = z.object({
+    is_active: z.boolean().optional(),
+    assigned_pharmacist_id: z.number().nullable().optional(),
+    counter_name: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const sets: any[] = [];
+    if (body.data.is_active !== undefined) sets.push(sql`is_active = ${body.data.is_active}`);
+    if (body.data.assigned_pharmacist_id !== undefined) sets.push(sql`assigned_pharmacist_id = ${body.data.assigned_pharmacist_id}`);
+    if (body.data.counter_name !== undefined) sets.push(sql`counter_name = ${body.data.counter_name}`);
+    if (sets.length === 0) { res.status(400).json({ error: "No fields" }); return; }
+    const result = await db.execute(sql`UPDATE counters SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Dispensing queue dashboard stats
+router.get("/pharmacy/dispensing/stats", async (_req, res) => {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT count(*) FROM dispense_orders WHERE status = 'queued') as queued,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'in_progress') as in_progress,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'ready_for_pickup') as ready_for_pickup,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'dispensed' AND dispensed_at > now() - interval '24 hours') as dispensed_today,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'partially_dispensed') as partially_dispensed
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// List dispense orders (queue)
+router.get("/pharmacy/dispensing/orders", async (req, res) => {
+  const status = (req.query.status as string) || null;
+  const counter_id = req.query.counter_id ? validId(req.query.counter_id as string) : null;
+  try {
+    let conds = [sql`1=1`];
+    if (status) conds.push(sql`d.status = ${status}`);
+    if (counter_id) conds.push(sql`d.counter_id = ${counter_id}`);
+    const rows = await db.execute(sql`
+      SELECT d.*, pp.name as patient_name, pp.phone as patient_phone,
+        rx.prescription_number, rx.doctor_name, rx.visit_type,
+        c.counter_name, c.counter_type,
+        (SELECT count(*) FROM dispense_items di WHERE di.dispense_order_id = d.id) as item_count
+      FROM dispense_orders d
+      JOIN pharm_patients pp ON d.patient_id = pp.id
+      LEFT JOIN pharm_prescriptions rx ON d.prescription_id = rx.id
+      LEFT JOIN counters c ON d.counter_id = c.id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY
+        CASE d.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END,
+        d.created_at ASC
+      LIMIT 200
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+// Get single dispense order with items
+router.get("/pharmacy/dispensing/orders/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  try {
+    const order = await db.execute(sql`
+      SELECT d.*, pp.name as patient_name, pp.phone as patient_phone,
+        pp.known_allergies, pp.age as patient_age, pp.gender as patient_gender,
+        rx.prescription_number, rx.doctor_name, rx.visit_type, rx.doctor_reg_number,
+        c.counter_name, c.counter_type
+      FROM dispense_orders d
+      JOIN pharm_patients pp ON d.patient_id = pp.id
+      LEFT JOIN pharm_prescriptions rx ON d.prescription_id = rx.id
+      LEFT JOIN counters c ON d.counter_id = c.id
+      WHERE d.id = ${id}
+    `);
+    if (!order.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const items = await db.execute(sql`
+      SELECT di.*, rl.rack_code, rl.zone_type, rl.shelf, rl.bin,
+        pi.frequency, pi.duration_days, pi.route, pi.instructions, pi.dose_quantity, pi.dose_unit, pi.total_qty_prescribed,
+        dm.schedule_type, dm.is_habit_forming, dm.dosage_form, dm.storage_condition, dm.is_formulary
+      FROM dispense_items di
+      LEFT JOIN rack_locations rl ON di.rack_location_id = rl.id
+      LEFT JOIN pharm_prescription_items pi ON di.prescription_item_id = pi.id
+      LEFT JOIN drug_master dm ON di.drug_master_id = dm.id
+      WHERE di.dispense_order_id = ${id}
+      ORDER BY di.id
+    `);
+    res.json({ ...order.rows[0], items: items.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+// Create dispense order from verified prescription
+router.post("/pharmacy/dispensing/orders", async (req, res) => {
+  const body = z.object({
+    prescription_id: z.number(),
+    counter_id: z.number().optional(),
+    priority: z.enum(["normal","urgent","stat"]).default("normal"),
+    notes: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+    const rx = await db.execute(sql`
+      SELECT rx.*, pp.id as pp_id, pp.name as patient_name, pp.known_allergies
+      FROM pharm_prescriptions rx
+      JOIN pharm_patients pp ON rx.patient_id = pp.id
+      WHERE rx.id = ${d.prescription_id}
+    `);
+    if (!rx.rows.length) { res.status(404).json({ error: "Prescription not found" }); return; }
+    const rxData = rx.rows[0] as any;
+
+    const existing = await db.execute(sql`SELECT id FROM dispense_orders WHERE prescription_id = ${d.prescription_id} AND status NOT IN ('dispensed','cancelled')`);
+    if (existing.rows.length) { res.status(409).json({ error: "Active dispense order already exists", order_id: existing.rows[0].id }); return; }
+
+    const seqResult = await db.execute(sql`SELECT nextval('dispense_number_seq') as num`);
+    const dispNum = `DSP-${String((seqResult.rows[0] as any).num).padStart(5, '0')}`;
+
+    const items = await db.execute(sql`
+      SELECT pi.*, dm.schedule_type, dm.is_habit_forming, dm.storage_condition
+      FROM pharm_prescription_items pi
+      LEFT JOIN drug_master dm ON pi.drug_master_id = dm.id
+      WHERE pi.prescription_id = ${d.prescription_id} AND pi.status != 'cancelled'
+    `);
+
+    const needsCounselling = (items.rows as any[]).some((it: any) =>
+      it.schedule_type === 'narcotic' || it.schedule_type === 'psychotropic' ||
+      it.is_habit_forming || ['inhaler','insulin','anticoagulant'].some(k => (it.generic_name || '').toLowerCase().includes(k))
+    );
+
+    const pickList = (items.rows as any[]).map((it: any) => ({
+      drug: it.brand_name || it.generic_name,
+      generic: it.generic_name,
+      strength: it.strength,
+      qty: it.qty_pending || it.total_qty_prescribed,
+    }));
+
+    const order = await db.execute(sql`
+      INSERT INTO dispense_orders (prescription_id, branch_id, counter_id, dispense_number, patient_id, status, pick_list, counselling_required, priority, notes)
+      VALUES (${d.prescription_id}, ${1}, ${d.counter_id || null}, ${dispNum}, ${rxData.pp_id}, 'queued', ${JSON.stringify(pickList)}::jsonb, ${needsCounselling}, ${d.priority}, ${d.notes || null})
+      RETURNING *
+    `);
+    const orderId = (order.rows[0] as any).id;
+
+    for (const it of items.rows as any[]) {
+      const rackMapping = await db.execute(sql`
+        SELECT drm.rack_location_id, rl.rack_code, rl.shelf, rl.bin
+        FROM drug_rack_mapping drm
+        JOIN rack_locations rl ON rl.id = drm.rack_location_id
+        WHERE drm.drug_master_id = ${it.drug_master_id || 0}
+        LIMIT 1
+      `);
+      const rack = rackMapping.rows[0] as any;
+      await db.execute(sql`
+        INSERT INTO dispense_items (dispense_order_id, prescription_item_id, drug_master_id, brand_name, generic_name, strength, rack_location_id, rack_code, qty_requested, qty_dispensed, mrp)
+        VALUES (${orderId}, ${it.id}, ${it.drug_master_id || null}, ${it.brand_name}, ${it.generic_name}, ${it.strength || null}, ${rack?.rack_location_id || null}, ${rack ? `${rack.rack_code}-${rack.shelf}-${rack.bin}` : null}, ${it.qty_pending || it.total_qty_prescribed}, 0, ${0})
+      `);
+    }
+
+    res.status(201).json(order.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Update dispense order status / workflow
+router.patch("/pharmacy/dispensing/orders/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  const body = z.object({
+    status: z.enum(["queued","in_progress","ready_for_pickup","dispensed","partially_dispensed","cancelled"]).optional(),
+    counter_id: z.number().nullable().optional(),
+    prepared_by: z.string().optional(),
+    verified_by: z.string().optional(),
+    dispensed_by: z.string().optional(),
+    counselling_done: z.boolean().optional(),
+    counselling_notes: z.string().optional(),
+    otp_verified: z.boolean().optional(),
+    priority: z.enum(["normal","urgent","stat"]).optional(),
+    notes: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const sets: any[] = [sql`updated_at = now()`];
+    const d = body.data;
+    if (d.status !== undefined) {
+      sets.push(sql`status = ${d.status}`);
+      if (d.status === 'in_progress' && d.prepared_by) sets.push(sql`prepared_at = now()`);
+      if (d.status === 'ready_for_pickup' && d.verified_by) sets.push(sql`verified_at = now()`);
+      if (d.status === 'dispensed' || d.status === 'partially_dispensed') sets.push(sql`dispensed_at = now()`);
+    }
+    if (d.counter_id !== undefined) sets.push(sql`counter_id = ${d.counter_id}`);
+    if (d.prepared_by) sets.push(sql`prepared_by = ${d.prepared_by}`);
+    if (d.verified_by) sets.push(sql`verified_by = ${d.verified_by}`);
+    if (d.dispensed_by) sets.push(sql`dispensed_by = ${d.dispensed_by}`);
+    if (d.counselling_done !== undefined) sets.push(sql`counselling_done = ${d.counselling_done}`);
+    if (d.counselling_notes) sets.push(sql`counselling_notes = ${d.counselling_notes}`);
+    if (d.otp_verified !== undefined) sets.push(sql`otp_verified = ${d.otp_verified}`);
+    if (d.priority) sets.push(sql`priority = ${d.priority}`);
+    if (d.notes) sets.push(sql`notes = ${d.notes}`);
+
+    const result = await db.execute(sql`UPDATE dispense_orders SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
+    if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+
+    // If dispensed, update prescription status + items
+    if (d.status === 'dispensed' || d.status === 'partially_dispensed') {
+      const order = result.rows[0] as any;
+      const dispItems = await db.execute(sql`SELECT * FROM dispense_items WHERE dispense_order_id = ${id}`);
+      for (const di of dispItems.rows as any[]) {
+        if (di.prescription_item_id && di.qty_dispensed > 0) {
+          await db.execute(sql`
+            UPDATE pharm_prescription_items
+            SET qty_dispensed = COALESCE(qty_dispensed,0) + ${di.qty_dispensed},
+                qty_pending = GREATEST(0, COALESCE(total_qty_prescribed,0) - COALESCE(qty_dispensed,0) - ${di.qty_dispensed}),
+                status = CASE WHEN COALESCE(qty_dispensed,0) + ${di.qty_dispensed} >= total_qty_prescribed THEN 'fully_dispensed' ELSE 'partially_dispensed' END
+            WHERE id = ${di.prescription_item_id}
+          `);
+        }
+      }
+      if (order.prescription_id) {
+        const allItems = await db.execute(sql`SELECT status FROM pharm_prescription_items WHERE prescription_id = ${order.prescription_id}`);
+        const allDone = (allItems.rows as any[]).every((r: any) => r.status === 'fully_dispensed' || r.status === 'cancelled');
+        await db.execute(sql`
+          UPDATE pharm_prescriptions SET status = ${allDone ? 'fully_dispensed' : 'partially_dispensed'}, updated_at = now()
+          WHERE id = ${order.prescription_id}
+        `);
+      }
+    }
+
+    res.json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Update dispense item (qty, batch, barcode verify)
+router.patch("/pharmacy/dispensing/items/:id", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  const body = z.object({
+    qty_dispensed: z.number().optional(),
+    batch_no: z.string().optional(),
+    expiry_date: z.string().optional(),
+    unit_cost: z.number().optional(),
+    mrp: z.number().optional(),
+    barcode_verified: z.boolean().optional(),
+    label_printed: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const sets: any[] = [];
+    const d = body.data;
+    if (d.qty_dispensed !== undefined) sets.push(sql`qty_dispensed = ${d.qty_dispensed}`);
+    if (d.batch_no) sets.push(sql`batch_no = ${d.batch_no}`);
+    if (d.expiry_date) sets.push(sql`expiry_date = ${d.expiry_date}`);
+    if (d.unit_cost !== undefined) sets.push(sql`unit_cost = ${d.unit_cost}`);
+    if (d.mrp !== undefined) sets.push(sql`mrp = ${d.mrp}`);
+    if (d.barcode_verified !== undefined) sets.push(sql`barcode_verified = ${d.barcode_verified}`);
+    if (d.label_printed !== undefined) sets.push(sql`label_printed = ${d.label_printed}`);
+    if (sets.length === 0) { res.status(400).json({ error: "No fields" }); return; }
+    const result = await db.execute(sql`UPDATE dispense_items SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+// Generate label data for a dispense item
+router.post("/pharmacy/dispensing/items/:id/label", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
+  try {
+    const item = await db.execute(sql`
+      SELECT di.*, d.dispense_number, d.patient_id, d.prescription_id, d.dispensed_by,
+        pp.name as patient_name, pp.age as patient_age,
+        rx.doctor_name, rx.prescription_number,
+        pi.frequency, pi.duration_days, pi.route, pi.instructions, pi.dose_quantity, pi.dose_unit,
+        dm.schedule_type, dm.is_habit_forming
+      FROM dispense_items di
+      JOIN dispense_orders d ON d.id = di.dispense_order_id
+      JOIN pharm_patients pp ON d.patient_id = pp.id
+      LEFT JOIN pharm_prescriptions rx ON d.prescription_id = rx.id
+      LEFT JOIN pharm_prescription_items pi ON di.prescription_item_id = pi.id
+      LEFT JOIN drug_master dm ON di.drug_master_id = dm.id
+      WHERE di.id = ${id}
+    `);
+    if (!item.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const it = item.rows[0] as any;
+
+    const warnings: string[] = [];
+    if (it.schedule_type === 'narcotic' || it.schedule_type === 'psychotropic') warnings.push("Controlled substance - follow dosage strictly");
+    if ((it.generic_name || '').toLowerCase().includes('metformin')) warnings.push("Take with food");
+    if ((it.generic_name || '').toLowerCase().includes('warfarin')) warnings.push("Avoid alcohol. Report unusual bleeding.");
+    if ((it.generic_name || '').toLowerCase().includes('amoxicillin')) warnings.push("Complete full course even if feeling better");
+
+    const labelData = {
+      patientName: it.patient_name,
+      patientAge: it.patient_age,
+      drugName: `${it.brand_name} (${it.generic_name})`,
+      strength: it.strength,
+      dose: `${it.dose_quantity || ''} ${it.dose_unit || ''} ${it.frequency || ''} ${it.route || ''}`.trim(),
+      instructions: it.instructions || '',
+      duration: it.duration_days ? `${it.duration_days} days` : '',
+      qtyDispensed: it.qty_dispensed,
+      batchNo: it.batch_no,
+      expiryDate: it.expiry_date,
+      dispenseNumber: it.dispense_number,
+      prescriptionNumber: it.prescription_number,
+      doctorName: it.doctor_name,
+      pharmacistName: it.dispensed_by || 'Pharmacist',
+      dispensingDate: new Date().toLocaleDateString(),
+      warnings,
+    };
+
+    const label = await db.execute(sql`
+      INSERT INTO dispensing_labels (dispense_item_id, label_data, printed_at, printed_by)
+      VALUES (${id}, ${JSON.stringify(labelData)}::jsonb, now(), ${it.dispensed_by || 'system'})
+      RETURNING *
+    `);
+    await db.execute(sql`UPDATE dispense_items SET label_printed = true WHERE id = ${id}`);
+
+    res.json({ ...label.rows[0], label_data: labelData });
+  } catch (err) { dbError(res, err); }
+});
+
+// Emergency dispensing (bypass prescription)
+router.post("/pharmacy/dispensing/emergency", async (req, res) => {
+  const body = z.object({
+    patient_id: z.number(),
+    counter_id: z.number().optional(),
+    doctor_verbal_order: z.string().min(1),
+    reason: z.string().min(1),
+    items: z.array(z.object({
+      drug_master_id: z.number().optional(),
+      brand_name: z.string(),
+      generic_name: z.string(),
+      strength: z.string().optional(),
+      qty_requested: z.number(),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const d = body.data;
+    const seqResult = await db.execute(sql`SELECT nextval('dispense_number_seq') as num`);
+    const dispNum = `EMR-${String((seqResult.rows[0] as any).num).padStart(5, '0')}`;
+
+    const order = await db.execute(sql`
+      INSERT INTO dispense_orders (patient_id, branch_id, counter_id, dispense_number, status, priority, notes, counselling_required)
+      VALUES (${d.patient_id}, ${1}, ${d.counter_id || null}, ${dispNum}, 'in_progress', 'stat', ${`EMERGENCY: ${d.reason} | Doctor verbal order: ${d.doctor_verbal_order}`}, false)
+      RETURNING *
+    `);
+    const orderId = (order.rows[0] as any).id;
+
+    for (const it of d.items) {
+      await db.execute(sql`
+        INSERT INTO dispense_items (dispense_order_id, drug_master_id, brand_name, generic_name, strength, qty_requested, qty_dispensed)
+        VALUES (${orderId}, ${it.drug_master_id || null}, ${it.brand_name}, ${it.generic_name}, ${it.strength || null}, ${it.qty_requested}, 0)
+      `);
+    }
+
+    res.status(201).json(order.rows[0]);
   } catch (err) { dbError(res, err); }
 });
 
