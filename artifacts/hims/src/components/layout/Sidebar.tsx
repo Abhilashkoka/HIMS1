@@ -16,6 +16,7 @@ import {
   LogOut,
   Shield,
   Wallet,
+  Smartphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -132,6 +133,10 @@ export function Sidebar() {
               )}
             </div>
           </div>
+          <Link href="/mobile" className="flex items-center gap-2 w-full px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors mb-1">
+            <Smartphone className="h-3.5 w-3.5" />
+            Mobile View
+          </Link>
           <button
             onClick={logout}
             className="flex items-center gap-2 w-full px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors"

@@ -1,0 +1,20 @@
+{
+  "name": "MedCore HIMS",
+  "short_name": "HIMS",
+  "description": "Hospital Information Management System - Mobile",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["medical", "health", "business"],
+  "scope": "/"
+}

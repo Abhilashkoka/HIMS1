@@ -26,6 +26,7 @@ import HumanResources from "@/pages/HumanResources";
 import Inventory from "@/pages/Inventory";
 import BudgetControl from "@/pages/BudgetControl";
 import Administration from "@/pages/Administration";
+import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -54,31 +55,36 @@ function ProtectedRoutes() {
   }
 
   return (
-    <Layout>
-      <Switch>
-        <Route path="/" component={Dashboard} />
-        <Route path="/patients" component={Patients} />
-        <Route path="/patients/:id" component={PatientDetail} />
-        <Route path="/opd" component={OpdQueue} />
-        <Route path="/opd/consultation/:queueId" component={Consultation} />
-        <Route path="/opd/visits" component={VisitHistory} />
-        <Route path="/opd/prescriptions" component={Prescriptions} />
-        <Route path="/doctors" component={Doctors} />
-        <Route path="/pathology" component={Pathology} />
-        <Route path="/radiology" component={Radiology} />
-        <Route path="/ipd" component={IpdModule} />
-        <Route path="/ipd/patient/:admissionId" component={IpdPatient} />
-        <Route path="/ipd/admissions" component={IpdModule} />
-        <Route path="/operation-theater" component={OperationTheater} />
-        <Route path="/appointments" component={Appointments} />
-        <Route path="/inventory" component={Inventory} />
-        <Route path="/budget-control" component={BudgetControl} />
-        <Route path="/hr" component={HumanResources} />
-        <Route path="/admin" component={Administration} />
-        <Route path="/settings" component={Settings} />
-        <Route component={NotFound} />
-      </Switch>
-    </Layout>
+    <Switch>
+      <Route path="/mobile" component={Mobile} />
+      <Route>
+        <Layout>
+          <Switch>
+            <Route path="/" component={Dashboard} />
+            <Route path="/patients" component={Patients} />
+            <Route path="/patients/:id" component={PatientDetail} />
+            <Route path="/opd" component={OpdQueue} />
+            <Route path="/opd/consultation/:queueId" component={Consultation} />
+            <Route path="/opd/visits" component={VisitHistory} />
+            <Route path="/opd/prescriptions" component={Prescriptions} />
+            <Route path="/doctors" component={Doctors} />
+            <Route path="/pathology" component={Pathology} />
+            <Route path="/radiology" component={Radiology} />
+            <Route path="/ipd" component={IpdModule} />
+            <Route path="/ipd/patient/:admissionId" component={IpdPatient} />
+            <Route path="/ipd/admissions" component={IpdModule} />
+            <Route path="/operation-theater" component={OperationTheater} />
+            <Route path="/appointments" component={Appointments} />
+            <Route path="/inventory" component={Inventory} />
+            <Route path="/budget-control" component={BudgetControl} />
+            <Route path="/hr" component={HumanResources} />
+            <Route path="/admin" component={Administration} />
+            <Route path="/settings" component={Settings} />
+            <Route component={NotFound} />
+          </Switch>
+        </Layout>
+      </Route>
+    </Switch>
   );
 }
 

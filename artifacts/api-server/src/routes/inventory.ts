@@ -1352,6 +1352,42 @@ router.get("/inventory/grn/from-po/:poId", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+router.post("/inventory/grn/quick-scan", async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      batchNo: z.string().min(1),
+      expiryDate: z.string().nullable().optional(),
+      qtyReceived: z.number().positive(),
+      unitCost: z.number().min(0).optional(),
+      branchId: z.number().optional(),
+    }).parse(req.body);
+
+    const branchId = body.branchId || (req as any).user?.branchId || 1;
+
+    const existing = await db.execute(sql`
+      SELECT id, current_qty FROM inv_stock_balance
+      WHERE item_id = ${body.itemId} AND batch_no = ${body.batchNo} AND branch_id = ${branchId}
+      LIMIT 1
+    `);
+    if (existing.rows.length > 0) {
+      const updateParts = [
+        sql`current_qty = current_qty + ${body.qtyReceived}`,
+        sql`unit_cost = ${String(body.unitCost || 0)}`,
+        sql`last_updated = now()`,
+      ];
+      if (body.expiryDate) updateParts.push(sql`expiry_date = ${body.expiryDate}`);
+      await db.execute(sql`UPDATE inv_stock_balance SET ${sql.join(updateParts, sql`, `)} WHERE id = ${existing.rows[0].id}`);
+    } else {
+      await db.execute(sql`
+        INSERT INTO inv_stock_balance (item_id, branch_id, batch_no, expiry_date, current_qty, unit_cost, last_updated)
+        VALUES (${body.itemId}, ${branchId}, ${body.batchNo}, ${body.expiryDate || null}, ${body.qtyReceived}, ${String(body.unitCost || 0)}, now())
+      `);
+    }
+    res.json({ success: true, message: "Quick GRN recorded" });
+  } catch (err) { dbError(res, err); }
+});
+
 router.post("/inventory/grn", async (req, res) => {
   const body = z.object({
     grnNumber: z.string().optional(),
@@ -1690,6 +1726,7 @@ router.get("/inventory/stock", async (req, res) => {
   const lowOnly = req.query.lowStock === "true";
   const expiringOnly = req.query.expiring === "true";
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
   try {
     let q = db.select({
       balance: invStockBalanceTable,
@@ -1718,6 +1755,7 @@ router.get("/inventory/stock", async (req, res) => {
       lte(invStockBalanceTable.expiryDate, sql`(CURRENT_DATE + interval '90 days')::date`),
     ));
     if (branchId) conds.push(eq(invStockBalanceTable.branchId, branchId));
+    if (itemId) conds.push(eq(invStockBalanceTable.itemId, itemId));
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map(r => ({
@@ -4975,6 +5013,42 @@ router.put("/inventory/stock-count-sheets/batch", async (req, res) => {
       `);
     }
     res.json({ success: true, count: body.data.entries.length });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/stock-counts/entry", async (req, res) => {
+  const body = z.object({
+    scheduleId: z.number(),
+    itemId: z.number(),
+    physicalQty: z.number(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${body.data.scheduleId}`);
+    if (!check.rows[0] || !["in_progress", "open"].includes((check.rows[0] as any).status)) {
+      res.status(400).json({ error: "Count must be in progress" }); return;
+    }
+    const sheet = await db.execute(sql`
+      SELECT s.id, s.system_qty, s.unit_cost FROM stock_count_sheets s
+      WHERE s.schedule_id = ${body.data.scheduleId} AND s.item_id = ${body.data.itemId}
+      LIMIT 1
+    `);
+    if (!sheet.rows[0]) {
+      res.status(404).json({ error: "Item not found in count sheet" }); return;
+    }
+    const s = sheet.rows[0] as any;
+    const systemQty = parseFloat(s.system_qty);
+    const varianceQty = systemQty - body.data.physicalQty;
+    const variancePct = systemQty > 0 ? (Math.abs(varianceQty) / systemQty) * 100 : (body.data.physicalQty > 0 ? 100 : 0);
+    const varianceValue = varianceQty * parseFloat(s.unit_cost || "0");
+    await db.execute(sql`
+      UPDATE stock_count_sheets SET
+        counted_qty = ${body.data.physicalQty}, variance_qty = ${varianceQty},
+        variance_pct = ${variancePct.toFixed(2)}, variance_value = ${varianceValue.toFixed(2)},
+        counted_at = now()
+      WHERE id = ${s.id}
+    `);
+    res.json({ success: true, sheetId: s.id, varianceQty });
   } catch (err) { dbError(res, err); }
 });
 

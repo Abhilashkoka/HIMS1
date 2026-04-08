@@ -88,3 +88,15 @@ Recalls tab in Inventory for product recall and lot management:
 - **Reports**: Active Recall Dashboard, Recall Register with filters, Recall History Report.
 - **Tables**: `recall_notices`, `recall_branch_actions`
 - **API Routes**: `/api/inventory/recalls/*` (dashboard/stats, check-batch, report/history, CRUD, branch-action, verify-branch, resolve, patient-impact)
+
+## Mobile PWA
+Progressive Web App accessible at `/mobile` route (outside desktop Layout wrapper, no sidebar). Features:
+- **PWA Infrastructure**: `manifest.json`, `sw.js` (offline caching + background sync), service worker registration in `main.tsx`
+- **Offline Queue**: `offlineQueue.ts` — localStorage-based queue that syncs POST/PUT requests when back online
+- **8 Mobile Screens**: Home (tile grid), GRN Scan, Stock Issue, Stock Count, Temp Log, My Approvals, Stock Lookup, Notifications
+- **GRN Quick Scan**: `POST /api/inventory/grn/quick-scan` — simplified GRN for mobile barcode scanning (item + batch + qty)
+- **Approvals**: Fetches pending indents, POs, stock adjustments; approve/reject inline
+- **Stock Lookup**: Search items, view batch-level stock with expiry dates
+- **Temp Log**: Log cold chain temperatures per zone
+- **Sidebar Link**: "Mobile View" link with Smartphone icon in desktop sidebar footer
+- **Camera Scanner**: Uses `html5-qrcode` for barcode/QR scanning on GRN, Stock Count, Stock Lookup screens
