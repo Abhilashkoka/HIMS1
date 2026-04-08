@@ -11,7 +11,8 @@ import {
   Thermometer, MapPin, BookOpen, CheckCircle, XCircle,
   ListTree, Beaker, FileSpreadsheet, Eye, Pencil, Trash2,
   ToggleLeft, ToggleRight, Grid3X3, ClipboardList, Users,
-  Clock, Pause, Ban, ArrowRight, Phone, Download, Upload, Package
+  Clock, Pause, Ban, ArrowRight, Phone, Download, Upload, Package,
+  Building2
 } from "lucide-react";
 import DispensingCounter from "./DispensingCounter";
 import OtcSales from "./OtcSales";
@@ -20,6 +21,7 @@ import PharmacyReturns from "./PharmacyReturns";
 import PharmacyInventory from "./PharmacyInventory";
 import PharmacyCounselling from "./PharmacyCounselling";
 import PharmacyReports from "./PharmacyReports";
+import PharmacyBranches from "./PharmacyBranches";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -55,7 +57,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -65,6 +67,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "returns", label: "Returns & Refunds", icon: Download },
   { id: "inventory", label: "Inventory", icon: Package },
   { id: "counselling", label: "Counselling", icon: Shield },
+  { id: "branches", label: "Multi-Pharmacy", icon: Building2 },
   { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
   { id: "drugs", label: "Drug Master", icon: Pill },
@@ -130,6 +133,7 @@ export default function Pharmacy() {
       {tab === "returns" && <PharmacyReturns />}
       {tab === "inventory" && <PharmacyInventory />}
       {tab === "counselling" && <PharmacyCounselling />}
+      {tab === "branches" && <PharmacyBranches />}
       {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}
       {tab === "drugs" && <DrugMasterTab />}
