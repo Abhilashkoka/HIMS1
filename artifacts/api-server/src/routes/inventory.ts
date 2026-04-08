@@ -1,7 +1,8 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
+import { requireAuth, requireRole } from "../middleware/auth";
 import {
   invCategoriesTable, invItemsTable, invVendorsTable,
   invVendorItemsTable, invRateContractsTable, invVendorPerformanceTable,
@@ -7381,6 +7382,650 @@ router.get("/inventory/cold-chain/compliance-log", async (req, res) => {
       ORDER BY tl.logged_at ASC
     `);
     res.json({ zone: zone.rows[0], date: targetDate, logs: logs.rows });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Narcotic & Controlled Substance Register (NDPS Act) ───
+
+interface NarcoticBalanceRow { balance_after: string }
+interface NarcoticRegisterRow { id: number; item_id: number; branch_id: number | null; batch_no: string | null; transaction_type: string; transaction_date: string; quantity: string; balance_after: string; patient_name: string | null; patient_age: number | null; patient_id: string | null; prescription_number: string | null; doctor_name: string | null; doctor_reg_number: string | null; witness_name: string | null; is_correction: boolean; correction_ref_id: number | null }
+interface NarcoticItemRow { id: number; name: string; item_code: string; schedule_type: string }
+interface NarcoticReconRow { id: number; physical_count: string }
+interface NarcoticForm1Row { item_id: number; item_name: string; item_code: string; schedule_type: string; total_received: string; total_issued: string; total_destroyed: string; total_transferred: string; opening_balance: string | null; closing_balance: string | null }
+
+(async () => {
+  try {
+    await db.execute(sql`
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'narcotic_register_correction_ref_fk') THEN
+          ALTER TABLE narcotic_register ADD CONSTRAINT narcotic_register_correction_ref_fk
+            FOREIGN KEY (correction_ref_id) REFERENCES narcotic_register(id);
+        END IF;
+      END $$
+    `);
+    await db.execute(sql`
+      CREATE OR REPLACE FUNCTION narcotic_register_immutable()
+      RETURNS TRIGGER AS $fn$
+      BEGIN
+        IF TG_OP = 'DELETE' THEN
+          IF OLD.is_locked THEN
+            RAISE EXCEPTION 'Cannot delete locked narcotic register entry (id=%)', OLD.id;
+          END IF;
+          RETURN OLD;
+        END IF;
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.is_locked THEN
+            RAISE EXCEPTION 'Cannot modify locked narcotic register entry (id=%)', OLD.id;
+          END IF;
+        END IF;
+        RETURN NEW;
+      END;
+      $fn$ LANGUAGE plpgsql
+    `);
+    await db.execute(sql`DROP TRIGGER IF EXISTS trg_narcotic_register_immutable ON narcotic_register`);
+    await db.execute(sql`
+      CREATE TRIGGER trg_narcotic_register_immutable
+        BEFORE UPDATE OR DELETE ON narcotic_register
+        FOR EACH ROW
+        EXECUTE FUNCTION narcotic_register_immutable()
+    `);
+  } catch (err) {
+    console.error("Failed to initialize narcotic DB constraints:", err);
+  }
+})();
+
+function narcBranchScope(req: Request, tableAlias = "nr") {
+  if (req.user!.role === "org_admin") return sql``;
+  const bid = req.user!.branchId;
+  if (!bid) return sql`AND FALSE`;
+  return sql.raw(`AND ${tableAlias}.branch_id = ${Number(bid)}`);
+}
+
+router.get("/inventory/narcotic-register", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const { itemId, batchNo, dateFrom, dateTo } = req.query;
+    const ic = itemId ? sql`AND nr.item_id = ${itemId}` : sql``;
+    const bc = batchNo ? sql`AND nr.batch_no = ${batchNo}` : sql``;
+    const df = dateFrom ? sql`AND nr.transaction_date >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND nr.transaction_date <= ${dateTo}::date` : sql``;
+    const brc = narcBranchScope(req, "nr");
+    const rows = await db.execute(sql`
+      SELECT nr.*, i.name as item_name, i.item_code,
+        sc.schedule_type
+      FROM narcotic_register nr
+      JOIN inv_items i ON i.id = nr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = nr.item_id
+      WHERE 1=1 ${ic} ${bc} ${df} ${dt} ${brc}
+      ORDER BY nr.transaction_date ASC, nr.id ASC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-register/items", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT DISTINCT i.id, i.name, i.item_code, sc.schedule_type
+      FROM schedule_classifications sc
+      JOIN inv_items i ON i.id = sc.item_id
+      WHERE sc.schedule_type IN ('narcotic', 'psychotropic', 'X')
+      ORDER BY i.name
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-register/stats", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const bs = narcBranchScope(req, "nr");
+    const bsR = narcBranchScope(req, "nsr");
+    const bsA = narcBranchScope(req, "nva");
+    const stats = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM narcotic_register nr WHERE 1=1 ${bs}) as total_entries,
+        (SELECT COUNT(*) FROM narcotic_register nr WHERE transaction_date >= CURRENT_DATE - INTERVAL '30 days' ${bs}) as recent_entries,
+        (SELECT COUNT(*) FROM narcotic_register nr WHERE transaction_type = 'destruction' ${bs}) as destruction_records,
+        (SELECT COUNT(*) FROM narcotic_register nr WHERE is_correction = true ${bs}) as correction_entries,
+        (SELECT COUNT(*) FROM narcotic_stock_reconciliation nsr WHERE 1=1 ${bsR}) as total_reconciliations,
+        (SELECT COUNT(*) FROM narcotic_variance_alerts nva WHERE status = 'open' ${bsA}) as open_alerts,
+        (SELECT COUNT(*) FROM narcotic_stock_reconciliation nsr WHERE reconciliation_date >= CURRENT_DATE - INTERVAL '7 days' ${bsR}) as recent_reconciliations
+    `);
+    res.json(stats.rows[0]);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/narcotic-register", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      branchId: z.number().nullable().optional(),
+      batchNo: z.string().optional(),
+      transactionType: z.enum(["receipt", "issue", "return", "destruction", "transfer"]),
+      transactionDate: z.string().optional(),
+      quantity: z.number().positive(),
+      patientName: z.string().optional(),
+      patientAge: z.number().optional(),
+      patientId: z.string().optional(),
+      patientRefId: z.number().nullable().optional(),
+      prescriptionNumber: z.string().optional(),
+      doctorName: z.string().optional(),
+      doctorRegNumber: z.string().optional(),
+      witnessName: z.string().optional(),
+      witnessDesignation: z.string().optional(),
+      destructionWitness1: z.string().optional(),
+      destructionWitness2: z.string().optional(),
+      destructionMethod: z.string().optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    if (req.user!.role !== "org_admin") {
+      d.branchId = req.user!.branchId ?? undefined;
+    }
+
+    const today = new Date().toISOString().split("T")[0];
+    const txDate = d.transactionDate || today;
+    if (txDate > today) {
+      res.status(400).json({ error: "Future-dated entries are not allowed" });
+      return;
+    }
+    if (txDate < today) {
+      res.status(400).json({ error: "Backdated entries are not allowed. Use corrections to amend prior records." });
+      return;
+    }
+
+    if (d.transactionType === "issue") {
+      if (!d.prescriptionNumber) { res.status(400).json({ error: "Prescription number is required for narcotic issue" }); return; }
+      if (!d.doctorRegNumber) { res.status(400).json({ error: "Doctor registration number is required for narcotic issue" }); return; }
+      if (!d.doctorName) { res.status(400).json({ error: "Doctor name is required for narcotic issue" }); return; }
+      if (!d.patientName) { res.status(400).json({ error: "Patient name is required for narcotic issue" }); return; }
+      if (!d.patientAge) { res.status(400).json({ error: "Patient age is required for narcotic issue" }); return; }
+      if (!d.patientId) { res.status(400).json({ error: "Patient ID is required for narcotic issue" }); return; }
+      if (!d.witnessName) { res.status(400).json({ error: "Witness name is required for narcotic issue" }); return; }
+    }
+
+    if (d.transactionType === "destruction") {
+      if (!d.destructionWitness1) { res.status(400).json({ error: "First destruction witness is required" }); return; }
+      if (!d.destructionWitness2) { res.status(400).json({ error: "Second destruction witness is required" }); return; }
+      if (!d.destructionMethod) { res.status(400).json({ error: "Destruction method is required" }); return; }
+      if (!d.witnessName) { res.status(400).json({ error: "Witness name is required for destruction" }); return; }
+      if (!d.remarks) { res.status(400).json({ error: "Remarks are required for destruction records" }); return; }
+    }
+
+    const batchCond = d.batchNo ? sql`AND batch_no = ${d.batchNo}` : sql`AND (batch_no IS NULL OR batch_no = '')`;
+    const branchCond = d.branchId ? sql`AND branch_id = ${d.branchId}` : sql`AND branch_id IS NULL`;
+
+    await db.execute(sql`BEGIN`);
+    try {
+      await db.execute(sql`LOCK TABLE narcotic_register IN SHARE ROW EXCLUSIVE MODE`);
+      const lastBalance = await db.execute(sql`
+        SELECT balance_after FROM narcotic_register
+        WHERE item_id = ${d.itemId} ${batchCond} ${branchCond}
+        ORDER BY transaction_date DESC, id DESC LIMIT 1
+      `);
+      const priorRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+      const currentBalance = priorRow ? parseFloat(priorRow.balance_after) : 0;
+
+      let newBalance: number;
+      if (d.transactionType === "receipt" || d.transactionType === "return") {
+        newBalance = currentBalance + d.quantity;
+      } else {
+        newBalance = currentBalance - d.quantity;
+      }
+
+      if (newBalance < 0) {
+        await db.execute(sql`ROLLBACK`);
+        res.status(400).json({
+          error: `Insufficient balance. Current: ${currentBalance}, Requested: ${d.quantity}`,
+          currentBalance,
+          requestedQty: d.quantity,
+        });
+        return;
+      }
+
+      const result = await db.execute(sql`
+        INSERT INTO narcotic_register
+          (item_id, branch_id, batch_no, transaction_type, transaction_date, quantity, balance_after,
+           patient_name, patient_age, patient_id, patient_ref_id, prescription_number, doctor_name, doctor_reg_number,
+           witness_name, witness_designation, entered_by, is_locked,
+           destruction_witness1, destruction_witness2, destruction_method, remarks)
+        VALUES (${d.itemId}, ${d.branchId || null}, ${d.batchNo || null}, ${d.transactionType},
+          ${txDate}, ${d.quantity}, ${newBalance},
+          ${d.patientName || null}, ${d.patientAge || null}, ${d.patientId || null}, ${d.patientRefId || null},
+          ${d.prescriptionNumber || null}, ${d.doctorName || null}, ${d.doctorRegNumber || null},
+          ${d.witnessName || null}, ${d.witnessDesignation || null}, ${req.user!.username}, true,
+          ${d.destructionWitness1 || null}, ${d.destructionWitness2 || null},
+          ${d.destructionMethod || null}, ${d.remarks || null})
+        RETURNING *
+      `);
+
+      await db.execute(sql`COMMIT`);
+      res.json({ success: true, entry: result.rows[0], newBalance });
+    } catch (txErr) {
+      await db.execute(sql`ROLLBACK`);
+      throw txErr;
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const refId = parseInt(req.params.id);
+    if (isNaN(refId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const body = z.object({
+      correctionReason: z.string().min(1),
+      countersignedBy: z.string().min(1),
+      correctedQuantity: z.number().positive(),
+      transactionType: z.enum(["receipt", "issue", "return", "destruction", "transfer"]),
+      witnessName: z.string().min(1),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    const origRow = await db.execute(sql`SELECT * FROM narcotic_register WHERE id = ${refId}`);
+    if (!origRow.rows[0]) { res.status(404).json({ error: "Original entry not found" }); return; }
+    const orig = origRow.rows[0] as NarcoticRegisterRow;
+
+    if (req.user!.role !== "org_admin" && orig.branch_id !== null && orig.branch_id !== req.user!.branchId) {
+      res.status(403).json({ error: "Cannot correct entries from another branch" });
+      return;
+    }
+
+    const batchCond = orig.batch_no ? sql`AND batch_no = ${orig.batch_no}` : sql`AND (batch_no IS NULL OR batch_no = '')`;
+    const branchCond = orig.branch_id ? sql`AND branch_id = ${orig.branch_id}` : sql`AND branch_id IS NULL`;
+
+    await db.execute(sql`BEGIN`);
+    try {
+      await db.execute(sql`LOCK TABLE narcotic_register IN SHARE ROW EXCLUSIVE MODE`);
+      const lastBalance = await db.execute(sql`
+        SELECT balance_after FROM narcotic_register
+        WHERE item_id = ${orig.item_id} ${batchCond} ${branchCond}
+        ORDER BY transaction_date DESC, id DESC LIMIT 1
+      `);
+      const priorRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+      const currentBalance = priorRow ? parseFloat(priorRow.balance_after) : 0;
+
+      let newBalance: number;
+      if (d.transactionType === "receipt" || d.transactionType === "return") {
+        newBalance = currentBalance + d.correctedQuantity;
+      } else {
+        newBalance = currentBalance - d.correctedQuantity;
+      }
+
+      if (newBalance < 0) {
+        await db.execute(sql`ROLLBACK`);
+        res.status(400).json({
+          error: `Correction would result in negative balance. Current: ${currentBalance}, Correction qty: ${d.correctedQuantity}`,
+          currentBalance,
+        });
+        return;
+      }
+
+      const result = await db.execute(sql`
+        INSERT INTO narcotic_register
+          (item_id, branch_id, batch_no, transaction_type, transaction_date, quantity, balance_after,
+           entered_by, is_locked, is_correction, correction_ref_id, correction_reason,
+           countersigned_by, witness_name, remarks)
+        VALUES (${orig.item_id}, ${orig.branch_id}, ${orig.batch_no}, ${d.transactionType},
+          CURRENT_DATE, ${d.correctedQuantity}, ${newBalance},
+          ${req.user!.username}, true, true, ${refId}, ${d.correctionReason},
+          ${d.countersignedBy}, ${d.witnessName},
+          ${'Correction to entry #' + refId})
+        RETURNING *
+      `);
+
+      await db.execute(sql`COMMIT`);
+      res.json({ success: true, entry: result.rows[0] });
+    } catch (txErr) {
+      await db.execute(sql`ROLLBACK`);
+      throw txErr;
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-reconciliation", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const { itemId, dateFrom, dateTo } = req.query;
+    const ic = itemId ? sql`AND nsr.item_id = ${itemId}` : sql``;
+    const df = dateFrom ? sql`AND nsr.reconciliation_date >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND nsr.reconciliation_date <= ${dateTo}::date` : sql``;
+    const rows = await db.execute(sql`
+      SELECT nsr.*, i.name as item_name, i.item_code, sc.schedule_type
+      FROM narcotic_stock_reconciliation nsr
+      JOIN inv_items i ON i.id = nsr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = nsr.item_id
+      WHERE 1=1 ${ic} ${df} ${dt} ${narcBranchScope(req, "nsr")}
+      ORDER BY nsr.reconciliation_date DESC, nsr.id DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/narcotic-reconciliation", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const body = z.object({
+      itemId: z.number(),
+      branchId: z.number().nullable().optional(),
+      batchNo: z.string().optional(),
+      reconciliationDate: z.string(),
+      reconciliationType: z.enum(["daily", "monthly"]).optional(),
+      physicalCount: z.number().min(0),
+      witnessName: z.string().min(1),
+      witnessDesignation: z.string().optional(),
+      remarks: z.string().optional(),
+    }).safeParse(req.body);
+    if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+    const d = body.data;
+
+    if (req.user!.role !== "org_admin") {
+      d.branchId = req.user!.branchId ?? undefined;
+    }
+
+    const batchCond = d.batchNo ? sql`AND batch_no = ${d.batchNo}` : sql`AND (batch_no IS NULL OR batch_no = '')`;
+    const branchCond = d.branchId ? sql`AND branch_id = ${d.branchId}` : sql`AND branch_id IS NULL`;
+    const lastBalance = await db.execute(sql`
+      SELECT balance_after FROM narcotic_register
+      WHERE item_id = ${d.itemId} ${batchCond} ${branchCond}
+      ORDER BY transaction_date DESC, id DESC LIMIT 1
+    `);
+    const priorBalRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+    const systemBalance = priorBalRow ? parseFloat(priorBalRow.balance_after) : 0;
+    const variance = d.physicalCount - systemBalance;
+
+    const result = await db.execute(sql`
+      INSERT INTO narcotic_stock_reconciliation
+        (item_id, branch_id, batch_no, reconciliation_date, reconciliation_type,
+         system_balance, physical_count, variance, witness_name, witness_designation,
+         performed_by, remarks)
+      VALUES (${d.itemId}, ${d.branchId || null}, ${d.batchNo || null}, ${d.reconciliationDate},
+        ${d.reconciliationType || "daily"}, ${systemBalance}, ${d.physicalCount}, ${variance},
+        ${d.witnessName}, ${d.witnessDesignation || null}, ${req.user!.username}, ${d.remarks || null})
+      RETURNING *
+    `);
+
+    const reconId = (result.rows[0] as NarcoticReconRow).id;
+
+    if (Math.abs(variance) > 0.001) {
+      const sev = Math.abs(variance) >= 5 ? "critical" : Math.abs(variance) >= 1 ? "warning" : "info";
+      await db.execute(sql`
+        INSERT INTO narcotic_variance_alerts
+          (reconciliation_id, item_id, branch_id, variance, system_balance, physical_count, severity)
+        VALUES (${reconId}, ${d.itemId}, ${d.branchId || null}, ${variance}, ${systemBalance}, ${d.physicalCount}, ${sev})
+      `);
+
+      try {
+        const itemRow = await db.execute(sql`SELECT name FROM inv_items WHERE id = ${d.itemId}`);
+        const itemName = itemRow.rows[0] ? (itemRow.rows[0] as NarcoticItemRow).name : "Unknown";
+        const alertMsg = `Physical count (${d.physicalCount}) differs from system balance (${systemBalance}). Variance: ${variance}. Immediate investigation required.`;
+        const alertTitle = `Narcotic Variance Alert: ${itemName}`;
+        const alertSeverity = sev === "critical" ? "critical" : "warning";
+        const notifyRoles = ["branch_manager", "compliance_officer", "branch_admin", "org_admin", "pharmacist"] as const;
+        for (const role of notifyRoles) {
+          await db.execute(sql`
+            INSERT INTO inv_notifications (branch_id, type, title, message, severity, role)
+            VALUES (${d.branchId || null}, 'narcotic_variance', ${alertTitle}, ${alertMsg}, ${alertSeverity}, ${role})
+          `);
+        }
+      } catch (notifErr) {
+        console.error("Failed to create narcotic variance notification:", notifErr);
+      }
+    }
+
+    res.json({ success: true, reconciliation: result.rows[0], systemBalance, variance, hasVariance: Math.abs(variance) > 0.001 });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-variance-alerts", requireAuth, requireRole("pharmacist", "branch_admin", "branch_manager", "compliance_officer", "store_keeper"), async (req, res) => {
+  try {
+    const { status } = req.query;
+    const sc = status && status !== "all" ? sql`AND nva.status = ${status}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT nva.*, i.name as item_name, i.item_code, sc.schedule_type,
+        nsr.reconciliation_date, nsr.performed_by, nsr.witness_name as recon_witness
+      FROM narcotic_variance_alerts nva
+      JOIN inv_items i ON i.id = nva.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = nva.item_id
+      LEFT JOIN narcotic_stock_reconciliation nsr ON nsr.id = nva.reconciliation_id
+      WHERE 1=1 ${sc} ${narcBranchScope(req, "nva")}
+      ORDER BY nva.created_at DESC
+    `);
+    res.json(rows.rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/narcotic-variance-alerts/:id/acknowledge", requireAuth, requireRole("branch_admin", "branch_manager", "compliance_officer", "org_admin", "pharmacist"), async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { resolution } = req.body;
+    const acknowledgedBy = req.user!.username;
+
+    if (req.user!.role !== "org_admin") {
+      const alertRow = await db.execute(sql`SELECT branch_id FROM narcotic_variance_alerts WHERE id = ${id}`);
+      if (!alertRow.rows[0]) { res.status(404).json({ error: "Alert not found" }); return; }
+      const alertBranch = (alertRow.rows[0] as { branch_id: number | null }).branch_id;
+      if (alertBranch !== null && alertBranch !== req.user!.branchId) {
+        res.status(403).json({ error: "Cannot acknowledge alerts from another branch" });
+        return;
+      }
+    }
+
+    await db.execute(sql`
+      UPDATE narcotic_variance_alerts SET
+        status = 'acknowledged', acknowledged_by = ${acknowledgedBy},
+        acknowledged_at = now(), resolution = ${resolution || null}
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-register/form6", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const { itemId, dateFrom, dateTo, format } = req.query;
+    if (!itemId) { res.status(400).json({ error: "itemId required" }); return; }
+    const df = dateFrom ? sql`AND nr.transaction_date >= ${dateFrom}::date` : sql``;
+    const dt = dateTo ? sql`AND nr.transaction_date <= ${dateTo}::date` : sql``;
+    const brc = narcBranchScope(req, "nr");
+    const itemRow = await db.execute(sql`
+      SELECT i.*, sc.schedule_type FROM inv_items i
+      LEFT JOIN schedule_classifications sc ON sc.item_id = i.id
+      WHERE i.id = ${itemId}
+    `);
+    if (!itemRow.rows[0]) { res.status(404).json({ error: "Item not found" }); return; }
+    const rows = await db.execute(sql`
+      SELECT nr.* FROM narcotic_register nr
+      WHERE nr.item_id = ${itemId} ${df} ${dt} ${brc}
+      ORDER BY nr.transaction_date ASC, nr.id ASC
+    `);
+    const item = itemRow.rows[0] as NarcoticItemRow & { item_code: string; schedule_type: string };
+    const entries = rows.rows as NarcoticRegisterRow[];
+
+    if (format === "pdf") {
+      const PDFDocument = (await import("pdfkit")).default;
+      const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 40, bufferPages: true });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="NDPS_Form6_${item.name || item.id}.pdf"`);
+      doc.pipe(res);
+
+      doc.fontSize(14).font("Helvetica-Bold").text("FORM 6", { align: "center" });
+      doc.fontSize(10).font("Helvetica").text("(See Rule 55)", { align: "center" });
+      doc.moveDown(0.5);
+      doc.fontSize(11).font("Helvetica-Bold").text("Register of Narcotic Drugs / Psychotropic Substances", { align: "center" });
+      doc.moveDown(0.3);
+      doc.fontSize(9).font("Helvetica").text(`[Maintained under the Narcotic Drugs and Psychotropic Substances Rules]`, { align: "center" });
+      doc.moveDown(0.5);
+      doc.fontSize(9).text(`Drug: ${item.name || "N/A"}    |    Code: ${item.item_code || "N/A"}    |    Schedule: ${item.schedule_type || "N/A"}`);
+      if (dateFrom || dateTo) doc.text(`Period: ${dateFrom || "start"} to ${dateTo || "present"}`);
+      doc.moveDown(0.5);
+
+      const headers = ["#", "Date", "Batch", "Qty Received", "Qty Issued", "Balance", "Patient", "Rx No", "Doctor (Reg)", "Witness"];
+      const colWidths = [22, 55, 45, 48, 48, 45, 90, 55, 100, 90];
+      const startX = 40;
+      let y = doc.y;
+
+      const drawRow = (cols: string[], bold = false) => {
+        const font = bold ? "Helvetica-Bold" : "Helvetica";
+        doc.font(font).fontSize(7);
+        let x = startX;
+        const rowHeight = 14;
+        cols.forEach((col, i) => {
+          doc.text(col, x + 2, y + 2, { width: colWidths[i] - 4, height: rowHeight, ellipsis: true });
+          x += colWidths[i];
+        });
+        doc.rect(startX, y, colWidths.reduce((a, b) => a + b, 0), rowHeight).stroke();
+        let cx = startX;
+        colWidths.forEach(w => { doc.moveTo(cx, y).lineTo(cx, y + rowHeight).stroke(); cx += w; });
+        doc.moveTo(cx, y).lineTo(cx, y + rowHeight).stroke();
+        y += rowHeight;
+      };
+
+      drawRow(headers, true);
+      entries.forEach((e, idx) => {
+        if (y > 520) {
+          doc.addPage({ size: "A4", layout: "landscape", margin: 40 });
+          y = 40;
+          drawRow(headers, true);
+        }
+        const qtyReceived = ["receipt", "return"].includes(e.transaction_type) ? String(e.quantity || 0) : "";
+        const qtyIssued = ["issue", "destruction", "transfer"].includes(e.transaction_type) ? String(e.quantity || 0) : "";
+        drawRow([
+          String(idx + 1),
+          e.transaction_date || "",
+          e.batch_no || "",
+          qtyReceived,
+          qtyIssued,
+          String(e.balance_after || 0),
+          `${e.patient_name || ""}${e.patient_age ? " (" + e.patient_age + ")" : ""}`,
+          e.prescription_number || "",
+          `${e.doctor_name || ""}${e.doctor_reg_number ? " (" + e.doctor_reg_number + ")" : ""}`,
+          e.witness_name || "",
+        ]);
+      });
+
+      doc.moveDown(2);
+      doc.font("Helvetica").fontSize(8).text("Signature of Licensee: ________________________     Date: ____________", startX, y + 20);
+
+      const pageRange = doc.bufferedPageRange();
+      for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
+        doc.switchToPage(i);
+        doc.font("Helvetica").fontSize(7).text(`Page ${i + 1} of ${pageRange.count}`, 700, 560, { align: "right" });
+      }
+
+      doc.end();
+      return;
+    }
+
+    res.json({ item, entries, format: "NDPS_FORM_6" });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/narcotic-register/form1", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+  try {
+    const { year, format: fmt } = req.query;
+    const y = parseInt(year as string) || new Date().getFullYear();
+    const startDate = `${y}-04-01`;
+    const endDate = `${y + 1}-03-31`;
+    const brc = narcBranchScope(req, "nr");
+    const brc2 = narcBranchScope(req, "nr2");
+
+    const rows = await db.execute(sql`
+      SELECT nr.item_id, i.name as item_name, i.item_code, sc.schedule_type,
+        COALESCE(SUM(CASE WHEN nr.transaction_type IN ('receipt','return') THEN nr.quantity::numeric ELSE 0 END), 0) as total_received,
+        COALESCE(SUM(CASE WHEN nr.transaction_type = 'issue' THEN nr.quantity::numeric ELSE 0 END), 0) as total_issued,
+        COALESCE(SUM(CASE WHEN nr.transaction_type = 'destruction' THEN nr.quantity::numeric ELSE 0 END), 0) as total_destroyed,
+        COALESCE(SUM(CASE WHEN nr.transaction_type = 'transfer' THEN nr.quantity::numeric ELSE 0 END), 0) as total_transferred,
+        (SELECT nr2.balance_after FROM narcotic_register nr2
+         WHERE nr2.item_id = nr.item_id AND nr2.transaction_date < ${startDate}::date ${brc2}
+         ORDER BY nr2.transaction_date DESC, nr2.id DESC LIMIT 1) as opening_balance,
+        (SELECT nr2.balance_after FROM narcotic_register nr2
+         WHERE nr2.item_id = nr.item_id AND nr2.transaction_date <= ${endDate}::date ${brc2}
+         ORDER BY nr2.transaction_date DESC, nr2.id DESC LIMIT 1) as closing_balance
+      FROM narcotic_register nr
+      JOIN inv_items i ON i.id = nr.item_id
+      LEFT JOIN schedule_classifications sc ON sc.item_id = nr.item_id
+      WHERE nr.transaction_date >= ${startDate}::date AND nr.transaction_date <= ${endDate}::date ${brc}
+      GROUP BY nr.item_id, i.name, i.item_code, sc.schedule_type
+      ORDER BY i.name
+    `);
+    const items = rows.rows as NarcoticForm1Row[];
+
+    if (fmt === "pdf") {
+      const PDFDocument = (await import("pdfkit")).default;
+      const doc = new PDFDocument({ size: "A4", layout: "portrait", margin: 40, bufferPages: true });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="NDPS_Form1_${y}-${y + 1}.pdf"`);
+      doc.pipe(res);
+
+      doc.fontSize(14).font("Helvetica-Bold").text("FORM 1", { align: "center" });
+      doc.fontSize(10).font("Helvetica").text("(See Section 18(2) of NDPS Act, 1985)", { align: "center" });
+      doc.moveDown(0.5);
+      doc.fontSize(11).font("Helvetica-Bold").text("Annual Return of Narcotic Drugs / Psychotropic Substances", { align: "center" });
+      doc.moveDown(0.3);
+      doc.fontSize(9).font("Helvetica").text(`Financial Year: ${y}-${y + 1}    |    Period: ${startDate} to ${endDate}`);
+      doc.moveDown(0.5);
+
+      const headers = ["#", "Drug Name", "Code", "Schedule", "Opening", "Received", "Issued", "Destroyed", "Transferred", "Closing"];
+      const colWidths = [22, 90, 50, 50, 50, 52, 50, 52, 55, 50];
+      const startX = 40;
+      let curY = doc.y;
+
+      const drawRow = (cols: string[], bold = false) => {
+        const font = bold ? "Helvetica-Bold" : "Helvetica";
+        doc.font(font).fontSize(7);
+        let x = startX;
+        const rowHeight = 14;
+        cols.forEach((col, i) => {
+          doc.text(col, x + 2, curY + 2, { width: colWidths[i] - 4, height: rowHeight, ellipsis: true });
+          x += colWidths[i];
+        });
+        doc.rect(startX, curY, colWidths.reduce((a, b) => a + b, 0), rowHeight).stroke();
+        let cx = startX;
+        colWidths.forEach(w => { doc.moveTo(cx, curY).lineTo(cx, curY + rowHeight).stroke(); cx += w; });
+        doc.moveTo(cx, curY).lineTo(cx, curY + rowHeight).stroke();
+        curY += rowHeight;
+      };
+
+      drawRow(headers, true);
+      items.forEach((item, idx) => {
+        if (curY > 750) {
+          doc.addPage({ size: "A4", layout: "portrait", margin: 40 });
+          curY = 40;
+          drawRow(headers, true);
+        }
+        drawRow([
+          String(idx + 1),
+          item.item_name || "",
+          item.item_code || "",
+          item.schedule_type || "",
+          String(item.opening_balance || 0),
+          String(item.total_received || 0),
+          String(item.total_issued || 0),
+          String(item.total_destroyed || 0),
+          String(item.total_transferred || 0),
+          String(item.closing_balance || 0),
+        ]);
+      });
+
+      doc.moveDown(2);
+      doc.font("Helvetica").fontSize(8).text("I hereby certify that the above return is correct to the best of my knowledge and belief.", startX, curY + 20);
+      doc.moveDown(1.5);
+      doc.text("Signature: ________________________     Name: ________________________     Designation: ________________________");
+      doc.moveDown(0.5);
+      doc.text("Date: ____________     Place: ________________________     License No: ________________________");
+
+      const pageRange = doc.bufferedPageRange();
+      for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
+        doc.switchToPage(i);
+        doc.font("Helvetica").fontSize(7).text(`Page ${i + 1} of ${pageRange.count}`, 480, 780, { align: "right" });
+      }
+
+      doc.end();
+      return;
+    }
+
+    res.json({ financialYear: `${y}-${y + 1}`, startDate, endDate, items, format: "NDPS_FORM_1" });
   } catch (err) { dbError(res, err); }
 });
 

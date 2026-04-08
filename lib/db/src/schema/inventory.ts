@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, date, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, date, jsonb, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { departmentsTable } from "./departments";
 import { authBranchesTable } from "./auth";
@@ -531,3 +531,83 @@ export const invComparativeStatementsTable = pgTable("inv_comparative_statements
   approvedAt: timestamp("approved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const narcoticRegisterTable = pgTable("narcotic_register", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  batchNo: varchar("batch_no", { length: 50 }),
+  transactionType: varchar("transaction_type", { length: 20 }).notNull(),
+  transactionDate: date("transaction_date").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  balanceAfter: numeric("balance_after", { precision: 12, scale: 2 }).notNull(),
+  patientName: varchar("patient_name", { length: 200 }),
+  patientAge: integer("patient_age"),
+  patientId: varchar("patient_id", { length: 50 }),
+  patientRefId: integer("patient_ref_id").references(() => patientsTable.id),
+  prescriptionNumber: varchar("prescription_number", { length: 100 }),
+  doctorName: varchar("doctor_name", { length: 200 }),
+  doctorRegNumber: varchar("doctor_reg_number", { length: 100 }),
+  witnessName: varchar("witness_name", { length: 200 }),
+  witnessDesignation: varchar("witness_designation", { length: 100 }),
+  enteredBy: varchar("entered_by", { length: 150 }),
+  isLocked: boolean("is_locked").notNull().default(true),
+  isCorrection: boolean("is_correction").notNull().default(false),
+  correctionRefId: integer("correction_ref_id"),
+  correctionReason: text("correction_reason"),
+  countersignedBy: varchar("countersigned_by", { length: 150 }),
+  destructionWitness1: varchar("destruction_witness1", { length: 200 }),
+  destructionWitness2: varchar("destruction_witness2", { length: 200 }),
+  destructionMethod: varchar("destruction_method", { length: 100 }),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_narcotic_register_item_id").on(table.itemId),
+  index("idx_narcotic_register_branch_id").on(table.branchId),
+  index("idx_narcotic_register_batch_no").on(table.batchNo),
+  index("idx_narcotic_register_transaction_date").on(table.transactionDate),
+  index("idx_narcotic_register_transaction_type").on(table.transactionType),
+  index("idx_narcotic_register_item_branch_batch").on(table.itemId, table.branchId, table.batchNo, table.transactionDate, table.id),
+  index("idx_narcotic_register_date").on(table.transactionDate, table.id),
+]);
+
+export const narcoticStockReconciliationTable = pgTable("narcotic_stock_reconciliation", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  batchNo: varchar("batch_no", { length: 50 }),
+  reconciliationDate: date("reconciliation_date").notNull(),
+  reconciliationType: varchar("reconciliation_type", { length: 20 }).notNull().default("daily"),
+  systemBalance: numeric("system_balance", { precision: 12, scale: 2 }).notNull(),
+  physicalCount: numeric("physical_count", { precision: 12, scale: 2 }).notNull(),
+  variance: numeric("variance", { precision: 12, scale: 2 }).notNull(),
+  witnessName: varchar("witness_name", { length: 200 }).notNull(),
+  witnessDesignation: varchar("witness_designation", { length: 100 }),
+  performedBy: varchar("performed_by", { length: 150 }).notNull(),
+  remarks: text("remarks"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_narcotic_recon_item_id").on(table.itemId),
+  index("idx_narcotic_recon_branch_id").on(table.branchId),
+  index("idx_narcotic_recon_date").on(table.reconciliationDate),
+]);
+
+export const narcoticVarianceAlertsTable = pgTable("narcotic_variance_alerts", {
+  id: serial("id").primaryKey(),
+  reconciliationId: integer("reconciliation_id").notNull().references(() => narcoticStockReconciliationTable.id),
+  itemId: integer("item_id").notNull().references(() => invItemsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  variance: numeric("variance", { precision: 12, scale: 2 }).notNull(),
+  systemBalance: numeric("system_balance", { precision: 12, scale: 2 }).notNull(),
+  physicalCount: numeric("physical_count", { precision: 12, scale: 2 }).notNull(),
+  severity: varchar("severity", { length: 20 }).notNull().default("warning"),
+  status: varchar("status", { length: 20 }).notNull().default("open"),
+  acknowledgedBy: varchar("acknowledged_by", { length: 150 }),
+  acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+  resolution: text("resolution"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_narcotic_alerts_status").on(table.status),
+  index("idx_narcotic_alerts_severity").on(table.severity),
+  index("idx_narcotic_alerts_recon_id").on(table.reconciliationId),
+]);

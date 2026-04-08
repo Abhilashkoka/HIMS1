@@ -77,6 +77,8 @@ export const authSessionsTable = pgTable("auth_sessions", {
 export const ROLES = [
   "org_admin",
   "branch_admin",
+  "branch_manager",
+  "compliance_officer",
   "doctor",
   "nurse",
   "receptionist",
@@ -91,6 +93,8 @@ export type UserRole = (typeof ROLES)[number];
 export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   org_admin: ["*"],
   branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot"],
+  branch_manager: ["dashboard", "patients", "opd", "ipd", "appointments", "inventory", "pharmacy", "hr", "billing", "ot"],
+  compliance_officer: ["dashboard", "inventory", "pharmacy", "settings"],
   doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "pharmacy", "ot"],
   nurse: ["dashboard", "patients", "ipd", "opd", "vitals", "appointments"],
   receptionist: ["dashboard", "patients", "opd", "appointments", "billing"],
