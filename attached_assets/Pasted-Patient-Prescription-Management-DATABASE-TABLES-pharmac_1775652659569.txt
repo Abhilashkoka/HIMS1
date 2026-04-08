@@ -1,0 +1,73 @@
+Patient & Prescription Management
+
+DATABASE TABLES:
+- pharmacy_patients (id, org_id, branch_id, 
+  patient_id FK nullable (links to existing HMIS patient for hospital mode),
+  name, age, gender, phone, email, address,
+  blood_group, known_allergies JSON (list of allergen classes + specific drugs),
+  chronic_conditions JSON, current_medications JSON,
+  created_at, updated_at)
+
+- prescriptions (id, org_id, branch_id, prescription_number AUTO,
+  patient_id FK, visit_type: OPD | IPD | walkin | teleconsult,
+  encounter_id FK nullable (links to OPD visit or IPD admission),
+  doctor_id FK nullable, doctor_name, doctor_reg_number,
+  prescription_date, prescription_source: digital | paper | verbal_emergency,
+  scanned_document_url nullable,
+  status: received | under_verification | verified | partially_dispensed | 
+          fully_dispensed | on_hold | cancelled,
+  notes, created_by, verified_by)
+
+- prescription_items (id, prescription_id FK, drug_master_id FK,
+  brand_name, generic_name, strength, dosage_form,
+  dose_quantity, dose_unit, frequency, duration_days, total_qty_prescribed,
+  route_of_administration: oral | IV | IM | SC | topical | inhalation,
+  instructions, qty_dispensed, qty_pending, 
+  substitution_allowed: bool, substituted_drug_id FK nullable,
+  status: pending | partially_dispensed | fully_dispensed | cancelled)
+
+- patient_medication_history (id, patient_id FK, drug_master_id FK,
+  dispensed_date, qty, prescription_id FK, branch_id, 
+  dispensed_by, notes)
+
+FEATURES:
+- HOSPITAL MODE: 
+  * Prescriptions auto-received from OPD/IPD doctor module via API hook
+    GET /api/pharmacy/prescriptions/pending — fetches new prescriptions from HMIS
+  * Pharmacist sees real-time prescription queue from all doctors/wards
+  * Patient allergy and current medication profile pulled from HMIS patient record
+  
+- RETAIL MODE:
+  * Walk-in patient quick registration (name, phone, age minimum)
+  * Paper prescription scan/upload or manual entry
+  * Returning customer lookup by phone number
+
+- Prescription validation workflow:
+  * Drug name and strength verification
+  * Schedule check: H1/X/narcotic → mandatory prescription; flag if missing
+  * DRUG INTERACTION CHECK: on prescription save, auto-run all prescribed drugs 
+    against drug_interactions table AND patient's current medications
+    → Severity: severe/contraindicated = hard block (requires pharmacist override + reason)
+    → Severity: moderate = warning popup (pharmacist acknowledges and proceeds)
+    → Severity: mild = info alert (shown but does not block)
+  * ALLERGY CHECK: compare each prescribed drug's allergen class against 
+    patient's known_allergies
+    → Match found = hard block with red alert; requires doctor confirmation to override
+  * Formulary check: non-formulary drug → warning with generic alternative suggestion
+  * Duplicate therapy check: same drug class already in current medications → alert
+  
+- Generic substitution workflow:
+  * If brand unavailable, suggest bioequivalent generics from generic_brand_mapping
+  * Record substitution with reason (patient consent / brand unavailable)
+  * Notify prescribing doctor in hospital mode
+
+- Prescription hold workflow:
+  * Put prescription on hold with reason (drug unavailable, insurance pending, etc.)
+  * Auto-notify patient/attendant via SMS/WhatsApp when ready
+
+UI:
+- Prescription queue dashboard (hospital: real-time feed from doctor module)
+- Prescription entry form with live drug search (brand + generic + strength autocomplete)
+- Interaction check results panel (color-coded: red/orange/yellow/green)
+- Allergy alert modal (full-screen red overlay for severe allergy match)
+- Patient medication history panel (last 6 months dispensing history)
