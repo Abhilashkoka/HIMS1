@@ -34,6 +34,7 @@ import pharmacyHighAlertRouter from "./pharmacy-high-alert";
 import pharmacyLasaRouter from "./pharmacy-lasa";
 import pharmacyAdeRouter from "./pharmacy-ade";
 import pharmacyCrashCartRouter from "./pharmacy-crash-cart";
+import pharmacyCompoundingRouter from "./pharmacy-compounding";
 
 const router: IRouter = Router();
 
@@ -72,5 +73,6 @@ router.use(pharmacyHighAlertRouter);
 router.use(pharmacyLasaRouter);
 router.use(pharmacyAdeRouter);
 router.use(pharmacyCrashCartRouter);
+router.use(pharmacyCompoundingRouter);
 
 export default router;

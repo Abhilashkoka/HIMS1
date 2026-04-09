@@ -1,0 +1,65 @@
+IV Admixture & Compounding Module
+
+DATABASE TABLES:
+- compounding_orders (id, org_id, branch_id, order_number AUTO,
+  order_type: IV_admixture | TPN | chemotherapy | topical | oral_liquid | custom,
+  patient_id FK nullable, admission_id FK nullable,
+  prescribed_by FK → users, order_date, required_by_datetime,
+  formulation_name, base_solution, volume_ml, rate_ml_per_hr nullable,
+  beyond_use_date, beyond_use_time,
+  storage_condition: room_temp | refrigerated | protect_from_light,
+  special_instructions text,
+  status: ordered | in_preparation | quality_check | ready | dispensed | discarded,
+  priority: routine | urgent | stat)
+
+- compounding_formulations (id, compounding_order_id FK,
+  ingredient_id FK → drug_master, quantity, unit,
+  sequence_order int, mixing_instructions text)
+
+- compounding_records (id, compounding_order_id FK,
+  prepared_by FK → users, preparation_start, preparation_end,
+  clean_room_id FK, temperature_at_prep celsius,
+  batch_number AUTO,
+  ingredients_verified_by FK → users,
+  final_check_by FK → users, final_check_at,
+  label_printed: bool, label_data JSON,
+  waste_qty JSON (ingredient, qty_wasted),
+  discarded: bool, discard_reason nullable)
+
+- clean_rooms (id, branch_id, room_name,
+  room_type: laminar_flow | biological_safety_cabinet | isolator | general,
+  iso_classification: ISO_5 | ISO_6 | ISO_7 | ISO_8,
+  last_certification_date, certification_valid_upto,
+  last_cleaned_at, temperature_celsius, humidity_percent,
+  status: operational | under_maintenance | failed_certification)
+
+- compounding_quality_checks (id, compounding_record_id FK,
+  check_type: visual | pH | osmolality | sterility | particulate,
+  result: pass | fail | pending,
+  checked_by FK → users, checked_at, remarks)
+
+FEATURES:
+- Compounding order creation:
+  * Doctor prescribes → pharmacy receives order
+  * For chemotherapy: oncologist + pharmacist dual sign-off required
+  * For TPN: nutritionist involvement flag
+  * Priority levels: STAT orders highlighted for immediate preparation
+
+- Formulation master: standard formulation templates
+  (e.g., Standard TPN for adults, Pediatric TPN, common IV admixtures)
+  * Select template → auto-populate ingredients → pharmacist adjusts per patient
+
+- Preparation workflow:
+  * Assign to clean room (ISO 5 for IV admixture)
+  * Record preparation start/end time
+  * Ingredient-by-ingredient verification (scan each vial before addition)
+  * Waste documentation (overfill, discarded quantities)
+  * Beyond-use date and time auto-calculated per USP guidelines:
+    ISO 5 environment: low risk = 48h room temp / 14 days refrigerated
+  * Clean room temp and humidity logged at time of preparation
+
+- Quality checks:
+  * Visual inspection: clarity, color, particles, container integrity
+  * pH check (for applicable preparations)
+  * Pharmacist final check with sign-off
+  * Chemotherapy: independent double-check mandatory
