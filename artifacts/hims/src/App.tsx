@@ -31,6 +31,7 @@ import TpaInsurance from "@/pages/TpaInsurance";
 import PatientInsurance from "@/pages/PatientInsurance";
 import CashlessBilling from "@/pages/CashlessBilling";
 import ClaimSubmission from "@/pages/ClaimSubmission";
+import PreAuth from "@/pages/PreAuth";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -86,6 +87,7 @@ function ProtectedRoutes() {
             <Route path="/patient-insurance" component={PatientInsurance} />
             <Route path="/cashless-billing" component={CashlessBilling} />
             <Route path="/claim-submission" component={ClaimSubmission} />
+            <Route path="/pre-auth" component={PreAuth} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

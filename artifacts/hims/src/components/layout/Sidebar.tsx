@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Receipt,
   FileOutput,
+  ClipboardCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -54,6 +55,7 @@ const MODULE_MAP: Record<string, string> = {
   "/patient-insurance": "pharmacy",
   "/cashless-billing": "pharmacy",
   "/claim-submission": "pharmacy",
+  "/pre-auth": "pharmacy",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -73,6 +75,7 @@ const navigation = [
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
+  { name: "Pre-Auth", href: "/pre-auth", icon: ClipboardCheck },
   { name: "Patient Insurance", href: "/patient-insurance", icon: ShieldCheck },
   { name: "Cashless Billing", href: "/cashless-billing", icon: Receipt },
   { name: "Claims", href: "/claim-submission", icon: FileOutput },

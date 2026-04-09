@@ -47,6 +47,7 @@ import tpaInsuranceRouter from "./tpa-insurance";
 import patientInsuranceRouter from "./patient-insurance";
 import claimSubmissionRouter from "./claim-submission";
 import cashlessBillingRouter from "./cashless-billing";
+import preauthRouter from "./preauth";
 
 const router: IRouter = Router();
 
@@ -98,5 +99,6 @@ router.use(tpaInsuranceRouter);
 router.use(patientInsuranceRouter);
 router.use(cashlessBillingRouter);
 router.use(claimSubmissionRouter);
+router.use(preauthRouter);
 
 export default router;
