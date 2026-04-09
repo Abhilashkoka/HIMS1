@@ -1,0 +1,81 @@
+Accounts Receivable & Reconciliation
+
+DATABASE TABLES:
+- tpa_receivables_ledger (id, org_id, tpa_id FK,
+  transaction_type: claim_submitted | settlement_received | 
+                    deduction | tds | dispute_credit | write_off,
+  claim_id FK nullable, settlement_id FK nullable,
+  transaction_date, amount: decimal, running_balance: decimal,
+  reference_number varchar, narration text,
+  posted_by FK → users, posted_at,
+  finance_sync_status: pending | synced | failed,
+  finance_reference nullable)
+
+- tpa_monthly_reconciliation (id, org_id, tpa_id FK,
+  reconciliation_month, reconciliation_year,
+  opening_balance: decimal,
+  claims_submitted_amount: decimal, claims_submitted_count: int,
+  settlements_received_amount: decimal, settlements_received_count: int,
+  deductions_amount: decimal,
+  tds_amount: decimal,
+  closing_balance: decimal,
+  reconciled_by FK → users, reconciled_at,
+  tpa_statement_url nullable,
+  discrepancy_amount: decimal,
+  discrepancy_notes text,
+  status: draft | reconciled | approved)
+
+- tpa_aging_report_snapshots (id, org_id, tpa_id FK,
+  snapshot_date,
+  bucket_0_30: decimal, count_0_30: int,
+  bucket_31_60: decimal, count_31_60: int,
+  bucket_61_90: decimal, count_61_90: int,
+  bucket_91_180: decimal, count_91_180: int,
+  bucket_above_180: decimal, count_above_180: int,
+  total_outstanding: decimal)
+
+FEATURES:
+- TPA-wise receivable ledger:
+  * Every claim submission creates a debit entry
+  * Every settlement creates a credit entry
+  * Deductions posted as separate lines with reason
+  * Running balance always current
+
+- Aging analysis (auto-computed daily):
+  * 0–30 days | 31–60 days | 61–90 days | 91–180 days | >180 days
+  * Per TPA and consolidated
+  * Claims in >90 days bucket → auto-escalation alert to billing_manager and org_admin
+  * Claims in >180 days bucket → flag for write-off review or legal escalation
+
+- Monthly reconciliation:
+  * Generate reconciliation statement per TPA per month
+  * Compare HMIS records vs TPA payment statement
+  * Mark reconciled items, flag discrepancies
+  * Approval workflow before closing the month
+
+- TDS management:
+  * TDS deducted by TPA tracked per settlement
+  * Form 16A expected from TPA (track pending certificates)
+  * Annual TDS reconciliation with Form 26AS
+  * Alert for pending TDS certificates at year-end
+
+- Finance integration:
+  * All TPA receivable entries auto-posted to Finance module:
+    POST /api/finance/journal/post
+  * Accounts: TPA Receivable (asset) → Income (on claim submission)
+    Bank → TPA Receivable (on settlement receipt)
+  * Month-end closing entry generation
+
+- Corporate outstanding management:
+  * Monthly bill generation for corporate accounts
+  * Outstanding balance tracking with aging
+  * Payment collection and ledger update
+  * Credit limit breach alert (if outstanding > credit limit)
+
+UI:
+- TPA receivables dashboard: 
+  Outstanding total | This month submitted | This month received | Overdue >90 days
+- Aging matrix: TPA × age bucket with drill-down to claim list
+- Reconciliation workspace: HMIS statement vs TPA statement side-by-side
+- TDS tracker: expected certificates vs received per TPA per quarter
+- Corporate outstanding summary with monthly bill generation button

@@ -1,0 +1,63 @@
+Fraud Detection & Audit Controls
+
+DATABASE TABLES:
+- fraud_alerts (id, org_id, branch_id,
+  alert_type: duplicate_claim | upcoding | unbundling | 
+              inflated_billing | impossible_procedure | 
+              phantom_billing | identity_mismatch,
+  severity: low | medium | high | critical,
+  claim_id FK nullable, admission_id FK nullable,
+  patient_id FK nullable,
+  description text, detected_by: system | user,
+  detected_at, assigned_to FK → users nullable,
+  investigation_notes text nullable,
+  resolution: no_fraud | corrected | reported_to_tpa | escalated,
+  resolved_by FK → users nullable, resolved_at nullable,
+  status: open | under_investigation | resolved | false_positive)
+
+- audit_trail_tpa (id, org_id, entity_type:
+    preauth | insurance_bill | claim | settlement | bill_item,
+  entity_id varchar, action: create | update | delete | approve | override,
+  changed_fields JSON, old_values JSON, new_values JSON,
+  changed_by FK → users, changed_at,
+  ip_address varchar, session_id varchar,
+  reason_for_change text nullable)
+
+FEATURES:
+- Automated fraud detection rules (run on every bill finalization):
+  * Duplicate claim: same patient + same diagnosis + overlapping dates across admissions
+  * Upcoding detection: billed procedure code clinically inconsistent with diagnosis
+    (example rule: appendectomy code billed for medical management diagnosis)
+  * Unbundling detection: items that are components of a package billed separately
+    PLUS the package itself
+  * Inflated billing: charged amount > 150% of TPA agreed rate without justification
+  * Impossible procedure: procedure billed for age/gender where clinically impossible
+    (e.g., hysterectomy for male patient)
+  * Excessive duration: stay duration far exceeds clinical norm for diagnosis
+  * Phantom billing: billing for services on dates patient was not admitted
+
+- Manual fraud reporting by staff (anonymous option)
+
+- Investigation workflow:
+  * Alert assigned to billing_manager + medical_director for review
+  * Investigation notes recorded
+  * Resolution: no fraud (false positive) | corrected bill | reported to TPA | 
+    escalated to anti-fraud cell
+
+- Complete audit trail:
+  * Every change to a TPA bill, pre-auth, claim, or settlement logged
+  * What changed, old value, new value, who changed, when, why
+  * Immutable log (no deletes — only status changes)
+  * Audit trail exportable for TPA or regulatory inspection
+
+- Bill amendment controls:
+  * Finalized bills can only be amended with billing_manager approval
+  * Amendment reason mandatory
+  * TPA notified of any bill amendment after submission
+
+UI:
+- Fraud alert dashboard: alert counts by type and severity
+- Alert detail: what was detected, which claim, recommended action
+- Investigation log with timeline
+- Audit trail viewer: filterable by entity, user, date range, action type
+- Bill amendment request screen with approval workflow

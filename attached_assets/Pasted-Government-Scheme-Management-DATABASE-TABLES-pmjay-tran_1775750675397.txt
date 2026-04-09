@@ -1,0 +1,98 @@
+Government Scheme Management
+
+DATABASE TABLES:
+- pmjay_transactions (id, org_id, branch_id,
+  admission_id FK, patient_id FK,
+  pmjay_beneficiary_id varchar,
+  pmjay_family_id varchar,
+  hbp_code varchar, hbp_name varchar, hbp_package_rate: decimal,
+  preauth_transaction_id varchar (PMJAY portal reference),
+  claim_transaction_id varchar nullable,
+  verification_status: verified | pending | failed,
+  preauth_status: approved | denied | pending,
+  claim_status: submitted | approved | paid | rejected,
+  claim_amount: decimal nullable,
+  paid_amount: decimal nullable,
+  portal_sync_at nullable,
+  status: active | completed | cancelled)
+
+- cghs_transactions (id, org_id, branch_id,
+  admission_id FK, patient_id FK,
+  cghs_card_number varchar,
+  beneficiary_type: serving | pensioner | dependent,
+  pay_level varchar,
+  ward_entitlement: general | semi_private | private,
+  ward_admitted varchar,
+  upgrade_applicable: bool, daily_upgrade_amount: decimal,
+  referral_letter_number varchar nullable,
+  referral_from_hospital varchar nullable,
+  cghs_dispensary_code varchar nullable,
+  claim_amount: decimal,
+  status: admitted | discharged | claim_submitted | settled)
+
+- echs_transactions (id, org_id, branch_id,
+  admission_id FK, patient_id FK,
+  echs_card_number varchar,
+  service_number varchar,
+  rank varchar, unit varchar,
+  zone_office_code varchar,
+  zo_approval_required: bool, zo_approval_reference varchar nullable,
+  claim_amount: decimal,
+  status: admitted | discharged | claim_submitted | settled)
+
+- state_scheme_transactions (id, org_id, branch_id,
+  scheme_id FK → government_schemes, admission_id FK, patient_id FK,
+  beneficiary_id varchar, family_id varchar nullable,
+  package_code varchar, package_name varchar, package_rate: decimal,
+  portal_preauth_reference varchar nullable,
+  claim_reference varchar nullable,
+  paid_amount: decimal nullable,
+  status: verified | preauth_submitted | approved | claim_submitted | paid | rejected)
+
+FEATURES:
+- PMJAY/Ayushman Bharat:
+  * Beneficiary verification via PMJAY API:
+    POST /api/schemes/pmjay/verify → {pmjay_id} → return beneficiary details + eligibility
+  * HBP (Health Benefit Package) selection:
+    Searchable HBP code list (3000+ packages) with package rate and inclusions
+  * Pre-auth via PMJAY portal API:
+    POST /api/schemes/pmjay/preauth → submit admission + HBP → get approval
+  * Package rate applied strictly (no excess billing to patient for covered procedure)
+  * Claim submission via API after discharge
+  * PMJAY claim status sync: GET /api/schemes/pmjay/claim-status/{transaction_id}
+  * Fraud prevention: PMJAY anti-fraud checks (beneficiary biometric verification flag)
+
+- CGHS:
+  * CGHS card validation (number + beneficiary name + pay level check)
+  * Ward entitlement matrix: Pay Level 1–5 = General, 6–9 = Semi-Private, 
+    10–13 = Private, 14+ = Private (configurable)
+  * CGHS rate schedule: rates applied per procedure per ward category
+  * Referral validation: some procedures require referral from CGHS dispensary
+  * Pensioner vs serving rules enforced
+  * Claim format: CGHS-specific claim form generation with all required fields
+
+- ECHS (Ex-Servicemen):
+  * ECHS card verification
+  * Zone Office (ZO) approval for procedures above ₹50,000
+  * ECHS rate schedule (same as CGHS or separate — configurable)
+  * Claim submission to ZO office
+
+- Aarogyasri (Andhra Pradesh):
+  * AP-specific beneficiary verification
+  * Aarogyasri package list with approved rates
+  * Pre-auth submission via AP NTR Vaidya Seva portal
+  * Cashless discharge process
+  * Claim submission and tracking
+
+- ESI/ESIC:
+  * ESIC beneficiary verification
+  * Empanelled hospital claim submission
+  * Referral from ESIC dispensary tracking
+
+UI:
+- Government schemes dashboard: scheme-wise active admissions count and outstanding
+- PMJAY beneficiary verification screen (biometric/PMJAY ID entry)
+- HBP search with package details panel
+- CGHS ward entitlement calculator (enter pay level → show entitlement)
+- Scheme-wise claim tracker
+- API integration status indicators (green = connected, red = API down)

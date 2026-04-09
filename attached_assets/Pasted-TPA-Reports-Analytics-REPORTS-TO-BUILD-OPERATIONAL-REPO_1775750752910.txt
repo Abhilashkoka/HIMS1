@@ -1,0 +1,102 @@
+TPA Reports & Analytics
+
+REPORTS TO BUILD:
+
+OPERATIONAL REPORTS:
+1. Pre-auth Pending Report
+   - All pre-auth requests awaiting TPA response
+   - Columns: Pre-auth No | Patient | TPA | Submitted at | TAT Status | Amount
+   - Filter: TPA | date range | status | TAT overdue only
+
+2. Pre-auth TAT Compliance Report
+   - IRDAI TAT compliance: % pre-auths responded within 2hrs (emergency) / 6hrs (planned)
+   - TPA-wise TAT performance table
+   - Breaches list with TPA name and delay duration
+
+3. Query Pending Report
+   - Open TPA queries with response deadline countdown
+   - Overdue queries highlighted in red
+   - Assigned staff workload distribution
+
+4. Active Insurance Admissions Report
+   - All currently admitted insurance patients
+   - Running bill amount vs approved amount vs threshold alert
+
+5. Discharge Pending (TPA Clearance) Report
+   - Patients ready for clinical discharge but awaiting TPA final approval
+   - Duration of wait, escalation status
+
+FINANCIAL REPORTS:
+6. TPA-wise Outstanding Claims Aging
+   - Columns: TPA | 0-30 | 31-60 | 61-90 | 91-180 | >180 | Total
+   - Drill-down to claim list per bucket
+
+7. Claim Settlement Report
+   - Claims submitted vs settled vs pending per TPA per month
+   - Settlement rate %, average settlement days
+
+8. Deduction Analysis Report
+   - TPA-wise deductions: amount, % of billed, reasons breakdown
+   - Top deduction reasons (non-payable items, rate differences, co-pay)
+
+9. Co-pay Collection Report
+   - Co-pay amounts billed vs collected per TPA per month
+
+10. Scheme-wise Revenue Report
+    - Revenue breakdown: PMJAY | CGHS | ECHS | Aarogyasri | TPA | Corporate | Self-pay
+    - Month-wise trend chart
+
+11. Corporate Outstanding Report
+    - Corporate-wise outstanding balance with aging
+    - Monthly bill generation status
+
+12. Monthly TPA Reconciliation Statement
+    - Claims submitted | Settled | Deductions | TDS | Net outstanding per TPA
+
+PERFORMANCE REPORTS:
+13. Denial Rate Report
+    - % claims denied per TPA (benchmark: <5%)
+    - Denial reasons analysis (top 5 reasons per TPA)
+    - Month-wise denial trend
+
+14. Query Rate Report  
+    - % claims with queries per TPA
+    - Frequent query reasons (process improvement insights)
+
+15. Pre-auth Approval Rate Report
+    - % approved | % partially approved | % denied per TPA
+    - Common denial reasons
+
+16. Claim TAT Report
+    - Submission to settlement average days per TPA
+    - Benchmark comparison (industry: 15–30 days)
+
+MANAGEMENT DASHBOARD:
+- KPI Cards:
+  * Total TPA Outstanding (with MoM change %)
+  * This Month Claims Submitted (value + count)
+  * This Month Settlements Received (value + count)
+  * Claims Overdue >90 Days (value + count — red if any)
+  * Average Settlement TAT (days)
+  * Overall Denial Rate % (red if >5%)
+  * Open Pre-auths Pending Response
+
+- Charts:
+  * Monthly Revenue by Payer Type (stacked bar: TPA | CGHS | PMJAY | Corporate | Self-pay)
+  * TPA-wise Outstanding (horizontal bar chart — top 10 TPAs by outstanding)
+  * Claim Settlement Trend (line chart — submitted vs settled last 12 months)
+  * Aging Donut Chart (% of outstanding in each age bucket)
+  * Denial Rate by TPA (bar chart)
+
+ALL REPORTS:
+- Date range filter, TPA filter, scheme filter, branch filter
+- Export to Excel and PDF
+- Schedule auto-email (daily operational reports to TPA coordinator,
+  weekly financial reports to billing_manager,
+  monthly to CFO and org_admin)
+
+UI:
+- Report center: categorized by Operational | Financial | Performance | Management
+- Dashboard with real-time KPI refresh (every 15 minutes)
+- Chart drill-downs: click chart element → filtered report opens
+- Scheduled report management: set up, modify, pause email schedules
