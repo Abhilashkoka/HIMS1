@@ -41,6 +41,8 @@ tags:
     description: Radiology test catalog and management
   - name: operation-theater
     description: Operation theater rooms and booking management
+  - name: abha
+    description: ABHA ID generation via ABDM
 
 paths:
   /healthz:
@@ -2307,8 +2309,158 @@ paths:
               schema:
                 $ref: "#/components/schemas/OtBooking"
 
+  /abha/aadhaar/otp:
+    post:
+      operationId: requestAbhaAadhaarOtp
+      tags: [abha]
+      summary: Request OTP for Aadhaar-based ABHA generation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbhaAadhaarOtpRequest"
+      responses:
+        "200":
+          description: OTP sent successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbhaAadhaarOtpResponse"
+        "400":
+          description: Invalid Aadhaar number
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /abha/aadhaar/verify:
+    post:
+      operationId: verifyAbhaAadhaarOtp
+      tags: [abha]
+      summary: Verify OTP for Aadhaar-based ABHA generation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbhaVerifyOtpRequest"
+      responses:
+        "200":
+          description: OTP verified successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbhaVerifyOtpResponse"
+        "400":
+          description: Invalid OTP or transaction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /abha/create:
+    post:
+      operationId: createAbhaHealthId
+      tags: [abha]
+      summary: Create ABHA Health ID after Aadhaar verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbhaCreateRequest"
+      responses:
+        "200":
+          description: ABHA ID created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbhaCreateResponse"
+        "400":
+          description: Verification not completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    AbhaAadhaarOtpRequest:
+      type: object
+      properties:
+        aadhaar:
+          type: string
+          pattern: '^\d{12}$'
+      required:
+        - aadhaar
+
+    AbhaAadhaarOtpResponse:
+      type: object
+      properties:
+        txnId:
+          type: string
+        message:
+          type: string
+      required:
+        - txnId
+        - message
+
+    AbhaVerifyOtpRequest:
+      type: object
+      properties:
+        txnId:
+          type: string
+        otp:
+          type: string
+      required:
+        - txnId
+        - otp
+
+    AbhaVerifyOtpResponse:
+      type: object
+      properties:
+        txnId:
+          type: string
+        message:
+          type: string
+      required:
+        - txnId
+        - message
+
+    AbhaCreateRequest:
+      type: object
+      properties:
+        txnId:
+          type: string
+      required:
+        - txnId
+
+    AbhaCreateResponse:
+      type: object
+      properties:
+        healthIdNumber:
+          type: string
+        healthId:
+          type: string
+        name:
+          type: string
+        message:
+          type: string
+      required:
+        - healthIdNumber
+        - healthId
+        - name
+        - message
+
     HealthStatus:
       type: object
       properties:

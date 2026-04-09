@@ -2691,3 +2691,44 @@ export const UpdateOtBookingResponse = zod.object({
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });
+
+/**
+ * @summary Request OTP for Aadhaar-based ABHA generation
+ */
+export const requestAbhaAadhaarOtpBodyAadhaarRegExp = new RegExp("^\\d{12}$");
+
+export const RequestAbhaAadhaarOtpBody = zod.object({
+  aadhaar: zod.string().regex(requestAbhaAadhaarOtpBodyAadhaarRegExp),
+});
+
+export const RequestAbhaAadhaarOtpResponse = zod.object({
+  txnId: zod.string(),
+  message: zod.string(),
+});
+
+/**
+ * @summary Verify OTP for Aadhaar-based ABHA generation
+ */
+export const VerifyAbhaAadhaarOtpBody = zod.object({
+  txnId: zod.string(),
+  otp: zod.string(),
+});
+
+export const VerifyAbhaAadhaarOtpResponse = zod.object({
+  txnId: zod.string(),
+  message: zod.string(),
+});
+
+/**
+ * @summary Create ABHA Health ID after Aadhaar verification
+ */
+export const CreateAbhaHealthIdBody = zod.object({
+  txnId: zod.string(),
+});
+
+export const CreateAbhaHealthIdResponse = zod.object({
+  healthIdNumber: zod.string(),
+  healthId: zod.string(),
+  name: zod.string(),
+  message: zod.string(),
+});

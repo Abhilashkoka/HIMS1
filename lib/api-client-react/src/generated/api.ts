@@ -17,6 +17,12 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  AbhaAadhaarOtpRequest,
+  AbhaAadhaarOtpResponse,
+  AbhaCreateRequest,
+  AbhaCreateResponse,
+  AbhaVerifyOtpRequest,
+  AbhaVerifyOtpResponse,
   AcknowledgePathAlertBody,
   ActivityEntry,
   AppSettings,
@@ -54,6 +60,7 @@ import type {
   Department,
   DepartmentStat,
   Doctor,
+  ErrorResponse,
   GetPathDeltaCheckParams,
   GetPathTatSummary200,
   GetPathologyAnalytics200,
@@ -8917,4 +8924,262 @@ export const useUpdateOtBooking = <
   TContext
 > => {
   return useMutation(getUpdateOtBookingMutationOptions(options));
+};
+
+/**
+ * @summary Request OTP for Aadhaar-based ABHA generation
+ */
+export const getRequestAbhaAadhaarOtpUrl = () => {
+  return `/api/abha/aadhaar/otp`;
+};
+
+export const requestAbhaAadhaarOtp = async (
+  abhaAadhaarOtpRequest: AbhaAadhaarOtpRequest,
+  options?: RequestInit,
+): Promise<AbhaAadhaarOtpResponse> => {
+  return customFetch<AbhaAadhaarOtpResponse>(getRequestAbhaAadhaarOtpUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(abhaAadhaarOtpRequest),
+  });
+};
+
+export const getRequestAbhaAadhaarOtpMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>,
+    TError,
+    { data: BodyType<AbhaAadhaarOtpRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>,
+  TError,
+  { data: BodyType<AbhaAadhaarOtpRequest> },
+  TContext
+> => {
+  const mutationKey = ["requestAbhaAadhaarOtp"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>,
+    { data: BodyType<AbhaAadhaarOtpRequest> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return requestAbhaAadhaarOtp(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RequestAbhaAadhaarOtpMutationResult = NonNullable<
+  Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>
+>;
+export type RequestAbhaAadhaarOtpMutationBody = BodyType<AbhaAadhaarOtpRequest>;
+export type RequestAbhaAadhaarOtpMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Request OTP for Aadhaar-based ABHA generation
+ */
+export const useRequestAbhaAadhaarOtp = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>,
+    TError,
+    { data: BodyType<AbhaAadhaarOtpRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof requestAbhaAadhaarOtp>>,
+  TError,
+  { data: BodyType<AbhaAadhaarOtpRequest> },
+  TContext
+> => {
+  return useMutation(getRequestAbhaAadhaarOtpMutationOptions(options));
+};
+
+/**
+ * @summary Verify OTP for Aadhaar-based ABHA generation
+ */
+export const getVerifyAbhaAadhaarOtpUrl = () => {
+  return `/api/abha/aadhaar/verify`;
+};
+
+export const verifyAbhaAadhaarOtp = async (
+  abhaVerifyOtpRequest: AbhaVerifyOtpRequest,
+  options?: RequestInit,
+): Promise<AbhaVerifyOtpResponse> => {
+  return customFetch<AbhaVerifyOtpResponse>(getVerifyAbhaAadhaarOtpUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(abhaVerifyOtpRequest),
+  });
+};
+
+export const getVerifyAbhaAadhaarOtpMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>,
+    TError,
+    { data: BodyType<AbhaVerifyOtpRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>,
+  TError,
+  { data: BodyType<AbhaVerifyOtpRequest> },
+  TContext
+> => {
+  const mutationKey = ["verifyAbhaAadhaarOtp"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>,
+    { data: BodyType<AbhaVerifyOtpRequest> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return verifyAbhaAadhaarOtp(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VerifyAbhaAadhaarOtpMutationResult = NonNullable<
+  Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>
+>;
+export type VerifyAbhaAadhaarOtpMutationBody = BodyType<AbhaVerifyOtpRequest>;
+export type VerifyAbhaAadhaarOtpMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Verify OTP for Aadhaar-based ABHA generation
+ */
+export const useVerifyAbhaAadhaarOtp = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>,
+    TError,
+    { data: BodyType<AbhaVerifyOtpRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof verifyAbhaAadhaarOtp>>,
+  TError,
+  { data: BodyType<AbhaVerifyOtpRequest> },
+  TContext
+> => {
+  return useMutation(getVerifyAbhaAadhaarOtpMutationOptions(options));
+};
+
+/**
+ * @summary Create ABHA Health ID after Aadhaar verification
+ */
+export const getCreateAbhaHealthIdUrl = () => {
+  return `/api/abha/create`;
+};
+
+export const createAbhaHealthId = async (
+  abhaCreateRequest: AbhaCreateRequest,
+  options?: RequestInit,
+): Promise<AbhaCreateResponse> => {
+  return customFetch<AbhaCreateResponse>(getCreateAbhaHealthIdUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(abhaCreateRequest),
+  });
+};
+
+export const getCreateAbhaHealthIdMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createAbhaHealthId>>,
+    TError,
+    { data: BodyType<AbhaCreateRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createAbhaHealthId>>,
+  TError,
+  { data: BodyType<AbhaCreateRequest> },
+  TContext
+> => {
+  const mutationKey = ["createAbhaHealthId"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createAbhaHealthId>>,
+    { data: BodyType<AbhaCreateRequest> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createAbhaHealthId(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateAbhaHealthIdMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createAbhaHealthId>>
+>;
+export type CreateAbhaHealthIdMutationBody = BodyType<AbhaCreateRequest>;
+export type CreateAbhaHealthIdMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Create ABHA Health ID after Aadhaar verification
+ */
+export const useCreateAbhaHealthId = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createAbhaHealthId>>,
+    TError,
+    { data: BodyType<AbhaCreateRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createAbhaHealthId>>,
+  TError,
+  { data: BodyType<AbhaCreateRequest> },
+  TContext
+> => {
+  return useMutation(getCreateAbhaHealthIdMutationOptions(options));
 };

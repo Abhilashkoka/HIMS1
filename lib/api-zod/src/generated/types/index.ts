@@ -6,6 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from "./abhaAadhaarOtpRequest";
+export * from "./abhaAadhaarOtpResponse";
+export * from "./abhaCreateRequest";
+export * from "./abhaCreateResponse";
+export * from "./abhaVerifyOtpRequest";
+export * from "./abhaVerifyOtpResponse";
 export * from "./acknowledgePathAlertBody";
 export * from "./activityEntry";
 export * from "./appointment";
@@ -61,6 +67,7 @@ export * from "./deltaCheckResult";
 export * from "./department";
 export * from "./departmentStat";
 export * from "./doctor";
+export * from "./errorResponse";
 export * from "./getPathDeltaCheckParams";
 export * from "./getPathologyAnalytics200";
 export * from "./getPathologyAnalytics200DailySampleTrendItem";

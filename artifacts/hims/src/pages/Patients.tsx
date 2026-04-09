@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link } from "wouter";
-import { useListPatients, useCreatePatient, getListPatientsQueryKey } from "@workspace/api-client-react";
+import { useListPatients, useCreatePatient, getListPatientsQueryKey, useRequestAbhaAadhaarOtp, useVerifyAbhaAadhaarOtp, useCreateAbhaHealthId } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Search, Plus, MoreHorizontal, Activity, FileText } from "lucide-react";
+import { Search, Plus, MoreHorizontal, Activity, FileText, Sparkles } from "lucide-react";
+import { validateAadhaar, validateAbhaId } from "@workspace/shared";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +41,210 @@ const initialNewPatient = {
   abhaId: "",
 };
 
+function AbhaGenerationModal({
+  open,
+  onOpenChange,
+  aadhaar,
+  onAbhaGenerated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  aadhaar: string;
+  onAbhaGenerated: (abhaId: string) => void;
+}) {
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [aadhaarInput, setAadhaarInput] = useState(aadhaar);
+  const [otp, setOtp] = useState("");
+  const [txnId, setTxnId] = useState("");
+  const [generatedAbha, setGeneratedAbha] = useState("");
+  const [error, setError] = useState("");
+
+  const requestOtp = useRequestAbhaAadhaarOtp();
+  const verifyOtp = useVerifyAbhaAadhaarOtp();
+  const createHealthId = useCreateAbhaHealthId();
+
+  useEffect(() => {
+    if (open) {
+      setAadhaarInput(aadhaar);
+      setStep(1);
+      setOtp("");
+      setTxnId("");
+      setGeneratedAbha("");
+      setError("");
+    }
+  }, [open, aadhaar]);
+
+  const resetState = () => {
+    setStep(1);
+    setOtp("");
+    setTxnId("");
+    setGeneratedAbha("");
+    setError("");
+  };
+
+  const handleRequestOtp = () => {
+    setError("");
+    const validation = validateAadhaar(aadhaarInput);
+    if (!validation.valid) {
+      setError(validation.error || "Invalid Aadhaar number");
+      return;
+    }
+    if (aadhaarInput.length !== 12) {
+      setError("Please enter your 12-digit Aadhaar number");
+      return;
+    }
+    requestOtp.mutate(
+      { data: { aadhaar: aadhaarInput } },
+      {
+        onSuccess: (data) => {
+          setTxnId(data.txnId);
+          setStep(2);
+        },
+        onError: (err: any) => {
+          setError(err?.response?.data?.error || err?.message || "Failed to send OTP");
+        },
+      }
+    );
+  };
+
+  const handleVerifyOtp = () => {
+    setError("");
+    if (!/^\d{6}$/.test(otp)) {
+      setError("Please enter a valid 6-digit OTP");
+      return;
+    }
+    verifyOtp.mutate(
+      { data: { txnId, otp } },
+      {
+        onSuccess: () => {
+          createHealthId.mutate(
+            { data: { txnId } },
+            {
+              onSuccess: (data) => {
+                setGeneratedAbha(data.healthIdNumber);
+                setStep(3);
+              },
+              onError: (err: any) => {
+                setError(err?.response?.data?.error || err?.message || "Failed to create ABHA ID");
+              },
+            }
+          );
+        },
+        onError: (err: any) => {
+          setError(err?.response?.data?.error || err?.message || "OTP verification failed");
+        },
+      }
+    );
+  };
+
+  const handleUseAbha = () => {
+    onAbhaGenerated(generatedAbha);
+    onOpenChange(false);
+    resetState();
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(isOpen) => { if (isOpen) { setAadhaarInput(aadhaar); } onOpenChange(isOpen); if (!isOpen) resetState(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Generate ABHA ID</DialogTitle>
+          <DialogDescription>
+            {step === 1 && "Enter your Aadhaar number to receive an OTP"}
+            {step === 2 && "Enter the OTP sent to your Aadhaar-linked mobile"}
+            {step === 3 && "Your ABHA ID has been generated successfully"}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex items-center gap-2 mb-4">
+          {[1, 2, 3].map((s) => (
+            <div key={s} className="flex items-center gap-1">
+              <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium ${
+                step >= s ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+              }`}>
+                {s}
+              </div>
+              {s < 3 && <div className={`w-8 h-0.5 ${step > s ? "bg-primary" : "bg-muted"}`} />}
+            </div>
+          ))}
+        </div>
+
+        {error && (
+          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+
+        {step === 1 && (
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label className="text-xs">Aadhaar Number</Label>
+              <Input
+                data-testid="abha-aadhaar-input"
+                value={aadhaarInput}
+                onChange={(e) => setAadhaarInput(e.target.value.replace(/\D/g, "").slice(0, 12))}
+                placeholder="Enter 12-digit Aadhaar number"
+                maxLength={12}
+              />
+            </div>
+            <Button
+              className="w-full"
+              onClick={handleRequestOtp}
+              disabled={requestOtp.isPending || aadhaarInput.length !== 12}
+              data-testid="abha-request-otp-btn"
+            >
+              {requestOtp.isPending ? "Sending OTP..." : "Request OTP"}
+            </Button>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label className="text-xs">OTP</Label>
+              <Input
+                data-testid="abha-otp-input"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="Enter 6-digit OTP"
+                maxLength={6}
+              />
+              <p className="text-xs text-muted-foreground">
+                OTP has been sent to your Aadhaar-linked mobile number
+              </p>
+            </div>
+            <Button
+              className="w-full"
+              onClick={handleVerifyOtp}
+              disabled={verifyOtp.isPending || createHealthId.isPending || otp.length !== 6}
+              data-testid="abha-verify-otp-btn"
+            >
+              {verifyOtp.isPending || createHealthId.isPending ? "Verifying..." : "Verify & Generate ABHA"}
+            </Button>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="space-y-4">
+            <div className="rounded-md bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 p-4 text-center">
+              <div className="text-sm text-muted-foreground mb-1">Your ABHA ID</div>
+              <div className="text-xl font-bold text-green-700 dark:text-green-300" data-testid="abha-generated-id">
+                {generatedAbha}
+              </div>
+            </div>
+            <Button
+              className="w-full"
+              onClick={handleUseAbha}
+              data-testid="abha-use-btn"
+            >
+              Use This ABHA ID
+            </Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function Patients() {
   const [searchTerm, setSearchTerm] = useState("");
   const { data: patients, isLoading } = useListPatients({ search: searchTerm });
@@ -49,6 +254,38 @@ export default function Patients() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newPatient, setNewPatient] = useState({ ...initialNewPatient });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [abhaModalOpen, setAbhaModalOpen] = useState(false);
+
+  const handleAadhaarChange = (value: string) => {
+    const cleaned = value.replace(/\D/g, "").slice(0, 12);
+    setNewPatient((p) => ({ ...p, aadhaarNumber: cleaned }));
+    if (cleaned.length === 12) {
+      const validation = validateAadhaar(cleaned);
+      if (!validation.valid) {
+        setErrors((p) => ({ ...p, aadhaarNumber: validation.error || "Invalid Aadhaar" }));
+      } else {
+        setErrors((p) => ({ ...p, aadhaarNumber: "" }));
+      }
+    } else if (cleaned.length > 0 && cleaned.length < 12) {
+      setErrors((p) => ({ ...p, aadhaarNumber: "" }));
+    } else {
+      setErrors((p) => ({ ...p, aadhaarNumber: "" }));
+    }
+  };
+
+  const handleAbhaChange = (value: string) => {
+    setNewPatient((p) => ({ ...p, abhaId: value }));
+    if (value.trim().length > 0) {
+      const validation = validateAbhaId(value);
+      if (!validation.valid) {
+        setErrors((p) => ({ ...p, abhaId: validation.error || "Invalid ABHA ID" }));
+      } else {
+        setErrors((p) => ({ ...p, abhaId: "" }));
+      }
+    } else {
+      setErrors((p) => ({ ...p, abhaId: "" }));
+    }
+  };
 
   const handleSubmit = () => {
     const errs: Record<string, string> = {};
@@ -56,6 +293,21 @@ export default function Patients() {
     if (!newPatient.lastName.trim()) errs.lastName = "Required";
     if (!newPatient.dateOfBirth) errs.dateOfBirth = "Required";
     if (!newPatient.phone.trim()) errs.phone = "Required";
+
+    if (newPatient.aadhaarNumber.trim()) {
+      const aadhaarValidation = validateAadhaar(newPatient.aadhaarNumber.trim());
+      if (!aadhaarValidation.valid) {
+        errs.aadhaarNumber = aadhaarValidation.error || "Invalid Aadhaar number";
+      }
+    }
+
+    if (newPatient.abhaId.trim()) {
+      const abhaValidation = validateAbhaId(newPatient.abhaId.trim());
+      if (!abhaValidation.valid) {
+        errs.abhaId = abhaValidation.error || "Invalid ABHA ID";
+      }
+    }
+
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
       return;
@@ -273,26 +525,43 @@ export default function Patients() {
               />
               {errors.phone && <p className="text-xs text-destructive">{errors.phone}</p>}
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label className="text-xs">Aadhaar Number</Label>
-                <Input
-                  data-testid="input-patient-aadhaar"
-                  value={newPatient.aadhaarNumber}
-                  onChange={(e) => setNewPatient((p) => ({ ...p, aadhaarNumber: e.target.value.replace(/\D/g, "").slice(0, 12) }))}
-                  placeholder="12-digit Aadhaar"
-                  maxLength={12}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">ABHA ID</Label>
+            <div className="space-y-1">
+              <Label className="text-xs">Aadhaar Number</Label>
+              <Input
+                data-testid="input-patient-aadhaar"
+                className={errors.aadhaarNumber ? "border-destructive" : ""}
+                value={newPatient.aadhaarNumber}
+                onChange={(e) => handleAadhaarChange(e.target.value)}
+                placeholder="12-digit Aadhaar"
+                maxLength={12}
+              />
+              {errors.aadhaarNumber && <p className="text-xs text-destructive">{errors.aadhaarNumber}</p>}
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">ABHA ID</Label>
+              <div className="flex gap-2">
                 <Input
                   data-testid="input-patient-abha"
+                  className={`flex-1 ${errors.abhaId ? "border-destructive" : ""}`}
                   value={newPatient.abhaId}
-                  onChange={(e) => setNewPatient((p) => ({ ...p, abhaId: e.target.value }))}
+                  onChange={(e) => handleAbhaChange(e.target.value)}
                   placeholder="ABHA Health ID"
                 />
+                {!newPatient.abhaId.trim() && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 whitespace-nowrap"
+                    onClick={() => setAbhaModalOpen(true)}
+                    data-testid="generate-abha-btn"
+                  >
+                    <Sparkles className="mr-1 h-3 w-3" />
+                    Generate ABHA
+                  </Button>
+                )}
               </div>
+              {errors.abhaId && <p className="text-xs text-destructive">{errors.abhaId}</p>}
             </div>
             <Button
               className="w-full"
@@ -305,6 +574,16 @@ export default function Patients() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AbhaGenerationModal
+        open={abhaModalOpen}
+        onOpenChange={setAbhaModalOpen}
+        aadhaar={newPatient.aadhaarNumber}
+        onAbhaGenerated={(abhaId) => {
+          setNewPatient((p) => ({ ...p, abhaId }));
+          setErrors((p) => ({ ...p, abhaId: "" }));
+        }}
+      />
     </div>
   );
 }

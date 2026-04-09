@@ -5,6 +5,41 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+export interface ErrorResponse {
+  error: string;
+}
+
+export interface AbhaAadhaarOtpRequest {
+  /** @pattern ^\d{12}$ */
+  aadhaar: string;
+}
+
+export interface AbhaAadhaarOtpResponse {
+  txnId: string;
+  message: string;
+}
+
+export interface AbhaVerifyOtpRequest {
+  txnId: string;
+  otp: string;
+}
+
+export interface AbhaVerifyOtpResponse {
+  txnId: string;
+  message: string;
+}
+
+export interface AbhaCreateRequest {
+  txnId: string;
+}
+
+export interface AbhaCreateResponse {
+  healthIdNumber: string;
+  healthId: string;
+  name: string;
+  message: string;
+}
+
 export interface HealthStatus {
   status: string;
 }
