@@ -9,8 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import {
   Beaker, Plus, ClipboardCheck, Package, Play, CheckCircle, XCircle,
-  AlertTriangle, Thermometer, FileText, Tag, ChevronRight, FlaskConical,
-  Clock, Shield
+  Thermometer, FileText, Tag, ChevronRight, FlaskConical,
+  Clock, Shield, Printer, Droplets, Trash2, ShieldCheck, Radiation,
+  SprayCan, Eye
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -63,7 +64,7 @@ const STORAGE_LABELS: Record<string, string> = {
   protect_from_light: "Protect from Light",
 };
 
-type SubTab = "orders" | "clean-rooms" | "templates" | "activity";
+type SubTab = "orders" | "clean-rooms" | "templates" | "chemo-safety" | "activity";
 
 export default function PharmacyCompounding() {
   const [subTab, setSubTab] = useState<SubTab>("orders");
@@ -72,7 +73,8 @@ export default function PharmacyCompounding() {
   const SUB_TABS: { id: SubTab; label: string; icon: any }[] = [
     { id: "orders", label: "Compounding Orders", icon: FlaskConical },
     { id: "clean-rooms", label: "Clean Rooms", icon: Shield },
-    { id: "templates", label: "Formulation Templates", icon: FileText },
+    { id: "chemo-safety", label: "Chemo Safety", icon: Radiation },
+    { id: "templates", label: "Templates", icon: FileText },
     { id: "activity", label: "Activity Log", icon: Clock },
   ];
 
@@ -111,6 +113,7 @@ export default function PharmacyCompounding() {
 
           {subTab === "orders" && <OrdersTab onSelect={setSelectedOrderId} />}
           {subTab === "clean-rooms" && <CleanRoomsTab />}
+          {subTab === "chemo-safety" && <ChemoSafetyTab />}
           {subTab === "templates" && <TemplatesTab />}
           {subTab === "activity" && <ActivityTab />}
         </>
@@ -462,6 +465,9 @@ function OrderDetailView({ orderId }: { orderId: number }) {
   const [showPrepare, setShowPrepare] = useState(false);
   const [showComplete, setShowComplete] = useState(false);
   const [showQC, setShowQC] = useState(false);
+  const [showLabel, setShowLabel] = useState<any>(null);
+  const [showPPE, setShowPPE] = useState(false);
+  const [showWaste, setShowWaste] = useState(false);
 
   const { data: order } = useQuery({
     queryKey: ["compounding-order", orderId],
@@ -507,7 +513,7 @@ function OrderDetailView({ orderId }: { orderId: number }) {
 
   const labelMut = useMutation({
     mutationFn: (recId: number) => apiPatch(`/pharmacy/compounding/records/${recId}/label`, {}),
-    onSuccess: () => toast({ title: "Label generated" }),
+    onSuccess: (data) => { toast({ title: "Label generated" }); setShowLabel(data.label); },
     onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
@@ -604,10 +610,29 @@ function OrderDetailView({ orderId }: { orderId: number }) {
             <Package className="h-4 w-4 mr-1" />Dispense
           </Button>
         )}
-        {latestRecord && !latestRecord.label_printed && (
-          <Button size="sm" variant="outline" onClick={() => labelMut.mutate(latestRecord.id)}>
-            <Tag className="h-4 w-4 mr-1" />Generate Label
+        {latestRecord && (
+          <Button size="sm" variant="outline" onClick={() => {
+            if (latestRecord.label_printed && latestRecord.label_data) {
+              try {
+                setShowLabel(typeof latestRecord.label_data === 'string' ? JSON.parse(latestRecord.label_data) : latestRecord.label_data);
+              } catch { labelMut.mutate(latestRecord.id); }
+            } else {
+              labelMut.mutate(latestRecord.id);
+            }
+          }}>
+            {latestRecord.label_printed ? <Printer className="h-4 w-4 mr-1" /> : <Tag className="h-4 w-4 mr-1" />}
+            {latestRecord.label_printed ? "View Label" : "Generate Label"}
           </Button>
+        )}
+        {order.order_type === 'chemotherapy' && latestRecord && (
+          <>
+            <Button size="sm" variant="outline" onClick={() => setShowPPE(true)}>
+              <ShieldCheck className="h-4 w-4 mr-1" />PPE Checklist
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setShowWaste(true)}>
+              <Trash2 className="h-4 w-4 mr-1" />Waste Log
+            </Button>
+          </>
         )}
       </div>
 
@@ -698,6 +723,12 @@ function OrderDetailView({ orderId }: { orderId: number }) {
           setShowQC(false);
           qc.invalidateQueries({ queryKey: ["compounding-records", orderId] });
         }} />}
+
+      {showLabel && <LabelPreviewDialog label={showLabel} onClose={() => setShowLabel(null)} />}
+
+      {showPPE && latestRecord && <PPEChecklistDialog recordId={latestRecord.id} onClose={() => setShowPPE(false)} />}
+
+      {showWaste && latestRecord && <WasteLogDialog recordId={latestRecord.id} onClose={() => setShowWaste(false)} />}
     </div>
   );
 }
@@ -920,9 +951,342 @@ function QCDialog({ recordId, preparedBy, orderType, onClose, onDone }: {
   );
 }
 
+function LabelPreviewDialog({ label, onClose }: { label: any; onClose: () => void }) {
+  const printLabel = () => {
+    const w = window.open('', '_blank', 'width=500,height=700');
+    if (!w) return;
+    w.document.write(`<html><head><title>Compounding Label</title><style>
+      body{font-family:Arial,sans-serif;padding:20px;font-size:12px;max-width:400px;margin:0 auto}
+      .border{border:2px solid #000;padding:16px;border-radius:4px}
+      .warn{background:#fee;border:2px solid red;padding:6px;text-align:center;font-weight:bold;font-size:14px;margin:8px 0;color:red}
+      .iv-warn{background:#eef;border:2px solid #00c;padding:6px;text-align:center;font-weight:bold;font-size:14px;margin:8px 0;color:#00c}
+      table{width:100%;border-collapse:collapse;margin:8px 0} td{padding:2px 4px;border-bottom:1px solid #eee}
+      h2{margin:0 0 4px;font-size:16px;text-align:center} .mono{font-family:monospace}
+      .small{font-size:10px;color:#666} .center{text-align:center}
+      @media print{body{padding:5mm}}
+    </style></head><body><div class="border">`);
+    if (label.patient) {
+      w.document.write(`<div style="border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:8px">
+        <strong>Patient:</strong> ${label.patient.name || 'N/A'}<br/>
+        <strong>MRN:</strong> ${label.patient.mrn || 'N/A'}
+        ${label.patient.ward ? ` | <strong>Ward:</strong> ${label.patient.ward}` : ''}
+        ${label.patient.bed ? ` | <strong>Bed:</strong> ${label.patient.bed}` : ''}
+      </div>`);
+    }
+    w.document.write(`<h2>${label.formulation_name}</h2>`);
+    if (label.base_solution) w.document.write(`<div class="center small">Base: ${label.base_solution}</div>`);
+    label.warnings?.forEach((warn: string) => {
+      const cls = warn.includes('CYTOTOXIC') ? 'warn' : 'iv-warn';
+      w.document.write(`<div class="${cls}">${warn}</div>`);
+    });
+    if (label.ingredients?.length) {
+      w.document.write('<table><tr><th style="text-align:left">Ingredient</th><th style="text-align:right">Qty</th><th>Unit</th></tr>');
+      label.ingredients.forEach((i: any) => {
+        w.document.write(`<tr><td>${i.name}</td><td style="text-align:right" class="mono">${i.qty}</td><td>${i.unit}</td></tr>`);
+      });
+      w.document.write('</table>');
+    }
+    w.document.write(`<table>`);
+    w.document.write(`<tr><td><strong>Volume:</strong></td><td>${label.volume_ml || '-'} mL</td></tr>`);
+    if (label.rate_ml_per_hr) w.document.write(`<tr><td><strong>Rate:</strong></td><td>${label.rate_ml_per_hr} mL/hr</td></tr>`);
+    if (label.infusion_duration_hr) w.document.write(`<tr><td><strong>Infusion Duration:</strong></td><td>${label.infusion_duration_hr} hours</td></tr>`);
+    w.document.write(`<tr><td><strong>Storage:</strong></td><td>${label.storage_label || label.storage_condition}</td></tr>`);
+    w.document.write(`<tr><td><strong>Prepared:</strong></td><td>${label.prepared_at ? new Date(label.prepared_at).toLocaleString() : '-'}</td></tr>`);
+    w.document.write(`<tr><td><strong>BUD:</strong></td><td style="font-weight:bold;color:red">${label.beyond_use_date || '-'} ${label.beyond_use_time || ''}</td></tr>`);
+    w.document.write(`<tr><td><strong>Batch:</strong></td><td class="mono">${label.batch_number}</td></tr>`);
+    w.document.write(`<tr><td><strong>Order:</strong></td><td class="mono">${label.order_number}</td></tr>`);
+    w.document.write(`<tr><td><strong>Prepared By:</strong></td><td>${label.prepared_by || '-'}</td></tr>`);
+    w.document.write(`<tr><td><strong>Checked By:</strong></td><td>${label.checked_by || '-'}</td></tr>`);
+    w.document.write('</table>');
+    if (label.special_instructions) w.document.write(`<div style="margin-top:8px;font-size:10px;border-top:1px solid #ccc;padding-top:4px"><strong>Instructions:</strong> ${label.special_instructions}</div>`);
+    w.document.write('</div></body></html>');
+    w.document.close();
+    setTimeout(() => w.print(), 300);
+  };
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle className="flex items-center gap-2"><Printer className="h-5 w-5" />Label Preview</DialogTitle></DialogHeader>
+        <div className="border-2 border-black rounded-lg p-4 bg-white text-sm">
+          {label.patient && (
+            <div className="border-b border-black pb-2 mb-3">
+              <div className="font-bold">Patient: {label.patient.name || 'N/A'}</div>
+              <div className="text-xs">MRN: {label.patient.mrn || 'N/A'}
+                {label.patient.ward && ` | Ward: ${label.patient.ward}`}
+                {label.patient.bed && ` | Bed: ${label.patient.bed}`}
+              </div>
+            </div>
+          )}
+          <h3 className="text-center font-bold text-base">{label.formulation_name}</h3>
+          {label.base_solution && <div className="text-center text-xs text-muted-foreground">Base: {label.base_solution}</div>}
+
+          {label.warnings?.map((w: string, i: number) => (
+            <div key={i} className={`text-center font-bold text-sm py-1 px-2 rounded my-2 ${
+              w.includes('CYTOTOXIC') ? 'bg-red-100 border-2 border-red-500 text-red-700' : 'bg-blue-100 border-2 border-blue-500 text-blue-700'
+            }`}>{w}</div>
+          ))}
+
+          {label.ingredients?.length > 0 && (
+            <div className="mt-2 border rounded overflow-hidden">
+              <table className="w-full text-xs">
+                <thead className="bg-gray-100"><tr><th className="text-left p-1">Ingredient</th><th className="text-right p-1">Qty</th><th className="p-1">Unit</th></tr></thead>
+                <tbody>
+                  {label.ingredients.map((i: any, idx: number) => (
+                    <tr key={idx} className="border-t"><td className="p-1">{i.name}</td><td className="p-1 text-right font-mono">{i.qty}</td><td className="p-1">{i.unit}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1 mt-3 text-xs">
+            <div><strong>Volume:</strong> {label.volume_ml || '-'} mL</div>
+            {label.rate_ml_per_hr && <div><strong>Rate:</strong> {label.rate_ml_per_hr} mL/hr</div>}
+            {label.infusion_duration_hr && <div><strong>Duration:</strong> {label.infusion_duration_hr}h</div>}
+            <div><strong>Storage:</strong> {label.storage_label || label.storage_condition}</div>
+            <div><strong>Prepared:</strong> {label.prepared_at ? new Date(label.prepared_at).toLocaleString() : '-'}</div>
+            <div className="text-red-600 font-bold"><strong>BUD:</strong> {label.beyond_use_date || '-'} {label.beyond_use_time || ''}</div>
+            <div><strong>Batch:</strong> <span className="font-mono">{label.batch_number}</span></div>
+            <div><strong>Order:</strong> <span className="font-mono">{label.order_number}</span></div>
+            <div><strong>Prepared By:</strong> {label.prepared_by || '-'}</div>
+            <div><strong>Checked By:</strong> {label.checked_by || '-'}</div>
+          </div>
+          {label.special_instructions && (
+            <div className="mt-2 border-t pt-2 text-xs"><strong>Instructions:</strong> {label.special_instructions}</div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={printLabel}><Printer className="h-4 w-4 mr-1" />Print Label</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PPEChecklistDialog({ recordId, onClose }: { recordId: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const getUsername = () => {
+    try { const t = token(); if (!t) return ""; const p = JSON.parse(atob(t.split('.')[1])); return p.username || p.sub || ""; } catch { return ""; }
+  };
+
+  const { data: existing = [] } = useQuery({
+    queryKey: ["ppe-checklist", recordId],
+    queryFn: () => apiFetch(`/pharmacy/compounding/records/${recordId}/ppe-checklist`),
+  });
+
+  const PPE_ITEMS = [
+    { key: "double_gloves", label: "Double Gloves (chemo-rated)" },
+    { key: "chemo_gown", label: "Chemotherapy Gown (closed front, long sleeves)" },
+    { key: "face_shield", label: "Face Shield" },
+    { key: "n95_respirator", label: "N95 Respirator" },
+    { key: "shoe_covers", label: "Shoe Covers" },
+    { key: "hair_cover", label: "Hair Cover / Bouffant Cap" },
+    { key: "eye_protection", label: "Eye Protection / Goggles" },
+    { key: "closed_system_transfer", label: "Closed System Transfer Device (CSTD)" },
+    { key: "spill_kit_available", label: "Chemo Spill Kit Available at Workstation" },
+  ];
+
+  const [form, setForm] = useState<Record<string, boolean>>(
+    PPE_ITEMS.reduce((acc, item) => ({ ...acc, [item.key]: false }), {} as Record<string, boolean>)
+  );
+  const [verifiedBy, setVerifiedBy] = useState("");
+  const allChecked = PPE_ITEMS.every(item => form[item.key]);
+
+  const mut = useMutation({
+    mutationFn: (d: any) => apiPost(`/pharmacy/compounding/records/${recordId}/ppe-checklist`, d),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["ppe-checklist", recordId] });
+      toast({ title: data.message });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const latestPPE = existing[0];
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle className="flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-amber-600" />PPE Verification Checklist
+        </DialogTitle></DialogHeader>
+
+        {latestPPE && (
+          <div className={`border rounded-lg p-3 ${latestPPE.all_items_verified ? 'bg-green-50 border-green-300' : 'bg-amber-50 border-amber-300'}`}>
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium">Latest PPE Check</span>
+              <span className={`text-xs px-2 py-0.5 rounded-full ${latestPPE.all_items_verified ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                {latestPPE.all_items_verified ? 'All Verified' : 'Incomplete'}
+              </span>
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              By: {latestPPE.completed_by} {latestPPE.verified_by && `| Verified: ${latestPPE.verified_by}`}
+              {' | '}{new Date(latestPPE.completed_at).toLocaleString()}
+            </div>
+            <div className="grid grid-cols-3 gap-1 mt-2">
+              {PPE_ITEMS.map(item => (
+                <div key={item.key} className={`text-[10px] px-1 py-0.5 rounded ${latestPPE[item.key] ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                  {latestPPE[item.key] ? '\u2713' : '\u2717'} {item.label.split('(')[0].trim()}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="border rounded-lg p-3">
+          <h5 className="font-medium text-sm mb-2">New PPE Check</h5>
+          <div className="space-y-2">
+            {PPE_ITEMS.map(item => (
+              <label key={item.key} className={`flex items-center gap-2 text-sm p-1.5 rounded ${form[item.key] ? 'bg-green-50' : 'hover:bg-muted/30'}`}>
+                <input type="checkbox" checked={form[item.key]}
+                  onChange={e => setForm(f => ({ ...f, [item.key]: e.target.checked }))}
+                  className="h-4 w-4" />
+                {item.label}
+              </label>
+            ))}
+          </div>
+          <div className="mt-3">
+            <Label>Verified By (second person)</Label>
+            <Input value={verifiedBy} onChange={e => setVerifiedBy(e.target.value)} placeholder="Second verifier name" />
+          </div>
+        </div>
+
+        {!allChecked && (
+          <div className="bg-red-50 border border-red-200 rounded p-2 text-sm text-red-800">
+            All PPE items must be checked before cytotoxic compounding can proceed safely.
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={() => mut.mutate({ ...form, completed_by: getUsername(), verified_by: verifiedBy || undefined })}
+            className={allChecked ? '' : 'bg-amber-500 hover:bg-amber-600'}>
+            {allChecked ? 'Submit PPE Check' : 'Submit (Incomplete)'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function WasteLogDialog({ recordId, onClose }: { recordId: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const getUsername = () => {
+    try { const t = token(); if (!t) return ""; const p = JSON.parse(atob(t.split('.')[1])); return p.username || p.sub || ""; } catch { return ""; }
+  };
+
+  const { data: records = [] } = useQuery({
+    queryKey: ["chemo-waste", recordId],
+    queryFn: () => apiFetch(`/pharmacy/compounding/records/${recordId}/waste`),
+  });
+
+  const [form, setForm] = useState({
+    waste_type: "vials", container_id: "", quantity: "", disposed_by: getUsername(), witnessed_by: "", remarks: "",
+  });
+
+  const WASTE_TYPES = [
+    { value: "sharps", label: "Sharps (needles, syringes)" },
+    { value: "vials", label: "Empty Vials" },
+    { value: "tubing", label: "Tubing / IV Sets" },
+    { value: "gloves", label: "Gloves" },
+    { value: "gowns", label: "Gowns" },
+    { value: "spill_cleanup", label: "Spill Cleanup Materials" },
+    { value: "unused_drug", label: "Unused Drug" },
+    { value: "other", label: "Other" },
+  ];
+
+  const mut = useMutation({
+    mutationFn: (d: any) => apiPost(`/pharmacy/compounding/records/${recordId}/waste`, d),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["chemo-waste", recordId] });
+      toast({ title: "Waste disposal recorded" });
+      setForm(f => ({ ...f, waste_type: "vials", container_id: "", quantity: "", witnessed_by: "", remarks: "" }));
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle className="flex items-center gap-2">
+          <Trash2 className="h-5 w-5 text-red-600" />Cytotoxic Waste Disposal Log
+        </DialogTitle></DialogHeader>
+
+        <div className="bg-red-50 border border-red-200 rounded p-2 text-sm text-red-800">
+          All cytotoxic waste must be disposed in designated yellow cytotoxic waste containers.
+          Witness signature required for unused drug disposal.
+        </div>
+
+        {records.length > 0 && (
+          <div className="border rounded-lg p-3">
+            <h5 className="text-sm font-medium mb-2">Waste Records ({records.length})</h5>
+            <div className="space-y-1 max-h-[150px] overflow-y-auto">
+              {records.map((r: any) => (
+                <div key={r.id} className="flex items-center justify-between text-xs border-b pb-1">
+                  <div>
+                    <span className="font-medium capitalize">{r.waste_type.replace(/_/g, ' ')}</span>
+                    {r.quantity && <span className="text-muted-foreground ml-1">({r.quantity})</span>}
+                  </div>
+                  <div className="text-muted-foreground">
+                    {r.disposed_by} {r.witnessed_by && `/ ${r.witnessed_by}`}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Waste Type *</Label>
+              <Select value={form.waste_type} onValueChange={v => setForm(f => ({ ...f, waste_type: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {WASTE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Container ID</Label>
+              <Input value={form.container_id} onChange={e => setForm(f => ({ ...f, container_id: e.target.value }))} placeholder="CW-2026-XXX" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Quantity</Label>
+              <Input value={form.quantity} onChange={e => setForm(f => ({ ...f, quantity: e.target.value }))} placeholder="e.g. 2 vials, 1 pair" />
+            </div>
+            <div>
+              <Label>Witnessed By</Label>
+              <Input value={form.witnessed_by} onChange={e => setForm(f => ({ ...f, witnessed_by: e.target.value }))} />
+            </div>
+          </div>
+          <div>
+            <Label>Remarks</Label>
+            <Input value={form.remarks} onChange={e => setForm(f => ({ ...f, remarks: e.target.value }))} />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={() => {
+            if (!form.waste_type) return;
+            mut.mutate(form);
+          }}>Record Disposal</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function CleanRoomsTab() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const [selectedRoom, setSelectedRoom] = useState<any>(null);
 
   const { data: rooms = [] } = useQuery({
     queryKey: ["clean-rooms"],
@@ -983,7 +1347,11 @@ function CleanRoomsTab() {
                     <div className="flex justify-between"><span>Last Cleaned:</span><span>{new Date(rm.last_cleaned_at).toLocaleString()}</span></div>
                   )}
                 </div>
-                <div className="flex gap-1 mt-3">
+                <div className="flex flex-wrap gap-1 mt-3">
+                  <Button size="sm" variant="outline" className="h-6 text-[10px]"
+                    onClick={() => setSelectedRoom(rm)}>
+                    <Eye className="h-3 w-3 mr-0.5" />Details
+                  </Button>
                   {rm.status === 'operational' && (
                     <Button size="sm" variant="outline" className="h-6 text-[10px]"
                       onClick={() => updateMut.mutate({ id: rm.id, data: { last_cleaned_at: new Date().toISOString() } })}>
@@ -996,6 +1364,376 @@ function CleanRoomsTab() {
           })}
         </div>
       )}
+      {selectedRoom && <CleanRoomDetailDialog room={selectedRoom} onClose={() => setSelectedRoom(null)} />}
+    </div>
+  );
+}
+
+function CleanRoomDetailDialog({ room, onClose }: { room: any; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const getUsername = () => {
+    try { const t = token(); if (!t) return ""; const p = JSON.parse(atob(t.split('.')[1])); return p.username || p.sub || ""; } catch { return ""; }
+  };
+
+  const { data: envLogs = [] } = useQuery({
+    queryKey: ["env-logs", room.id],
+    queryFn: () => apiFetch(`/pharmacy/compounding/clean-rooms/${room.id}/env-logs`),
+  });
+
+  const { data: cleaningLogs = [] } = useQuery({
+    queryKey: ["cleaning-logs", room.id],
+    queryFn: () => apiFetch(`/pharmacy/compounding/clean-rooms/${room.id}/cleaning-logs`),
+  });
+
+  const [detailTab, setDetailTab] = useState<"env" | "cleaning" | "cert">("env");
+  const [envForm, setEnvForm] = useState({ temperature_celsius: "", humidity_percent: "", pressure_differential: "", particle_count: "", logged_by: getUsername() });
+  const [cleanForm, setCleanForm] = useState({
+    cleaning_method: "routine", cleaning_agents: "", areas_cleaned: "", cleaned_by: getUsername(), verified_by: "",
+  });
+
+  const envMut = useMutation({
+    mutationFn: (d: any) => apiPost(`/pharmacy/compounding/clean-rooms/${room.id}/env-logs`, d),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["env-logs", room.id] });
+      toast({ title: "Environment log recorded" });
+      setEnvForm(f => ({ ...f, temperature_celsius: "", humidity_percent: "", pressure_differential: "", particle_count: "" }));
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const cleanMut = useMutation({
+    mutationFn: (d: any) => apiPost(`/pharmacy/compounding/clean-rooms/${room.id}/cleaning-logs`, d),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["cleaning-logs", room.id] });
+      qc.invalidateQueries({ queryKey: ["clean-rooms"] });
+      toast({ title: "Cleaning log recorded" });
+      setCleanForm(f => ({ ...f, cleaning_method: "routine", cleaning_agents: "", areas_cleaned: "", verified_by: "" }));
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const renewCertMut = useMutation({
+    mutationFn: (d: any) => apiPatch(`/pharmacy/compounding/clean-rooms/${room.id}/certify`, d),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["clean-rooms"] });
+      toast({ title: "Certification renewed" });
+      onClose();
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle className="flex items-center gap-2">
+          <Shield className="h-5 w-5" />{room.room_name} - Management
+        </DialogTitle></DialogHeader>
+
+        <div className="flex gap-1 border-b pb-2">
+          {[
+            { key: "env" as const, label: "Environment", Icon: Thermometer },
+            { key: "cleaning" as const, label: "Cleaning", Icon: Droplets },
+            { key: "cert" as const, label: "Certification", Icon: Shield },
+          ].map(({ key, label, Icon }) => (
+            <button key={key} onClick={() => setDetailTab(key)}
+              className={`flex items-center gap-1 px-3 py-1.5 text-xs rounded-md transition-colors ${detailTab === key ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'}`}>
+              <Icon className="h-3 w-3" />{label}
+            </button>
+          ))}
+        </div>
+
+        {detailTab === "env" && <div className="space-y-3 mt-3">
+            <div className="border rounded-lg p-3">
+              <h5 className="text-sm font-medium mb-2">Log Environment Conditions</h5>
+              <div className="grid grid-cols-2 gap-2">
+                <div><Label className="text-xs">Temperature (C) *</Label>
+                  <Input type="number" step="0.1" value={envForm.temperature_celsius}
+                    onChange={e => setEnvForm(f => ({ ...f, temperature_celsius: e.target.value }))} placeholder="20.0" /></div>
+                <div><Label className="text-xs">Humidity (%) *</Label>
+                  <Input type="number" step="0.1" value={envForm.humidity_percent}
+                    onChange={e => setEnvForm(f => ({ ...f, humidity_percent: e.target.value }))} placeholder="45.0" /></div>
+                <div><Label className="text-xs">Pressure Diff (Pa)</Label>
+                  <Input type="number" step="0.1" value={envForm.pressure_differential}
+                    onChange={e => setEnvForm(f => ({ ...f, pressure_differential: e.target.value }))} /></div>
+                <div><Label className="text-xs">Particle Count</Label>
+                  <Input type="number" value={envForm.particle_count}
+                    onChange={e => setEnvForm(f => ({ ...f, particle_count: e.target.value }))} /></div>
+              </div>
+              <Button size="sm" className="mt-2" onClick={() => {
+                if (!envForm.temperature_celsius || !envForm.humidity_percent) return;
+                envMut.mutate(envForm);
+              }}>Record Environment</Button>
+            </div>
+
+            {envLogs.length > 0 && (
+              <div className="border rounded-lg p-3">
+                <h5 className="text-sm font-medium mb-2">Recent Environment Logs ({envLogs.length})</h5>
+                <div className="space-y-1 max-h-[200px] overflow-y-auto">
+                  {envLogs.map((log: any) => (
+                    <div key={log.id} className={`flex items-center justify-between text-xs border-b pb-1 ${log.within_spec ? '' : 'bg-amber-50'}`}>
+                      <div className="flex items-center gap-2">
+                        <span className={`h-2 w-2 rounded-full ${log.within_spec ? 'bg-green-500' : 'bg-amber-500'}`} />
+                        <span>Temp: {log.temperature_celsius}C | Humidity: {log.humidity_percent}%</span>
+                        {log.particle_count && <span>| Particles: {log.particle_count}</span>}
+                      </div>
+                      <div className="text-muted-foreground">{new Date(log.logged_at).toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>}
+
+          {detailTab === "cleaning" && <div className="space-y-3 mt-3">
+            <div className="border rounded-lg p-3">
+              <h5 className="text-sm font-medium mb-2">Log Cleaning Activity</h5>
+              <div className="space-y-2">
+                <div><Label className="text-xs">Cleaning Method *</Label>
+                  <Select value={cleanForm.cleaning_method} onValueChange={v => setCleanForm(f => ({ ...f, cleaning_method: v }))}>
+                    <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="routine">Routine</SelectItem>
+                      <SelectItem value="deep">Deep Clean</SelectItem>
+                      <SelectItem value="spill">Spill Cleanup</SelectItem>
+                      <SelectItem value="pre_compounding">Pre-Compounding</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div><Label className="text-xs">Cleaning Agents Used</Label>
+                  <Input value={cleanForm.cleaning_agents} onChange={e => setCleanForm(f => ({ ...f, cleaning_agents: e.target.value }))} placeholder="70% IPA, Sporicidin" /></div>
+                <div><Label className="text-xs">Areas Cleaned</Label>
+                  <Input value={cleanForm.areas_cleaned} onChange={e => setCleanForm(f => ({ ...f, areas_cleaned: e.target.value }))} placeholder="Hood interior, work surface" /></div>
+                <div><Label className="text-xs">Verified By</Label>
+                  <Input value={cleanForm.verified_by} onChange={e => setCleanForm(f => ({ ...f, verified_by: e.target.value }))} /></div>
+              </div>
+              <Button size="sm" className="mt-2" onClick={() => cleanMut.mutate(cleanForm)}>Record Cleaning</Button>
+            </div>
+
+            {cleaningLogs.length > 0 && (
+              <div className="border rounded-lg p-3">
+                <h5 className="text-sm font-medium mb-2">Cleaning History ({cleaningLogs.length})</h5>
+                <div className="space-y-1 max-h-[200px] overflow-y-auto">
+                  {cleaningLogs.map((log: any) => (
+                    <div key={log.id} className="flex items-center justify-between text-xs border-b pb-1">
+                      <div>
+                        <span className="font-medium capitalize">{(log.cleaning_method || '').replace(/_/g, ' ')}</span>
+                        {log.cleaning_agents && <span className="text-muted-foreground ml-1">({log.cleaning_agents})</span>}
+                      </div>
+                      <div className="text-muted-foreground">{log.cleaned_by} | {new Date(log.cleaned_at).toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>}
+
+          {detailTab === "cert" && <div className="space-y-3 mt-3">
+            <div className={`border-2 rounded-lg p-4 ${room.cert_status === 'expired' ? 'border-red-300 bg-red-50' : room.cert_status === 'expiring_soon' ? 'border-amber-300 bg-amber-50' : 'border-green-300 bg-green-50'}`}>
+              <div className="flex items-center justify-between mb-3">
+                <h5 className="font-medium">Certification Status</h5>
+                <span className={`text-xs px-2 py-1 rounded-full font-medium ${
+                  room.cert_status === 'expired' ? 'bg-red-100 text-red-700' : room.cert_status === 'expiring_soon' ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'
+                }`}>{room.cert_status === 'expired' ? 'EXPIRED' : room.cert_status === 'expiring_soon' ? 'Expiring Soon' : 'Valid'}</span>
+              </div>
+              <div className="text-sm space-y-1">
+                <div>ISO Classification: <strong>{room.iso_classification?.replace('_', ' ')}</strong></div>
+                <div>Valid Until: <strong>{room.certification_valid_upto ? new Date(room.certification_valid_upto).toLocaleDateString() : 'N/A'}</strong></div>
+                <div>Last Certified: <strong>{(room.last_certification_date || room.last_certified_at) ? new Date(room.last_certification_date || room.last_certified_at).toLocaleDateString() : 'N/A'}</strong></div>
+              </div>
+            </div>
+            {(room.cert_status === 'expired' || room.cert_status === 'expiring_soon') && (
+              <Button onClick={() => {
+                const today = new Date().toISOString().slice(0, 10);
+                const validUpto = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+                renewCertMut.mutate({ certification_date: today, valid_upto: validUpto });
+              }}>
+                <Shield className="h-4 w-4 mr-1" />Renew Certification (6 months)
+              </Button>
+            )}
+          </div>}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChemoSafetyTab() {
+  const { toast } = useToast();
+  const getUsername = () => {
+    try { const t = token(); if (!t) return ""; const p = JSON.parse(atob(t.split('.')[1])); return p.username || p.sub || ""; } catch { return ""; }
+  };
+
+  const { data: spills = [] } = useQuery({
+    queryKey: ["chemo-spills"],
+    queryFn: () => apiFetch("/pharmacy/compounding/spill-logs"),
+  });
+
+  const [showSpillForm, setShowSpillForm] = useState(false);
+  const [spillForm, setSpillForm] = useState({
+    drug_name: "", spill_location: "", spill_surface: "counter", spill_volume_ml: "",
+    severity: "minor", reported_by: getUsername(), cleanup_by: "", cleanup_method: "",
+    personnel_exposed: false, exposure_details: "", medical_evaluation_needed: false,
+  });
+
+  const qc = useQueryClient();
+  const spillMut = useMutation({
+    mutationFn: (d: any) => apiPost("/pharmacy/compounding/spill-logs", d),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["chemo-spills"] });
+      toast({ title: "Spill incident recorded" });
+      setShowSpillForm(false);
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h4 className="font-medium">Chemotherapy Safety Management</h4>
+        <Button size="sm" onClick={() => setShowSpillForm(true)}>
+          <SprayCan className="h-4 w-4 mr-1" />Report Spill
+        </Button>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-3">
+        <div className="border rounded-lg p-3 bg-red-50 border-red-200">
+          <h5 className="font-medium text-sm flex items-center gap-1 text-red-700"><Radiation className="h-4 w-4" />Spill Protocol</h5>
+          <ol className="text-xs mt-2 space-y-1 list-decimal list-inside text-red-800">
+            <li>Alert personnel - clear the area</li>
+            <li>Don appropriate PPE (double gloves, gown, face shield)</li>
+            <li>Contain spill with absorbent pads (work inward)</li>
+            <li>Clean with appropriate decontaminant</li>
+            <li>Dispose all materials in cytotoxic waste container</li>
+            <li>Document incident and notify supervisor</li>
+          </ol>
+        </div>
+        <div className="border rounded-lg p-3 bg-amber-50 border-amber-200">
+          <h5 className="font-medium text-sm flex items-center gap-1 text-amber-700"><ShieldCheck className="h-4 w-4" />Required PPE</h5>
+          <ul className="text-xs mt-2 space-y-1 text-amber-800">
+            <li>Double chemo-rated gloves</li>
+            <li>Closed-front chemo gown (long sleeves, elastic cuffs)</li>
+            <li>Face shield or splash goggles</li>
+            <li>N95 respirator (powder drugs)</li>
+            <li>Shoe and hair covers</li>
+            <li>Closed System Transfer Device (CSTD)</li>
+          </ul>
+        </div>
+        <div className="border rounded-lg p-3 bg-blue-50 border-blue-200">
+          <h5 className="font-medium text-sm flex items-center gap-1 text-blue-700"><Trash2 className="h-4 w-4" />Waste Disposal</h5>
+          <ul className="text-xs mt-2 space-y-1 text-blue-800">
+            <li>All materials in yellow cytotoxic containers</li>
+            <li>Sharps in dedicated chemo sharps bins</li>
+            <li>Unused drug: witness-verified disposal</li>
+            <li>PPE removed in reverse order</li>
+            <li>Double bag all contaminated materials</li>
+            <li>Log all waste with container IDs</li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="border rounded-lg p-3">
+        <h5 className="font-medium text-sm mb-2">Spill Incident Log ({spills.length})</h5>
+        {spills.length === 0 ? (
+          <p className="text-center py-4 text-sm text-muted-foreground">No spill incidents recorded</p>
+        ) : (
+          <div className="space-y-2">
+            {spills.map((s: any) => (
+              <div key={s.id} className={`border rounded p-2 text-xs ${s.severity === 'major' ? 'border-red-300 bg-red-50' : 'border-amber-200'}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium uppercase ${
+                      s.severity === 'major' ? 'bg-red-100 text-red-700' : s.severity === 'moderate' ? 'bg-amber-100 text-amber-700' : 'bg-yellow-100 text-yellow-700'
+                    }`}>{s.severity}</span>
+                    <span className="font-medium">{s.drug_name || 'Unknown drug'}</span>
+                    <span className="text-muted-foreground">at {s.spill_location} ({s.spill_surface})</span>
+                  </div>
+                  <span className="text-muted-foreground">{new Date(s.occurred_at).toLocaleString()}</span>
+                </div>
+                <div className="mt-1 text-muted-foreground">
+                  Reported by: {s.reported_by}
+                  {s.cleanup_by && ` | Cleanup by: ${s.cleanup_by}`}
+                  {s.cleanup_method && ` | Method: ${s.cleanup_method}`}
+                  {s.resolved_at && <span className="ml-1 text-green-600">(Resolved)</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Dialog open={showSpillForm} onOpenChange={setShowSpillForm}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle className="flex items-center gap-2 text-red-600">
+            <SprayCan className="h-5 w-5" />Report Chemotherapy Spill
+          </DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div><Label>Drug Name *</Label>
+              <Input value={spillForm.drug_name} onChange={e => setSpillForm(f => ({ ...f, drug_name: e.target.value }))} placeholder="Drug name and concentration" /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label>Spill Location *</Label>
+                <Input value={spillForm.spill_location} onChange={e => setSpillForm(f => ({ ...f, spill_location: e.target.value }))} placeholder="e.g. Clean Room A, Prep Area" /></div>
+              <div><Label>Volume (mL)</Label>
+                <Input type="number" step="0.1" value={spillForm.spill_volume_ml} onChange={e => setSpillForm(f => ({ ...f, spill_volume_ml: e.target.value }))} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label>Surface *</Label>
+                <Select value={spillForm.spill_surface} onValueChange={v => setSpillForm(f => ({ ...f, spill_surface: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="floor">Floor</SelectItem>
+                    <SelectItem value="counter">Counter</SelectItem>
+                    <SelectItem value="bsc_interior">BSC Interior</SelectItem>
+                    <SelectItem value="skin">Skin</SelectItem>
+                    <SelectItem value="clothing">Clothing</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Severity *</Label>
+                <Select value={spillForm.severity} onValueChange={v => setSpillForm(f => ({ ...f, severity: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="minor">Minor</SelectItem>
+                    <SelectItem value="moderate">Moderate</SelectItem>
+                    <SelectItem value="major">Major</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label>Cleanup By</Label>
+                <Input value={spillForm.cleanup_by} onChange={e => setSpillForm(f => ({ ...f, cleanup_by: e.target.value }))} /></div>
+              <div><Label>Cleanup Method</Label>
+                <Input value={spillForm.cleanup_method} onChange={e => setSpillForm(f => ({ ...f, cleanup_method: e.target.value }))} placeholder="e.g. Spill kit, absorbent pads" /></div>
+            </div>
+            <div className="flex gap-4">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={spillForm.personnel_exposed} onChange={e => setSpillForm(f => ({ ...f, personnel_exposed: e.target.checked }))} className="h-4 w-4" />
+                Personnel Exposed
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={spillForm.medical_evaluation_needed} onChange={e => setSpillForm(f => ({ ...f, medical_evaluation_needed: e.target.checked }))} className="h-4 w-4" />
+                Medical Evaluation Needed
+              </label>
+            </div>
+            {spillForm.personnel_exposed && (
+              <div><Label>Exposure Details</Label>
+                <Textarea value={spillForm.exposure_details} onChange={e => setSpillForm(f => ({ ...f, exposure_details: e.target.value }))} rows={2} placeholder="Describe exposure and personnel affected" /></div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowSpillForm(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => {
+              if (!spillForm.drug_name || !spillForm.spill_location || !spillForm.spill_surface || !spillForm.severity) return;
+              spillMut.mutate(spillForm);
+            }}>Report Spill</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

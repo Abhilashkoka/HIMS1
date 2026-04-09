@@ -1,0 +1,79 @@
+Unit Dose Dispensing (UDD) for IPD
+
+DATABASE TABLES:
+- udd_medication_orders (id, org_id, branch_id, admission_id FK,
+  patient_id FK, prescribed_by FK → users,
+  drug_master_id FK, dose_qty, dose_unit, frequency,
+  route_of_administration, start_date, end_date nullable,
+  order_type: regular | PRN | stat | one_time,
+  order_status: active | discontinued | completed | on_hold,
+  created_at, discontinued_by nullable, discontinued_at nullable,
+  discontinue_reason nullable)
+
+- udd_administration_schedule (id, medication_order_id FK,
+  scheduled_date, scheduled_time,
+  status: scheduled | filled | dispensed | administered | missed | held,
+  filled_by FK → users nullable, filled_at nullable,
+  dispensed_by FK → users nullable, dispensed_at nullable,
+  administered_by FK → users nullable, administered_at nullable,
+  held_reason nullable, missed_reason nullable)
+
+- udd_cart_fills (id, branch_id, ward_id FK, fill_date,
+  fill_period: morning | afternoon | evening | night | 24hr,
+  status: pending | in_progress | completed | verified,
+  filled_by FK → users, verified_by FK → users nullable,
+  items JSON (patient_id, drug_id, batch_no, scheduled_times JSON, qty))
+
+- medication_administration_records (id, patient_id FK,
+  admission_id FK, medication_order_id FK,
+  scheduled_time, actual_time, administered_by FK → users,
+  dose_given, route, site nullable,
+  status: given | not_given | held | refused,
+  not_given_reason nullable, patient_response nullable,
+  verified_by FK → users nullable)
+
+FEATURES:
+- Active medication order management per IPD patient:
+  * All IPD medication orders from doctor linked here
+  * Order types: regular (scheduled) | PRN (as needed) | STAT (immediate) | one-time
+  * Order activation, modification, discontinuation with reason
+
+- Administration schedule auto-generation:
+  * Frequency → auto-generate scheduled times
+    (BD = 8AM + 8PM, TDS = 8AM + 2PM + 8PM, QID = 6AM + 12PM + 6PM + 10PM)
+  * Configurable default times per frequency per hospital protocol
+  * Schedule adjusted for STAT and one-time orders
+
+- 24-hour cart fill workflow:
+  * Pharmacy generates cart fill list for each ward for next 24 hours
+  * Each dose individually packed and labeled:
+    Patient name | Ward/Bed | Drug | Dose | Scheduled time | Date
+  * Cart fill verified by second pharmacist before dispatch to ward
+  * Nurse scans medication package at bedside → administration recorded
+
+- Medication Administration Record (MAR):
+  * Electronic MAR per patient per admission
+  * Nurse records administration: time, dose, route, site
+  * Missed dose: mandatory reason entry
+  * Held dose: reason (NPO, procedure, patient refusal) with doctor notification
+  * MAR accessible to pharmacist for compliance review
+
+- Reconciliation: scheduled doses vs administered doses vs pharmacy issues
+  * Discrepancy report per ward per shift
+  * Unused returned unit doses credited back to pharmacy stock
+
+- PRN medication management:
+  * PRN orders activated by nurse request → pharmacy reviews → dispenses
+  * PRN frequency control: minimum interval between doses enforced
+  * PRN usage pattern report (frequent PRN = consider regular order)
+
+UI:
+- Patient medication order screen (per admission): active orders list 
+  with scheduled times and status
+- Cart fill workstation: ward-wise patient list with dose-by-dose checklist
+- MAR view: calendar/time grid showing all doses with status icons
+  (Green = given, Red = missed, Yellow = held, Grey = upcoming)
+- Ward pharmacy dashboard: pending cart fills, missed doses count, 
+  PRN requests pending
+
+---

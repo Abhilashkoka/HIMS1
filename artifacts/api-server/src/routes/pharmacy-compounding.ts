@@ -385,8 +385,9 @@ router.patch("/pharmacy/compounding/records/:id/label", async (req, res) => {
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const rec = await db.execute(sql`
-      SELECT cr.*, co.formulation_name, co.order_number, co.volume_ml, co.rate_ml_per_hr,
-        co.beyond_use_date, co.beyond_use_time, co.storage_condition, co.patient_id
+      SELECT cr.*, co.formulation_name, co.order_number, co.order_type, co.volume_ml, co.rate_ml_per_hr,
+        co.beyond_use_date, co.beyond_use_time, co.storage_condition, co.patient_id,
+        co.special_instructions, co.base_solution
       FROM compounding_records cr
       JOIN compounding_orders co ON co.id = cr.compounding_order_id
       WHERE cr.id = ${id}
@@ -394,18 +395,79 @@ router.patch("/pharmacy/compounding/records/:id/label", async (req, res) => {
     if (!rec.rows.length) return res.status(404).json({ error: "Not found" });
     const r = rec.rows[0] as any;
 
+    let patientInfo: any = null;
+    if (r.patient_id) {
+      try {
+        const pt = await db.execute(sql`SELECT id, first_name, last_name, mrn FROM patients WHERE id = ${r.patient_id}`);
+        if (pt.rows.length) {
+          patientInfo = pt.rows[0];
+          try {
+            const adm = await db.execute(sql`
+              SELECT ward, bed_number FROM ipd_admissions WHERE patient_id = ${r.patient_id} AND status = 'admitted' ORDER BY admitted_at DESC LIMIT 1
+            `);
+            if (adm.rows.length) {
+              patientInfo.ward = (adm.rows[0] as any).ward;
+              patientInfo.bed_number = (adm.rows[0] as any).bed_number;
+            }
+          } catch { /* admissions table may not exist yet */ }
+        }
+      } catch { /* patients table may not exist */ }
+    }
+
+    const ingredients = await db.execute(sql`
+      SELECT ingredient_name, quantity, unit FROM compounding_formulations
+      WHERE compounding_order_id = ${r.compounding_order_id} ORDER BY sequence_order
+    `);
+
+    const storageLabels: Record<string, string> = {
+      room_temp: "Store at Room Temperature (20-25C)",
+      refrigerated: "Refrigerate (2-8C)",
+      protect_from_light: "Protect from Light",
+    };
+
+    let infusion_duration_hr = null;
+    if (r.volume_ml && r.rate_ml_per_hr && r.rate_ml_per_hr > 0) {
+      infusion_duration_hr = Math.round((r.volume_ml / r.rate_ml_per_hr) * 10) / 10;
+    }
+
+    const warnings: string[] = [];
+    if (['IV_admixture', 'TPN'].includes(r.order_type)) warnings.push("FOR IV USE ONLY");
+    if (r.order_type === 'chemotherapy') {
+      warnings.push("CYTOTOXIC - HANDLE WITH CARE");
+      warnings.push("USE APPROPRIATE PPE");
+      warnings.push("DISPOSE AS CYTOTOXIC WASTE");
+    }
+    if (r.storage_condition === 'protect_from_light') warnings.push("PROTECT FROM LIGHT");
+
     const labelData = {
       order_number: r.order_number,
+      order_type: r.order_type,
       formulation_name: r.formulation_name,
+      base_solution: r.base_solution,
       batch_number: r.batch_number,
       volume_ml: r.volume_ml,
       rate_ml_per_hr: r.rate_ml_per_hr,
+      infusion_duration_hr,
       beyond_use_date: r.beyond_use_date,
       beyond_use_time: r.beyond_use_time,
       storage_condition: r.storage_condition,
+      storage_label: storageLabels[r.storage_condition] || r.storage_condition,
       prepared_by: r.prepared_by,
       prepared_at: r.preparation_start,
-      patient_id: r.patient_id,
+      checked_by: r.final_check_by,
+      patient: patientInfo ? {
+        name: `${patientInfo.first_name || ''} ${patientInfo.last_name || ''}`.trim(),
+        mrn: patientInfo.mrn,
+        ward: patientInfo.ward || null,
+        bed: patientInfo.bed_number || null,
+      } : null,
+      ingredients: ingredients.rows.map((i: any) => ({
+        name: i.ingredient_name,
+        qty: i.quantity,
+        unit: i.unit,
+      })),
+      warnings,
+      special_instructions: r.special_instructions,
     };
 
     await db.execute(sql`
@@ -524,6 +586,226 @@ router.get("/pharmacy/compounding/activity-log", async (_req, res) => {
       LIMIT 50
     `);
     res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Clean Room Environment Logs ─────
+
+router.get("/pharmacy/compounding/clean-rooms/:id/env-logs", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  try {
+    const r = await db.execute(sql`
+      SELECT * FROM clean_room_env_logs WHERE clean_room_id = ${id} ORDER BY logged_at DESC LIMIT 100
+    `);
+    res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+router.post("/pharmacy/compounding/clean-rooms/:id/env-logs", async (req, res) => {
+  const roomId = validId(req.params.id);
+  if (!roomId) return res.status(400).json({ error: "Invalid ID" });
+  const { logged_by, temperature_celsius, humidity_percent, pressure_differential, particle_count, remarks } = req.body;
+  if (!logged_by || temperature_celsius === undefined || humidity_percent === undefined) {
+    return res.status(400).json({ error: "logged_by, temperature_celsius, humidity_percent required" });
+  }
+
+  const tempOk = temperature_celsius >= 18 && temperature_celsius <= 25;
+  const humidOk = humidity_percent >= 30 && humidity_percent <= 60;
+  const within_spec = tempOk && humidOk;
+
+  try {
+    await db.execute(sql`
+      UPDATE clean_rooms SET temperature_celsius = ${temperature_celsius}, humidity_percent = ${humidity_percent}, updated_at = NOW()
+      WHERE id = ${roomId}
+    `);
+
+    const r = await db.execute(sql`
+      INSERT INTO clean_room_env_logs (clean_room_id, logged_by, temperature_celsius, humidity_percent, pressure_differential, particle_count, within_spec, remarks)
+      VALUES (${roomId}, ${logged_by}, ${temperature_celsius}, ${humidity_percent}, ${pressure_differential || null}, ${particle_count || null}, ${within_spec}, ${remarks || null})
+      RETURNING *
+    `);
+    res.status(201).json({
+      message: within_spec ? "Environment log recorded - within spec" : "WARNING: Environment out of specification",
+      log: r.rows[0],
+      within_spec,
+    });
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Clean Room Cleaning Logs ─────
+
+router.get("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  try {
+    const r = await db.execute(sql`
+      SELECT * FROM clean_room_cleaning_logs WHERE clean_room_id = ${id} ORDER BY cleaned_at DESC LIMIT 50
+    `);
+    res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+router.post("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", async (req, res) => {
+  const roomId = validId(req.params.id);
+  if (!roomId) return res.status(400).json({ error: "Invalid ID" });
+  const { cleaned_by, cleaning_method, cleaning_agents, areas_cleaned, verified_by } = req.body;
+  if (!cleaned_by || !cleaning_method) return res.status(400).json({ error: "cleaned_by and cleaning_method required" });
+  try {
+    await db.execute(sql`UPDATE clean_rooms SET last_cleaned_at = NOW(), updated_at = NOW() WHERE id = ${roomId}`);
+    const r = await db.execute(sql`
+      INSERT INTO clean_room_cleaning_logs (clean_room_id, cleaned_by, cleaning_method, cleaning_agents, areas_cleaned, verified_by, verified_at)
+      VALUES (${roomId}, ${cleaned_by}, ${cleaning_method}, ${cleaning_agents || null}, ${areas_cleaned || null}, ${verified_by || null}, ${verified_by ? sql`NOW()` : null})
+      RETURNING *
+    `);
+    res.status(201).json({ message: "Cleaning log recorded", log: r.rows[0] });
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Clean Room Certification Renewal ─────
+
+router.patch("/pharmacy/compounding/clean-rooms/:id/certify", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  const { certification_date, valid_upto } = req.body;
+  if (!certification_date || !valid_upto) return res.status(400).json({ error: "certification_date and valid_upto required" });
+  try {
+    const r = await db.execute(sql`
+      UPDATE clean_rooms SET last_certification_date = ${certification_date}, certification_valid_upto = ${valid_upto},
+        status = 'operational', updated_at = NOW()
+      WHERE id = ${id} RETURNING *
+    `);
+    if (!r.rows.length) return res.status(404).json({ error: "Not found" });
+    res.json({ message: "Certification renewed", room: r.rows[0] });
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Chemotherapy PPE Checklist ─────
+
+router.get("/pharmacy/compounding/records/:id/ppe-checklist", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  try {
+    const r = await db.execute(sql`SELECT * FROM chemo_ppe_checklists WHERE compounding_record_id = ${id} ORDER BY completed_at DESC`);
+    res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+router.post("/pharmacy/compounding/records/:id/ppe-checklist", async (req, res) => {
+  const recordId = validId(req.params.id);
+  if (!recordId) return res.status(400).json({ error: "Invalid ID" });
+  const {
+    completed_by, double_gloves, chemo_gown, face_shield, n95_respirator,
+    shoe_covers, hair_cover, eye_protection, closed_system_transfer, spill_kit_available, verified_by
+  } = req.body;
+  if (!completed_by) return res.status(400).json({ error: "completed_by required" });
+
+  const all_items_verified = !!(double_gloves && chemo_gown && face_shield && n95_respirator
+    && shoe_covers && hair_cover && eye_protection && closed_system_transfer && spill_kit_available);
+
+  try {
+    const r = await db.execute(sql`
+      INSERT INTO chemo_ppe_checklists (compounding_record_id, completed_by, double_gloves, chemo_gown, face_shield,
+        n95_respirator, shoe_covers, hair_cover, eye_protection, closed_system_transfer, spill_kit_available,
+        all_items_verified, verified_by)
+      VALUES (${recordId}, ${completed_by}, ${!!double_gloves}, ${!!chemo_gown}, ${!!face_shield},
+        ${!!n95_respirator}, ${!!shoe_covers}, ${!!hair_cover}, ${!!eye_protection},
+        ${!!closed_system_transfer}, ${!!spill_kit_available}, ${all_items_verified}, ${verified_by || null})
+      RETURNING *
+    `);
+    res.status(201).json({
+      message: all_items_verified ? "PPE checklist complete - all items verified" : "WARNING: PPE checklist incomplete",
+      checklist: r.rows[0],
+      all_items_verified,
+    });
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Chemotherapy Waste Records ─────
+
+router.get("/pharmacy/compounding/records/:id/waste", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  try {
+    const r = await db.execute(sql`SELECT * FROM chemo_waste_records WHERE compounding_record_id = ${id} ORDER BY disposed_at DESC`);
+    res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+router.post("/pharmacy/compounding/records/:id/waste", async (req, res) => {
+  const recordId = validId(req.params.id);
+  if (!recordId) return res.status(400).json({ error: "Invalid ID" });
+  const { waste_type, container_id, quantity, disposed_by, witnessed_by, disposal_method, remarks } = req.body;
+  const validTypes = ['sharps','vials','tubing','gloves','gowns','spill_cleanup','unused_drug','other'];
+  if (!validTypes.includes(waste_type)) return res.status(400).json({ error: "Invalid waste_type" });
+  if (!disposed_by) return res.status(400).json({ error: "disposed_by required" });
+  try {
+    const r = await db.execute(sql`
+      INSERT INTO chemo_waste_records (compounding_record_id, waste_type, container_id, quantity, disposed_by, witnessed_by, disposal_method, remarks)
+      VALUES (${recordId}, ${waste_type}, ${container_id || null}, ${quantity || null}, ${disposed_by}, ${witnessed_by || null}, ${disposal_method || 'cytotoxic_waste_bin'}, ${remarks || null})
+      RETURNING *
+    `);
+    res.status(201).json({ message: "Waste disposal recorded", record: r.rows[0] });
+  } catch (e) { dbError(res, e); }
+});
+
+// ───── Chemotherapy Spill Logs ─────
+
+router.get("/pharmacy/compounding/spill-logs", async (_req, res) => {
+  try {
+    const r = await db.execute(sql`
+      SELECT sl.*, cr.room_name
+      FROM chemo_spill_logs sl
+      LEFT JOIN clean_rooms cr ON cr.id = sl.clean_room_id
+      ORDER BY sl.occurred_at DESC LIMIT 50
+    `);
+    res.json(r.rows);
+  } catch (e) { dbError(res, e); }
+});
+
+router.post("/pharmacy/compounding/spill-logs", async (req, res) => {
+  const {
+    clean_room_id, compounding_record_id, drug_name, spill_volume_ml,
+    spill_location, spill_surface, severity, reported_by, cleanup_by,
+    cleanup_method, decontamination_verified, personnel_exposed,
+    exposure_details, medical_evaluation_needed
+  } = req.body;
+  if (!drug_name || !spill_location || !spill_surface || !severity || !reported_by) {
+    return res.status(400).json({ error: "drug_name, spill_location, spill_surface, severity, reported_by required" });
+  }
+  const validSurfaces = ['floor','counter','bsc_interior','skin','clothing','other'];
+  const validSeverities = ['minor','moderate','major'];
+  if (!validSurfaces.includes(spill_surface)) return res.status(400).json({ error: "Invalid spill_surface" });
+  if (!validSeverities.includes(severity)) return res.status(400).json({ error: "Invalid severity" });
+  try {
+    const r = await db.execute(sql`
+      INSERT INTO chemo_spill_logs (clean_room_id, compounding_record_id, drug_name, spill_volume_ml,
+        spill_location, spill_surface, severity, reported_by, cleanup_by, cleanup_method,
+        decontamination_verified, personnel_exposed, exposure_details, medical_evaluation_needed)
+      VALUES (${clean_room_id || null}, ${compounding_record_id || null}, ${drug_name},
+        ${spill_volume_ml || null}, ${spill_location}, ${spill_surface}, ${severity}, ${reported_by},
+        ${cleanup_by || null}, ${cleanup_method || null}, ${!!decontamination_verified},
+        ${!!personnel_exposed}, ${exposure_details || null}, ${!!medical_evaluation_needed})
+      RETURNING *
+    `);
+    res.status(201).json({ message: "Spill incident logged", spill: r.rows[0] });
+  } catch (e) { dbError(res, e); }
+});
+
+router.patch("/pharmacy/compounding/spill-logs/:id/resolve", async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid ID" });
+  const { cleanup_by, cleanup_method, decontamination_verified, incident_report_filed } = req.body;
+  if (!cleanup_by || !cleanup_method) return res.status(400).json({ error: "cleanup_by and cleanup_method required" });
+  try {
+    const r = await db.execute(sql`
+      UPDATE chemo_spill_logs SET cleanup_by = ${cleanup_by}, cleanup_method = ${cleanup_method},
+        decontamination_verified = ${!!decontamination_verified}, incident_report_filed = ${!!incident_report_filed},
+        resolved_at = NOW()
+      WHERE id = ${id} RETURNING *
+    `);
+    if (!r.rows.length) return res.status(404).json({ error: "Not found" });
+    res.json({ message: "Spill resolved", spill: r.rows[0] });
   } catch (e) { dbError(res, e); }
 });
 
