@@ -43,6 +43,7 @@ import pharmacyFormularyRouter from "./pharmacy-formulary";
 import pharmacyMedReconRouter from "./pharmacy-med-recon";
 import pharmacyVialTrackingRouter from "./pharmacy-vial-tracking";
 import pharmacyAbdmRouter from "./pharmacy-abdm";
+import tpaInsuranceRouter from "./tpa-insurance";
 
 const router: IRouter = Router();
 
@@ -90,5 +91,6 @@ router.use(pharmacyFormularyRouter);
 router.use(pharmacyMedReconRouter);
 router.use(pharmacyVialTrackingRouter);
 router.use(pharmacyAbdmRouter);
+router.use(tpaInsuranceRouter);
 
 export default router;

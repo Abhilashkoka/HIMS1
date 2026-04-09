@@ -27,6 +27,7 @@ import Inventory from "@/pages/Inventory";
 import BudgetControl from "@/pages/BudgetControl";
 import Administration from "@/pages/Administration";
 import Pharmacy from "@/pages/Pharmacy";
+import TpaInsurance from "@/pages/TpaInsurance";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -78,6 +79,7 @@ function ProtectedRoutes() {
             <Route path="/appointments" component={Appointments} />
             <Route path="/inventory" component={Inventory} />
             <Route path="/pharmacy" component={Pharmacy} />
+            <Route path="/tpa-insurance" component={TpaInsurance} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

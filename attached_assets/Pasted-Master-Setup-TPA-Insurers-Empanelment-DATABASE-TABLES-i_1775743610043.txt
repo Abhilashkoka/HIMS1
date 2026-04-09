@@ -1,0 +1,112 @@
+Master Setup — TPA, Insurers & Empanelment
+
+DATABASE TABLES:
+- insurance_companies (id, org_id, company_name, company_type: 
+    public_sector | private_sector | government_scheme | corporate_self_insured,
+  logo_url, gstin, pan, registered_address,
+  is_active: bool, created_by, created_at)
+
+- tpa_master (id, org_id, insurance_company_id FK,
+  tpa_name, tpa_type: TPA | direct_insurer | government | corporate | PSU,
+  empanelment_number, empanelment_date, valid_upto,
+  preauth_email, preauth_phone, preauth_portal_url,
+  claims_email, claims_phone,
+  escalation_contact_name, escalation_phone, escalation_email,
+  submission_mode: online_portal | email | fax | api | hybrid,
+  payment_cycle_days: int,
+  tds_applicable: bool, tds_rate_percent: decimal,
+  gst_on_tds: bool,
+  empanelment_document_url, mou_document_url,
+  status: active | expired | suspended | terminated,
+  is_active: bool)
+
+- tpa_contacts (id, tpa_id FK, contact_name, designation,
+  department: preauth | claims | billing | escalation | technical,
+  phone, email, is_primary: bool)
+
+- tariff_rate_cards (id, org_id, tpa_id FK,
+  card_name, effective_from, effective_to,
+  room_type: general | semi_private | private | suite | ICU | ICCU | NICU,
+  daily_rate, is_active: bool,
+  approved_by, created_at)
+
+- tariff_procedure_rates (id, rate_card_id FK, tpa_id FK,
+  procedure_name, icd10_code, cpt_code,
+  procedure_category: surgical | medical | day_care | OPD | diagnostic,
+  package_rate, includes_room: bool, includes_pharmacy: bool,
+  includes_consumables: bool, includes_doctor_fee: bool,
+  max_stay_days: int nullable,
+  implant_billing: separate | included,
+  notes text)
+
+- tpa_exclusion_rules (id, tpa_id FK, rate_card_id FK,
+  exclusion_type: item | category | procedure | condition,
+  item_name, item_code nullable,
+  exclusion_reason,
+  is_absolute: bool,
+  is_active: bool)
+
+- tpa_sublimit_rules (id, tpa_id FK, rate_card_id FK,
+  benefit_type: room_rent | icu_charges | pharmacy | consumables |
+               doctor_fee | ambulance | maternity | day_care | specific_procedure,
+  limit_type: per_day | per_admission | per_year | percentage_of_sum_insured,
+  limit_value: decimal,
+  applies_to: all | specific_room_category,
+  notes text)
+
+- copay_rules (id, tpa_id FK, rate_card_id FK,
+  copay_type: fixed_percent | fixed_amount | tiered,
+  copay_percent: decimal nullable,
+  copay_amount: decimal nullable,
+  applies_to: room_upgrade | age_above_60 | specific_disease |
+              specific_procedure | all,
+  condition_details text,
+  is_active: bool)
+
+- government_schemes (id, org_id, scheme_name,
+  scheme_type: PMJAY | CGHS | ECHS | state_scheme | ESI | ESIC,
+  state: varchar nullable,
+  scheme_code, portal_url, api_endpoint nullable,
+  api_key_encrypted nullable,
+  empanelment_id, empanelment_valid_upto,
+  rate_schedule_document_url,
+  helpdesk_phone, helpdesk_email,
+  is_active: bool)
+
+- corporate_accounts (id, org_id, company_name, industry,
+  hr_contact_name, hr_phone, hr_email,
+  insurance_provider, policy_number, policy_valid_upto,
+  credit_limit: decimal, current_outstanding: decimal,
+  payment_cycle_days: int,
+  billing_cycle: monthly | quarterly,
+  empanelment_document_url,
+  is_active: bool)
+
+- corporate_employees (id, corporate_account_id FK,
+  employee_name, employee_id, designation,
+  date_of_birth, gender,
+  sum_insured: decimal,
+  dependents JSON (array of name, relation, dob, sum_insured),
+  policy_start_date, policy_end_date,
+  is_active: bool)
+
+FEATURES:
+- Full CRUD for all master tables with validation
+- TPA master with multi-contact management
+- Rate card versioning: multiple rate cards per TPA with date-based activation
+- Procedure rate import via Excel template (bulk upload with ICD-10 mapping)
+- Exclusion and sub-limit rules builder (per TPA per rate card)
+- Government scheme setup with portal URL and API key (encrypted storage)
+- Corporate account management with employee roster import
+- Empanelment expiry alerts: 90/60/30 days before expiry → alert to org_admin
+- TPA performance scorecard fields (updated by reports module later)
+- Rate card comparison tool: compare rates across TPAs for same procedure
+
+UI:
+- TPA master list with status badges, empanelment expiry countdown
+- Rate card builder: tabular entry (procedure | ICD code | rate | inclusions)
+- Excel import wizard for bulk procedure rates
+- Exclusion rules matrix (per TPA — toggle items in/out of coverage)
+- Sub-limit rules form with limit type selector
+- Corporate account dashboard: outstanding balance, active employees count
+- Government schemes panel with portal link shortcuts
