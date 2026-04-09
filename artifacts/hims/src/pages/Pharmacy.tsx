@@ -12,7 +12,7 @@ import {
   ListTree, Beaker, FileSpreadsheet, Eye, Pencil, Trash2,
   ToggleLeft, ToggleRight, Grid3X3, ClipboardList, Users,
   Clock, Pause, Ban, ArrowRight, Phone, Download, Upload, Package,
-  Building2, FlaskConical
+  Building2, FlaskConical, Droplets
 } from "lucide-react";
 import DispensingCounter from "./DispensingCounter";
 import OtcSales from "./OtcSales";
@@ -30,6 +30,7 @@ import PharmacyCompounding from "./PharmacyCompounding";
 import PharmacyPvgi from "./PharmacyPvgi";
 import PharmacyBuffer from "./PharmacyBuffer";
 import PharmacyFormularyMgmt from "./PharmacyFormulary";
+import PharmacyVialTracking from "./PharmacyVialTracking";
 import UddDashboard from "./UddDashboard";
 import UddMedicationOrders from "./UddMedicationOrders";
 import UddCartFill from "./UddCartFill";
@@ -72,7 +73,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn" | "pvgi";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn" | "vial-tracking" | "pvgi" | "buffer" | "formulary-mgmt";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "udd-dashboard", label: "UDD Dashboard", icon: ClipboardList },
@@ -93,6 +94,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "ade", label: "ADE & Errors", icon: FileSpreadsheet },
   { id: "crash-cart", label: "Crash Carts", icon: Shield },
   { id: "compounding", label: "IV Compounding", icon: FlaskConical },
+  { id: "vial-tracking", label: "Vial Tracking", icon: Droplets },
   { id: "pvgi", label: "Pharmacovigilance", icon: ClipboardList },
   { id: "buffer", label: "Buffer Stock", icon: Package },
   { id: "formulary-mgmt", label: "Formulary Committee", icon: BookOpen },
@@ -179,6 +181,7 @@ export default function Pharmacy() {
       {tab === "ade" && <PharmacyADE />}
       {tab === "crash-cart" && <PharmacyCrashCart />}
       {tab === "compounding" && <PharmacyCompounding />}
+      {tab === "vial-tracking" && <PharmacyVialTracking />}
       {tab === "pvgi" && <PharmacyPvgi />}
       {tab === "buffer" && <PharmacyBuffer />}
       {tab === "formulary-mgmt" && <PharmacyFormularyMgmt />}
