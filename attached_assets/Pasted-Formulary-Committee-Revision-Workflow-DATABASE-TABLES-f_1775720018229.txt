@@ -1,0 +1,82 @@
+Formulary Committee & Revision Workflow
+
+DATABASE TABLES:
+- formulary_committees (id, org_id, committee_name,
+  chairperson_id FK → users, secretary_id FK → users,
+  members JSON (array of user_ids with designation),
+  meeting_frequency: monthly | quarterly | biannual | annual,
+  is_active: bool)
+
+- formulary_meetings (id, committee_id FK, meeting_number AUTO,
+  meeting_date, meeting_time, venue,
+  agenda JSON, minutes text, attendance JSON (user_id, attended: bool),
+  status: scheduled | completed | minutes_approved,
+  minutes_approved_by FK → users nullable, approved_at nullable)
+
+- formulary_requests (id, org_id, request_number AUTO,
+  request_type: add | remove | modify | therapeutic_substitution,
+  drug_master_id FK nullable, proposed_drug_details JSON nullable,
+  requested_by FK → users, request_date,
+  clinical_justification text, evidence_references text,
+  nlem_aligned: bool, who_essential: bool,
+  urgency: routine | urgent,
+  reviewed_by_pharmacist FK → users nullable, pharmacist_review_notes text,
+  committee_meeting_id FK nullable,
+  committee_decision: approved | rejected | deferred | approved_with_restriction,
+  committee_notes text, decision_date nullable,
+  implemented_by FK → users nullable, implemented_at nullable,
+  status: submitted | under_review | committee_pending | 
+          decided | implemented | closed)
+
+- formulary_restriction_rules (id, drug_master_id FK,
+  restriction_type: restricted_to_specialty | requires_approval | 
+                    senior_pharmacist_only | committee_approval_per_use,
+  restriction_notes text, approved_by FK → users, valid_from, valid_to nullable)
+
+FEATURES:
+- Formulary committee management:
+  * Setup committee with chairperson, members, meeting frequency
+  * Meeting scheduler with agenda builder
+  * Meeting minutes editor with attendance recording
+  * Minutes approval workflow → locked after approval
+
+- Drug addition/removal request workflow:
+  * Any doctor or pharmacist can submit a formulary request
+  * Required fields: clinical justification, evidence (attach PDF references)
+  * NLEM 2022 and WHO Essential Medicines List alignment flag
+  * Pharmacist review step: therapeutic review, cost analysis, available alternatives
+  * Queue for next committee meeting agenda
+  * Committee vote and decision recording
+  * Decision notification to requester
+  * Implementation: formulary flag updated in drug_master on approval
+
+- Therapeutic substitution management:
+  * Define preferred therapeutic substitutes for non-formulary drugs
+  * When non-formulary drug prescribed → system suggests approved substitute
+  * Substitution approved by pharmacist with prescriber notification
+
+- Non-formulary override tracking:
+  * Every non-formulary drug dispense requires reason + approver
+  * Monthly non-formulary usage report:
+    Top 10 non-formulary drugs dispensed
+    Departments with highest non-formulary usage
+    → Candidates for formulary addition review
+
+- NLEM alignment report:
+  * What % of hospital formulary covers NLEM 2022 (312 medicines)
+  * NLEM drugs missing from formulary → flag for committee consideration
+  * WHO Essential Medicines List gap analysis
+
+- Reports:
+  * Formulary revision history (all additions, removals, modifications with dates)
+  * Non-formulary override log
+  * Committee decision log
+  * NLEM coverage report
+  * Annual formulary review summary
+
+UI:
+- Formulary request form with file attachment for evidence
+- Request tracker: status pipeline with timeline
+- Committee meeting workspace: agenda | attendance | minutes | decisions
+- NLEM alignment dashboard: coverage % with gap list
+- Non-formulary usage heatmap (department × drug frequency)
