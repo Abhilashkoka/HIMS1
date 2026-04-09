@@ -71,14 +71,14 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn" | "pvgi";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "udd-dashboard", label: "UDD Dashboard", icon: ClipboardList },
   { id: "udd-orders", label: "UDD Orders", icon: Pill },
   { id: "udd-cart-fill", label: "Cart Fill", icon: Package },
   { id: "udd-mar", label: "MAR", icon: ClipboardList },
-  { id: "udd-reconciliation", label: "Reconciliation", icon: FileSpreadsheet },
+  { id: "udd-reconciliation", label: "Med Reconciliation", icon: FileSpreadsheet },
   { id: "udd-prn", label: "PRN Workflow", icon: Pill },
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
   { id: "dispensing", label: "Dispensing", icon: FileSpreadsheet },

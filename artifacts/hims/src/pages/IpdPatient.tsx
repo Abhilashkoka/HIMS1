@@ -13,7 +13,7 @@ import {
   getListIpdAdmissionsQueryKey,
   getListBedsQueryKey,
 } from "@workspace/api-client-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   User,
@@ -37,6 +37,7 @@ import {
   Save,
   Monitor,
   Camera,
+  FileSpreadsheet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -182,6 +183,20 @@ export default function IpdPatient() {
   const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
   const updateAdmission = useUpdateIpdAdmission();
 
+  const API = import.meta.env.VITE_API_URL || "/api";
+  const reconToken = () => localStorage.getItem("hims_access_token") || "";
+  const { data: reconStatus } = useQuery({
+    queryKey: ["recon-status", admissionId],
+    queryFn: async () => {
+      const r = await fetch(`${API}/pharmacy/med-reconciliation/admission-status/${admissionId}`, {
+        headers: { Authorization: `Bearer ${reconToken()}` },
+      });
+      if (!r.ok) return null;
+      return r.json();
+    },
+    enabled: !!admissionId,
+  });
+
   const { tabs: ipdTabs, handleReorder: handleTabReorder } = useDraggableTabs("ipd-patient", defaultIpdTabs);
   const [nurseNotes, setNurseNotes] = useState("");
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
@@ -290,6 +305,23 @@ export default function IpdPatient() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {reconStatus && (
+              <Badge
+                variant="outline"
+                className={`text-[10px] gap-1 ${
+                  reconStatus.overallStatus === "completed" ? "border-green-300 bg-green-50 text-green-700" :
+                  reconStatus.overallStatus === "in_progress" ? "border-blue-300 bg-blue-50 text-blue-700" :
+                  reconStatus.overallStatus === "not_started" ? "border-gray-300 bg-gray-50 text-gray-500" :
+                  "border-amber-300 bg-amber-50 text-amber-700"
+                }`}
+              >
+                <FileSpreadsheet className="h-3 w-3" />
+                Med Recon: {reconStatus.overallStatus === "not_started" ? "Not Started" : reconStatus.overallStatus.replace(/_/g, " ")}
+                {reconStatus.unresolvedDiscrepancies > 0 && (
+                  <span className="bg-red-500 text-white rounded-full px-1 text-[9px] ml-0.5">{reconStatus.unresolvedDiscrepancies}</span>
+                )}
+              </Badge>
+            )}
             <Badge className={admission.status === "admitted" ? "bg-green-600 text-white" : admission.status === "discharged" ? "bg-gray-400 text-white" : ""}>
               {admission.status}
             </Badge>
