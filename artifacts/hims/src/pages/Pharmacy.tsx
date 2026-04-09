@@ -31,6 +31,7 @@ import PharmacyPvgi from "./PharmacyPvgi";
 import PharmacyBuffer from "./PharmacyBuffer";
 import PharmacyFormularyMgmt from "./PharmacyFormulary";
 import PharmacyVialTracking from "./PharmacyVialTracking";
+import PharmacyAbdm from "./PharmacyAbdm";
 import UddDashboard from "./UddDashboard";
 import UddMedicationOrders from "./UddMedicationOrders";
 import UddCartFill from "./UddCartFill";
@@ -73,7 +74,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn" | "vial-tracking" | "pvgi" | "buffer" | "formulary-mgmt";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn" | "vial-tracking" | "pvgi" | "buffer" | "formulary-mgmt" | "abdm";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "udd-dashboard", label: "UDD Dashboard", icon: ClipboardList },
@@ -98,6 +99,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "pvgi", label: "Pharmacovigilance", icon: ClipboardList },
   { id: "buffer", label: "Buffer Stock", icon: Package },
   { id: "formulary-mgmt", label: "Formulary Committee", icon: BookOpen },
+  { id: "abdm", label: "ABDM & e-Rx", icon: Shield },
   { id: "branches", label: "Multi-Pharmacy", icon: Building2 },
   { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
@@ -185,6 +187,7 @@ export default function Pharmacy() {
       {tab === "pvgi" && <PharmacyPvgi />}
       {tab === "buffer" && <PharmacyBuffer />}
       {tab === "formulary-mgmt" && <PharmacyFormularyMgmt />}
+      {tab === "abdm" && <PharmacyAbdm />}
       {tab === "branches" && <PharmacyBranches />}
       {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}
