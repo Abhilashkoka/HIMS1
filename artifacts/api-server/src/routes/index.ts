@@ -38,6 +38,7 @@ import pharmacyCompoundingRouter from "./pharmacy-compounding";
 import abhaRouter from "./abha";
 import pharmacyUddRouter from "./pharmacy-udd";
 import pharmacyPvgiRouter from "./pharmacy-pvgi";
+import pharmacyBufferRouter from "./pharmacy-buffer";
 
 const router: IRouter = Router();
 
@@ -80,5 +81,6 @@ router.use(pharmacyCompoundingRouter);
 router.use(abhaRouter);
 router.use(pharmacyUddRouter);
 router.use(pharmacyPvgiRouter);
+router.use(pharmacyBufferRouter);
 
 export default router;

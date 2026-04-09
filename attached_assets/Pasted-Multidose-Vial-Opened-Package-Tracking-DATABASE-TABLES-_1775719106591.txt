@@ -1,0 +1,67 @@
+Multidose Vial & Opened Package Tracking
+
+DATABASE TABLES:
+- opened_multidose_vials (id, branch_id, drug_master_id FK,
+  batch_no, expiry_date, vial_size_ml, vial_number AUTO,
+  opened_by FK → users, opened_date, opened_time,
+  beyond_use_date, beyond_use_time,
+  storage_location_id FK, patient_id FK nullable,
+  status: active | discarded | exhausted,
+  discarded_by FK → users nullable, discarded_at nullable,
+  discard_reason: beyond_use_reached | contamination_suspected | 
+                  patient_discharged | vial_exhausted)
+
+- vial_usage_log (id, vial_id FK → opened_multidose_vials,
+  used_by FK → users, used_at, qty_withdrawn_ml,
+  patient_id FK nullable, purpose text)
+
+- opened_package_log (id, branch_id, item_master_id FK,
+  batch_no, package_opened_by FK → users,
+  opened_date, beyond_use_date,
+  location: ward | pharmacy | OT | ICU,
+  status: active | discarded)
+
+FEATURES:
+- Multidose vial tracking:
+  * When a multidose vial is opened → register opening:
+    Drug, batch, expiry, opened by, opened date/time
+  * Beyond-use date auto-calculated:
+    Default rules (configurable per drug):
+    - Multi-dose vials (MDV): 28 days after opening or manufacturer expiry, whichever earlier
+    - Insulin vials: 28 days (room temp) / 90 days (refrigerated)
+    - Reconstituted antibiotics: 7–14 days refrigerated (per drug)
+    - Eye drops: 28 days after opening
+    - Custom BUD per drug configurable in drug master
+  * Vial labeled with opening date and BUD (label print on opening)
+  * Vial registered to location (ward pharmacy, ICU fridge, OT trolley)
+  * For IPD: optionally link to specific patient (single-patient-use vials)
+
+- Vial usage logging:
+  * Each withdrawal from vial logged with qty withdrawn and purpose
+  * Remaining volume auto-calculated (size − total withdrawn)
+  * Alert if remaining volume approaches zero (reduce waste)
+
+- BUD expiry alerts:
+  * Daily check: vials expiring BUD in next 24 hours → alert to responsible staff
+  * Overdue BUD → auto-discard prompt (cannot use past BUD)
+  * Discard recorded with reason
+
+- Opened package tracking:
+  * IV tubing, blood administration sets, opened saline bags, sterile drapes
+  * Open date + beyond-use date logged
+  * Location tracked (ward, OT, ICU)
+
+- Reports:
+  * Active opened vials report (drug, location, BUD remaining time)
+  * Vial wastage report (qty discarded before exhaustion)
+  * BUD compliance report (% vials discarded at or before BUD)
+  * Multi-dose vial utilization efficiency (avg withdrawals per vial)
+
+UI:
+- Vial opening registration form: quick entry (scan drug barcode → 
+  auto-fill drug details → enter qty opened → confirm → print BUD label)
+- Active vials dashboard per ward/location: 
+  traffic light based on BUD remaining (Green >7 days, Yellow 1–7 days, Red <24 hrs)
+- Vial usage log entry (from ward tablet: scan vial QR → enter qty withdrawn → patient)
+- BUD label design: 
+  "Opened: [date] [time] | Discard by: [BUD date] [time] | Opened by: [name]"

@@ -1,0 +1,73 @@
+Buffer Stock & Critical Drug Compliance
+
+DATABASE TABLES:
+- critical_drug_list (id, org_id, drug_master_id FK,
+  criticality_reason: life_saving | no_local_substitute | 
+                       sole_supplier | long_lead_time | regulatory_mandate,
+  minimum_buffer_days: int (default 90),
+  approved_by FK → users, valid_from, valid_to nullable,
+  is_active: bool)
+
+- buffer_stock_assessments (id, org_id, branch_id,
+  assessment_date, assessed_by FK → users,
+  status: draft | submitted | approved)
+
+- buffer_stock_items (id, assessment_id FK,
+  drug_master_id FK, current_stock_qty, avg_daily_consumption,
+  days_stock_on_hand: decimal, buffer_target_days: int,
+  buffer_qty_required, buffer_qty_shortfall,
+  compliance_status: compliant | warning | non_compliant,
+  action_required text nullable)
+
+- critical_drug_alerts (id, org_id, branch_id, drug_master_id FK,
+  alert_type: below_30_days | below_60_days | below_90_days | stockout,
+  current_doh: decimal, triggered_at,
+  acknowledged_by FK → users nullable, acknowledged_at nullable,
+  escalated_to FK → users nullable, resolved_at nullable,
+  status: open | acknowledged | escalated | resolved)
+
+FEATURES:
+- Critical drug list management:
+  * Define which drugs are critical with reason and minimum buffer requirement
+  * Default buffer: 90 days (configurable per drug)
+  * Include NLEM (National List of Essential Medicines) drugs auto-tagged
+  * Committee approval for additions and removals
+
+- Real-time buffer compliance monitoring:
+  * Daily auto-calculation: current_stock ÷ avg_daily_consumption = Days on Hand (DoH)
+  * Traffic light per critical drug per branch:
+    Green: DoH ≥ 90 days
+    Yellow: 60 ≤ DoH < 90 days
+    Orange: 30 ≤ DoH < 60 days
+    Red: DoH < 30 days
+    Black: Stockout
+
+- Escalation protocol:
+  * DoH < 60 days → alert to pharmacy_manager (in-app + email)
+  * DoH < 30 days → escalate to org_admin + CMO
+  * Stockout → immediate alert to org_admin + CMO + purchase_officer with 
+    EMERGENCY PROCUREMENT flag
+
+- Monthly buffer stock assessment:
+  * Generate formal assessment report for all critical drugs
+  * Compliance summary: % of critical drugs meeting 90-day target
+  * Submit to pharmacy committee with approval sign-off
+  * Print-ready assessment report for NABH audit
+
+- NLEM alignment:
+  * Tag all NLEM 2022 drugs in drug master
+  * NLEM availability compliance report (% of NLEM drugs in stock)
+  * Non-availability report: NLEM drugs out of stock with duration
+
+- Reports:
+  * Critical Drug Buffer Compliance Report (NABH submission format)
+  * NLEM Stock Availability Report
+  * Stockout history report (drug, duration, impact)
+  * Emergency procurement log
+
+UI:
+- Critical drug compliance dashboard: 
+  grid of critical drugs with DoH gauge (colored) per drug per branch
+- Alert center: open critical drug alerts with escalation status
+- Buffer assessment workflow screen
+- Stockout ticker on main pharmacy dashboard header (live banner if any critical drug = 0)
