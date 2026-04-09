@@ -1,0 +1,343 @@
+import { Router, Request, Response } from "express";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { requireAuth } from "../middleware/auth";
+
+const router = Router();
+
+router.use("/claims", requireAuth);
+
+router.get("/claims/dashboard", async (_req: Request, res: Response) => {
+  try {
+    const [total, byStatus, aging, recentQueries] = await Promise.all([
+      db.execute(sql`
+        SELECT count(*) as total,
+          count(*) FILTER (WHERE status NOT IN ('settled','rejected')) as active,
+          COALESCE(sum(claim_amount),0) as total_amount,
+          COALESCE(sum(claim_amount) FILTER (WHERE status NOT IN ('settled','rejected')),0) as outstanding_amount
+        FROM claim_submissions
+      `),
+      db.execute(sql`
+        SELECT status, count(*) as count, COALESCE(sum(claim_amount),0) as amount
+        FROM claim_submissions GROUP BY status ORDER BY count DESC
+      `),
+      db.execute(sql`
+        SELECT
+          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') as within_30,
+          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '60 days' AND created_at < NOW() - INTERVAL '30 days') as days_30_60,
+          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '90 days' AND created_at < NOW() - INTERVAL '60 days') as days_60_90,
+          count(*) FILTER (WHERE created_at < NOW() - INTERVAL '90 days') as over_90
+        FROM claim_submissions WHERE status NOT IN ('settled','rejected')
+      `),
+      db.execute(sql`
+        SELECT cq.*, cs.claim_number
+        FROM claim_queries cq
+        JOIN claim_submissions cs ON cq.claim_id = cs.id
+        WHERE cq.status IN ('open','overdue')
+        ORDER BY cq.query_received_at DESC LIMIT 10
+      `),
+    ]);
+    res.json({
+      summary: total.rows[0],
+      byStatus: byStatus.rows,
+      aging: aging.rows[0],
+      openQueries: recentQueries.rows,
+    });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/list", async (req: Request, res: Response) => {
+  try {
+    const { status, tpa_id } = req.query;
+    let where = sql`WHERE 1=1`;
+    if (status && status !== "all") where = sql`${where} AND cs.status = ${String(status)}`;
+    if (tpa_id) where = sql`${where} AND cs.tpa_id = ${Number(tpa_id)}`;
+
+    const result = await db.execute(sql`
+      SELECT cs.*, p.first_name, p.last_name, p.mrn,
+        t.tpa_name, ib.bill_number, ib.total_billed_amount
+      FROM claim_submissions cs
+      JOIN patients p ON cs.patient_id = p.id
+      LEFT JOIN tpa_master t ON cs.tpa_id = t.id
+      LEFT JOIN insurance_bills ib ON cs.insurance_bill_id = ib.id
+      ${where}
+      ORDER BY cs.created_at DESC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/lookup-options", async (_req: Request, res: Response) => {
+  try {
+    const [tpas, admissions] = await Promise.all([
+      db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`),
+      db.execute(sql`
+        SELECT a.id, a.patient_id, a.admission_date, a.diagnosis, p.first_name, p.last_name, p.mrn
+        FROM ipd_admissions a JOIN patients p ON a.patient_id = p.id
+        ORDER BY a.admission_date DESC LIMIT 50
+      `),
+    ]);
+    res.json({ tpas: tpas.rows, admissions: admissions.rows });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/:id", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT cs.*, p.first_name, p.last_name, p.mrn, p.phone,
+        t.tpa_name, t.claims_email,
+        ib.bill_number, ib.total_billed_amount, ib.tpa_payable_amount, ib.patient_payable_amount,
+        pip.policy_number, pip.sum_insured, pip.balance_sum_insured
+      FROM claim_submissions cs
+      JOIN patients p ON cs.patient_id = p.id
+      LEFT JOIN tpa_master t ON cs.tpa_id = t.id
+      LEFT JOIN insurance_bills ib ON cs.insurance_bill_id = ib.id
+      LEFT JOIN patient_insurance_profiles pip ON cs.insurance_profile_id = pip.id
+      WHERE cs.id = ${Number(id)}
+    `);
+    if (!result.rows[0]) return res.status(404).json({ error: "Claim not found" });
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims", async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const seq = await db.execute(sql`SELECT nextval('claim_number_seq') as n`);
+    const num = String(seq.rows[0].n).padStart(4, "0");
+    const year = new Date().getFullYear();
+    const claimNumber = `CLM/${year}/${num}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO claim_submissions
+        (claim_number, admission_id, patient_id, insurance_profile_id, tpa_id,
+         insurance_bill_id, preauth_id, submission_type, submission_mode,
+         claim_amount, status, submitted_by)
+      VALUES (
+        ${claimNumber}, ${b.admissionId}, ${b.patientId},
+        ${b.insuranceProfileId || null}, ${b.tpaId || null},
+        ${b.insuranceBillId || null}, ${b.preauthId || null},
+        ${b.submissionType || 'cashless_final'}, ${b.submissionMode || null},
+        ${b.claimAmount || 0}, 'draft', ${b.submittedBy || null}
+      ) RETURNING *
+    `);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.put("/claims/:id/status", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { status, tpaClaimReference, submissionDate, submissionMode } = req.body;
+    const parts: any[] = [sql`status = ${status}`, sql`updated_at = NOW()`];
+    if (tpaClaimReference) parts.push(sql`tpa_claim_reference = ${tpaClaimReference}`);
+    if (submissionDate) parts.push(sql`submission_date = ${submissionDate}`);
+    if (submissionMode) parts.push(sql`submission_mode = ${submissionMode}`);
+    if (status === 'submitted') parts.push(sql`submission_date = COALESCE(submission_date, CURRENT_DATE)`);
+    if (status === 'acknowledged') parts.push(sql`acknowledged_at = NOW()`);
+
+    const setClauses = sql.join(parts, sql`, `);
+    const result = await db.execute(sql`UPDATE claim_submissions SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/:claimId/checklist", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const result = await db.execute(sql`
+      SELECT * FROM claim_document_checklist
+      WHERE claim_id = ${Number(claimId)}
+      ORDER BY is_required DESC, document_type ASC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims/:claimId/checklist/generate", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const docTypes = [
+      'discharge_summary', 'final_bill', 'preauth_letter',
+      'investigation_reports', 'pharmacy_bills', 'OT_notes',
+      'id_proof', 'policy_card', 'claim_form'
+    ];
+    const existing = await db.execute(sql`SELECT document_type FROM claim_document_checklist WHERE claim_id = ${Number(claimId)}`);
+    const existingTypes = new Set(existing.rows.map((r: any) => r.document_type));
+
+    for (const dt of docTypes) {
+      if (!existingTypes.has(dt)) {
+        const required = ['discharge_summary', 'final_bill', 'id_proof', 'claim_form'].includes(dt);
+        await db.execute(sql`
+          INSERT INTO claim_document_checklist (claim_id, document_type, is_required)
+          VALUES (${Number(claimId)}, ${dt}, ${required})
+        `);
+      }
+    }
+    const result = await db.execute(sql`SELECT * FROM claim_document_checklist WHERE claim_id = ${Number(claimId)} ORDER BY is_required DESC, document_type ASC`);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.put("/claims/checklist/:id", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const b = req.body;
+    const parts: any[] = [];
+    if (b.isUploaded !== undefined) {
+      parts.push(sql`is_uploaded = ${b.isUploaded}`);
+      if (b.isUploaded) parts.push(sql`uploaded_at = NOW()`);
+    }
+    if (b.isSubmitted !== undefined) {
+      parts.push(sql`is_submitted = ${b.isSubmitted}`);
+      if (b.isSubmitted) parts.push(sql`submitted_at = NOW()`);
+    }
+    if (b.documentUrl !== undefined) parts.push(sql`document_url = ${b.documentUrl}`);
+    if (b.tpaRemarks !== undefined) parts.push(sql`tpa_remarks = ${b.tpaRemarks}`);
+    if (parts.length === 0) return res.json({ message: "Nothing to update" });
+
+    const setClauses = sql.join(parts, sql`, `);
+    const result = await db.execute(sql`UPDATE claim_document_checklist SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/:claimId/queries", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const result = await db.execute(sql`
+      SELECT * FROM claim_queries WHERE claim_id = ${Number(claimId)}
+      ORDER BY query_received_at DESC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims/:claimId/queries", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const b = req.body;
+    const result = await db.execute(sql`
+      INSERT INTO claim_queries
+        (claim_id, query_source, query_text, response_deadline, assigned_to, query_type)
+      VALUES (
+        ${Number(claimId)}, ${b.querySource || 'TPA'}, ${b.queryText},
+        ${b.responseDeadline || null}, ${b.assignedTo || null},
+        ${b.queryType || 'documentation'}
+      ) RETURNING *
+    `);
+    await db.execute(sql`UPDATE claim_submissions SET status = 'query_raised', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.put("/claims/queries/:id/respond", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { responseText, responseDocuments } = req.body;
+    const result = await db.execute(sql`
+      UPDATE claim_queries SET
+        response_text = ${responseText},
+        response_documents = ${responseDocuments ? JSON.stringify(responseDocuments) : null}::jsonb,
+        response_submitted_at = NOW(),
+        status = 'responded'
+      WHERE id = ${Number(id)} RETURNING *
+    `);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/:claimId/settlements", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const result = await db.execute(sql`
+      SELECT * FROM claim_settlements WHERE claim_id = ${Number(claimId)}
+      ORDER BY recorded_at DESC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims/:claimId/settlements", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const b = req.body;
+    const netAmount = Number(b.grossSettlementAmount) - Number(b.totalDeductions || 0);
+    const result = await db.execute(sql`
+      INSERT INTO claim_settlements
+        (claim_id, settlement_date, payment_mode, utr_number, cheque_number,
+         bank_name, bank_reference, gross_settlement_amount,
+         tds_deducted, tds_rate, net_amount_received,
+         deduction_details, total_deductions,
+         settlement_letter_url, recorded_by)
+      VALUES (
+        ${Number(claimId)}, ${b.settlementDate}, ${b.paymentMode},
+        ${b.utrNumber || null}, ${b.chequeNumber || null},
+        ${b.bankName || null}, ${b.bankReference || null},
+        ${b.grossSettlementAmount}, ${b.tdsDeducted || 0}, ${b.tdsRate || 0},
+        ${netAmount}, ${b.deductionDetails ? JSON.stringify(b.deductionDetails) : null}::jsonb,
+        ${b.totalDeductions || 0}, ${b.settlementLetterUrl || null},
+        ${b.recordedBy || null}
+      ) RETURNING *
+    `);
+    await db.execute(sql`UPDATE claim_submissions SET status = 'settled', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+
+    const claim = await db.execute(sql`SELECT claim_amount FROM claim_submissions WHERE id = ${Number(claimId)}`);
+    if (claim.rows[0] && netAmount < Number(claim.rows[0].claim_amount) * 0.95) {
+      await db.execute(sql`UPDATE claim_submissions SET status = 'settled', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    }
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.get("/claims/:claimId/disputes", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const result = await db.execute(sql`
+      SELECT * FROM claim_disputes WHERE claim_id = ${Number(claimId)}
+      ORDER BY dispute_raised_at DESC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims/:claimId/disputes", async (req: Request, res: Response) => {
+  try {
+    const { claimId } = req.params;
+    const b = req.body;
+    const result = await db.execute(sql`
+      INSERT INTO claim_disputes
+        (claim_id, settlement_id, dispute_type, dispute_amount,
+         dispute_description, raised_by)
+      VALUES (
+        ${Number(claimId)}, ${b.settlementId || null},
+        ${b.disputeType}, ${b.disputeAmount},
+        ${b.disputeDescription}, ${b.raisedBy || null}
+      ) RETURNING *
+    `);
+    await db.execute(sql`UPDATE claim_submissions SET status = 'disputed', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const b = req.body;
+    const parts: any[] = [];
+    if (b.tpaResponse !== undefined) parts.push(sql`tpa_response = ${b.tpaResponse}`);
+    if (b.tpaResponse !== undefined) parts.push(sql`tpa_response_at = NOW()`);
+    if (b.resolution !== undefined) parts.push(sql`resolution = ${b.resolution}`);
+    if (b.resolvedAmount !== undefined) parts.push(sql`resolved_amount = ${b.resolvedAmount}`);
+    if (b.status !== undefined) parts.push(sql`status = ${b.status}`);
+    if (b.status === 'resolved') parts.push(sql`resolved_at = NOW()`);
+
+    if (parts.length === 0) return res.json({ message: "Nothing to update" });
+    const setClauses = sql.join(parts, sql`, `);
+    const result = await db.execute(sql`UPDATE claim_disputes SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+export default router;

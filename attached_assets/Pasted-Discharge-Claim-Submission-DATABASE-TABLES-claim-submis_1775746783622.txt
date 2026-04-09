@@ -1,0 +1,126 @@
+Discharge & Claim Submission
+
+DATABASE TABLES:
+- claim_submissions (id, org_id, branch_id,
+  claim_number AUTO (format: CLM/YYYY/BRANCH/NNNN),
+  admission_id FK, patient_id FK,
+  insurance_profile_id FK, tpa_id FK,
+  insurance_bill_id FK, preauth_id FK nullable,
+  submission_type: cashless_final | reimbursement_support | interim,
+  submission_date, submission_mode: online | email | courier | hand_delivery,
+  tpa_claim_reference varchar nullable,
+  documents_submitted JSON (array of doc types + urls + submission status),
+  claim_amount: decimal,
+  status: draft | documents_pending | submitted | acknowledged |
+          under_processing | query_raised | approved |
+          partially_approved | settled | rejected | disputed,
+  submitted_by FK → users,
+  acknowledged_at nullable,
+  tpa_acknowledgement_reference nullable)
+
+- claim_document_checklist (id, claim_id FK,
+  document_type: discharge_summary | final_bill | preauth_letter |
+                 investigation_reports | pharmacy_bills | OT_notes |
+                 implant_invoice | doctor_certificate | id_proof |
+                 policy_card | claim_form | custom,
+  is_required: bool, is_uploaded: bool, is_submitted: bool,
+  document_url nullable, uploaded_by FK → users nullable,
+  uploaded_at nullable, submitted_at nullable,
+  tpa_remarks nullable)
+
+- claim_queries (id, claim_id FK, query_number AUTO,
+  query_source: TPA | insurer | third_party_auditor,
+  query_text text, query_received_at,
+  response_deadline, assigned_to FK → users,
+  query_type: clinical | financial | documentation | fraud_check | other,
+  response_text nullable, response_documents JSON nullable,
+  response_submitted_at nullable,
+  status: open | responded | resolved | overdue | escalated)
+
+- claim_settlements (id, claim_id FK,
+  settlement_date, payment_mode: NEFT | cheque | RTGS,
+  utr_number nullable, cheque_number nullable,
+  bank_name nullable, bank_reference nullable,
+  gross_settlement_amount: decimal,
+  tds_deducted: decimal, tds_rate: decimal,
+  net_amount_received: decimal,
+  deduction_details JSON (reason, amount per deduction),
+  total_deductions: decimal,
+  settlement_letter_url nullable,
+  posted_to_finance: bool,
+  finance_entry_reference nullable,
+  recorded_by FK → users, recorded_at)
+
+- claim_disputes (id, claim_id FK, settlement_id FK nullable,
+  dispute_type: short_settlement | wrongful_deduction | 
+                unjustified_denial | delayed_payment,
+  dispute_amount: decimal,
+  dispute_description text,
+  dispute_raised_at, raised_by FK → users,
+  tpa_response text nullable, tpa_response_at nullable,
+  resolution: accepted | partially_accepted | rejected | escalated_to_ombudsman,
+  resolved_amount: decimal nullable,
+  resolved_at nullable,
+  status: open | responded | resolved | escalated)
+
+FEATURES:
+- Discharge document checklist:
+  * TPA-specific document checklist auto-generated based on tpa_id and procedure type
+  * Documents sourced from HMIS modules:
+    - Discharge summary: auto-generated from IPD module
+    - Final bill: from insurance billing module
+    - Lab reports: from lab module
+    - Radiology reports: from radiology module
+    - Pharmacy bills: from pharmacy module
+    - OT notes: from OT module
+    - Pre-auth letter: from pre-auth module
+  * Checklist shows: required | uploaded | submitted | TPA acknowledged
+  * Missing documents flagged before discharge clearance
+
+- One-click claim package:
+  * All uploaded documents compiled into a single PDF bundle
+  * Bundle structure: Cover page → Pre-auth → Discharge summary → Bill → Reports → Pharmacy
+  * Bundle sent via email to TPA claims desk (auto-compose with claim number in subject)
+  * Courier mode: generate covering letter for physical submission
+
+- Claim submission tracking:
+  * Status pipeline: Draft → Documents Pending → Submitted → Acknowledged → 
+    Under Processing → Query → Approved/Settled
+  * Submission timestamp and mode recorded
+
+- Query management:
+  * TPA query received → log with deadline
+  * Clinical queries assigned to treating doctor
+  * Financial/documentation queries assigned to TPA coordinator
+  * Response compiled (text + supporting documents)
+  * Response submitted via same channel (email/portal)
+  * TAT tracking on query response (IRDAI: hospital must respond within 15 days)
+
+- Settlement recording:
+  * Payment received → enter UTR/cheque, amount, date
+  * TDS deduction auto-split (deduction type: non-payable items, rate difference, 
+    co-pay recovery, TDS at source)
+  * Net amount posted to Finance module:
+    DR: Bank Account | CR: TPA Receivable ledger
+  * TDS certificate tracking (follow up for Form 16A from TPA)
+
+- Short settlement dispute:
+  * If settled amount < approved amount → auto-flag as short settlement
+  * Dispute workflow: calculate difference → prepare dispute letter →
+    submit to TPA → track response → accept or escalate
+  * Escalation to Insurance Ombudsman (if unresolved after 30 days)
+
+- Reimbursement support:
+  * Hospital provides document set to patient for self-reimbursement
+  * Document package generated same as cashless claim
+  * Hospital tracks what documents were handed to patient (liability protection)
+
+UI:
+- Claim submission workspace: document checklist on left, 
+  submission status timeline on right
+- Document upload drop zones per document type
+- One-click bundle generator with preview
+- Claim status board: Kanban pipeline across all active claims
+- Settlement recording form with deduction itemization
+- Dispute tracker with escalation status
+- Outstanding claims aging table (sortable by TPA, age, amount)
