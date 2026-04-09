@@ -45,6 +45,7 @@ import pharmacyVialTrackingRouter from "./pharmacy-vial-tracking";
 import pharmacyAbdmRouter from "./pharmacy-abdm";
 import tpaInsuranceRouter from "./tpa-insurance";
 import patientInsuranceRouter from "./patient-insurance";
+import cashlessBillingRouter from "./cashless-billing";
 
 const router: IRouter = Router();
 
@@ -94,5 +95,6 @@ router.use(pharmacyVialTrackingRouter);
 router.use(pharmacyAbdmRouter);
 router.use(tpaInsuranceRouter);
 router.use(patientInsuranceRouter);
+router.use(cashlessBillingRouter);
 
 export default router;
