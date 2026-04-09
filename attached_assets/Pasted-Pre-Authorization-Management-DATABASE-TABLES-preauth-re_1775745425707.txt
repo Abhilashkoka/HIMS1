@@ -1,0 +1,118 @@
+Pre-Authorization Management
+
+DATABASE TABLES:
+- preauth_requests (id, org_id, branch_id,
+  preauth_number AUTO (format: PA/YYYY/BRANCH/NNNN),
+  admission_id FK, patient_id FK, insurance_profile_id FK, tpa_id FK,
+  request_type: planned | emergency | enhancement | extension,
+  admission_type: elective | emergency | maternity | day_care | OPD,
+  intimation_mode: online | email | fax | phone,
+  primary_diagnosis, icd10_code,
+  secondary_diagnoses JSON,
+  proposed_procedures JSON (procedure_name, cpt_code, package_rate),
+  estimated_cost: decimal, estimated_stay_days: int,
+  treating_doctor_id FK → users,
+  treating_doctor_reg_number,
+  prepared_by FK → users,
+  submitted_at, submitted_via,
+  tpa_reference_number nullable,
+  tpa_acknowledged_at nullable,
+  status: draft | submitted | acknowledged | query_raised |
+          approved | partially_approved | denied | enhancement_pending |
+          cancelled,
+  approved_amount: decimal nullable,
+  approved_stay_days: int nullable,
+  denial_reason text nullable,
+  approval_letter_url nullable,
+  tat_hours_target: int,
+  tat_hours_actual: decimal nullable)
+
+- preauth_approvals (id, preauth_id FK,
+  approval_type: initial | enhancement | extension,
+  approved_amount: decimal,
+  approved_stay_days: int nullable,
+  approved_procedures JSON,
+  conditions_of_approval text nullable,
+  approval_date, approval_letter_url,
+  tpa_auth_code varchar,
+  received_by FK → users, received_at)
+
+- preauth_queries (id, preauth_id FK, query_number AUTO,
+  query_raised_by_tpa: text,
+  query_received_at, response_deadline,
+  assigned_to FK → users,
+  query_type: clinical | financial | documentation | other,
+  response_text text nullable,
+  response_documents JSON (array of document URLs),
+  response_submitted_at nullable,
+  response_submitted_via varchar,
+  status: open | responded | resolved | overdue)
+
+- preauth_documents (id, preauth_id FK, document_type:
+    preauth_form | id_proof | policy_card | doctor_certificate |
+    investigation_report | referral_letter | previous_treatment_records |
+    custom,
+  document_name, document_url, uploaded_by FK → users, uploaded_at,
+  is_submitted_to_tpa: bool, submitted_at nullable)
+
+FEATURES:
+- Pre-auth request creation:
+  * Auto-populate from admission details: patient, doctor, diagnosis
+  * ICD-10 code lookup (searchable database of ICD-10 codes)
+  * CPT/procedure code lookup with auto-fetch of TPA package rate
+  * Estimated cost auto-calculated from tariff rate card
+  * Pre-auth form template: standard fields + TPA-specific custom fields
+    (each TPA may have different form requirements — configurable)
+  * Supporting documents checklist auto-generated per TPA per procedure type
+
+- Submission workflow:
+  * Email submission: auto-compose email with pre-auth form PDF + documents attached
+    → send to TPA pre-auth email on record → log sent timestamp
+  * Manual portal: provide portal URL with one-click open; log manual submission
+  * API submission (future hook): POST /api/tpa/{tpa_id}/preauth/submit
+
+- TAT tracking (IRDAI mandated):
+  * Emergency: TPA must respond within 2 hours
+  * Planned: TPA must respond within 6 hours
+  * Timer starts on submission; countdown shown on dashboard
+  * Overdue alert sent to TPA coordinator and billing_manager at TAT breach
+
+- Pre-auth status pipeline management:
+  Submitted → Acknowledged → [Query Raised | Approved | Denied]
+  * Each status change logged with timestamp and user
+  * Query raised → assigned to responsible staff → response workflow
+
+- Enhancement request:
+  * Mid-stay cost escalation (patient needs additional procedures, extended stay)
+  * Enhancement form auto-populated with: original approval, additional items, new total
+  * Submitted as follow-up to original pre-auth
+  * Enhancement approval tracked separately; running approved total maintained
+
+- Planned vs Emergency handling:
+  * Emergency: system flags "post-intimation" and prompts within 24 hours
+  * Planned: system reminds 72 hours before admission to submit pre-auth
+
+- Document management:
+  * All uploaded documents stored per pre-auth
+  * Document submission status tracked (uploaded vs submitted to TPA)
+  * Version control: if document replaced, old version retained
+
+- Denial management:
+  * Denial reason recorded
+  * Appeal workflow: prepare appeal letter, submit to TPA grievance desk
+  * Denial trend analysis (same reason recurring = process fix needed)
+
+UI:
+- Pre-auth dashboard: cards by status (Draft | Submitted | Pending Response |
+  Approved | Query | Denied) with counts and color coding
+- Pre-auth creation wizard:
+  Step 1: Patient/Admission details
+  Step 2: Diagnosis (ICD-10 search)
+  Step 3: Procedures (CPT search + rate auto-fill)
+  Step 4: Cost estimate summary
+  Step 5: Documents checklist
+  Step 6: Review and submit
+- TAT countdown timer per pre-auth (green → yellow → red as deadline approaches)
+- Query response workspace: query text + response editor + document upload
+- Pre-auth approval letter viewer (PDF embed)
+- Enhancement request screen (shows original approval + additional items)

@@ -1,0 +1,77 @@
+Patient Insurance Registration & Policy Verification
+
+DATABASE TABLES:
+- patient_insurance_profiles (id, patient_id FK, org_id,
+  insurance_type: TPA | direct_insurer | government_scheme | corporate | self_pay,
+  tpa_id FK nullable, insurance_company_id FK nullable,
+  government_scheme_id FK nullable, corporate_account_id FK nullable,
+  policy_number, member_id, employee_id nullable,
+  policy_holder_name, relationship_to_patient: self | spouse | child | parent,
+  sum_insured: decimal, balance_sum_insured: decimal,
+  policy_start_date, policy_end_date,
+  room_entitlement: general | semi_private | private | ICU,
+  copay_percent: decimal, copay_applicable: bool,
+  ped_waiting_over: bool, ped_conditions JSON nullable,
+  is_active: bool, created_by, created_at)
+
+- insurance_eligibility_checks (id, patient_id FK,
+  insurance_profile_id FK, checked_by FK → users,
+  check_date, check_mode: manual | portal_lookup | api,
+  policy_valid: bool, network_hospital_confirmed: bool,
+  balance_sum_insured_verified: decimal,
+  room_entitlement_verified varchar,
+  ped_status_verified text,
+  portal_response_raw JSON nullable,
+  verification_notes text,
+  verified_document_url nullable)
+
+- admission_insurance_links (id, admission_id FK → IPD admissions,
+  insurance_profile_id FK,
+  admission_type: cashless | reimbursement | corporate_credit |
+                  government_scheme | self_pay,
+  tpa_coordinator_id FK → users,
+  pre_auth_required: bool,
+  initial_room_category varchar,
+  room_upgrade_flag: bool, room_upgrade_patient_payable: decimal,
+  active_rate_card_id FK → tariff_rate_cards,
+  created_at)
+
+FEATURES:
+- Insurance registration at OPD/Emergency/Admission desk:
+  * Select insurance type → dynamic form per type
+  * TPA: policy number + member ID + TPA selection
+  * Government: scheme ID (PMJAY ID / CGHS card / ECHS card)
+  * Corporate: employee ID + company selection
+  
+- Policy verification workflow:
+  * Manual verification: enter policy details → mark verified with document scan
+  * Portal lookup (manual): open TPA portal in embedded frame, log result
+  * API verification hook: GET /api/tpa/verify-policy/{tpa_id} 
+    (send policy_number → receive validity, sum_insured, benefits)
+  * PMJAY beneficiary verification: POST /api/schemes/pmjay/verify-beneficiary
+  * CGHS card verification: CGHS ward entitlement check by pay level
+
+- Eligibility checklist per admission:
+  * Policy active? ✓
+  * Network hospital confirmed? ✓
+  * Sum insured adequate for estimated treatment? ✓
+  * PED waiting period over? ✓
+  * Room entitlement matched to admission room? ✓
+  * Co-pay rule applied? ✓
+
+- Room entitlement enforcement:
+  * Patient's policy entitles to semi-private → admitted in private room
+  * System auto-calculates daily room upgrade amount (patient payable)
+  * Admission desk counselled and patient consent recorded
+
+- Balance sum insured tracking:
+  * If patient has used part of sum insured in same policy year elsewhere
+  * Manually entered or API-fetched
+  * Alert if estimated treatment cost approaches balance sum insured
+
+UI:
+- Insurance registration panel within patient admission form (tab)
+- Eligibility verification checklist with green tick / red cross per item
+- Policy details summary card (shown on all patient-linked screens)
+- Room entitlement vs actual room comparison with daily upgrade cost shown
+- Insurance profile history (all policies registered for patient across visits)

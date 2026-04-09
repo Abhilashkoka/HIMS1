@@ -1,0 +1,111 @@
+Cashless Billing Engine
+
+DATABASE TABLES:
+- insurance_bills (id, org_id, branch_id, admission_id FK,
+  patient_id FK, insurance_profile_id FK,
+  tpa_id FK, preauth_id FK nullable,
+  bill_number AUTO (format: INS/YYYY/BRANCH/NNNN),
+  bill_type: interim | final | revised,
+  bill_date,
+  gross_amount: decimal,
+  non_payable_amount: decimal,
+  tpa_payable_amount: decimal,
+  patient_copay_amount: decimal,
+  room_upgrade_amount: decimal,
+  package_adjustments: decimal,
+  discount_amount: decimal,
+  net_patient_payable: decimal,
+  approved_amount: decimal nullable,
+  shortfall_amount: decimal nullable,
+  status: draft | generated | submitted | queried | approved |
+          partially_approved | settled | disputed,
+  generated_by FK → users, generated_at,
+  submitted_to_tpa_at nullable,
+  tpa_final_approval_at nullable)
+
+- insurance_bill_items (id, insurance_bill_id FK,
+  charge_type: room_rent | procedure | pharmacy | lab | radiology |
+               OT_charges | doctor_fee | nursing | consumables |
+               ambulance | blood | implant | day_care | other,
+  item_name, item_code nullable, icd10_code nullable, cpt_code nullable,
+  quantity, unit_rate: decimal, gross_amount: decimal,
+  tpa_rate: decimal nullable, tpa_amount: decimal,
+  is_excluded: bool, exclusion_reason nullable,
+  is_package_item: bool, package_id FK nullable,
+  copay_applicable: bool, copay_amount: decimal,
+  patient_payable: decimal,
+  gst_applicable: bool, gst_rate: decimal, gst_amount: decimal,
+  source_module: billing | pharmacy | lab | radiology | OT,
+  source_reference_id varchar)
+
+- package_billing_groups (id, insurance_bill_id FK, tpa_id FK,
+  procedure_name, cpt_code, package_rate: decimal,
+  items_included JSON (list of item IDs grouped under this package),
+  individual_items_total: decimal,
+  package_savings: decimal)
+
+- bill_non_payables (id, insurance_bill_id FK,
+  item_name, amount: decimal,
+  non_payable_reason: exclusion | sub_limit_exceeded | room_upgrade |
+                       copay | non_covered_condition | other,
+  tpa_rule_reference text)
+
+FEATURES:
+- Real-time TPA bill calculation as charges are posted:
+  * Every charge from billing/pharmacy/lab/radiology/OT auto-flows to insurance bill
+  * System auto-classifies each charge:
+    - Is this item excluded under patient's TPA? → mark non-payable
+    - Does this procedure have a package rate? → group under package
+    - Does room rent exceed policy sub-limit? → excess = patient payable
+    - Does item have co-pay? → split accordingly
+  
+- Package billing logic:
+  * If patient undergoes a procedure with package rate:
+    → All related charges (OT, anaesthesia, ward charges, consumables) 
+      grouped under one package code
+    → Individual line items retained for clinical record but billing shows package
+    → If any charge exceeds package rate → excess reviewed for separate billing
+    → Implants always billed separately with manufacturer invoice
+
+- Room rent sub-limit management:
+  * Daily room rent check: patient's policy allows ₹X/day
+  * If admitted in room with higher rate → daily upgrade amount calculated
+  * Cumulative upgrade amount tracked and billed to patient at discharge
+  * Alert if upgrade amount becomes significant (patient counselling trigger)
+
+- CGHS billing rules:
+  * Strict CGHS rate schedule applied (no deviation)
+  * Ward entitlement enforced per pay level
+  * Private ward admission beyond entitlement = patient pays full difference
+  * CGHS non-payable items list applied
+
+- PMJAY/Ayushman billing rules:
+  * HBP (Health Benefit Package) code selection
+  * Package inclusions strictly as per NHA guidelines
+  * Pre-auth from PMJAY portal linked (API integration)
+  * No balance billing to patient for covered procedures
+
+- Interim bill generation:
+  * Generate interim insurance bill at any point during admission
+  * Submit to TPA for running approval (for long stays)
+  * Running approved amount tracked vs running bill amount
+
+- Final bill generation:
+  * Complete itemized bill with TPA split + patient payable
+  * Auto-attach to pre-auth record
+  * Shortfall calculation: pre-auth approved amount vs final bill
+  * Patient shortfall receipt generation
+
+- Bill revision:
+  * If TPA queries and bill needs revision → create revised bill with change log
+  * Original bill retained as version 1; revision tracked
+
+UI:
+- Live insurance bill view during admission (updates as charges posted)
+- Split summary panel: 
+  TPA Payable | Patient Payable | Co-pay | Excluded | Room Upgrade
+  (colored breakdown — always visible on patient's billing screen)
+- Package grouping view: collapsed package rows with expand to see line items
+- Non-payable items list with reasons (printable for patient transparency)
+- Bill comparison: approved amount vs billed amount vs settlement received
+- CGHS rate card inline with billing (rate mismatch highlighted in red)
