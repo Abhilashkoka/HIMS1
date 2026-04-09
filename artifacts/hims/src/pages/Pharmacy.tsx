@@ -25,6 +25,7 @@ import PharmacyBranches from "./PharmacyBranches";
 import PharmacyHighAlert from "./PharmacyHighAlert";
 import PharmacyLasa from "./PharmacyLasa";
 import PharmacyADE from "./PharmacyADE";
+import PharmacyCrashCart from "./PharmacyCrashCart";
 import { TallManText } from "@/components/TallManText";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -61,7 +62,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -74,6 +75,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "high-alert", label: "High-Alert Drugs", icon: AlertTriangle },
   { id: "lasa", label: "LASA Drugs", icon: Shield },
   { id: "ade", label: "ADE & Errors", icon: FileSpreadsheet },
+  { id: "crash-cart", label: "Crash Carts", icon: Shield },
   { id: "branches", label: "Multi-Pharmacy", icon: Building2 },
   { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
@@ -149,6 +151,7 @@ export default function Pharmacy() {
       {tab === "high-alert" && <PharmacyHighAlert />}
       {tab === "lasa" && <PharmacyLasa />}
       {tab === "ade" && <PharmacyADE />}
+      {tab === "crash-cart" && <PharmacyCrashCart />}
       {tab === "branches" && <PharmacyBranches />}
       {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}

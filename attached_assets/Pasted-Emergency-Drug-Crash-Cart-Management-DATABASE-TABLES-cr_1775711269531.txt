@@ -1,0 +1,85 @@
+Emergency Drug & Crash Cart Management
+
+DATABASE TABLES:
+- crash_cart_masters (id, org_id, cart_name, cart_code AUTO,
+  location_type: ICU | OT | ER | ward | labour_room | HDU | NICU | custom,
+  branch_id, department_id FK,
+  responsible_pharmacist_id FK, responsible_nurse_id FK,
+  check_frequency_hours: 24 | 12 | 8,
+  is_active: bool)
+
+- crash_cart_drug_list (id, cart_master_id FK, drug_master_id FK,
+  required_qty, required_strength, required_form,
+  storage_position: description of exact location in cart,
+  is_mandatory: bool)
+
+- crash_cart_checks (id, cart_master_id FK, check_date, check_time,
+  checked_by FK → users, witnessed_by FK → users nullable,
+  seal_number_before, seal_number_after,
+  seal_intact: bool, seal_broken_reason nullable,
+  status: ok | discrepancy | replenishment_needed,
+  check_items JSON (drug_id, required_qty, found_qty, expiry_date, 
+                    is_present, is_sealed, remarks),
+  overall_status: complete | incomplete | failed,
+  submitted_at)
+
+- crash_cart_replenishments (id, cart_master_id FK, triggered_by_check_id FK,
+  replenishment_date, items JSON (drug_id, qty_replaced, batch_no, expiry_date),
+  replenished_by FK → users, verified_by FK → users,
+  status: pending | completed, completed_at)
+
+- crash_cart_seals (id, cart_master_id FK, seal_number, issued_date, 
+  issued_by FK → users, status: active | broken | replaced,
+  broken_at nullable, broken_by nullable, break_reason nullable)
+
+FEATURES:
+- Crash cart master setup:
+  * Define each crash cart/emergency trolley by location and type
+  * Assign standard drug list per cart type:
+    ER cart: Adrenaline, Atropine, Lignocaine, Sodium Bicarbonate, 
+             Dopamine, Adenosine, Amiodarone, Dextrose 50%, Normal Saline
+    OT cart: Succinylcholine, Neostigmine, Atropine, Ephedrine, 
+             Hydrocortisone, Adrenaline, Ondansetron
+    (configurable per hospital protocol)
+  * Mark mandatory vs optional drugs per cart
+  * Define check frequency (24-hourly standard, 8-hourly for ICU/ER)
+
+- Daily check workflow:
+  * Checklist auto-generated at scheduled frequency
+  * Pharmacist/nurse opens check form → scans seal → confirms seal intact
+  * Item-by-item verification: present? correct qty? not expired?
+  * If ALL items OK + seal intact → status: OK → new seal issued
+  * If any item missing/expired/wrong qty → status: discrepancy → 
+    auto-trigger replenishment workflow
+  * Check submitted with timestamp; overdue check triggers alert
+
+- Seal management:
+  * Each cart has a numbered seal (tamper-evident)
+  * Seal number logged on each check
+  * Broken seal = mandatory audit entry with reason
+  * New seal issued after replenishment and re-verification
+  * Unauthorized seal break → immediate alert to pharmacy_manager + security
+
+- Replenishment workflow:
+  * Pharmacist pulls required drugs from pharmacy stock
+  * Replaced items: batch number and new expiry recorded
+  * Replenishment verified by second person before cart sealed
+  * Stock deducted from pharmacy inventory on replenishment
+
+- Near-expiry management in crash carts:
+  * Dashboard showing all crash cart drugs expiring in next 30 days
+  * Auto-schedule replacement before expiry
+
+- Reports:
+  * Crash cart compliance report (% checks completed on time per cart per month)
+  * Crash cart drug expiry report
+  * Seal break audit report
+  * Replenishment frequency report (frequently replenished item = usage pattern)
+  * NABH crash cart audit readiness report
+
+UI:
+- Crash cart dashboard: grid of all carts with last check time and status 
+  (Green = OK, Yellow = due soon, Red = overdue/discrepancy)
+- Check form: mobile-optimised checklist with scan-to-verify items
+- Seal status display: large seal number with status badge
+- Cart detail page: tabs for Drug List | Check History | Replenishment History | Seal Log
