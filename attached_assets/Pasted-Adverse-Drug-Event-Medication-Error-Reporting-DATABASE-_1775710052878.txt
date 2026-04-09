@@ -1,0 +1,86 @@
+Adverse Drug Event & Medication Error Reporting
+
+DATABASE TABLES:
+- medication_errors (id, org_id, branch_id, report_number AUTO,
+  error_type: wrong_drug | wrong_dose | wrong_patient | wrong_route | 
+              wrong_time | omission | extra_dose | deteriorated_drug | 
+              wrong_form | wrong_preparation,
+  error_stage: prescribing | transcribing | dispensing | administration | monitoring,
+  discovery_stage: prescribing | dispensing | administration | patient_report,
+  severity: near_miss | no_harm | temporary_harm | 
+            prolonged_harm | permanent_harm | death,
+  reported_by FK → users, report_date,
+  incident_date, incident_time,
+  patient_id FK nullable, patient_age, patient_condition,
+  drug_involved_id FK → drug_master, drug_intended_id FK nullable,
+  dose_prescribed, dose_given nullable,
+  prescriber_id FK nullable, dispenser_id FK nullable,
+  description text, immediate_action_taken text,
+  patient_outcome text, is_anonymous: bool,
+  status: draft | submitted | under_review | rca_in_progress | closed)
+
+- ade_reports (id, org_id, branch_id, report_number AUTO,
+  patient_id FK, drug_master_id FK, batch_no,
+  reaction_type: allergic | anaphylaxis | toxicity | side_effect | 
+                 interaction | idiosyncratic,
+  onset: immediate | accelerated | delayed,
+  severity: mild | moderate | severe | life_threatening | fatal,
+  description text, treatment_given text,
+  outcome: recovered | recovering | not_recovered | recovered_with_sequelae | fatal,
+  reported_to_pvpi: bool, pvpi_reference_number nullable,
+  reported_by FK → users, report_date,
+  status: open | closed)
+
+- rca_investigations (id, error_id FK → medication_errors nullable,
+  ade_id FK → ade_reports nullable,
+  rca_number AUTO, assigned_to FK → users,
+  root_causes JSON (array of identified root causes),
+  contributing_factors JSON,
+  corrective_actions JSON (action, responsible_person, due_date, status),
+  preventive_actions JSON,
+  rca_completed_by, rca_completed_at,
+  approved_by, approved_at,
+  status: open | in_progress | completed | approved)
+
+FEATURES:
+- Medication error reporting form:
+  * Accessible from pharmacy dashboard quick-action button
+  * Anonymous reporting option (encourages culture of safety)
+  * Error type and stage classification with definitions shown as tooltips
+  * Near-miss encouraged to report (no punitive action statement shown)
+  * Draft save: reporter can save and complete later
+- ADE (Adverse Drug Event) reporting:
+  * Separate form for patient adverse reactions
+  * Causality assessment: Naranjo Scale auto-scoring 
+    (10 questions → probable/possible/unlikely/certain)
+  * PvPI (Pharmacovigilance Programme of India) reporting:
+    POST /api/pharmacy/pvpi/report → generate PvPI-formatted ADR report
+    Mark as reported to PvPI with reference number
+  * CDSCO ADR reporting form generation (Yellow Card equivalent for India)
+- RCA (Root Cause Analysis) workflow:
+  * Triggered for severity: temporary_harm and above
+  * Assigned to pharmacy_manager or quality team
+  * Fishbone/5-Why structured RCA template
+  * Corrective and preventive actions (CAPA) with due dates and owner assignment
+  * CAPA completion tracking with evidence upload
+- Incident dashboard:
+  * Error count by type, stage, severity (last 30/90 days)
+  * Near-miss rate (target: high near-miss reporting = good safety culture)
+  * Open RCA count with overdue items highlighted
+  * Monthly trend: are errors increasing or decreasing?
+- Reports:
+  * Monthly Medication Error Report (for pharmacy committee)
+  * ADE Report with PvPI submission status
+  * CAPA Status Report (open vs closed corrective actions)
+  * Annual Patient Safety Report (NABH requirement)
+- Notification: severity ≥ temporary_harm → immediate alert to pharmacy_manager,
+  medical_director, quality_officer
+
+UI:
+- Error reporting form: clean, minimal, mobile-friendly 
+  (encourage reporting → reduce friction)
+- Anonymous mode: hides reporter identity from all except super_admin
+- Naranjo Scale calculator: interactive questionnaire with auto-score
+- RCA workspace: structured form with fishbone diagram sections
+- CAPA tracker: Kanban board (Open → In Progress → Completed → Verified)
+- Incident trend dashboard with charts
