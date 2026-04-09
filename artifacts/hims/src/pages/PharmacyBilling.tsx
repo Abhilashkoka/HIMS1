@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { TallManText } from "@/components/TallManText";
 import {
   Receipt, Search, Plus, Eye, Pencil, Building2, CreditCard,
   Shield, FileText, DollarSign, Clock, CheckCircle, XCircle,
@@ -415,7 +416,14 @@ function CreateBillForm({ onDone }: { onDone: () => void }) {
             {drugResults.map((drug: any) => (
               <button key={drug.id} className="w-full text-left px-3 py-1.5 hover:bg-muted/50 border-b last:border-0 flex items-center justify-between text-sm"
                 onClick={() => addItem(drug)}>
-                <span>{drug.brand_name} <span className="text-muted-foreground text-xs">({drug.generic_name})</span></span>
+                <div>
+                  {drug.lasa_info && drug.lasa_info.length > 0 ? (
+                    <span><TallManText text={drug.lasa_info[0].tallman} className="inline" /> <span className="text-muted-foreground text-xs">({drug.generic_name})</span>
+                    <span className="ml-1 text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-medium">LASA</span></span>
+                  ) : (
+                    <span>{drug.brand_name} <span className="text-muted-foreground text-xs">({drug.generic_name})</span></span>
+                  )}
+                </div>
                 <span className="font-semibold">Rs. {parseFloat(drug.mrp || 0).toFixed(2)}</span>
               </button>
             ))}

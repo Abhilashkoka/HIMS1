@@ -2,10 +2,29 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { verifyToken } from "../middleware/auth";
 
 const router = Router();
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
+
+async function resolveEmployeeIdFromToken(req: any): Promise<number | null> {
+  try {
+    const authHeader = req.headers?.authorization;
+    if (!authHeader?.startsWith("Bearer ")) return null;
+    const payload = verifyToken(authHeader.slice(7));
+    const userResult = await db.execute(sql`
+      SELECT au.employee_id, e.id as hr_employee_id
+      FROM auth_users au
+      LEFT JOIN hr_employees e ON e.employee_code = au.employee_id
+      WHERE au.id = ${payload.userId}
+    `);
+    if (userResult.rows.length > 0) {
+      return (userResult.rows[0] as any).hr_employee_id || null;
+    }
+  } catch (err) { /* token invalid or user not linked - not critical */ }
+  return null;
+}
 
 router.get("/pharmacy/categories", async (_req, res) => {
   try {
@@ -462,10 +481,48 @@ router.post("/pharmacy/drug-rack-mapping", async (req, res) => {
     branchId: z.number(),
     rackLocationId: z.number(),
     primaryLocation: z.boolean().optional(),
+    overrideLasaWarning: z.boolean().optional(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const d = body.data;
+
+    if (!d.overrideLasaWarning) {
+      const rackLoc = await db.execute(sql`SELECT rack_code, shelf FROM rack_locations WHERE id = ${d.rackLocationId}`);
+      if (rackLoc.rows.length > 0) {
+        const rl = rackLoc.rows[0] as any;
+        const lasaPairs = await db.execute(sql`
+          SELECT lp.*,
+            CASE WHEN lp.drug_a_id = ${d.drugMasterId} THEN lp.drug_b_id ELSE lp.drug_a_id END as paired_drug_id,
+            CASE WHEN lp.drug_a_id = ${d.drugMasterId} THEN lp.drug_b_name ELSE lp.drug_a_name END as paired_drug_name
+          FROM lasa_pairs lp
+          WHERE (lp.drug_a_id = ${d.drugMasterId} OR lp.drug_b_id = ${d.drugMasterId}) AND lp.is_active = true
+        `);
+        const warnings: string[] = [];
+        for (const pair of lasaPairs.rows as any[]) {
+          if (!pair.paired_drug_id) continue;
+          const locs = await db.execute(sql`
+            SELECT drm.*, rll.rack_code, rll.shelf FROM drug_rack_mapping drm
+            JOIN rack_locations rll ON rll.id = drm.rack_location_id
+            WHERE drm.drug_master_id = ${pair.paired_drug_id} AND drm.branch_id = ${d.branchId}
+          `);
+          for (const loc of locs.rows as any[]) {
+            if (loc.rack_code === rl.rack_code) {
+              const extractShelfNum = (s: string): number => { const m = (s || '').match(/(\d+)/); return m ? parseInt(m[1]) : -999; };
+              const gap = Math.abs(extractShelfNum(rl.shelf || '') - extractShelfNum(loc.shelf || ''));
+              if (gap < 2) {
+                warnings.push(`LASA pair "${pair.paired_drug_name}" is on shelf ${loc.shelf} of rack ${loc.rack_code}. Minimum 2-shelf gap recommended.`);
+              }
+            }
+          }
+        }
+        if (warnings.length > 0) {
+          res.status(409).json({ error: "LASA rack adjacency warning", warnings, requiresOverride: true, instructions: "To proceed, re-submit the request with overrideLasaWarning: true" });
+          return;
+        }
+      }
+    }
+
     if (d.primaryLocation) {
       await db.execute(sql`UPDATE drug_rack_mapping SET primary_location = false WHERE drug_master_id = ${d.drugMasterId} AND branch_id = ${d.branchId}`);
     }
@@ -1249,6 +1306,8 @@ router.patch("/pharmacy/dispensing/orders/:id", async (req, res) => {
     status: z.enum(["queued","in_progress","ready_for_pickup","dispensed","partially_dispensed","cancelled"]).optional(),
     counter_id: z.number().nullable().optional(),
     prepared_by: z.string().optional(),
+    prepared_by_id: z.number().optional(),
+    prepared_by_barcode: z.string().optional(),
     verified_by: z.string().optional(),
     dispensed_by: z.string().optional(),
     counselling_done: z.boolean().optional(),
@@ -1268,7 +1327,22 @@ router.patch("/pharmacy/dispensing/orders/:id", async (req, res) => {
       if (d.status === 'dispensed' || d.status === 'partially_dispensed') sets.push(sql`dispensed_at = now()`);
     }
     if (d.counter_id !== undefined) sets.push(sql`counter_id = ${d.counter_id}`);
-    if (d.prepared_by) sets.push(sql`prepared_by = ${d.prepared_by}`);
+    if (d.prepared_by) {
+      sets.push(sql`prepared_by = ${d.prepared_by}`);
+      if (d.prepared_by_id) {
+        sets.push(sql`prepared_by_id = ${d.prepared_by_id}`);
+      } else if (d.prepared_by_barcode) {
+        try {
+          const empLookup = await db.execute(sql`SELECT id FROM hr_employees WHERE employee_code = ${d.prepared_by_barcode} AND date_of_leaving IS NULL`);
+          if (empLookup.rows.length > 0) {
+            sets.push(sql`prepared_by_id = ${(empLookup.rows[0] as any).id}`);
+          }
+        } catch (err) { console.error("Employee lookup for prepared_by failed:", err); }
+      } else {
+        const empId = await resolveEmployeeIdFromToken(req);
+        if (empId) sets.push(sql`prepared_by_id = ${empId}`);
+      }
+    }
     if (d.verified_by) sets.push(sql`verified_by = ${d.verified_by}`);
     if (d.dispensed_by) sets.push(sql`dispensed_by = ${d.dispensed_by}`);
     if (d.counselling_done !== undefined) sets.push(sql`counselling_done = ${d.counselling_done}`);
@@ -1277,10 +1351,48 @@ router.patch("/pharmacy/dispensing/orders/:id", async (req, res) => {
     if (d.priority) sets.push(sql`priority = ${d.priority}`);
     if (d.notes) sets.push(sql`notes = ${d.notes}`);
 
+    if (d.status === 'dispensed' || d.status === 'partially_dispensed') {
+      try {
+        const orderInfo = await db.execute(sql`SELECT branch_id, prepared_by_id FROM dispense_orders WHERE id = ${id}`);
+        const orderBranchId = (orderInfo.rows[0] as any)?.branch_id;
+
+        const dispItems = await db.execute(sql`
+          SELECT di.drug_master_id, di.brand_name, di.generic_name FROM dispense_items di WHERE di.dispense_order_id = ${id}
+        `);
+        for (const di of dispItems.rows as any[]) {
+          const drugName = di.brand_name || di.generic_name;
+          const alertCheck = await db.execute(sql`
+            SELECT lp.id, lp.risk_level FROM lasa_pairs lp
+            WHERE lp.is_active = true AND lp.risk_level = 'high' AND (
+              lp.drug_a_id = ${di.drug_master_id || 0} OR lp.drug_b_id = ${di.drug_master_id || 0}
+              OR LOWER(lp.drug_a_name) = LOWER(${drugName || ''}) OR LOWER(lp.drug_b_name) = LOWER(${drugName || ''})
+            )
+            ${orderBranchId ? sql`AND (
+              EXISTS (SELECT 1 FROM drug_rack_mapping drm WHERE drm.drug_master_id = lp.drug_a_id AND drm.branch_id = ${orderBranchId})
+              OR EXISTS (SELECT 1 FROM drug_rack_mapping drm WHERE drm.drug_master_id = lp.drug_b_id AND drm.branch_id = ${orderBranchId})
+              OR lp.drug_a_id IS NULL OR lp.drug_b_id IS NULL
+            )` : sql``}
+          `);
+          for (const pair of alertCheck.rows as any[]) {
+            const verCheck = await db.execute(sql`
+              SELECT id FROM lasa_verifications WHERE order_id = ${id} AND lasa_pair_id = ${pair.id}
+            `);
+            if (verCheck.rows.length === 0) {
+              res.status(400).json({ error: `LASA high-risk verification required for ${drugName} before dispensing. Second pharmacist must verify.` });
+              return;
+            }
+          }
+        }
+      } catch (err) {
+        console.error("LASA dispensing verification check failed:", err);
+        res.status(500).json({ error: "LASA safety verification check failed. Cannot proceed with dispensing until verification system is available." });
+        return;
+      }
+    }
+
     const result = await db.execute(sql`UPDATE dispense_orders SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
 
-    // If dispensed, update prescription status + items
     if (d.status === 'dispensed' || d.status === 'partially_dispensed') {
       const order = result.rows[0] as any;
       const dispItems = await db.execute(sql`SELECT * FROM dispense_items WHERE dispense_order_id = ${id}`);
@@ -1367,6 +1479,33 @@ router.post("/pharmacy/dispensing/items/:id/label", async (req, res) => {
     if ((it.generic_name || '').toLowerCase().includes('warfarin')) warnings.push("Avoid alcohol. Report unusual bleeding.");
     if ((it.generic_name || '').toLowerCase().includes('amoxicillin')) warnings.push("Complete full course even if feeling better");
 
+    let lasaTallman = null;
+    let lasaConfusable = null;
+    try {
+      const drugName = it.brand_name || it.generic_name;
+      const lasaCheck = await db.execute(sql`
+        SELECT lp.risk_level,
+          CASE WHEN LOWER(lp.drug_a_name) = LOWER(${drugName}) OR lp.drug_a_id = ${it.drug_master_id || 0}
+            THEN lp.drug_a_tallman ELSE lp.drug_b_tallman END as tallman,
+          CASE WHEN LOWER(lp.drug_a_name) = LOWER(${drugName}) OR lp.drug_a_id = ${it.drug_master_id || 0}
+            THEN lp.drug_b_name ELSE lp.drug_a_name END as confusable
+        FROM lasa_pairs lp
+        WHERE lp.is_active = true AND (
+          lp.drug_a_id = ${it.drug_master_id || 0} OR lp.drug_b_id = ${it.drug_master_id || 0}
+          OR LOWER(lp.drug_a_name) = LOWER(${drugName}) OR LOWER(lp.drug_b_name) = LOWER(${drugName})
+        )
+        LIMIT 1
+      `);
+      if (lasaCheck.rows.length > 0) {
+        const lasa = lasaCheck.rows[0] as any;
+        lasaTallman = lasa.tallman;
+        lasaConfusable = lasa.confusable;
+        warnings.push(`LASA WARNING: Do not confuse with ${lasa.confusable} (${lasa.risk_level} risk)`);
+      }
+    } catch (err) {
+      console.error("LASA label check failed:", err);
+    }
+
     const labelData = {
       patientName: it.patient_name,
       patientAge: it.patient_age,
@@ -1384,6 +1523,8 @@ router.post("/pharmacy/dispensing/items/:id/label", async (req, res) => {
       pharmacistName: it.dispensed_by || 'Pharmacist',
       dispensingDate: new Date().toLocaleDateString(),
       warnings,
+      lasaTallman,
+      lasaConfusable,
     };
 
     const label = await db.execute(sql`
@@ -1552,7 +1693,20 @@ router.get("/pharmacy/pos/drug-search", async (req, res) => {
         dm.unit_of_measure, dc.name as category_name,
         (SELECT json_agg(json_build_object('rack_code', rl.rack_code, 'shelf', rl.shelf, 'bin', rl.bin))
          FROM drug_rack_mapping drm JOIN rack_locations rl ON rl.id = drm.rack_location_id
-         WHERE drm.drug_master_id = dm.id) as rack_info
+         WHERE drm.drug_master_id = dm.id) as rack_info,
+        (SELECT json_agg(json_build_object(
+          'pairId', lp.id, 'riskLevel', lp.risk_level, 'similarityType', lp.similarity_type,
+          'tallman', CASE WHEN lp.drug_a_id = dm.id OR LOWER(lp.drug_a_name) = LOWER(dm.brand_name) OR LOWER(lp.drug_a_name) = LOWER(dm.generic_name) THEN lp.drug_a_tallman ELSE lp.drug_b_tallman END,
+          'confusableDrug', CASE WHEN lp.drug_a_id = dm.id OR LOWER(lp.drug_a_name) = LOWER(dm.brand_name) OR LOWER(lp.drug_a_name) = LOWER(dm.generic_name) THEN lp.drug_b_name ELSE lp.drug_a_name END,
+          'confusableTallman', CASE WHEN lp.drug_a_id = dm.id OR LOWER(lp.drug_a_name) = LOWER(dm.brand_name) OR LOWER(lp.drug_a_name) = LOWER(dm.generic_name) THEN lp.drug_b_tallman ELSE lp.drug_a_tallman END
+        ))
+         FROM lasa_pairs lp
+         WHERE lp.is_active = true AND (
+           lp.drug_a_id = dm.id OR lp.drug_b_id = dm.id
+           OR LOWER(lp.drug_a_name) = LOWER(dm.brand_name) OR LOWER(lp.drug_b_name) = LOWER(dm.brand_name)
+           OR LOWER(lp.drug_a_name) = LOWER(dm.generic_name) OR LOWER(lp.drug_b_name) = LOWER(dm.generic_name)
+         )
+        ) as lasa_info
       FROM drug_master dm
       LEFT JOIN drug_categories dc ON dm.drug_category_id = dc.id
       WHERE dm.is_active = true AND (

@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { TallManText } from "@/components/TallManText";
 import {
   ShoppingCart, Search, Trash2, Plus, Minus, CreditCard,
   Banknote, Smartphone, Receipt, X, ScanBarcode, DollarSign,
@@ -275,7 +276,14 @@ function POSTerminal({ session }: { session: any }) {
                   onClick={() => addToCart(drug)}
                 >
                   <div>
-                    <p className="text-sm font-medium">{drug.brand_name}</p>
+                    {drug.lasa_info && drug.lasa_info.length > 0 ? (
+                      <div className="text-sm font-medium">
+                        <TallManText text={drug.lasa_info[0].tallman} className="inline" />
+                        <span className="ml-1 text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-medium">LASA</span>
+                      </div>
+                    ) : (
+                      <p className="text-sm font-medium">{drug.brand_name}</p>
+                    )}
                     <p className="text-xs text-muted-foreground">{drug.generic_name} {drug.strength && `| ${drug.strength}`}</p>
                   </div>
                   <div className="text-right">

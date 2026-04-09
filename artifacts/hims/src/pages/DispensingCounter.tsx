@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { TallManText } from "@/components/TallManText";
 import {
   Package, Search, ChevronLeft, AlertTriangle, CheckCircle,
   Clock, Printer, ScanBarcode, ClipboardCheck, Pill,
-  Users, ArrowRight, Phone, ShieldAlert, XCircle, Eye
+  Users, ArrowRight, Phone, ShieldAlert, XCircle, Eye, Shield
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -211,11 +213,78 @@ function DispenseWorkstation({
   barcodeInput, setBarcodeInput, toast,
 }: any) {
   const [counsellingChecks, setCounsellingChecks] = useState<Record<string, boolean>>({});
+  const [lasaAlerts, setLasaAlerts] = useState<any[]>([]);
+  const [lasaVerified, setLasaVerified] = useState<Record<number, boolean>>({});
+  const [lasaSecondVerify, setLasaSecondVerify] = useState("");
 
   const items = order.items || [];
   const allItemsFilled = items.every((it: any) => it.qty_dispensed > 0);
   const someItemsFilled = items.some((it: any) => it.qty_dispensed > 0);
   const allVerified = items.every((it: any) => it.barcode_verified);
+
+  const itemIds = items.map((it: any) => `${it.id}-${it.drug_master_id}-${it.brand_name}`).join(",");
+
+  useEffect(() => {
+    const checkLasa = async () => {
+      const alerts: any[] = [];
+      for (const item of items) {
+        if (!item.drug_master_id && !item.brand_name) continue;
+        try {
+          const params = item.drug_master_id
+            ? `drugId=${item.drug_master_id}`
+            : `drugName=${encodeURIComponent(item.brand_name || item.generic_name)}`;
+          const branchParam = order.branch_id ? `&branchId=${order.branch_id}` : '';
+          const res = await apiFetch(`/pharmacy/lasa/check-alert?${params}${branchParam}`);
+          if (res.hasAlerts) {
+            for (const alert of res.alerts) {
+              alerts.push({ ...alert, itemId: item.id, itemName: item.brand_name || item.generic_name });
+            }
+          }
+        } catch (err) {
+          console.error("LASA alert check failed for item:", item.brand_name, err);
+        }
+      }
+      setLasaAlerts(alerts);
+
+      if (order.id) {
+        try {
+          const verStatus = await apiFetch(`/pharmacy/lasa/verification-status?orderId=${order.id}`);
+          const verified: Record<number, boolean> = {};
+          for (const pid of verStatus.verifiedPairIds || []) {
+            verified[pid] = true;
+          }
+          setLasaVerified(verified);
+        } catch (err) {
+          console.error("LASA verification status check failed:", err);
+        }
+      }
+    };
+    if (items.length > 0) checkLasa();
+  }, [itemIds, order.id]);
+
+  const highRiskAlerts = lasaAlerts.filter(a => a.requiresSecondVerification);
+  const highRiskUnverified = highRiskAlerts.filter(a => !lasaVerified[a.pairId]);
+  const lasaBlocksDispensing = highRiskUnverified.length > 0;
+
+  const handleLasaVerify = async (pairId: number) => {
+    if (!lasaSecondVerify.trim()) {
+      toast({ title: "Verifier barcode/employee code is required", variant: "destructive" });
+      return;
+    }
+    try {
+      await apiPost("/pharmacy/lasa/verify-high-risk", {
+        orderId: order.id,
+        pairId,
+        verifierBarcode: lasaSecondVerify.trim(),
+        firstPharmacistId: order.prepared_by_id || undefined,
+      });
+      setLasaVerified(prev => ({ ...prev, [pairId]: true }));
+      setLasaSecondVerify("");
+      toast({ title: "LASA high-risk verification confirmed (server recorded)" });
+    } catch (e: any) {
+      toast({ title: e.message || "Verification failed", variant: "destructive" });
+    }
+  };
 
   const handleBarcodeScan = () => {
     if (!barcodeInput.trim()) return;
@@ -235,11 +304,14 @@ function DispenseWorkstation({
     setBarcodeInput("");
   };
 
+  const { user: authUser } = useAuth();
+  const pharmacistName = authUser?.fullName || 'Pharmacist';
+
   const handleStatusChange = (newStatus: string) => {
     const data: any = { status: newStatus };
-    if (newStatus === 'in_progress') data.prepared_by = 'Pharmacist';
-    if (newStatus === 'ready_for_pickup') data.verified_by = 'Pharmacist';
-    if (newStatus === 'dispensed' || newStatus === 'partially_dispensed') data.dispensed_by = 'Pharmacist';
+    if (newStatus === 'in_progress') data.prepared_by = pharmacistName;
+    if (newStatus === 'ready_for_pickup') data.verified_by = pharmacistName;
+    if (newStatus === 'dispensed' || newStatus === 'partially_dispensed') data.dispensed_by = pharmacistName;
     updateOrder.mutate({ id: order.id, data }, {
       onSuccess: () => toast({ title: `Status updated to ${newStatus.replace(/_/g, ' ')}` }),
     });
@@ -313,12 +385,21 @@ function DispenseWorkstation({
                   {items.map((item: any) => (
                     <tr key={item.id} className="border-t hover:bg-muted/20" data-testid={`dispense-item-${item.id}`}>
                       <td className="p-2">
-                        <p className="font-medium text-xs">{item.brand_name}</p>
+                        {(() => {
+                          const itemAlert = lasaAlerts.find(a => a.itemId === item.id);
+                          if (itemAlert) {
+                            return <TallManText text={itemAlert.currentDrugTallman} className="font-medium text-xs" />;
+                          }
+                          return <p className="font-medium text-xs">{item.brand_name}</p>;
+                        })()}
                         <p className="text-[11px] text-muted-foreground">{item.generic_name}</p>
                         {item.schedule_type && ['narcotic','psychotropic','X'].includes(item.schedule_type) && (
                           <span className="text-[10px] bg-red-100 text-red-700 px-1.5 rounded mt-0.5 inline-block">
                             Sch. {item.schedule_type}
                           </span>
+                        )}
+                        {lasaAlerts.some(a => a.itemId === item.id) && (
+                          <span className="text-[10px] bg-amber-100 text-amber-800 px-1 rounded mt-0.5 inline-block ml-1">LASA</span>
                         )}
                       </td>
                       <td className="p-2 text-xs">{item.strength || '-'}</td>
@@ -391,6 +472,54 @@ function DispenseWorkstation({
             )}
           </div>
 
+          {lasaAlerts.length > 0 && (
+            <div className="space-y-2">
+              {lasaAlerts.map((alert, idx) => (
+                <div key={idx} className={`p-3 rounded-lg border-2 ${alert.requiresSecondVerification ? 'bg-red-50 border-red-300' : 'bg-amber-50 border-amber-300'}`}>
+                  <div className="flex items-start gap-2">
+                    <Shield className={`h-5 w-5 mt-0.5 flex-shrink-0 ${alert.requiresSecondVerification ? 'text-red-600' : 'text-amber-600'}`} />
+                    <div className="flex-1">
+                      <p className={`text-sm font-semibold ${alert.requiresSecondVerification ? 'text-red-800' : 'text-amber-800'}`}>
+                        LASA Alert: <TallManText text={alert.currentDrugTallman} /> looks/sounds like <TallManText text={alert.confusableDrugTallman} />. Verify carefully.
+                      </p>
+                      <div className="flex items-center gap-2 mt-1">
+                        <span className={`text-xs px-1.5 py-0.5 rounded font-semibold ${alert.riskLevel === 'high' ? 'bg-red-200 text-red-800' : 'bg-amber-200 text-amber-800'}`}>
+                          {alert.riskLevel.toUpperCase()} RISK
+                        </span>
+                        <span className="text-xs text-muted-foreground">{alert.similarityType}</span>
+                      </div>
+                      {alert.requiresSecondVerification && !lasaVerified[alert.pairId] && (
+                        <div className="mt-2 space-y-1">
+                          <p className="text-xs text-red-700 font-medium">Second pharmacist verification required (scan employee barcode):</p>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              placeholder="Scan verifier employee barcode..."
+                              className="h-7 text-xs w-56"
+                              value={lasaSecondVerify}
+                              onChange={(e) => setLasaSecondVerify(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleLasaVerify(alert.pairId);
+                              }}
+                            />
+                            <Button size="sm" variant="outline" className="h-7 text-xs"
+                              onClick={() => handleLasaVerify(alert.pairId)}>
+                              Verify
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                      {alert.requiresSecondVerification && lasaVerified[alert.pairId] && (
+                        <div className="mt-1 flex items-center gap-1 text-xs text-green-700">
+                          <CheckCircle className="h-3.5 w-3.5" /> Second pharmacist verification complete
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-center gap-2 flex-wrap">
             {order.status === 'queued' && (
               <Button size="sm" onClick={() => handleStatusChange('in_progress')} data-testid="btn-start-dispensing">
@@ -406,8 +535,8 @@ function DispenseWorkstation({
             )}
             {(order.status === 'in_progress' || order.status === 'ready_for_pickup') && (
               <>
-                <Button size="sm" variant="default" onClick={() => handleStatusChange(allItemsFilled ? 'dispensed' : 'partially_dispensed')} disabled={!someItemsFilled} data-testid="btn-complete-dispensing">
-                  <Package className="h-4 w-4 mr-1" />{allItemsFilled ? 'Complete Dispensing' : 'Partial Dispense'}
+                <Button size="sm" variant="default" onClick={() => handleStatusChange(allItemsFilled ? 'dispensed' : 'partially_dispensed')} disabled={!someItemsFilled || lasaBlocksDispensing} data-testid="btn-complete-dispensing">
+                  <Package className="h-4 w-4 mr-1" />{lasaBlocksDispensing ? 'LASA Verification Required' : allItemsFilled ? 'Complete Dispensing' : 'Partial Dispense'}
                 </Button>
                 {order.counselling_required && !order.counselling_done && (
                   <Button size="sm" variant="outline" onClick={() => setShowCounselling(true)} data-testid="btn-counselling">
@@ -518,7 +647,14 @@ function DispenseWorkstation({
                 <div><span className="text-muted-foreground text-xs">Age:</span><p className="text-xs">{showLabel.patientAge || '-'}</p></div>
               </div>
               <div className="border-t pt-2">
-                <p className="font-bold">{showLabel.drugName}</p>
+                {showLabel.lasaTallman ? (
+                  <div>
+                    <TallManText text={showLabel.lasaTallman} className="font-bold" />
+                    <p className="text-xs text-muted-foreground">({showLabel.drugName})</p>
+                  </div>
+                ) : (
+                  <p className="font-bold">{showLabel.drugName}</p>
+                )}
                 <p className="text-xs">{showLabel.strength}</p>
               </div>
               <div className="bg-blue-50 p-2 rounded text-xs">

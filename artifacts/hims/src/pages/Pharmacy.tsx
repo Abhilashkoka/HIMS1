@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,8 @@ import PharmacyCounselling from "./PharmacyCounselling";
 import PharmacyReports from "./PharmacyReports";
 import PharmacyBranches from "./PharmacyBranches";
 import PharmacyHighAlert from "./PharmacyHighAlert";
+import PharmacyLasa from "./PharmacyLasa";
+import { TallManText } from "@/components/TallManText";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -58,7 +60,7 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
@@ -69,6 +71,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "inventory", label: "Inventory", icon: Package },
   { id: "counselling", label: "Counselling", icon: Shield },
   { id: "high-alert", label: "High-Alert Drugs", icon: AlertTriangle },
+  { id: "lasa", label: "LASA Drugs", icon: Shield },
   { id: "branches", label: "Multi-Pharmacy", icon: Building2 },
   { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
@@ -100,6 +103,12 @@ export default function Pharmacy() {
   const [tab, setTab] = useState<Tab>("prescriptions");
   const { data: stats } = useQuery({ queryKey: ["pharm-stats"], queryFn: () => apiFetch("/pharmacy/stats") });
   useQuery({ queryKey: ["pharm-drugs-list"], queryFn: () => apiFetch("/pharmacy/drugs") });
+
+  useEffect(() => {
+    const handler = () => setTab("lasa");
+    window.addEventListener("open-lasa-incident", handler);
+    return () => window.removeEventListener("open-lasa-incident", handler);
+  }, []);
 
   return (
     <div className="p-6 space-y-6">
@@ -136,6 +145,7 @@ export default function Pharmacy() {
       {tab === "inventory" && <PharmacyInventory />}
       {tab === "counselling" && <PharmacyCounselling />}
       {tab === "high-alert" && <PharmacyHighAlert />}
+      {tab === "lasa" && <PharmacyLasa />}
       {tab === "branches" && <PharmacyBranches />}
       {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}
@@ -210,6 +220,7 @@ function PrescriptionsTab() {
           ))}
         </div>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" className="text-amber-700 border-amber-300 hover:bg-amber-50" onClick={() => window.dispatchEvent(new CustomEvent('open-lasa-incident'))}><AlertTriangle className="h-4 w-4 mr-1" />Report LASA Incident</Button>
           <Button size="sm" variant="outline" onClick={() => setShowImport(true)}><Download className="h-4 w-4 mr-1" />Import from HMIS</Button>
           <Button size="sm" onClick={() => setShowNew(true)}><Plus className="h-4 w-4 mr-1" />New Prescription</Button>
         </div>
@@ -996,7 +1007,21 @@ function AddDrugDialog({ categories, onClose, onDone }: { categories: any[]; onC
 }
 
 function DrugDetailDialog({ drug, detail, onClose }: { drug: any; detail: any; onClose: () => void }) {
-  const [detailTab, setDetailTab] = useState<"details" | "interactions" | "generics" | "rack">("details");
+  const [detailTab, setDetailTab] = useState<"details" | "interactions" | "generics" | "rack" | "lasa">("details");
+  const [rackAdjWarning, setRackAdjWarning] = useState<any>(null);
+
+  const { data: lasaAlerts } = useQuery({
+    queryKey: ["drug-lasa-alerts", drug.id],
+    queryFn: () => apiFetch(`/pharmacy/lasa/check-alert?drugId=${drug.id}`),
+  });
+
+  useEffect(() => {
+    if (detailTab !== "rack" || rackAdjWarning || !detail?.rackLocations?.length || !drug.id) return;
+    const loc = detail.rackLocations[0];
+    apiFetch(`/pharmacy/lasa/check-rack-adjacency?drugId=${drug.id}&rackCode=${loc.rack_code}&shelf=${loc.shelf}`)
+      .then(res => setRackAdjWarning(res))
+      .catch(err => console.error("Rack adjacency check failed:", err));
+  }, [detailTab, drug.id, detail?.rackLocations, rackAdjWarning]);
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -1005,6 +1030,9 @@ function DrugDetailDialog({ drug, detail, onClose }: { drug: any; detail: any; o
           <DialogTitle className="flex items-center gap-2">
             <Pill className="h-5 w-5" />{drug.brand_name}
             <span className="text-sm font-normal text-muted-foreground">({drug.generic_name})</span>
+            {lasaAlerts?.hasAlerts && (
+              <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-medium">LASA</span>
+            )}
           </DialogTitle>
         </DialogHeader>
 
@@ -1014,6 +1042,7 @@ function DrugDetailDialog({ drug, detail, onClose }: { drug: any; detail: any; o
             { id: "interactions" as const, label: `Interactions (${detail?.interactions?.length || 0})` },
             { id: "generics" as const, label: `Brands (${detail?.genericBrands?.length || 0})` },
             { id: "rack" as const, label: `Rack (${detail?.rackLocations?.length || 0})` },
+            { id: "lasa" as const, label: `LASA (${lasaAlerts?.alerts?.length || 0})` },
           ].map((t) => (
             <button key={t.id} onClick={() => setDetailTab(t.id)}
               className={`flex-1 text-xs font-medium py-2 rounded-md transition ${detailTab === t.id ? "bg-background shadow-sm" : "text-muted-foreground"}`}>
@@ -1103,6 +1132,14 @@ function DrugDetailDialog({ drug, detail, onClose }: { drug: any; detail: any; o
 
         {detailTab === "rack" && (
           <div className="space-y-2">
+            {rackAdjWarning && rackAdjWarning.hasWarning && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-1">
+                <p className="text-xs font-semibold text-amber-800 flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5" /> LASA Rack Adjacency Warning</p>
+                {rackAdjWarning.warnings.map((w: any, i: number) => (
+                  <p key={i} className="text-xs text-amber-700">{w.message}</p>
+                ))}
+              </div>
+            )}
             {!detail?.rackLocations?.length ? (
               <p className="text-sm text-muted-foreground p-4 text-center">No rack locations assigned</p>
             ) : (
@@ -1116,6 +1153,42 @@ function DrugDetailDialog({ drug, detail, onClose }: { drug: any; detail: any; o
                     <span className={`text-xs px-2 py-0.5 rounded ${ZONE_COLORS[r.zone_type] || "bg-gray-100"}`}>{r.zone_type}</span>
                     {r.primary_location && <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded">Primary</span>}
                   </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {detailTab === "lasa" && (
+          <div className="space-y-2">
+            {!lasaAlerts?.alerts?.length ? (
+              <p className="text-sm text-muted-foreground p-4 text-center">No LASA pairs found for this drug</p>
+            ) : (
+              lasaAlerts.alerts.map((alert: any) => (
+                <div key={alert.pairId} className={`border rounded-lg p-3 space-y-1 ${alert.riskLevel === 'high' ? 'border-red-200 bg-red-50' : 'border-amber-200 bg-amber-50'}`}>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs px-2 py-0.5 rounded font-medium ${alert.riskLevel === 'high' ? 'bg-red-200 text-red-800' : 'bg-amber-200 text-amber-800'}`}>
+                        {alert.riskLevel.toUpperCase()} RISK
+                      </span>
+                      <span className="text-xs text-muted-foreground">{alert.similarityType}</span>
+                    </div>
+                    {alert.requiresSecondVerification && (
+                      <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded">Requires 2nd verification</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 mt-2">
+                    <div>
+                      <p className="text-xs text-muted-foreground">This drug</p>
+                      <TallManText text={alert.currentDrugTallman} className="text-sm font-medium" />
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                    <div>
+                      <p className="text-xs text-muted-foreground">Confusable with</p>
+                      <TallManText text={alert.confusableDrugTallman} className="text-sm font-medium" />
+                    </div>
+                  </div>
+                  {alert.notes && <p className="text-xs text-muted-foreground mt-1">{alert.notes}</p>}
                 </div>
               ))
             )}
