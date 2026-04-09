@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "lEE9gWGonA1vPNJfL97mA"
+uri = "file://HIMS_Inventory_Module_Features.docx"
+type = "word_document"
+title = "HIMS Inventory Module - Feature List & Workflow"

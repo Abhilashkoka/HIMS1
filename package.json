@@ -7,11 +7,15 @@
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
-    "seed": "npx tsx lib/db/src/seed.ts"
+    "seed": "npx tsx lib/db/src/seed.ts",
+    "generate:inventory-doc": "node scripts/generate-inventory-doc.mjs"
   },
   "private": true,
   "devDependencies": {
-    "typescript": "~5.9.2",
-    "prettier": "^3.8.1"
+    "prettier": "^3.8.1",
+    "typescript": "~5.9.2"
+  },
+  "dependencies": {
+    "docx": "^9.6.1"
   }
 }
