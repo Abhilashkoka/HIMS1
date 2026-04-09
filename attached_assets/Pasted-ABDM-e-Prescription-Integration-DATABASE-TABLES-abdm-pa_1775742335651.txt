@@ -1,0 +1,61 @@
+ABDM & e-Prescription Integration
+
+DATABASE TABLES:
+- abdm_patient_links (id, patient_id FK, abha_id varchar,
+  abha_address varchar, linked_at, consent_given: bool,
+  consent_expiry nullable, link_status: active | revoked)
+
+- eprescriptions_received (id, org_id, branch_id,
+  source: abdm | digilocker | telemedicine | manual_upload,
+  eprescription_id varchar nullable,
+  fhir_resource_id varchar nullable,
+  prescription_content JSON (FHIR MedicationRequest format),
+  patient_id FK nullable, doctor_name, doctor_hpr_id varchar nullable,
+  received_at, verified_at, verified_by FK → users nullable,
+  status: received | verified | linked_to_prescription | rejected)
+
+- consent_artefacts (id, patient_id FK, purpose: share | link | access,
+  hi_types JSON (array of health info types requested),
+  consent_id varchar (ABDM consent artefact ID),
+  granted_at, valid_from, valid_to,
+  status: requested | granted | denied | revoked | expired)
+
+FEATURES:
+- ABHA ID integration:
+  * Patient ABHA (Ayushman Bharat Health Account) ID capture at registration
+  * ABHA ID verification via ABDM API (GET /abdm/v1/verify-abha)
+  * Link patient's health records to ABHA ID
+  * Consent management: request patient consent to pull health records
+
+- e-Prescription import:
+  * Receive FHIR-formatted e-prescriptions from ABDM Health Records
+  * Parse FHIR MedicationRequest resources → convert to pharmacy prescription format
+  * Verify prescribing doctor's HPR (Health Professional Registry) ID
+  * Auto-populate pharmacy prescription form from FHIR data
+  * DigiLocker prescription verification: validate digitally signed prescriptions
+
+- Telemedicine prescription handling:
+  * Receive prescriptions from registered telemedicine platforms
+  * Verify doctor teleconsultation registration (Telemedicine Practice Guidelines 2020)
+  * Restrictions enforced: telemedicine cannot prescribe Schedule X drugs
+  * Telemedicine prescription dispense log separate for audit
+
+- Health record push:
+  * After dispense, push dispensing record to ABDM Health Information Exchange
+  * POST /abdm/v1/health-record/push → FHIR MedicationDispense resource
+  * Patient can view their dispensing history on ABHA app
+
+- UHI (Unified Health Interface) integration hook:
+  * Webhook endpoint: POST /api/pharmacy/uhi/prescription → receive prescription from UHI
+  * Response endpoint: POST /api/pharmacy/uhi/dispense-status → update dispense status
+
+- Reports:
+  * ABDM-linked patient % (adoption metric)
+  * e-Prescription received vs paper prescription ratio
+  * Telemedicine prescription compliance log
+
+UI:
+- ABHA ID field on patient registration with real-time verification
+- e-Prescription import screen: JSON/FHIR viewer with parsed drug list preview
+- Consent management dashboard: active consents per patient
+- ABDM integration status widget on pharmacy dashboard
