@@ -27,6 +27,12 @@ import PharmacyLasa from "./PharmacyLasa";
 import PharmacyADE from "./PharmacyADE";
 import PharmacyCrashCart from "./PharmacyCrashCart";
 import PharmacyCompounding from "./PharmacyCompounding";
+import UddDashboard from "./UddDashboard";
+import UddMedicationOrders from "./UddMedicationOrders";
+import UddCartFill from "./UddCartFill";
+import UddMar from "./UddMar";
+import UddReconciliation from "./UddReconciliation";
+import UddPrnWorkflow from "./UddPrnWorkflow";
 import { TallManText } from "@/components/TallManText";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -63,9 +69,15 @@ async function apiDelete(url: string) {
   return res.json();
 }
 
-type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding";
+type Tab = "drugs" | "categories" | "interactions" | "formulary" | "racks" | "checker" | "allergies" | "prescriptions" | "patients" | "dispensing" | "otc" | "billing" | "returns" | "inventory" | "counselling" | "reports" | "branches" | "high-alert" | "lasa" | "ade" | "crash-cart" | "compounding" | "udd-dashboard" | "udd-orders" | "udd-cart-fill" | "udd-mar" | "udd-reconciliation" | "udd-prn";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
+  { id: "udd-dashboard", label: "UDD Dashboard", icon: ClipboardList },
+  { id: "udd-orders", label: "UDD Orders", icon: Pill },
+  { id: "udd-cart-fill", label: "Cart Fill", icon: Package },
+  { id: "udd-mar", label: "MAR", icon: ClipboardList },
+  { id: "udd-reconciliation", label: "Reconciliation", icon: FileSpreadsheet },
+  { id: "udd-prn", label: "PRN Workflow", icon: Pill },
   { id: "prescriptions", label: "Prescriptions", icon: ClipboardList },
   { id: "dispensing", label: "Dispensing", icon: FileSpreadsheet },
   { id: "otc", label: "OTC Sales", icon: Eye },
@@ -106,7 +118,7 @@ const ZONE_COLORS: Record<string, string> = {
 };
 
 export default function Pharmacy() {
-  const [tab, setTab] = useState<Tab>("prescriptions");
+  const [tab, setTab] = useState<Tab>("udd-dashboard");
   const { data: stats } = useQuery({ queryKey: ["pharm-stats"], queryFn: () => apiFetch("/pharmacy/stats") });
   useQuery({ queryKey: ["pharm-drugs-list"], queryFn: () => apiFetch("/pharmacy/drugs") });
 
@@ -143,6 +155,12 @@ export default function Pharmacy() {
         ))}
       </div>
 
+      {tab === "udd-dashboard" && <UddDashboard onNavigate={(t) => setTab(t as Tab)} />}
+      {tab === "udd-orders" && <UddMedicationOrders />}
+      {tab === "udd-cart-fill" && <UddCartFill />}
+      {tab === "udd-mar" && <UddMar />}
+      {tab === "udd-reconciliation" && <UddReconciliation />}
+      {tab === "udd-prn" && <UddPrnWorkflow />}
       {tab === "prescriptions" && <PrescriptionsTab />}
       {tab === "dispensing" && <DispensingCounter />}
       {tab === "otc" && <OtcSales />}

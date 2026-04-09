@@ -17,3 +17,4 @@ export * from "./pathology";
 export * from "./hr";
 export * from "./inventory";
 export * from "./auth";
+export * from "./udd";
