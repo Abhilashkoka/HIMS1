@@ -1,0 +1,77 @@
+Pharmacovigilance & Drug Quality Complaints
+
+DATABASE TABLES:
+- drug_quality_complaints (id, org_id, branch_id, complaint_number AUTO,
+  drug_master_id FK, batch_no, manufacturer,
+  complaint_type: substandard | spurious | falsely_labelled | 
+                  falsified | counterfeit | packaging_defect | other,
+  description text, quantity_affected, 
+  complaint_source: patient | staff | internal_inspection | regulatory_alert,
+  reported_by FK → users, report_date,
+  action_taken: quarantine | return_to_vendor | destroy | under_investigation,
+  reported_to_manufacturer: bool, manufacturer_reference nullable,
+  reported_to_sdc: bool, sdc_reference nullable,
+  reported_to_cdsco: bool, cdsco_reference nullable,
+  resolution text, resolved_at,
+  status: open | under_investigation | reported | resolved | closed)
+
+- pvpi_adr_reports (id, org_id, branch_id, report_number AUTO,
+  patient_id FK, patient_age, patient_gender, patient_weight nullable,
+  suspect_drug_id FK → drug_master, batch_no, dose, frequency, route,
+  indication, therapy_start_date, therapy_end_date nullable,
+  concomitant_drugs JSON,
+  reaction_description text, reaction_start_date, reaction_end_date nullable,
+  reaction_outcome: recovered | recovering | not_recovered | 
+                    recovered_with_sequelae | fatal | unknown,
+  seriousness: serious | non_serious,
+  serious_criteria JSON (life_threatening | hospitalization | disability | 
+                         congenital_anomaly | death | other),
+  naranjo_score int, naranjo_causality: certain | probable | possible | doubtful,
+  who_causality: certain | probable_likely | possible | unlikely | 
+                 conditional | unassessable,
+  action_taken_with_drug: withdrawn | dose_reduced | not_changed | unknown,
+  rechallenge: yes | no | unknown, rechallenge_result nullable,
+  reported_by FK → users, report_date,
+  pvpi_submission_id nullable, pvpi_submitted_at nullable,
+  status: draft | submitted | acknowledged | closed)
+
+FEATURES:
+- Drug Quality Complaint workflow:
+  * Register complaint with drug, batch, nature of defect
+  * Immediate quarantine action: system flags batch across all branches
+  * Three-tier reporting:
+    1. Manufacturer notification (generate complaint letter PDF)
+    2. State Drug Controller (SDC) report (format per state requirement)
+    3. CDSCO SSFFC reporting (Substandard/Spurious/Falsely Labelled/Falsified/Counterfeit)
+  * Track response from manufacturer with expected timelines
+  * Resolution recording: batch recalled / defect acknowledged / no action
+  * Complaint closure with documentation
+
+- PvPI ADR Reporting:
+  * Full ADR report form per CDSCO/IPC PvPI format (IndividualCaseStudyReport / ICSR)
+  * Naranjo Algorithm built-in: 10-question calculator → auto-score → causality label
+  * WHO-UMC causality assessment scale
+  * Seriousness criteria checklist (any one serious criterion = serious ADR)
+  * Concomitant drugs entry with interaction cross-check
+  * PvPI portal submission preparation:
+    Generate ICSR in E2B(R3) XML format for electronic submission
+    OR generate PDF for manual submission to nearest ADR Monitoring Centre (AMC)
+  * Track AMC/PvPI acknowledgement reference numbers
+
+- Signal detection (basic):
+  * If same ADR reported 3+ times for same drug → flag as potential signal
+  * Drug-wise ADR frequency report
+  * Alert quality team for potential safety signal review
+
+- Reports:
+  * Drug quality complaint log (open + resolved)
+  * ADR report log with PvPI submission status
+  * Signal detection report (drugs with ≥3 ADR reports)
+  * Annual pharmacovigilance summary (for NABH quality review)
+
+UI:
+- Complaint registration form with manufacturer alert generation
+- Naranjo calculator: interactive questionnaire with real-time score
+- PvPI report form: structured per ICSR format with field-level help text
+- Complaint tracker: pipeline view (Open → Reported → Response Received → Resolved)
+- Signal alert dashboard widget

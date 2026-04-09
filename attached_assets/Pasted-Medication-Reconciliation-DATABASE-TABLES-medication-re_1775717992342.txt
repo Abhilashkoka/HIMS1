@@ -1,0 +1,73 @@
+Medication Reconciliation
+
+DATABASE TABLES:
+- medication_reconciliations (id, org_id, branch_id,
+  patient_id FK, admission_id FK,
+  reconciliation_type: admission | transfer | discharge,
+  reconciliation_date, performed_by FK → users,
+  reviewed_by FK → users nullable, approved_by FK → users nullable,
+  status: draft | completed | reviewed | approved)
+
+- home_medications (id, reconciliation_id FK,
+  drug_name, generic_name, drug_master_id FK nullable,
+  dose, frequency, route, indication,
+  source: patient_report | caregiver_report | discharge_summary | 
+          prescription | pharmacy_record,
+  reliability: reliable | uncertain | unverified,
+  action_at_admission: continue | discontinue | modify | substitute | hold,
+  action_reason text, action_taken_by FK → users)
+
+- reconciliation_discrepancies (id, reconciliation_id FK,
+  discrepancy_type: omission | duplication | interaction | 
+                    dose_change | therapeutic_substitution | new_drug_no_indication,
+  home_drug_id FK nullable, hospital_drug_id FK nullable,
+  description text,
+  clinical_significance: high | medium | low,
+  resolved: bool, resolution text,
+  resolved_by FK → users nullable, resolved_at nullable)
+
+FEATURES:
+- Admission Reconciliation:
+  * Pharmacist interviews patient/caregiver + reviews available records
+  * Build complete home medication list (Best Possible Medication History — BPMH)
+  * Source reliability scoring per medication
+  * Compare BPMH against newly prescribed hospital medications:
+    Auto-detect discrepancies:
+    - Omission: home medication not continued without documented reason
+    - Duplication: same drug or same class prescribed twice
+    - Interaction: home med + new hospital med interaction (links to interaction DB)
+    - Dose change: same drug but different dose without reason
+  * Discrepancy flagged → pharmacist reviews → doctor resolves with documented reason
+
+- Transfer Reconciliation:
+  * Triggered on ICU → Ward → step-down transfers
+  * Compares medication orders from sending unit vs receiving unit
+  * Highlights discontinued, modified, or newly added medications
+  * Reconciliation sign-off by receiving pharmacist and doctor
+
+- Discharge Reconciliation:
+  * Auto-generate discharge medication list:
+    - Medications to continue (with dose, frequency, duration)
+    - Medications to stop (with reason)
+    - New medications started during admission
+    - Medications modified (dose change, route change)
+  * Patient-friendly discharge medication instruction sheet:
+    - Plain language: "Take 1 tablet of Metformin 500mg twice daily after meals"
+    - Morning/Afternoon/Evening/Night visual schedule
+    - Available in English + Telugu + Hindi
+  * Discharge counselling checklist linked to discharge reconciliation
+  * Discharge summary auto-populated with reconciled medication list
+    → POST /api/ipd/discharge/{id}/medications → send to IPD discharge summary
+
+- Reconciliation quality metrics:
+  * % admissions with reconciliation completed within 24 hours (NABH target: 100%)
+  * Number of discrepancies found per admission (quality indicator)
+  * % discrepancies resolved before discharge
+  * Pharmacist reconciliation productivity report
+
+UI:
+- BPMH data entry: split screen (home medications left | hospital orders right)
+- Discrepancy flags: color-coded inline (Red = high, Orange = medium, Yellow = low)
+- Discharge medication card: print-ready A5 card with visual dose schedule
+- Reconciliation completion status on patient's IPD dashboard header
+- Pending reconciliations worklist for pharmacy team

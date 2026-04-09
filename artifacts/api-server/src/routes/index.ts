@@ -37,6 +37,7 @@ import pharmacyCrashCartRouter from "./pharmacy-crash-cart";
 import pharmacyCompoundingRouter from "./pharmacy-compounding";
 import abhaRouter from "./abha";
 import pharmacyUddRouter from "./pharmacy-udd";
+import pharmacyPvgiRouter from "./pharmacy-pvgi";
 
 const router: IRouter = Router();
 
@@ -78,5 +79,6 @@ router.use(pharmacyCrashCartRouter);
 router.use(pharmacyCompoundingRouter);
 router.use(abhaRouter);
 router.use(pharmacyUddRouter);
+router.use(pharmacyPvgiRouter);
 
 export default router;

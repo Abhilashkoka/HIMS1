@@ -27,6 +27,7 @@ import PharmacyLasa from "./PharmacyLasa";
 import PharmacyADE from "./PharmacyADE";
 import PharmacyCrashCart from "./PharmacyCrashCart";
 import PharmacyCompounding from "./PharmacyCompounding";
+import PharmacyPvgi from "./PharmacyPvgi";
 import UddDashboard from "./UddDashboard";
 import UddMedicationOrders from "./UddMedicationOrders";
 import UddCartFill from "./UddCartFill";
@@ -90,6 +91,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "ade", label: "ADE & Errors", icon: FileSpreadsheet },
   { id: "crash-cart", label: "Crash Carts", icon: Shield },
   { id: "compounding", label: "IV Compounding", icon: FlaskConical },
+  { id: "pvgi", label: "Pharmacovigilance", icon: ClipboardList },
   { id: "branches", label: "Multi-Pharmacy", icon: Building2 },
   { id: "reports", label: "Reports", icon: Eye },
   { id: "patients", label: "Patients", icon: Users },
@@ -173,6 +175,7 @@ export default function Pharmacy() {
       {tab === "ade" && <PharmacyADE />}
       {tab === "crash-cart" && <PharmacyCrashCart />}
       {tab === "compounding" && <PharmacyCompounding />}
+      {tab === "pvgi" && <PharmacyPvgi />}
       {tab === "branches" && <PharmacyBranches />}
       {tab === "reports" && <PharmacyReports />}
       {tab === "patients" && <PatientsTab />}
