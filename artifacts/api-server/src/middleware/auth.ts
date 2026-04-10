@@ -139,6 +139,15 @@ export const WRITE_ROLES: Record<string, string[]> = {
   tpa_reports: ["org_admin", "super_admin", "branch_admin", "billing_manager"],
   tpa_fraud: ["org_admin", "super_admin", "branch_admin", "billing_manager", "medical_director", "compliance_officer"],
   tpa_registration: ["org_admin", "super_admin", "branch_admin", "tpa_coordinator", "front_desk"],
+  fleet: ["org_admin", "super_admin", "branch_admin", "fleet_manager", "fleet_dispatcher", "driver"],
+  fleet_dispatch: ["org_admin", "super_admin", "branch_admin", "fleet_manager", "fleet_dispatcher"],
+  fleet_admin: ["org_admin", "super_admin", "branch_admin", "fleet_manager"],
+  fleet_billing: ["org_admin", "super_admin", "branch_admin", "fleet_manager", "billing_manager"],
+  fleet_maintenance: ["org_admin", "super_admin", "branch_admin", "fleet_manager"],
+  fleet_fuel: ["org_admin", "super_admin", "branch_admin", "fleet_manager", "driver"],
+  fleet_analytics: ["org_admin", "super_admin", "branch_admin", "fleet_manager"],
+  radiology: ["org_admin", "super_admin", "branch_admin", "radiology_admin", "radiology_technician", "doctor"],
+  radiology_admin: ["org_admin", "super_admin", "branch_admin", "radiology_admin"],
 };
 
 export function requireWriteRole(module: string) {

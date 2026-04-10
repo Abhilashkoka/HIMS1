@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
 
 const router = Router();
 
@@ -560,6 +560,515 @@ router.get("/fleet/dashboard", requireAuth, async (req: Request, res: Response) 
     const activeTransfers = await db.execute(sql`SELECT COUNT(*) AS active FROM fleet_transfer_requests WHERE status NOT IN ('completed', 'cancelled')`);
     const todayCalls = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='completed') AS completed, ROUND(AVG(dispatch_delay_mins)::numeric, 1) AS avg_response FROM fleet_emergency_calls WHERE DATE(call_received_at)=CURRENT_DATE`);
     res.json({ fleet: fleet.rows[0], drivers: drivers.rows[0], active_calls: (activeCalls.rows[0] as any).active, active_transfers: (activeTransfers.rows[0] as any).active, today_calls: todayCalls.rows[0] });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 4: TRANSPORT BOOKINGS ====================
+
+router.get("/fleet/transport-bookings", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { status, patient_id, trip_date, booking_type } = req.query;
+    let q = `SELECT b.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_transport_bookings b LEFT JOIN fleet_vehicles v ON v.id = b.vehicle_id LEFT JOIN fleet_drivers d ON d.id = b.driver_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (status) { q += ` AND b.status = $${idx++}`; params.push(status); }
+    if (patient_id) { q += ` AND b.patient_id = $${idx++}`; params.push(patient_id); }
+    if (trip_date) { q += ` AND b.trip_date = $${idx++}`; params.push(trip_date); }
+    if (booking_type) { q += ` AND b.booking_type = $${idx++}`; params.push(booking_type); }
+    q += ` ORDER BY b.trip_date DESC, b.pickup_time DESC LIMIT 200`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ bookings: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/transport-bookings/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT b.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_transport_bookings b LEFT JOIN fleet_vehicles v ON v.id = b.vehicle_id LEFT JOIN fleet_drivers d ON d.id = b.driver_id WHERE b.id=${req.params.id}`);
+    if (!result.rows.length) { res.status(404).json({ error: "Booking not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/transport-bookings", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const yr = new Date().getFullYear();
+    const branchId = b.branch_id ?? 1;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_transport_bookings WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
+    const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
+    const bookingNumber = `PTA/${yr}/${branchId}/${num}`;
+
+    const result = await db.execute(sql`INSERT INTO fleet_transport_bookings (org_id, branch_id, booking_number, booking_type, patient_id, pickup_address, pickup_lat, pickup_lng, destination_address, destination_lat, destination_lng, trip_type, trip_date, pickup_time, return_time, patient_condition, oxygen_required, attendant_required, special_equipment, notes, is_recurring, recurrence_pattern, recurrence_days, recurrence_end_date, billing_type, rate_per_km, flat_rate, estimated_distance_km, estimated_amount, requested_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${bookingNumber}, ${b.booking_type ?? "single"}, ${b.patient_id ?? null}, ${b.pickup_address}, ${b.pickup_lat ?? null}, ${b.pickup_lng ?? null}, ${b.destination_address}, ${b.destination_lat ?? null}, ${b.destination_lng ?? null}, ${b.trip_type ?? "one_way"}, ${b.trip_date}, ${b.pickup_time}, ${b.return_time ?? null}, ${b.patient_condition ?? "ambulatory"}, ${b.oxygen_required ?? false}, ${b.attendant_required ?? false}, ${b.special_equipment ?? null}, ${b.notes ?? null}, ${b.is_recurring ?? false}, ${b.recurrence_pattern ?? null}, ${b.recurrence_days ? JSON.stringify(b.recurrence_days) : null}, ${b.recurrence_end_date ?? null}, ${b.billing_type ?? "walkin"}, ${b.rate_per_km ?? null}, ${b.flat_rate ?? null}, ${b.estimated_distance_km ?? null}, ${b.estimated_amount ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+
+    if (b.is_recurring && b.recurrence_end_date) {
+      await db.execute(sql`INSERT INTO fleet_recurring_booking_series (parent_booking_id, series_start_date, series_end_date, total_trips_planned) VALUES (${(result.rows[0] as any).id}, ${b.trip_date}, ${b.recurrence_end_date}, 0)`);
+    }
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/transport-bookings/:id/status", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const validStatuses = ["booked", "confirmed", "driver_assigned", "en_route_pickup", "arrived_pickup", "patient_boarded", "en_route_destination", "arrived_destination", "completed", "cancelled", "no_show"];
+    if (!validStatuses.includes(b.status)) { res.status(400).json({ error: "Invalid status" }); return; }
+    await db.execute(sql`UPDATE fleet_transport_bookings SET status=${b.status}, vehicle_id=COALESCE(${b.vehicle_id ?? null}, vehicle_id), driver_id=COALESCE(${b.driver_id ?? null}, driver_id), actual_distance_km=COALESCE(${b.actual_distance_km ?? null}, actual_distance_km), actual_amount=COALESCE(${b.actual_amount ?? null}, actual_amount), cancellation_reason=${b.cancellation_reason ?? null} WHERE id=${req.params.id}`);
+    res.json({ message: `Booking status updated to ${b.status}` });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/transport/calculate-rate", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const rate = await db.execute(sql`SELECT * FROM fleet_rate_master WHERE service_type=${b.service_type ?? "patient_transport_oneway"} AND (vehicle_type=${b.vehicle_type ?? null} OR vehicle_type IS NULL) AND patient_category=${b.patient_category ?? "general"} AND is_active=true ORDER BY vehicle_type DESC NULLS LAST LIMIT 1`);
+    if (!rate.rows.length) { res.json({ base_charge: 0, km_charges: 0, surcharges: 0, gst: 0, total: 0, message: "No rate configured" }); return; }
+    const r = rate.rows[0] as any;
+    const distance = b.distance_km ?? 0;
+    let kmCharges = 0;
+    const freeKm = r.free_km ?? 0;
+    const chargeableKm = Math.max(0, distance - freeKm);
+    if (r.billing_model === "per_km" || r.billing_model === "base_plus_per_km") {
+      kmCharges = chargeableKm * (r.per_km_rate ?? 0);
+    }
+    const baseCharge = parseFloat(r.base_charge) || 0;
+    const subtotal = baseCharge + kmCharges;
+    const gst = r.is_gst_applicable ? subtotal * (parseFloat(r.gst_rate) / 100) : 0;
+    res.json({ base_charge: baseCharge, km_charges: kmCharges, surcharges: 0, gst: Math.round(gst * 100) / 100, total: Math.round((subtotal + gst) * 100) / 100, rate_details: r });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 5: MORTUARY TRANSPORT ====================
+
+router.get("/fleet/mortuary-transport", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { status } = req.query;
+    let q = `SELECT m.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_mortuary_transport m LEFT JOIN fleet_vehicles v ON v.id = m.vehicle_id LEFT JOIN fleet_drivers d ON d.id = m.driver_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (status) { q += ` AND m.status = $${idx++}`; params.push(status); }
+    q += ` ORDER BY m.created_at DESC LIMIT 100`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ requests: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/mortuary-transport", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const yr = new Date().getFullYear();
+    const branchId = b.branch_id ?? 1;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_mortuary_transport WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
+    const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
+    const reqNumber = `DBV/${yr}/${branchId}/${num}`;
+    const result = await db.execute(sql`INSERT INTO fleet_mortuary_transport (org_id, branch_id, request_number, request_type, patient_id, deceased_name, deceased_age, deceased_gender, death_time, death_date, death_certificate_number, is_mlc, mlc_number, next_of_kin_name, next_of_kin_relation, next_of_kin_phone, next_of_kin_id_proof_type, next_of_kin_id_number, destination_type, destination_address, destination_city, destination_state, estimated_distance_km, is_inter_state, embalming_required, requested_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${reqNumber}, ${b.request_type ?? "hospital_to_destination"}, ${b.patient_id ?? null}, ${b.deceased_name}, ${b.deceased_age ?? null}, ${b.deceased_gender ?? null}, ${b.death_time ?? null}, ${b.death_date ?? null}, ${b.death_certificate_number ?? null}, ${b.is_mlc ?? false}, ${b.mlc_number ?? null}, ${b.next_of_kin_name ?? null}, ${b.next_of_kin_relation ?? null}, ${b.next_of_kin_phone ?? null}, ${b.next_of_kin_id_proof_type ?? null}, ${b.next_of_kin_id_number ?? null}, ${b.destination_type ?? "home"}, ${b.destination_address ?? null}, ${b.destination_city ?? null}, ${b.destination_state ?? null}, ${b.estimated_distance_km ?? null}, ${b.is_inter_state ?? false}, ${b.embalming_required ?? false}, ${req.user?.userId ?? null}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/mortuary-transport/:id/clearance", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const id = req.params.id;
+    const check = await db.execute(sql`SELECT * FROM fleet_mortuary_transport WHERE id=${id}`);
+    if (!check.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
+
+    await db.execute(sql`UPDATE fleet_mortuary_transport SET death_certificate_url=COALESCE(${b.death_certificate_url ?? null}, death_certificate_url), hospital_clearance_obtained=COALESCE(${b.hospital_clearance_obtained ?? null}, hospital_clearance_obtained), hospital_clearance_by=CASE WHEN ${b.hospital_clearance_obtained ?? false} THEN ${req.user?.userId ?? null} ELSE hospital_clearance_by END, no_dues_cleared=COALESCE(${b.no_dues_cleared ?? null}, no_dues_cleared), police_noc_obtained=COALESCE(${b.police_noc_obtained ?? null}, police_noc_obtained), inter_state_permit_obtained=COALESCE(${b.inter_state_permit_obtained ?? null}, inter_state_permit_obtained), embalming_done=COALESCE(${b.embalming_done ?? null}, embalming_done), embalming_done_at=CASE WHEN ${b.embalming_done ?? null}::boolean IS TRUE THEN NOW() ELSE embalming_done_at END WHERE id=${id}`);
+
+    const updated = await db.execute(sql`SELECT * FROM fleet_mortuary_transport WHERE id=${id}`);
+    const m = updated.rows[0] as any;
+    const isMlc = m.is_mlc;
+    const isInterState = m.is_inter_state;
+    const embReq = m.embalming_required;
+
+    let allClear = m.hospital_clearance_obtained && m.no_dues_cleared;
+    if (isMlc) allClear = allClear && m.police_noc_obtained;
+    if (isInterState) allClear = allClear && m.inter_state_permit_obtained;
+    if (embReq) allClear = allClear && m.embalming_done;
+
+    if (allClear) {
+      await db.execute(sql`UPDATE fleet_mortuary_transport SET all_clearances_obtained=true, clearance_approved_by=${req.user?.userId ?? null}, clearance_approved_at=NOW(), status='clearance_approved' WHERE id=${id}`);
+    }
+
+    res.json({ all_clearances_obtained: allClear, message: allClear ? "All clearances obtained - dispatch enabled" : "Some clearances still pending" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/mortuary-transport/:id/dispatch", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const id = req.params.id;
+    const check = await db.execute(sql`SELECT all_clearances_obtained FROM fleet_mortuary_transport WHERE id=${id}`);
+    if (!check.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
+    if (!(check.rows[0] as any).all_clearances_obtained) { res.status(400).json({ error: "Cannot dispatch - not all clearances obtained (hard block)" }); return; }
+
+    await db.execute(sql`UPDATE fleet_mortuary_transport SET vehicle_id=${b.vehicle_id ?? null}, driver_id=${b.driver_id ?? null}, attendant_ids=${b.attendant_ids ? JSON.stringify(b.attendant_ids) : null}, dispatch_time=NOW(), status='dispatched', transport_charges=${b.transport_charges ?? null}, embalming_charges=${b.embalming_charges ?? null}, coffin_charges=${b.coffin_charges ?? null}, total_charges=${b.total_charges ?? null} WHERE id=${id}`);
+    if (b.vehicle_id) { await db.execute(sql`UPDATE fleet_vehicles SET status='on_trip' WHERE id=${b.vehicle_id}`); }
+    res.json({ message: "Mortuary transport dispatched" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/mortuary-transport/:id/status", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const validStatuses = ["requested", "documentation_pending", "in_transit", "delivered", "completed"];
+    if (!validStatuses.includes(b.status)) { res.status(400).json({ error: "Invalid status. Use /clearance or /dispatch endpoints for clearance_approved and dispatched." }); return; }
+    await db.execute(sql`UPDATE fleet_mortuary_transport SET status=${b.status}, actual_arrival=CASE WHEN ${b.status === "delivered"} THEN NOW() ELSE actual_arrival END WHERE id=${req.params.id}`);
+    const m = await db.execute(sql`SELECT vehicle_id FROM fleet_mortuary_transport WHERE id=${req.params.id}`);
+    if ((b.status === "completed" || b.status === "delivered") && (m.rows[0] as any)?.vehicle_id) {
+      await db.execute(sql`UPDATE fleet_vehicles SET status='available' WHERE id=${(m.rows[0] as any).vehicle_id}`);
+    }
+    res.json({ message: `Status updated to ${b.status}` });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 6: ADMIN VEHICLE BOOKINGS ====================
+
+router.get("/fleet/admin-bookings", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { status, trip_date, purpose_type } = req.query;
+    let q = `SELECT b.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_admin_bookings b LEFT JOIN fleet_vehicles v ON v.id = b.vehicle_id LEFT JOIN fleet_drivers d ON d.id = b.driver_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (status) { q += ` AND b.status = $${idx++}`; params.push(status); }
+    if (trip_date) { q += ` AND b.trip_date = $${idx++}`; params.push(trip_date); }
+    if (purpose_type) { q += ` AND b.purpose_type = $${idx++}`; params.push(purpose_type); }
+    q += ` ORDER BY b.trip_date DESC, b.departure_time DESC LIMIT 200`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ bookings: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/admin-bookings", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const yr = new Date().getFullYear();
+    const branchId = b.branch_id ?? 1;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_admin_bookings WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
+    const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
+    const bookingNumber = `AVB/${yr}/${branchId}/${num}`;
+
+    const configRes = await db.execute(sql`SELECT admin_booking_requires_approval FROM fleet_config WHERE branch_id=${branchId} LIMIT 1`);
+    const needsApproval = (configRes.rows[0] as any)?.admin_booking_requires_approval ?? true;
+    const initialStatus = needsApproval ? "pending_approval" : "approved";
+
+    const result = await db.execute(sql`INSERT INTO fleet_admin_bookings (org_id, branch_id, booking_number, requested_by, requester_department, requester_designation, purpose_type, purpose_description, trip_date, departure_time, estimated_return_time, stops, passenger_count, passenger_list, preferred_vehicle_type, is_cross_branch, destination_branch_id, requires_approval, cost_center_department, cost_center_code, status) VALUES (${b.org_id ?? 1}, ${branchId}, ${bookingNumber}, ${req.user?.userId ?? null}, ${b.requester_department ?? null}, ${b.requester_designation ?? null}, ${b.purpose_type}, ${b.purpose_description ?? null}, ${b.trip_date}, ${b.departure_time}, ${b.estimated_return_time ?? null}, ${b.stops ? JSON.stringify(b.stops) : "[]"}, ${b.passenger_count ?? 1}, ${b.passenger_list ? JSON.stringify(b.passenger_list) : null}, ${b.preferred_vehicle_type ?? null}, ${b.is_cross_branch ?? false}, ${b.destination_branch_id ?? null}, ${needsApproval}, ${b.cost_center_department ?? null}, ${b.cost_center_code ?? null}, ${initialStatus}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/admin-bookings/:id/approve", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    if (b.approved) {
+      await db.execute(sql`UPDATE fleet_admin_bookings SET status='approved', approved_by=${req.user?.userId ?? null}, approved_at=NOW(), approval_notes=${b.notes ?? null} WHERE id=${req.params.id}`);
+    } else {
+      await db.execute(sql`UPDATE fleet_admin_bookings SET status='rejected', rejected_by=${req.user?.userId ?? null}, rejection_reason=${b.reason ?? null} WHERE id=${req.params.id}`);
+    }
+    res.json({ message: b.approved ? "Booking approved" : "Booking rejected" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/admin-bookings/:id/assign", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`UPDATE fleet_admin_bookings SET vehicle_id=${b.vehicle_id ?? null}, driver_id=${b.driver_id ?? null}, assigned_by=${req.user?.userId ?? null}, assigned_at=NOW(), status='driver_assigned' WHERE id=${req.params.id}`);
+    res.json({ message: "Vehicle and driver assigned" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/admin-bookings/:id/complete", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const actualKm = b.trip_end_odometer && b.trip_start_odometer ? b.trip_end_odometer - b.trip_start_odometer : null;
+    const totalExpenses = (parseFloat(b.fuel_amount) || 0) + (parseFloat(b.toll_charges) || 0) + (parseFloat(b.parking_charges) || 0) + (parseFloat(b.other_expenses) || 0);
+    await db.execute(sql`UPDATE fleet_admin_bookings SET status='completed', trip_start_odometer=${b.trip_start_odometer ?? null}, trip_end_odometer=${b.trip_end_odometer ?? null}, actual_km=${actualKm}, actual_departure_time=${b.actual_departure_time ?? null}, actual_return_time=${b.actual_return_time ?? null}, fuel_filled=${b.fuel_filled ?? false}, fuel_litres=${b.fuel_litres ?? null}, fuel_amount=${b.fuel_amount ?? null}, toll_charges=${b.toll_charges ?? null}, parking_charges=${b.parking_charges ?? null}, other_expenses=${b.other_expenses ?? null}, total_expenses=${totalExpenses || null} WHERE id=${req.params.id}`);
+    res.json({ message: "Trip completed", actual_km: actualKm, total_expenses: totalExpenses });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 6: STAFF TRANSPORT ROUTES ====================
+
+router.get("/fleet/staff-routes", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT r.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_staff_transport_routes r LEFT JOIN fleet_vehicles v ON v.id = r.vehicle_id LEFT JOIN fleet_drivers d ON d.id = r.driver_id WHERE r.is_active=true ORDER BY r.shift_type, r.departure_time`);
+    res.json({ routes: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/staff-routes", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_staff_transport_routes WHERE branch_id=${b.branch_id ?? 1}`);
+    const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(3, "0");
+    const routeCode = `RT-${b.shift_type?.substring(0, 3).toUpperCase() || "MOR"}-${num}`;
+    const result = await db.execute(sql`INSERT INTO fleet_staff_transport_routes (org_id, branch_id, route_name, route_code, shift_type, departure_time, stops, total_distance_km, estimated_duration_mins, vehicle_id, driver_id, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.route_name}, ${routeCode}, ${b.shift_type ?? "morning"}, ${b.departure_time}, ${b.stops ? JSON.stringify(b.stops) : "[]"}, ${b.total_distance_km ?? null}, ${b.estimated_duration_mins ?? null}, ${b.vehicle_id ?? null}, ${b.driver_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/staff-trips", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { trip_date, status } = req.query;
+    let q = `SELECT t.*, r.route_name, r.route_code, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_staff_transport_trips t JOIN fleet_staff_transport_routes r ON r.id = t.route_id LEFT JOIN fleet_vehicles v ON v.id = t.vehicle_id LEFT JOIN fleet_drivers d ON d.id = t.driver_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (trip_date) { q += ` AND t.trip_date = $${idx++}`; params.push(trip_date); }
+    if (status) { q += ` AND t.status = $${idx++}`; params.push(status); }
+    q += ` ORDER BY t.trip_date DESC LIMIT 100`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ trips: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/staff-trips", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const result = await db.execute(sql`INSERT INTO fleet_staff_transport_trips (route_id, trip_date, shift_type, vehicle_id, driver_id, total_staff_expected, created_by) VALUES (${b.route_id}, ${b.trip_date}, ${b.shift_type ?? "morning"}, ${b.vehicle_id ?? null}, ${b.driver_id ?? null}, ${b.total_staff_expected ?? 0}, ${req.user?.userId ?? null}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 7: FUEL MANAGEMENT ====================
+
+router.get("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { vehicle_id, is_anomalous, date_from, date_to } = req.query;
+    let q = `SELECT f.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_fuel_logs f LEFT JOIN fleet_vehicles v ON v.id = f.vehicle_id LEFT JOIN fleet_drivers d ON d.id = f.driver_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (vehicle_id) { q += ` AND f.vehicle_id = $${idx++}`; params.push(vehicle_id); }
+    if (is_anomalous === "true") { q += ` AND f.is_anomalous = true`; }
+    if (date_from) { q += ` AND f.log_date >= $${idx++}`; params.push(date_from); }
+    if (date_to) { q += ` AND f.log_date <= $${idx++}`; params.push(date_to); }
+    q += ` ORDER BY f.log_date DESC, f.log_time DESC LIMIT 200`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ logs: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const lastFill = await db.execute(sql`SELECT odometer_at_fill FROM fleet_fuel_logs WHERE vehicle_id=${b.vehicle_id} ORDER BY log_date DESC, log_time DESC LIMIT 1`);
+    let kmSinceLastFill: number | null = null;
+    let mileageKmpl: number | null = null;
+    let mileageVariance: number | null = null;
+    let isAnomalous = false;
+    let anomalyType: string | null = null;
+
+    if (lastFill.rows.length) {
+      const lastOdo = parseFloat((lastFill.rows[0] as any).odometer_at_fill);
+      kmSinceLastFill = parseFloat(b.odometer_at_fill) - lastOdo;
+      if (kmSinceLastFill <= 0) { isAnomalous = true; if (!anomalyType) anomalyType = "fill_without_trip"; }
+      if (b.quantity_litres && b.quantity_litres > 0 && kmSinceLastFill > 0) {
+        mileageKmpl = parseFloat((kmSinceLastFill / b.quantity_litres).toFixed(2));
+        if (b.expected_mileage_kmpl && b.expected_mileage_kmpl > 0) {
+          mileageVariance = parseFloat((((mileageKmpl - b.expected_mileage_kmpl) / b.expected_mileage_kmpl) * 100).toFixed(2));
+          if (mileageVariance < -30) { isAnomalous = true; if (!anomalyType) anomalyType = "unusually_high_consumption"; }
+        }
+      }
+    }
+
+    const sameDayFill = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_fuel_logs WHERE vehicle_id=${b.vehicle_id} AND log_date=CURRENT_DATE`);
+    if (parseInt((sameDayFill.rows[0] as any).cnt) > 0) { isAnomalous = true; if (!anomalyType) anomalyType = "multiple_fills_same_day"; }
+
+    const result = await db.execute(sql`INSERT INTO fleet_fuel_logs (org_id, branch_id, vehicle_id, driver_id, fill_type, fuel_type, quantity_litres, kwh_charged, rate_per_litre, amount, odometer_at_fill, km_since_last_fill, mileage_kmpl, expected_mileage_kmpl, mileage_variance_percent, fill_station_name, fill_station_city, payment_mode, bill_number, fuel_card_number, is_anomalous, anomaly_type) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.vehicle_id}, ${b.driver_id ?? null}, ${b.fill_type ?? "full_tank"}, ${b.fuel_type ?? "diesel"}, ${b.quantity_litres ?? null}, ${b.kwh_charged ?? null}, ${b.rate_per_litre ?? null}, ${b.amount}, ${b.odometer_at_fill}, ${kmSinceLastFill}, ${mileageKmpl}, ${b.expected_mileage_kmpl ?? null}, ${mileageVariance}, ${b.fill_station_name ?? null}, ${b.fill_station_city ?? null}, ${b.payment_mode ?? "cash"}, ${b.bill_number ?? null}, ${b.fuel_card_number ?? null}, ${isAnomalous}, ${anomalyType}) RETURNING *`);
+
+    if (kmSinceLastFill === null || kmSinceLastFill > 0) {
+      await db.execute(sql`UPDATE fleet_vehicles SET current_odometer_km=${b.odometer_at_fill} WHERE id=${b.vehicle_id}`);
+    }
+
+    res.json({ ...result.rows[0], mileage_kmpl: mileageKmpl, km_since_last_fill: kmSinceLastFill, is_anomalous: isAnomalous, anomaly_type: anomalyType });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/fuel-logs/:id/review", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`UPDATE fleet_fuel_logs SET anomaly_reviewed=true, anomaly_notes=${b.notes ?? null}, reviewed_by=${req.user?.userId ?? null} WHERE id=${req.params.id}`);
+    res.json({ message: "Anomaly reviewed" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/fuel-dashboard", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const summary = await db.execute(sql`SELECT COUNT(*) AS total_logs, SUM(amount) AS total_cost, SUM(quantity_litres) AS total_litres, ROUND(AVG(mileage_kmpl)::numeric, 2) AS avg_mileage, COUNT(*) FILTER (WHERE is_anomalous=true AND anomaly_reviewed=false) AS pending_anomalies FROM fleet_fuel_logs WHERE EXTRACT(MONTH FROM log_date)=EXTRACT(MONTH FROM CURRENT_DATE) AND EXTRACT(YEAR FROM log_date)=EXTRACT(YEAR FROM CURRENT_DATE)`);
+    const byVehicle = await db.execute(sql`SELECT f.vehicle_id, v.registration_number, v.vehicle_name, COUNT(*) AS fills, SUM(f.amount) AS total_cost, SUM(f.quantity_litres) AS total_litres, ROUND(AVG(f.mileage_kmpl)::numeric, 2) AS avg_mileage FROM fleet_fuel_logs f JOIN fleet_vehicles v ON v.id = f.vehicle_id WHERE EXTRACT(MONTH FROM f.log_date)=EXTRACT(MONTH FROM CURRENT_DATE) GROUP BY f.vehicle_id, v.registration_number, v.vehicle_name ORDER BY total_cost DESC`);
+    res.json({ summary: summary.rows[0], by_vehicle: byVehicle.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 8: MAINTENANCE ====================
+
+router.get("/fleet/maintenance", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { vehicle_id, record_type } = req.query;
+    let q = `SELECT m.*, v.registration_number, v.vehicle_name FROM fleet_maintenance_records m JOIN fleet_vehicles v ON v.id = m.vehicle_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (vehicle_id) { q += ` AND m.vehicle_id = $${idx++}`; params.push(vehicle_id); }
+    if (record_type) { q += ` AND m.record_type = $${idx++}`; params.push(record_type); }
+    q += ` ORDER BY m.actual_date DESC LIMIT 200`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ records: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/maintenance", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const result = await db.execute(sql`INSERT INTO fleet_maintenance_records (org_id, branch_id, vehicle_id, record_type, scheduled_date, scheduled_km, actual_date, vendor_garage_name, vendor_address, work_description, parts_replaced, labour_cost, total_cost, invoice_number, odometer_at_service, next_service_km, next_service_date, vehicle_down_from, vehicle_available_from, downtime_days, recorded_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.vehicle_id}, ${b.record_type ?? "preventive"}, ${b.scheduled_date ?? null}, ${b.scheduled_km ?? null}, ${b.actual_date ?? null}, ${b.vendor_garage_name ?? null}, ${b.vendor_address ?? null}, ${b.work_description ?? null}, ${b.parts_replaced ? JSON.stringify(b.parts_replaced) : null}, ${b.labour_cost ?? 0}, ${b.total_cost ?? 0}, ${b.invoice_number ?? null}, ${b.odometer_at_service ?? null}, ${b.next_service_km ?? null}, ${b.next_service_date ?? null}, ${b.vehicle_down_from ?? null}, ${b.vehicle_available_from ?? null}, ${b.downtime_days ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+
+    if (b.next_service_date || b.next_service_km) {
+      await db.execute(sql`UPDATE fleet_vehicles SET last_service_date=${b.actual_date ?? null}, next_service_due_date=${b.next_service_date ?? null}, next_service_due_km=${b.next_service_km ?? null}, current_odometer_km=COALESCE(${b.odometer_at_service ?? null}, current_odometer_km) WHERE id=${b.vehicle_id}`);
+    }
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/breakdowns", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { status, vehicle_id } = req.query;
+    let q = `SELECT b.*, v.registration_number, v.vehicle_name FROM fleet_breakdown_reports b JOIN fleet_vehicles v ON v.id = b.vehicle_id WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (status) { q += ` AND b.status = $${idx++}`; params.push(status); }
+    if (vehicle_id) { q += ` AND b.vehicle_id = $${idx++}`; params.push(vehicle_id); }
+    q += ` ORDER BY b.breakdown_date DESC LIMIT 100`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ reports: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/breakdowns", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const result = await db.execute(sql`INSERT INTO fleet_breakdown_reports (org_id, vehicle_id, call_id, trip_id, breakdown_location, breakdown_lat, breakdown_lng, reported_by, breakdown_type, description) VALUES (${b.org_id ?? 1}, ${b.vehicle_id}, ${b.call_id ?? null}, ${b.trip_id ?? null}, ${b.breakdown_location ?? null}, ${b.breakdown_lat ?? null}, ${b.breakdown_lng ?? null}, ${req.user?.userId ?? null}, ${b.breakdown_type ?? "other"}, ${b.description ?? null}) RETURNING *`);
+    await db.execute(sql`UPDATE fleet_vehicles SET status='maintenance', grounded_reason='Breakdown reported' WHERE id=${b.vehicle_id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/breakdowns/:id/resolve", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`UPDATE fleet_breakdown_reports SET status='resolved', resolution=${b.resolution ?? null}, resolved_at=NOW(), maintenance_record_id=${b.maintenance_record_id ?? null}, relief_vehicle_dispatched=${b.relief_vehicle_dispatched ?? false}, relief_vehicle_id=${b.relief_vehicle_id ?? null} WHERE id=${req.params.id}`);
+    const report = await db.execute(sql`SELECT vehicle_id FROM fleet_breakdown_reports WHERE id=${req.params.id}`);
+    if (report.rows.length && b.restore_vehicle) {
+      await db.execute(sql`UPDATE fleet_vehicles SET status='available', grounded_reason=NULL WHERE id=${(report.rows[0] as any).vehicle_id}`);
+    }
+    res.json({ message: "Breakdown resolved" });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/document-compliance", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT id, vehicle_number, registration_number, vehicle_name, fleet_type, vehicle_type, status, insurance_valid_upto, fitness_valid_upto, puc_valid_upto, permit_valid_upto, drug_license_valid_upto FROM fleet_vehicles WHERE is_active=true ORDER BY LEAST(COALESCE(insurance_valid_upto, '2099-12-31'), COALESCE(fitness_valid_upto, '2099-12-31'), COALESCE(puc_valid_upto, '2099-12-31'), COALESCE(permit_valid_upto, '2099-12-31'))`);
+    res.json({ vehicles: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 9: RATE MASTER & INVOICES ====================
+
+router.get("/fleet/rate-master", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT * FROM fleet_rate_master WHERE is_active=true ORDER BY service_type, vehicle_type, patient_category`);
+    res.json({ rates: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/rate-master", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const result = await db.execute(sql`INSERT INTO fleet_rate_master (org_id, branch_id, service_type, vehicle_type, patient_category, billing_model, base_charge, per_km_rate, minimum_km, free_km, after_hours_surcharge_percent, after_hours_from, after_hours_to, is_gst_applicable, gst_rate) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.service_type}, ${b.vehicle_type ?? null}, ${b.patient_category ?? "general"}, ${b.billing_model ?? "flat_rate"}, ${b.base_charge ?? 0}, ${b.per_km_rate ?? null}, ${b.minimum_km ?? null}, ${b.free_km ?? null}, ${b.after_hours_surcharge_percent ?? 0}, ${b.after_hours_from ?? "22:00"}, ${b.after_hours_to ?? "06:00"}, ${b.is_gst_applicable ?? true}, ${b.gst_rate ?? 18}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/fleet/rate-master/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`UPDATE fleet_rate_master SET service_type=COALESCE(${b.service_type ?? null}, service_type), vehicle_type=COALESCE(${b.vehicle_type ?? null}, vehicle_type), patient_category=COALESCE(${b.patient_category ?? null}, patient_category), billing_model=COALESCE(${b.billing_model ?? null}, billing_model), base_charge=COALESCE(${b.base_charge ?? null}, base_charge), per_km_rate=${b.per_km_rate ?? null}, minimum_km=${b.minimum_km ?? null}, free_km=${b.free_km ?? null}, after_hours_surcharge_percent=COALESCE(${b.after_hours_surcharge_percent ?? null}, after_hours_surcharge_percent), is_gst_applicable=COALESCE(${b.is_gst_applicable ?? null}, is_gst_applicable), gst_rate=COALESCE(${b.gst_rate ?? null}, gst_rate), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
+    const result = await db.execute(sql`SELECT * FROM fleet_rate_master WHERE id=${req.params.id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/invoices", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { payment_status, invoice_type } = req.query;
+    let q = `SELECT * FROM fleet_invoices WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (payment_status) { q += ` AND payment_status = $${idx++}`; params.push(payment_status); }
+    if (invoice_type) { q += ` AND invoice_type = $${idx++}`; params.push(invoice_type); }
+    q += ` ORDER BY created_at DESC LIMIT 200`;
+    const result = await db.execute(sql.raw(q, params));
+    res.json({ invoices: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/fleet/invoices", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const yr = new Date().getFullYear();
+    const branchId = b.branch_id ?? 1;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_invoices WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
+    const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(6, "0");
+    const invoiceNumber = `FINV/${yr}/${branchId}/${num}`;
+    const result = await db.execute(sql`INSERT INTO fleet_invoices (org_id, branch_id, invoice_number, invoice_type, patient_id, corporate_account_id, tpa_id, call_id, booking_id, transfer_id, service_description, distance_km, base_charge, km_charges, surcharges, gst_amount, total_amount, billing_posted_to, payment_status) VALUES (${b.org_id ?? 1}, ${branchId}, ${invoiceNumber}, ${b.invoice_type ?? "patient"}, ${b.patient_id ?? null}, ${b.corporate_account_id ?? null}, ${b.tpa_id ?? null}, ${b.call_id ?? null}, ${b.booking_id ?? null}, ${b.transfer_id ?? null}, ${b.service_description ?? null}, ${b.distance_km ?? null}, ${b.base_charge ?? 0}, ${b.km_charges ?? 0}, ${b.surcharges ?? 0}, ${b.gst_amount ?? 0}, ${b.total_amount}, ${b.billing_posted_to ?? "direct_payment"}, 'pending') RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 10: ANALYTICS ====================
+
+router.get("/fleet/analytics/emergency-response", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { date_from, date_to } = req.query;
+    const from = date_from || new Date(new Date().setDate(new Date().getDate() - 30)).toISOString().split("T")[0];
+    const to = date_to || new Date().toISOString().split("T")[0];
+    const result = await db.execute(sql`SELECT DATE(call_received_at) AS date, COUNT(*) AS total_calls, COUNT(*) FILTER (WHERE severity='P1_critical') AS p1, COUNT(*) FILTER (WHERE severity='P2_urgent') AS p2, COUNT(*) FILTER (WHERE severity='P3_non_urgent') AS p3, COUNT(*) FILTER (WHERE status='completed') AS completed, ROUND(AVG(dispatch_delay_mins)::numeric, 1) AS avg_response_mins, COUNT(*) FILTER (WHERE dispatch_target_met=false) AS breaches FROM fleet_emergency_calls WHERE DATE(call_received_at) BETWEEN ${from} AND ${to} GROUP BY DATE(call_received_at) ORDER BY date`);
+    res.json({ data: result.rows, from, to });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/analytics/utilization", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const vehicles = await db.execute(sql`SELECT * FROM (SELECT v.id, v.vehicle_number, v.registration_number, v.vehicle_name, v.vehicle_type, v.fleet_type, (SELECT COUNT(*) FROM fleet_emergency_calls WHERE dispatched_vehicle_id=v.id) AS emergency_trips, (SELECT COUNT(*) FROM fleet_transport_bookings WHERE vehicle_id=v.id AND status='completed') AS transport_trips, (SELECT COUNT(*) FROM fleet_admin_bookings WHERE vehicle_id=v.id AND status='completed') AS admin_trips, v.current_odometer_km, (SELECT SUM(total_cost) FROM fleet_maintenance_records WHERE vehicle_id=v.id) AS maintenance_cost, (SELECT SUM(amount) FROM fleet_fuel_logs WHERE vehicle_id=v.id) AS fuel_cost FROM fleet_vehicles v WHERE v.is_active=true) sub ORDER BY (emergency_trips::int + transport_trips::int + admin_trips::int) DESC`);
+    res.json({ vehicles: vehicles.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/analytics/driver-performance", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT d.id, d.driver_number, d.first_name, d.last_name, d.total_trips, d.total_km_driven, d.total_emergency_trips, d.status, (SELECT ROUND(AVG(f.mileage_kmpl)::numeric, 2) FROM fleet_fuel_logs f WHERE f.driver_id=d.id) AS avg_fuel_efficiency, (SELECT COUNT(*) FROM fleet_breakdown_reports b WHERE b.reported_by=d.id) AS breakdowns_reported FROM fleet_drivers d WHERE d.is_active=true ORDER BY d.total_trips DESC`);
+    res.json({ drivers: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/analytics/maintenance-cost", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`SELECT v.id, v.registration_number, v.vehicle_name, v.vehicle_type, COUNT(m.id) AS service_count, SUM(m.total_cost) AS total_cost, SUM(m.labour_cost) AS total_labour, SUM(m.downtime_days) AS total_downtime, ROUND(SUM(m.total_cost) / NULLIF(v.current_odometer_km, 0) * 1000, 2) AS cost_per_1000km FROM fleet_vehicles v LEFT JOIN fleet_maintenance_records m ON m.vehicle_id = v.id WHERE v.is_active=true GROUP BY v.id ORDER BY total_cost DESC NULLS LAST`);
+    res.json({ vehicles: result.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/fleet/analytics/fuel", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const monthly = await db.execute(sql`SELECT TO_CHAR(log_date, 'YYYY-MM') AS month, SUM(amount) AS total_cost, SUM(quantity_litres) AS total_litres, ROUND(AVG(mileage_kmpl)::numeric, 2) AS avg_mileage, COUNT(*) FILTER (WHERE is_anomalous=true) AS anomalies FROM fleet_fuel_logs GROUP BY TO_CHAR(log_date, 'YYYY-MM') ORDER BY month DESC LIMIT 12`);
+    res.json({ monthly: monthly.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// ==================== STAGE 10: GPS ====================
+
+router.post("/fleet/gps/update", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`INSERT INTO fleet_vehicle_location_log (vehicle_id, lat, lng, speed, heading, trip_id) VALUES (${b.vehicle_id}, ${b.lat}, ${b.lng}, ${b.speed ?? null}, ${b.heading ?? null}, ${b.trip_id ?? null})`);
+    await db.execute(sql`UPDATE fleet_vehicles SET current_location_lat=${b.lat}, current_location_lng=${b.lng}, last_gps_update=NOW() WHERE id=${b.vehicle_id}`);
+    res.json({ message: "Location updated" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 

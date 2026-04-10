@@ -13,7 +13,12 @@ import {
   Phone, MapPin, AlertTriangle, Shield, Activity, Settings2, Save,
   ChevronRight, Siren, Radio, Heart, ClipboardCheck, ArrowRight,
   UserPlus, FileText, Ambulance, Car, Navigation, Eye, Stethoscope,
+  Fuel, Wrench, DollarSign, BarChart3, Skull, Bus, Calendar,
 } from "lucide-react";
+import {
+  TransportBookingsTab, MortuaryTransportTab, AdminBookingsTab,
+  FuelManagementTab, MaintenanceTab, FleetBillingTab, FleetAnalyticsTab,
+} from "./FleetExtended";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
 
@@ -1033,13 +1038,20 @@ export default function Fleet() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="flex-wrap">
+        <TabsList className="flex-wrap h-auto gap-1">
           <TabsTrigger value="dashboard" className="text-xs"><Activity className="w-3.5 h-3.5 mr-1" />Dashboard</TabsTrigger>
           <TabsTrigger value="vehicles" className="text-xs"><Truck className="w-3.5 h-3.5 mr-1" />Vehicles</TabsTrigger>
           <TabsTrigger value="drivers" className="text-xs"><Users className="w-3.5 h-3.5 mr-1" />Drivers</TabsTrigger>
           <TabsTrigger value="crew" className="text-xs"><Stethoscope className="w-3.5 h-3.5 mr-1" />Crew</TabsTrigger>
-          <TabsTrigger value="dispatch" className="text-xs"><Siren className="w-3.5 h-3.5 mr-1" />Emergency Dispatch</TabsTrigger>
+          <TabsTrigger value="dispatch" className="text-xs"><Siren className="w-3.5 h-3.5 mr-1" />Emergency</TabsTrigger>
           <TabsTrigger value="transfers" className="text-xs"><Navigation className="w-3.5 h-3.5 mr-1" />Transfers</TabsTrigger>
+          <TabsTrigger value="transport" className="text-xs"><Calendar className="w-3.5 h-3.5 mr-1" />Transport</TabsTrigger>
+          <TabsTrigger value="mortuary" className="text-xs"><Skull className="w-3.5 h-3.5 mr-1" />Mortuary</TabsTrigger>
+          <TabsTrigger value="admin" className="text-xs"><Bus className="w-3.5 h-3.5 mr-1" />Admin Fleet</TabsTrigger>
+          <TabsTrigger value="fuel" className="text-xs"><Fuel className="w-3.5 h-3.5 mr-1" />Fuel</TabsTrigger>
+          <TabsTrigger value="maintenance" className="text-xs"><Wrench className="w-3.5 h-3.5 mr-1" />Maintenance</TabsTrigger>
+          <TabsTrigger value="billing" className="text-xs"><DollarSign className="w-3.5 h-3.5 mr-1" />Billing</TabsTrigger>
+          <TabsTrigger value="analytics" className="text-xs"><BarChart3 className="w-3.5 h-3.5 mr-1" />Analytics</TabsTrigger>
           <TabsTrigger value="config" className="text-xs"><Settings2 className="w-3.5 h-3.5 mr-1" />Config</TabsTrigger>
         </TabsList>
 
@@ -1049,6 +1061,13 @@ export default function Fleet() {
         <TabsContent value="crew"><CrewTab /></TabsContent>
         <TabsContent value="dispatch"><EmergencyDispatch /></TabsContent>
         <TabsContent value="transfers"><TransfersTab /></TabsContent>
+        <TabsContent value="transport"><TransportBookingsTab /></TabsContent>
+        <TabsContent value="mortuary"><MortuaryTransportTab /></TabsContent>
+        <TabsContent value="admin"><AdminBookingsTab /></TabsContent>
+        <TabsContent value="fuel"><FuelManagementTab /></TabsContent>
+        <TabsContent value="maintenance"><MaintenanceTab /></TabsContent>
+        <TabsContent value="billing"><FleetBillingTab /></TabsContent>
+        <TabsContent value="analytics"><FleetAnalyticsTab /></TabsContent>
         <TabsContent value="config"><FleetConfigTab /></TabsContent>
       </Tabs>
     </div>

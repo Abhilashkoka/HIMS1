@@ -98,6 +98,11 @@ export const ROLES = [
   "lab_tech",
   "store_keeper",
   "accountant",
+  "fleet_manager",
+  "fleet_dispatcher",
+  "driver",
+  "radiology_admin",
+  "radiology_technician",
 ] as const;
 
 export type UserRole = (typeof ROLES)[number];
@@ -105,9 +110,9 @@ export type UserRole = (typeof ROLES)[number];
 export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   org_admin: ["*"],
   super_admin: ["*"],
-  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration"],
-  branch_manager: ["dashboard", "patients", "opd", "ipd", "appointments", "inventory", "pharmacy", "hr", "billing", "ot"],
-  billing_manager: ["dashboard", "billing", "patients", "ipd", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_reports", "tpa_preauth", "tpa_fraud"],
+  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration", "fleet", "fleet_dispatch", "fleet_admin", "fleet_billing", "fleet_maintenance", "fleet_fuel", "fleet_analytics", "radiology_admin"],
+  branch_manager: ["dashboard", "patients", "opd", "ipd", "appointments", "inventory", "pharmacy", "hr", "billing", "ot", "fleet", "fleet_analytics"],
+  billing_manager: ["dashboard", "billing", "patients", "ipd", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_reports", "tpa_preauth", "tpa_fraud", "fleet_billing"],
   compliance_officer: ["dashboard", "inventory", "pharmacy", "settings"],
   tpa_coordinator: ["dashboard", "tpa_preauth", "tpa_claims", "tpa_registration"],
   billing_executive: ["dashboard", "billing", "tpa_billing"],
@@ -122,10 +127,15 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   senior_pharmacist: ["dashboard", "prescriptions", "inventory", "pharmacy"],
   pharmacy_technician: ["dashboard", "inventory", "pharmacy"],
   billing_cashier: ["dashboard", "billing", "pharmacy"],
-  auditor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration"],
+  auditor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration", "fleet", "fleet_analytics"],
   lab_tech: ["dashboard", "pathology", "radiology", "lab_reports"],
   store_keeper: ["dashboard", "inventory", "pharmacy"],
   accountant: ["dashboard", "billing", "hr"],
+  fleet_manager: ["dashboard", "fleet", "fleet_dispatch", "fleet_admin", "fleet_billing", "fleet_maintenance", "fleet_fuel", "fleet_analytics"],
+  fleet_dispatcher: ["dashboard", "fleet", "fleet_dispatch"],
+  driver: ["dashboard", "fleet"],
+  radiology_admin: ["dashboard", "radiology", "radiology_admin", "patients"],
+  radiology_technician: ["dashboard", "radiology", "patients"],
 };
 
 export const insertAuthBranchSchema = createInsertSchema(authBranchesTable).omit({ id: true, createdAt: true });
