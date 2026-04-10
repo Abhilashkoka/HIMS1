@@ -39,6 +39,7 @@ The frontend features a Swiss minimalist design, employing a pastel color palett
 - **Patient Insurance & TPA Management**: Handles patient insurance registration, policy verification, pre-authorization management, cashless billing, claim submission, accounts receivable, and TPA reports/analytics.
 - **Fraud Detection & Audit Controls**: Automated fraud detection, manual reporting, alert investigation workflow, immutable audit trails, and bill amendment controls.
 - **Emergency Drug & Crash Cart Management**: Manages inventory, daily checks, seal management, and compliance for crash carts.
+- **Blood Bank Management (Stage 1)**: At `/blood-bank` with 7 tabs: Configuration (DCGI license, NHVP, e-Rakt Kosh), Components (9 seeded), Blood Groups (8 with stock thresholds), TTI Tests (10: 5 mandatory + 5 optional), Storage Equipment (calibration/temp tracking), Deferrals (20 seeded NBTC/WHO criteria), Compatibility Matrix (8x8 visual grid). 8 DB tables. Backend: `blood-bank.ts`. Sidebar: Droplets icon.
 
 # External Dependencies
 

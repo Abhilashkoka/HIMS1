@@ -1,0 +1,601 @@
+Build a full-stack Blood Bank Management System (BBMS) as a new module 
+integrated into the existing HMIS application built in Node.js + Express + 
+React + PostgreSQL + Sequelize. Do NOT rebuild any existing modules.
+
+The blood bank module must enforce a strict CHAIN OF CUSTODY — every unit 
+of blood must be traceable from donor vein to patient vein with zero gaps.
+All safety rules are HARD BLOCKS — they cannot be bypassed except by 
+blood_bank_officer with mandatory reason logging.
+
+Build stage by stage. Confirm completion before proceeding to next stage.
+
+---
+
+## CORE SAFETY RULES (enforce throughout all stages):
+
+RULE 1: No blood unit can be issued without ALL 5 TTI tests completed 
+        and ALL results NON-REACTIVE
+RULE 2: No blood unit can be issued without a COMPATIBLE crossmatch result
+RULE 3: No unit with status QUARANTINE, REACTIVE, DISCARDED, or EXPIRED 
+        can be selected for issue — hard block
+RULE 4: FIFO (First In First Out by expiry date) enforced on all issues
+RULE 5: Permanently deferred donors cannot register for donation — hard block
+RULE 6: Every transfusion reaction must be investigated before case closure
+RULE 7: e-Rakt Kosh sync must run daily — failure triggers alert to blood_bank_officer
+RULE 8: Temperature log gap > 4 hours triggers cold chain breach alert
+RULE 9: Donation number is immutable after creation — never edited or reused
+RULE 10: All TTI reactive unit disposals require blood_bank_officer sign-off
+
+---
+
+## STAGE 1: Master Setup & Configuration
+
+DATABASE TABLES:
+- blood_bank_config (id, org_id, branch_id,
+  blood_bank_name, dcgi_license_number, license_valid_upto,
+  nhvp_enrollment_number,
+  eraktkosh_facility_id, eraktkosh_api_key_encrypted,
+  blood_bank_officer_id FK → users,
+  quality_officer_id FK → users,
+  medical_officer_id FK → users,
+  address, phone, email,
+  has_component_facility: bool,
+  has_apheresis: bool,
+  has_nat_testing: bool,
+  license_document_url,
+  is_active: bool)
+
+- blood_components (id, component_code, component_name,
+  component_type: whole_blood | PRBC | FFP | platelet_concentrate |
+                  cryoprecipitate | buffy_coat | platelet_apheresis |
+                  plasma_apheresis | granulocyte_concentrate,
+  storage_temp_min_celsius: decimal,
+  storage_temp_max_celsius: decimal,
+  storage_equipment_type: refrigerator | freezer | platelet_agitator | room_temp,
+  shelf_life_days: int,
+  volume_ml_min: int, volume_ml_max: int,
+  requires_agitation: bool,
+  component_code_suffix: varchar (R for PRBC, P for FFP, T for PC, C for Cryo),
+  is_active: bool)
+
+- blood_groups (id, abo_group: A | B | AB | O,
+  rh_factor: positive | negative,
+  full_label: varchar (e.g., A+, O-),
+  is_universal_donor: bool,
+  is_universal_recipient: bool,
+  minimum_stock_alert: int,
+  critical_stock_alert: int)
+
+- tti_tests (id, test_code, test_name,
+  test_type: HIV | HBsAg | HCV | VDRL | malaria | HTLV | CMV | NAT_HIV |
+             NAT_HBV | NAT_HCV,
+  is_mandatory: bool,
+  kit_name, manufacturer, lot_number,
+  interpretation_reactive: varchar,
+  interpretation_non_reactive: varchar,
+  result_type: reactive_non_reactive | titre | qualitative,
+  is_active: bool)
+
+- storage_equipment (id, branch_id, equipment_code AUTO,
+  equipment_name, equipment_type: blood_bank_refrigerator | 
+    platelet_agitator | ultra_low_freezer | liquid_nitrogen | cryo_freezer,
+  location_description,
+  temp_min_celsius: decimal, temp_max_celsius: decimal,
+  capacity_units: int, current_occupancy: int,
+  last_calibration_date, calibration_due_date,
+  amc_vendor, amc_valid_upto,
+  is_active: bool)
+
+- temp_monitoring_config (id, equipment_id FK,
+  monitoring_type: manual | sensor,
+  manual_log_frequency_hours: int (default 4),
+  sensor_device_id varchar nullable,
+  alert_delay_minutes: int (how long before triggering alert after breach))
+
+- deferral_master (id, deferral_code AUTO,
+  deferral_type: permanent | temporary,
+  deferral_reason,
+  category: TTI_reactive | medical_condition | medication | 
+            travel | lifestyle | low_hb | recent_procedure | pregnancy |
+            recent_vaccination | recent_tattoo | other,
+  deferral_period_days: int nullable (null for permanent),
+  applicable_gender: all | male | female,
+  description text,
+  regulatory_reference text,
+  is_active: bool)
+
+- compatibility_matrix (id, patient_blood_group_id FK → blood_groups,
+  donor_component_blood_group_id FK → blood_groups,
+  component_type varchar,
+  is_compatible: bool,
+  is_preferred: bool,
+  notes text)
+
+FEATURES:
+- Blood bank configuration: DCGI license, NHVP enrollment, 
+  e-Rakt Kosh facility ID and API key (encrypted)
+- Blood component master with storage requirements per component
+- Blood group master with minimum and critical stock thresholds per group
+- TTI test master: 5 mandatory + optional (HTLV, CMV, NAT)
+- Storage equipment register with calibration tracking
+- Temperature monitoring configuration per equipment
+- Deferral master: seeded with standard NBTC/WHO deferral criteria
+- Blood group compatibility matrix (ABO/Rh compatibility for each component type)
+- DCGI license expiry alert: 90/60/30 days before expiry
+- Calibration due alerts: 30 days before calibration due
+
+UI:
+- Blood bank configuration panel (one-time setup wizard)
+- Blood group stock threshold matrix (editable grid: group × component × min/critical)
+- Storage equipment list with calibration status and current occupancy
+- Deferral master: searchable list with add/edit
+- Compatibility matrix viewer (visual grid — green=compatible, red=incompatible)
+
+---
+
+## STAGE 2: Donor Management
+
+DATABASE TABLES:
+- donors (id, org_id, branch_id,
+  donor_number AUTO (format: DNR/YYYY/BRANCH/NNNN),
+  first_name, last_name, date_of_birth, age, gender,
+  blood_group_id FK → blood_groups,
+  phone, alternate_phone, email,
+  address, city, state, pincode,
+  id_proof_type: aadhaar | voter_id | pan | passport | driving_license,
+  id_proof_number, id_proof_url,
+  occupation, employer,
+  donor_type: voluntary | replacement | apheresis | directed,
+  registration_date,
+  total_donations: int,
+  last_donation_date nullable,
+  next_eligible_date nullable,
+  deferral_status: eligible | temporarily_deferred | permanently_deferred,
+  deferral_id FK → deferral_master nullable,
+  deferral_start_date nullable,
+  deferral_end_date nullable,
+  deferral_reason text nullable,
+  is_active: bool,
+  created_by, created_at)
+
+- donor_health_questionnaire (id, donor_id FK, donation_id FK nullable,
+  questionnaire_date,
+  q_recent_illness: bool, q_illness_details text nullable,
+  q_recent_medications: bool, q_medication_details text nullable,
+  q_recent_surgery: bool, q_surgery_details text nullable,
+  q_recent_vaccination: bool, q_vaccine_details text nullable,
+  q_recent_tattoo_piercing: bool,
+  q_travel_history: bool, q_travel_details text nullable,
+  q_risk_behaviour: bool,
+  q_pregnancy_breastfeeding: bool,
+  q_previous_transfusion: bool, q_transfusion_details text nullable,
+  q_chronic_illness: bool, q_illness_list text nullable,
+  q_blood_disorder: bool,
+  q_tti_positive_history: bool,
+  overall_eligible: bool,
+  assessed_by FK → users,
+  completed_at)
+
+- donor_pre_screening (id, donor_id FK, donation_id FK nullable,
+  screening_date, screening_time,
+  haemoglobin_gdl: decimal, hb_method: copper_sulphate | cuvette | analyzer,
+  blood_pressure_systolic: int, blood_pressure_diastolic: int,
+  pulse_rate: int, pulse_rhythm: regular | irregular,
+  body_temperature_celsius: decimal,
+  body_weight_kg: decimal,
+  age_at_donation: int,
+  hb_eligible: bool,
+  bp_eligible: bool,
+  pulse_eligible: bool,
+  temp_eligible: bool,
+  weight_eligible: bool,
+  overall_eligible: bool,
+  deferral_id FK → deferral_master nullable,
+  screened_by FK → users)
+
+- donor_adverse_events (id, donor_id FK, donation_id FK,
+  event_type: vasovagal_mild | vasovagal_moderate | vasovagal_severe |
+              haematoma | nerve_injury | arterial_puncture |
+              citrate_reaction | other,
+  onset_time: during_collection | immediate_post | delayed,
+  description text,
+  management_given text,
+  outcome: recovered_fully | recovered_with_sequelae | referred_to_doctor,
+  reported_by FK → users,
+  event_date,
+  follow_up_required: bool,
+  follow_up_notes text nullable)
+
+- donor_camps (id, org_id, branch_id,
+  camp_number AUTO, camp_name,
+  organizer_name, organizer_contact,
+  venue, city, state,
+  camp_date, camp_start_time, camp_end_time,
+  target_units: int, collected_units: int,
+  team_members JSON (array of user_ids),
+  equipment_checklist JSON,
+  status: planned | in_progress | completed | cancelled,
+  notes text)
+
+FEATURES:
+- Donor registration:
+  * New donor: full registration with ID proof upload
+  * Returning donor: search by phone / donor number / ID proof number
+  * Auto-check: is donor permanently deferred? → HARD BLOCK with reason shown
+  * Auto-check: is donor within temporary deferral period? → HARD BLOCK 
+    with eligible-again date shown
+
+- Donor Health Questionnaire (DHQ):
+  * Digital form with Yes/No questions per NBTC guidelines
+  * Any YES answer triggers review popup with deferral guidance
+  * Risk behaviour questions: confidential mode (screen privacy)
+  * Medical staff review and sign-off
+  * Auto-deferral suggestion based on responses
+
+- Pre-donation screening:
+  * Enter Hb, BP, pulse, temperature, weight
+  * System auto-checks against eligibility criteria:
+    Hb: ≥12.5 (F), ≥13.0 (M) → auto-flag if below
+    BP: systolic 100–180, diastolic 60–100
+    Pulse: 60–100 regular
+    Temp: ≤37.5°C
+    Weight: ≥45 kg
+    Age: 18–65
+  * Any parameter out of range → INELIGIBLE flag with specific reason
+  * If all parameters OK → ELIGIBLE → proceed to collection
+
+- Deferral management:
+  * Apply deferral with type, reason, duration
+  * Temporary deferral: next_eligible_date auto-calculated
+  * Permanent deferral: donor flagged permanently
+  * Deferral letter auto-generated (for permanent deferrals)
+  * Deferral list: review and reinstate temporary deferrals when eligible
+
+- Donation history per donor:
+  * All donations with dates, components, TTI results summary
+  * Adverse events history
+  * Next eligible date prominently shown
+  * Total donations count + lifetime volume donated
+
+- Camp management:
+  * Plan camp with venue, date, team
+  * Equipment and supply checklist
+  * All donations from camp linked to camp record
+  * Camp report: target vs achieved, deferrals, adverse events
+
+- Donor communication:
+  * SMS/WhatsApp: thank you message after donation
+  * Reminder when approaching next eligible date
+  * Birthday message (goodwill for voluntary donors)
+  * Blood camp invitation to regular donors
+
+UI:
+- Donor registration form with real-time deferral check
+- DHQ digital form: question-by-question flow with conditional follow-ups
+- Pre-screening form: parameter entry with live eligibility indicators 
+  (green tick / red cross per parameter)
+- Donor profile page: tabs for Personal | Donations | Deferrals | 
+  Adverse Events | Communication History
+- Deferral management screen with reinstatement workflow
+- Camp dashboard: planned | active | completed with stats
+
+---
+
+## STAGE 3: Blood Collection & Donation Recording
+
+DATABASE TABLES:
+- donations (id, org_id, branch_id,
+  donation_number AUTO (format: BB/YYYY/BRANCH/NNNNNN — immutable),
+  donor_id FK,
+  donation_date, donation_time,
+  donation_type: whole_blood | apheresis_platelet | 
+                 apheresis_plasma | apheresis_double_red,
+  camp_id FK nullable,
+  dhq_id FK → donor_health_questionnaire,
+  screening_id FK → donor_pre_screening,
+  bag_type: single | double | triple | quadruple,
+  bag_manufacturer, bag_lot_number, bag_expiry_date,
+  needle_gauge: int,
+  collection_arm: left | right,
+  phlebotomist_id FK → users,
+  collection_start_time, collection_end_time,
+  volume_collected_ml: int,
+  collection_unit_id: varchar (which collection bed/chair),
+  anticoagulant: CPD | CPDA1 | ACD,
+  status: in_progress | collected | processing | components_prepared | 
+          testing | available | partially_issued | fully_issued | discarded,
+  adverse_event: bool,
+  adverse_event_id FK nullable,
+  created_by, created_at)
+
+- donation_samples (id, donation_id FK,
+  sample_tube_number: int (1, 2, 3...),
+  tube_type: EDTA | plain | citrate | gel,
+  purpose: TTI | blood_grouping | crossmatch | QC,
+  volume_ml: int,
+  collection_time,
+  status: collected | sent_to_lab | tested | discarded)
+
+- blood_units (id, org_id, branch_id,
+  unit_number AUTO (donation_number + component_suffix),
+  donation_id FK,
+  component_id FK → blood_components,
+  blood_group_id FK → blood_groups,
+  volume_ml: int,
+  collection_date,
+  preparation_date nullable,
+  expiry_date,
+  storage_equipment_id FK nullable,
+  storage_location: varchar (rack, shelf, position),
+  status: quarantine | available | reserved | issued | transfused | 
+          discarded | expired | returned,
+  quarantine_reason: awaiting_tti | tti_reactive | processing | quality_hold,
+  discard_reason nullable,
+  discard_date nullable, discarded_by FK nullable,
+  tti_result_id FK nullable,
+  crossmatch_id FK nullable,
+  request_id FK nullable,
+  issue_id FK nullable,
+  label_printed: bool, label_printed_at nullable,
+  special_attributes JSON: 
+  {irradiated: bool, leukodepleted: bool, cmv_negative: bool, 
+   washed: bool, aliquot: bool})
+
+WORKFLOW:
+When blood collection begins:
+STEP 1 — PRE-COLLECTION VERIFICATION:
+  Phlebotomist opens new donation record
+  System verifies: DHQ completed ✓, Screening eligible ✓
+  If either not done → CANNOT PROCEED (hard block)
+  Two-staff verification logged: phlebotomist + witness confirm donor identity
+
+STEP 2 — BAG & TUBE LABELLING:
+  System generates donation_number (immutable)
+  Barcode labels auto-generated and printed:
+    - Main collection bag label
+    - Segment labels (for crossmatch)
+    - All sample tube labels (same donation number)
+  Labels printed BEFORE venepuncture
+  Staff confirms labels match → collection proceeds
+
+STEP 3 — COLLECTION RECORDING:
+  Start time recorded
+  Volume monitoring (target 350ml or 450ml based on donor weight)
+  End time recorded on completion
+  Volume collected entered
+  
+STEP 4 — ALL SAMPLES LOGGED:
+  Each tube: type + purpose + status: COLLECTED
+  Samples sent to respective labs
+
+STEP 5 — BLOOD UNITS CREATED:
+  Based on bag_type, blood_units records created:
+  Single bag → 1 unit: Whole Blood (status: QUARANTINE)
+  Double bag → 2 units: PRBC + FFP (status: QUARANTINE)
+  Triple bag → 3 units: PRBC + FFP + PC (status: QUARANTINE)
+  Quad bag → 4 units: PRBC + FFP + PC + Cryo (status: QUARANTINE)
+  All units: quarantine_reason: awaiting_tti
+  Expiry date auto-calculated per component shelf life
+
+STEP 6 — DONOR POST-CARE:
+  15-minute rest timer starts
+  Adverse event monitoring form available (quick entry)
+  Next eligible date auto-calculated and shown to staff
+  Donation certificate generated (printable/WhatsApp)
+  Donor acknowledgement SMS: "Thank you for donating. 
+  Donation No: BB/XXXX. Your donation may save up to 3 lives."
+
+FEATURES:
+- Pre-collection two-staff identity verification (donor name + ID proof + blood group)
+- Bag type selection with component auto-creation
+- Barcode label printing: thermal printer, all labels in one print job
+- Collection progress tracker (volume, time)
+- Adverse event quick-entry form during/after collection
+- Donation certificate auto-generation with donor name, date, blood group, 
+  donation number, hospital seal
+- Camp-linked donations: link to camp record automatically
+
+UI:
+- Collection workstation: large donor identity panel (prevent wrong donor errors)
+- Label preview before printing with confirm button
+- Active collection timer display
+- Post-care checklist with 15-minute countdown
+- Donation certificate preview and print/WhatsApp send
+
+---
+
+## STAGE 4: Component Separation & Processing Lab
+
+DATABASE TABLES:
+- component_processing_records (id, donation_id FK,
+  processing_date, processing_time,
+  processed_by FK → users, verified_by FK → users,
+  centrifuge_id varchar,
+  centrifuge_run_number: int,
+  centrifuge_rpm: int, centrifuge_time_mins: int, centrifuge_temp_celsius: decimal,
+  extractor_id varchar,
+  components_produced JSON (component_id, unit_number, volume_ml),
+  quality_check: visual_ok: bool, haemolysis: bool, clots: bool, 
+                 abnormal_colour: bool, leakage: bool,
+  quality_notes text,
+  processing_status: in_progress | completed | qa_hold | failed,
+  failure_reason text nullable)
+
+- component_modifications (id, unit_id FK → blood_units,
+  modification_type: irradiation | leukodepletion | washing | 
+                     aliquoting | volume_reduction | pooling,
+  performed_date, performed_by FK → users,
+  equipment_used varchar,
+  parameters JSON (dose_gray for irradiation, filter_type for leukodepletion),
+  new_expiry_date,
+  new_volume_ml: int nullable,
+  parent_unit_ids JSON nullable (for pooled products),
+  quality_check_passed: bool,
+  notes text)
+
+WORKFLOW:
+STEP 1 — CENTRIFUGATION:
+  Technician opens processing record linked to donation_id
+  Centrifuge parameters entered: RPM, time, temperature
+  (Standard: PRBC/FFP → 2500 RPM × 15 min; PC → 1000 RPM × 10 min)
+  Run number recorded (for equipment traceability)
+
+STEP 2 — COMPONENT EXTRACTION:
+  Plasma extractor used to separate components
+  Each component volume measured and recorded
+  Visual quality check:
+    Haemolysis? → QA HOLD
+    Clots visible? → QA HOLD
+    Abnormal colour? → QA HOLD
+    Leakage? → DISCARD
+  If all OK → components move to next stage
+
+STEP 3 — FREEZING FFP/CRYO:
+  FFP must be frozen within 8 hours of collection
+  System calculates deadline: collection_time + 8 hours
+  Alert if approaching deadline and FFP not yet frozen
+  Freezing time recorded
+  If frozen after 8 hours → product becomes FP (Fresh Plasma) 
+  — label updated automatically
+
+STEP 4 — LABELLING:
+  Final component labels printed with:
+    Unit number (barcode), component name, blood group (tentative)
+    Volume, preparation date, expiry date
+    "QUARANTINE — Do Not Issue" watermark
+    Storage temperature requirement
+    Bag lot number, anticoagulant type
+
+STEP 5 — STORAGE IN QUARANTINE SECTION:
+  Unit assigned to specific storage equipment + rack + position
+  Storage equipment selected based on component_type:
+    PRBC → Blood Bank Refrigerator (2–6°C)
+    FFP/Cryo → Ultra-Low Freezer (-18°C or below)
+    PC → Platelet Agitator (20–24°C)
+  Unit status: QUARANTINE (awaiting TTI)
+  Physical quarantine tag applied (visual indicator)
+
+FEATURES:
+- Processing record linked directly to donation record
+- Centrifuge parameters with equipment tracking
+- FFP freezing deadline countdown (8-hour rule)
+- Visual QC checklist with hold/discard decisions
+- Component label printing (all components in one print job)
+- Storage assignment with equipment capacity check
+  (alert if equipment near capacity)
+- Component modification workflows:
+  * Irradiation: enter dose (Gray), irradiator ID, new expiry
+  * Leukodepletion: filter type, new volume
+  * Aliquoting: divide unit into smaller volumes 
+    (for paediatric use) with child unit numbers derived from parent
+  * Pooling: combine multiple PC units into pooled platelets
+
+UI:
+- Processing workstation: linked to donation → auto-show expected components
+- Centrifuge parameters form with standard protocol suggestions
+- Quality check grid with hold/pass/discard per parameter
+- FFP freezing countdown timer (red when <2 hours remaining)
+- Storage assignment: visual equipment map with available positions
+- Component modification wizard per modification type
+
+---
+
+## STAGE 5: TTI Testing & Blood Grouping Lab
+
+DATABASE TABLES:
+- tti_test_batches (id, org_id, branch_id,
+  batch_number AUTO,
+  test_date, analyzer_id varchar,
+  kit_lot_number, kit_expiry_date,
+  technician_id FK → users,
+  qc_run_passed: bool,
+  qc_positive_control: varchar, qc_negative_control: varchar,
+  status: in_progress | completed | validated)
+
+- tti_results (id, donation_id FK, batch_id FK,
+  test_id FK → tti_tests,
+  sample_tube_id FK → donation_samples,
+  run_date, analyzer_id varchar,
+  result_raw varchar,
+  result_interpretation: non_reactive | reactive | indeterminate | invalid,
+  sample_od_value: decimal nullable,
+  cutoff_value: decimal nullable,
+  s_co_ratio: decimal nullable,
+  repeat_required: bool,
+  repeat_result_interpretation varchar nullable,
+  technician_id FK → users,
+  validated_by FK → users nullable,
+  validated_at nullable)
+
+- blood_group_results (id, donation_id FK, sample_tube_id FK,
+  test_date, technician_id FK → users,
+  forward_A_reaction: varchar, forward_B_reaction: varchar,
+  forward_D_reaction: varchar, forward_d_control: varchar,
+  reverse_a_cell: varchar, reverse_b_cell: varchar,
+  forward_group: varchar, reverse_group: varchar,
+  abo_concordance: bool,
+  final_abo_group: varchar, final_rh_group: varchar,
+  final_blood_group_id FK → blood_groups,
+  weak_d_tested: bool, weak_d_result varchar nullable,
+  antibody_screen: negative | positive | not_done,
+  antibody_details text nullable,
+  validated_by FK → users nullable,
+  validated_at nullable)
+
+- tti_overall_results (id, donation_id FK,
+  hiv_result: non_reactive | reactive | indeterminate,
+  hbsag_result: non_reactive | reactive | indeterminate,
+  hcv_result: non_reactive | reactive | indeterminate,
+  vdrl_result: non_reactive | reactive | indeterminate,
+  malaria_result: non_reactive | reactive | indeterminate,
+  nat_hiv_result varchar nullable,
+  nat_hbv_result varchar nullable,
+  nat_hcv_result varchar nullable,
+  overall_tti_status: all_non_reactive | any_reactive | incomplete | indeterminate,
+  blood_group_confirmed: bool,
+  final_eligibility: eligible | discard,
+  discard_reason text nullable,
+  result_finalised_by FK → users,
+  result_finalised_at,
+  units_released: bool, released_at nullable, released_by FK → users nullable)
+
+WORKFLOW:
+STEP 1 — TTI BATCH SETUP:
+  Lab technician creates test batch for day
+  Kit lot number and expiry verified
+  QC controls run first (positive + negative controls must pass)
+  If QC fails → batch invalid → cannot enter patient results
+
+STEP 2 — TTI RESULT ENTRY:
+  For each donation in batch:
+    Enter result per test: Non-Reactive / Reactive / Indeterminate / Invalid
+    S/CO ratio entered for ELISA tests (for traceability)
+    Invalid result → repeat test on same sample
+    Indeterminate → repeat on fresh sample → if still indeterminate → treat as REACTIVE
+    
+  Reactive result on ANY test:
+    Unit → REACTIVE flag immediately
+    All components from this donation → status: DISCARD
+    Hard block: no issue possible
+    Donor notification workflow triggered (confidential)
+
+STEP 3 — BLOOD GROUP CONFIRMATION:
+  Forward and reverse typing results entered
+  System checks ABO concordance:
+    Forward A reaction + Reverse b cell must match (A group)
+    Concordance = true → blood group confirmed
+    Discordance → HOLD for repeat testing with explanation required
+  Rh(D) typing result
+  Weak D testing: mandatory if RhD appears negative
+  Antibody screen result
+
+STEP 4 — RESULT VALIDATION:
+  Technician saves results → pending validation
+  Senior technician / blood_bank_officer validates:
+    All 5 TTI = non-reactive ✓
+    Blood group confirmed with concordance ✓
+    Antibody screen result recorded ✓
+  Validation sign-off → tti_overall_results created
+
+STEP 5 — UNIT RELEASE OR DISCARD:
+  If final_eligibility = eligible

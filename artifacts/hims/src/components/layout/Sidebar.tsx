@@ -21,6 +21,7 @@ import {
   FileCheck,
   CreditCard,
   BarChart3,
+  Droplets,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -67,6 +68,7 @@ const MODULE_MAP: Record<string, string> = {
   "/tpa-insurance": "tpa_master",
   "/billing": "billing",
   "/financial-reports": "billing",
+  "/blood-bank": "blood_bank",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -83,6 +85,7 @@ const navigation = [
   { name: "Appointments", href: "/appointments", icon: Calendar },
   { name: "Pathology", href: "/pathology", icon: Microscope },
   { name: "Radiology", href: "/radiology", icon: ScanLine },
+  { name: "Blood Bank", href: "/blood-bank", icon: Droplets },
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Pharmacy", href: "/pharmacy", icon: Pill },
