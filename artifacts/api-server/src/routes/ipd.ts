@@ -1,6 +1,47 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
+
+async function checkTpaClearanceForDischarge(admissionId: number): Promise<{ cleared: boolean; message: string }> {
+  try {
+    const tableCheck = await db.execute(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_name = 'admission_insurance_links'
+      ) as table_exists
+    `);
+    const tableExists = (tableCheck.rows[0] as { table_exists: boolean }).table_exists;
+    if (!tableExists) {
+      return { cleared: true, message: "Insurance linking not configured — TPA clearance not required" };
+    }
+
+    const link = await db.execute(sql`
+      SELECT id FROM admission_insurance_links
+      WHERE admission_id = ${admissionId}
+      LIMIT 1
+    `);
+    if (link.rows.length === 0) {
+      return { cleared: true, message: "No active insurance link — TPA clearance not required" };
+    }
+
+    const clearance = await db.execute(sql`
+      SELECT clearance_status FROM tpa_discharge_clearances
+      WHERE admission_id = ${admissionId}
+      ORDER BY created_at DESC LIMIT 1
+    `);
+    if (clearance.rows.length === 0) {
+      return { cleared: false, message: "TPA discharge clearance is required before discharging an insured patient. Use POST /api/ipd/discharge/tpa-clearance first." };
+    }
+    const status = (clearance.rows[0] as { clearance_status: string }).clearance_status;
+    if (status !== 'approved') {
+      return { cleared: false, message: `TPA discharge clearance is '${status}'. Discharge requires approved clearance.` };
+    }
+    return { cleared: true, message: "TPA clearance approved" };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { cleared: false, message: `Failed to verify TPA clearance: ${msg}. Discharge blocked until clearance can be verified.` };
+  }
+}
 import {
   ListIpdAdmissionsQueryParams,
   ListIpdAdmissionsResponse,
@@ -164,6 +205,12 @@ router.patch("/ipd/admissions/:id", async (req, res): Promise<void> => {
     updates.dischargeDate = new Date(parsed.data.dischargeDate);
   }
   if (parsed.data.status === "discharged") {
+    const tpaClearance = await checkTpaClearanceForDischarge(params.data.id);
+    if (!tpaClearance.cleared) {
+      res.status(403).json({ error: tpaClearance.message });
+      return;
+    }
+
     updates.dischargeDate = updates.dischargeDate || new Date();
     const [existing] = await db.select().from(ipdAdmissionsTable).where(eq(ipdAdmissionsTable.id, params.data.id));
     if (existing?.bedId) {

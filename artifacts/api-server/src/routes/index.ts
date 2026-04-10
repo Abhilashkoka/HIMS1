@@ -53,6 +53,7 @@ import governmentSchemesRouter from "./government-schemes";
 import tpaReportsRouter from "./tpa-reports";
 import fraudAuditRouter from "./fraud-audit";
 import notificationsRouter from "./notifications";
+import tpaIntegrationRouter from "./tpa-integration";
 
 const router: IRouter = Router();
 
@@ -110,5 +111,6 @@ router.use(governmentSchemesRouter);
 router.use(tpaReportsRouter);
 router.use(fraudAuditRouter);
 router.use(notificationsRouter);
+router.use(tpaIntegrationRouter);
 
 export default router;
