@@ -1,6 +1,5 @@
 import { useState, useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -52,7 +51,7 @@ function fmtNumber(v: number) {
 
 type SubTab = "management";
 
-export default function TpaReportCenter() {
+export default function TpaReportCenter({ onTabChange }: { onTabChange?: (tabId: string) => void }) {
   const [sub] = useState<SubTab>("management");
 
   return (
@@ -65,22 +64,21 @@ export default function TpaReportCenter() {
           Management Dashboard
         </button>
       </div>
-      {sub === "management" && <ManagementDashboard />}
+      {sub === "management" && <ManagementDashboard onTabChange={onTabChange} />}
     </div>
   );
 }
 
-const DRILLDOWN_ROUTES: Record<string, string> = {
-  "outstanding-aging": "/accounts-receivable",
-  "settlement-stats": "/claim-submission",
-  "claim-tat": "/claim-submission",
-  "denial-rate": "/claim-submission",
-  "preauth-pending": "/pre-auth",
-  "scheme-revenue": "/accounts-receivable",
+const DRILLDOWN_TAB_MAP: Record<string, string> = {
+  "outstanding-aging": "ar-reconciliation",
+  "settlement-stats": "claims",
+  "claim-tat": "claims",
+  "denial-rate": "claims",
+  "preauth-pending": "pre-auth",
+  "scheme-revenue": "ar-reconciliation",
 };
 
-function ManagementDashboard() {
-  const [, navigate] = useLocation();
+function ManagementDashboard({ onTabChange }: { onTabChange?: (tabId: string) => void }) {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [tpaId, setTpaId] = useState<string>("");
@@ -116,20 +114,11 @@ function ManagementDashboard() {
   const kpis = data?.kpis;
   const charts = data?.charts;
 
-  const handleDrillDown = useCallback((target: string, filters?: Record<string, string>) => {
-    const route = DRILLDOWN_ROUTES[target];
-    if (!route) return;
-    const params = new URLSearchParams();
-    if (filters) {
-      Object.entries(filters).forEach(([k, v]) => params.set(k, v));
-    }
-    if (dateFrom) params.set("dateFrom", dateFrom);
-    if (dateTo) params.set("dateTo", dateTo);
-    if (effectiveTpaId) params.set("tpaId", effectiveTpaId);
-    params.set("tab", target);
-    const qs = params.toString();
-    navigate(`${route}${qs ? `?${qs}` : ""}`);
-  }, [dateFrom, dateTo, effectiveTpaId, navigate]);
+  const handleDrillDown = useCallback((target: string, _filters?: Record<string, string>) => {
+    const tabId = DRILLDOWN_TAB_MAP[target];
+    if (!tabId || !onTabChange) return;
+    onTabChange(tabId);
+  }, [onTabChange]);
 
   if (isError) {
     return (

@@ -1,4 +1,4 @@
-import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
+import { Switch, Route, Router as WouterRouter } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -28,17 +28,6 @@ import BudgetControl from "@/pages/BudgetControl";
 import Administration from "@/pages/Administration";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
-import PatientInsurance from "@/pages/PatientInsurance";
-import CashlessBilling from "@/pages/CashlessBilling";
-import ClaimSubmission from "@/pages/ClaimSubmission";
-import PreAuth from "@/pages/PreAuth";
-import AccountsReceivable from "@/pages/AccountsReceivable";
-import GovernmentSchemes from "@/pages/GovernmentSchemes";
-import FraudDashboard from "@/pages/FraudDashboard";
-import AuditTrail from "@/pages/AuditTrail";
-import BillAmendments from "@/pages/BillAmendments";
-import TpaReports from "@/pages/TpaReports";
-import TpaReportCenter from "@/pages/TpaReportCenter";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -91,17 +80,6 @@ function ProtectedRoutes() {
             <Route path="/inventory" component={Inventory} />
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
-            <Route path="/tpa-report-center" component={TpaReportCenter} />
-            <Route path="/patient-insurance" component={PatientInsurance} />
-            <Route path="/cashless-billing" component={CashlessBilling} />
-            <Route path="/claim-submission" component={ClaimSubmission} />
-            <Route path="/pre-auth" component={PreAuth} />
-            <Route path="/accounts-receivable" component={AccountsReceivable} />
-            <Route path="/government-schemes" component={GovernmentSchemes} />
-            <Route path="/fraud-dashboard" component={FraudDashboard} />
-            <Route path="/audit-trail" component={AuditTrail} />
-            <Route path="/bill-amendments" component={BillAmendments} />
-            <Route path="/tpa-reports" component={TpaReports} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

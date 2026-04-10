@@ -19,16 +19,6 @@ import {
   Smartphone,
   Pill,
   FileCheck,
-  ShieldCheck,
-  Receipt,
-  FileOutput,
-  ClipboardCheck,
-  BookOpen,
-  Landmark,
-  AlertTriangle,
-  History,
-  FilePenLine,
-  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -72,17 +62,6 @@ const MODULE_MAP: Record<string, string> = {
   "/inventory": "inventory",
   "/pharmacy": "pharmacy",
   "/tpa-insurance": "tpa_master",
-  "/tpa-report-center": "tpa_reports",
-  "/patient-insurance": "tpa_registration",
-  "/cashless-billing": "tpa_billing",
-  "/claim-submission": "tpa_claims",
-  "/pre-auth": "tpa_preauth",
-  "/accounts-receivable": "tpa_reconciliation",
-  "/government-schemes": "tpa_master",
-  "/fraud-dashboard": "tpa_fraud",
-  "/audit-trail": "tpa_fraud",
-  "/bill-amendments": "tpa_fraud",
-  "/tpa-reports": "tpa_reports",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -102,17 +81,6 @@ const navigation = [
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
-  { name: "TPA Reports", href: "/tpa-report-center", icon: BarChart3 },
-  { name: "Pre-Auth", href: "/pre-auth", icon: ClipboardCheck },
-  { name: "Patient Insurance", href: "/patient-insurance", icon: ShieldCheck },
-  { name: "Cashless Billing", href: "/cashless-billing", icon: Receipt },
-  { name: "Claims", href: "/claim-submission", icon: FileOutput },
-  { name: "AR & Reconciliation", href: "/accounts-receivable", icon: BookOpen },
-  { name: "Govt Schemes", href: "/government-schemes", icon: Landmark },
-  { name: "Fraud Alerts", href: "/fraud-dashboard", icon: AlertTriangle },
-  { name: "Audit Trail", href: "/audit-trail", icon: History },
-  { name: "Bill Amendments", href: "/bill-amendments", icon: FilePenLine },
-  { name: "TPA Reports", href: "/tpa-reports", icon: BarChart3 },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Administration", href: "/admin", icon: Shield },
@@ -128,7 +96,12 @@ export function Sidebar() {
     return location.startsWith(path);
   };
 
+  const TPA_PERMISSIONS = ["tpa_master", "tpa_reports", "tpa_preauth", "tpa_registration", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_fraud"];
+
   const visibleNav = navigation.filter(item => {
+    if (item.href === "/tpa-insurance") {
+      return TPA_PERMISSIONS.some(p => hasPermission(p));
+    }
     const mod = MODULE_MAP[item.href];
     if (!mod) return true;
     return hasPermission(mod);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,17 @@ import { useToast } from "@/hooks/use-toast";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ChevronDown, ChevronRight, Search, Plus, Trash2, ExternalLink, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import TpaReportCenter from "@/pages/TpaReportCenter";
+import TpaReports from "@/pages/TpaReports";
+import PreAuth from "@/pages/PreAuth";
+import PatientInsurance from "@/pages/PatientInsurance";
+import CashlessBilling from "@/pages/CashlessBilling";
+import ClaimSubmission from "@/pages/ClaimSubmission";
+import AccountsReceivable from "@/pages/AccountsReceivable";
+import GovernmentSchemes from "@/pages/GovernmentSchemes";
+import FraudDashboard from "@/pages/FraudDashboard";
+import BillAmendments from "@/pages/BillAmendments";
+import AuditTrail from "@/pages/AuditTrail";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -18,17 +29,26 @@ async function apiPost(url: string, data: any) { const r = await fetch(`${API}${
 async function apiPatch(url: string, data: any) { const r = await fetch(`${API}${url}`, { method: "PATCH", headers: headers(), body: JSON.stringify(data) }); if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); } return r.json(); }
 async function apiDelete(url: string) { const r = await fetch(`${API}${url}`, { method: "DELETE", headers: headers() }); if (!r.ok) throw new Error("Failed"); return r.json(); }
 
-type SubTab = "dashboard" | "tpa-master" | "rate-cards" | "exclusions" | "sublimits" | "copay" | "govt-schemes" | "corporates" | "comparison";
-const SUB_TABS: { id: SubTab; label: string }[] = [
-  { id: "dashboard", label: "Dashboard" },
-  { id: "tpa-master", label: "TPA Master" },
-  { id: "rate-cards", label: "Rate Cards" },
-  { id: "exclusions", label: "Exclusions" },
-  { id: "sublimits", label: "Sub-Limits" },
-  { id: "copay", label: "Co-Pay Rules" },
-  { id: "govt-schemes", label: "Govt Schemes" },
-  { id: "corporates", label: "Corporates" },
-  { id: "comparison", label: "Rate Comparison" },
+type SubTab = "dashboard" | "tpa-master" | "rate-cards" | "exclusions" | "sublimits" | "copay" | "govt-schemes" | "corporates" | "comparison" | "tpa-reports" | "pre-auth" | "patient-insurance" | "cashless-billing" | "claims" | "ar-reconciliation" | "fraud-alerts" | "bill-amendments" | "audit-trail";
+const SUB_TABS: { id: SubTab; label: string; permission?: string }[] = [
+  { id: "dashboard", label: "Dashboard", permission: "tpa_master" },
+  { id: "tpa-master", label: "TPA Master", permission: "tpa_master" },
+  { id: "rate-cards", label: "Rate Cards", permission: "tpa_master" },
+  { id: "exclusions", label: "Exclusions", permission: "tpa_master" },
+  { id: "sublimits", label: "Sub-Limits", permission: "tpa_master" },
+  { id: "copay", label: "Co-Pay Rules", permission: "tpa_master" },
+  { id: "govt-schemes", label: "Govt Schemes", permission: "tpa_master" },
+  { id: "corporates", label: "Corporates", permission: "tpa_master" },
+  { id: "comparison", label: "Rate Comparison", permission: "tpa_master" },
+  { id: "tpa-reports", label: "TPA Reports", permission: "tpa_reports" },
+  { id: "pre-auth", label: "Pre-Auth", permission: "tpa_preauth" },
+  { id: "patient-insurance", label: "Patient Insurance", permission: "tpa_registration" },
+  { id: "cashless-billing", label: "Cashless Billing", permission: "tpa_billing" },
+  { id: "claims", label: "Claims", permission: "tpa_claims" },
+  { id: "ar-reconciliation", label: "AR & Reconciliation", permission: "tpa_reconciliation" },
+  { id: "fraud-alerts", label: "Fraud Alerts", permission: "tpa_fraud" },
+  { id: "bill-amendments", label: "Bill Amendments", permission: "tpa_fraud" },
+  { id: "audit-trail", label: "Audit Trail", permission: "tpa_fraud" },
 ];
 
 const STATUS_COLORS: Record<string, string> = {
@@ -54,15 +74,35 @@ function expiryBadge(d: string | null) {
 }
 
 export default function TpaInsurance() {
-  const { canWriteModule } = useAuth();
+  const { canWriteModule, hasPermission } = useAuth();
   const canWrite = canWriteModule("tpa_master");
-  const [sub, setSub] = useState<SubTab>("dashboard");
+  const visibleTabs = SUB_TABS.filter(t => !t.permission || hasPermission(t.permission));
+  const initialTab = (() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("tab") as SubTab | null;
+    if (requested && visibleTabs.some(t => t.id === requested)) return requested;
+    return visibleTabs[0]?.id || "dashboard";
+  })();
+  const [sub, setSub] = useState<SubTab>(initialTab);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const requested = params.get("tab") as SubTab | null;
+      if (requested && visibleTabs.some(t => t.id === requested)) {
+        setSub(requested);
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [visibleTabs]);
+
   return (
     <div className="p-6 space-y-4">
       <h1 className="text-2xl font-bold tracking-tight">TPA / Insurance Management</h1>
       <div className="flex gap-1 border-b overflow-x-auto">
-        {SUB_TABS.map(t => (
-          <button key={t.id} onClick={() => setSub(t.id)}
+        {visibleTabs.map(t => (
+          <button key={t.id} onClick={() => { setSub(t.id); const url = new URL(window.location.href); url.searchParams.set("tab", t.id); window.history.replaceState(null, "", url.toString()); }}
             className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${sub === t.id ? "border-primary text-primary font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
             {t.label}
           </button>
@@ -74,9 +114,23 @@ export default function TpaInsurance() {
       {sub === "exclusions" && <ExclusionsView />}
       {sub === "sublimits" && <SublimitsView />}
       {sub === "copay" && <CopayView />}
-      {sub === "govt-schemes" && <GovtSchemesView />}
+      {sub === "govt-schemes" && <GovernmentSchemes />}
       {sub === "corporates" && <CorporatesView />}
       {sub === "comparison" && <ComparisonView />}
+      {sub === "tpa-reports" && (
+        <div className="space-y-6">
+          <TpaReportCenter onTabChange={(tabId: string) => setSub(tabId as SubTab)} />
+          <TpaReports />
+        </div>
+      )}
+      {sub === "pre-auth" && <PreAuth />}
+      {sub === "patient-insurance" && <PatientInsurance />}
+      {sub === "cashless-billing" && <CashlessBilling />}
+      {sub === "claims" && <ClaimSubmission />}
+      {sub === "ar-reconciliation" && <AccountsReceivable />}
+      {sub === "fraud-alerts" && <FraudDashboard />}
+      {sub === "bill-amendments" && <BillAmendments />}
+      {sub === "audit-trail" && <AuditTrail />}
     </div>
   );
 }
@@ -628,76 +682,6 @@ function CopayView() {
             <div><Label>Condition Details</Label><Input value={form.condition_details || ""} onChange={e => setForm({ ...form, condition_details: e.target.value })} /></div>
           </div>
           <DialogFooter><Button onClick={() => createMut.mutate({ ...form, tpa_id: Number(form.tpa_id), copay_percent: form.copay_percent ? Number(form.copay_percent) : null, copay_amount: form.copay_amount ? Number(form.copay_amount) : null })} disabled={!form.tpa_id}>Add Co-Pay Rule</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
-function GovtSchemesView() {
-  const { canWriteModule } = useAuth();
-  const canWrite = canWriteModule("tpa_master");
-  const qc = useQueryClient();
-  const { toast } = useToast();
-  const [showNew, setShowNew] = useState(false);
-  const [form, setForm] = useState<any>({});
-
-  const { data: schemes = [] } = useQuery({ queryKey: ["govt-schemes"], queryFn: () => apiFetch("/tpa/government-schemes") });
-
-  const createMut = useMutation({ mutationFn: (d: any) => apiPost("/tpa/government-schemes", d), onSuccess: () => { qc.invalidateQueries({ queryKey: ["govt-schemes"] }); qc.invalidateQueries({ queryKey: ["tpa-dashboard"] }); setShowNew(false); toast({ title: "Scheme added" }); } });
-  const toggleMut = useMutation({ mutationFn: ({ id, active }: { id: number; active: boolean }) => apiPatch(`/tpa/government-schemes/${id}`, { is_active: active }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["govt-schemes"] }); } });
-
-  return (
-    <div className="space-y-4">
-      <div className="flex justify-end">
-        {canWrite && <Button size="sm" onClick={() => { setForm({ scheme_name: "", scheme_type: "PMJAY", state: "", scheme_code: "", portal_url: "", empanelment_id: "", empanelment_valid_upto: "", helpdesk_phone: "", helpdesk_email: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Scheme</Button>}
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {schemes.map((s: any) => (
-          <div key={s.id} className={`border rounded-lg p-4 space-y-2 ${s.is_active ? "" : "opacity-60"}`}>
-            <div className="flex justify-between items-start">
-              <div>
-                <h3 className="font-semibold">{s.scheme_name}</h3>
-                <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded">{s.scheme_type}</span>
-                {s.state && <span className="text-xs text-muted-foreground ml-2">{s.state}</span>}
-              </div>
-              <Button size="sm" variant="ghost" className={`h-7 text-xs ${s.is_active ? "text-green-600" : "text-gray-400"}`} onClick={() => toggleMut.mutate({ id: s.id, active: !s.is_active })}>{s.is_active ? "Active" : "Inactive"}</Button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div><span className="text-muted-foreground">Code:</span> {s.scheme_code || "-"}</div>
-              <div><span className="text-muted-foreground">Empanelment:</span> {s.empanelment_id || "-"}</div>
-              <div><span className="text-muted-foreground">Valid Until:</span> {s.empanelment_valid_upto ? new Date(s.empanelment_valid_upto).toLocaleDateString() : "-"} {expiryBadge(s.empanelment_valid_upto)}</div>
-              <div><span className="text-muted-foreground">Helpdesk:</span> {s.helpdesk_phone || "-"}</div>
-            </div>
-            {s.portal_url && <a href={s.portal_url} target="_blank" className="text-xs text-blue-600 hover:underline flex items-center gap-1">Open Portal <ExternalLink className="h-3 w-3" /></a>}
-          </div>
-        ))}
-        {schemes.length === 0 && <p className="text-sm text-muted-foreground col-span-2 text-center py-6">No government schemes configured</p>}
-      </div>
-
-      <Dialog open={showNew} onOpenChange={setShowNew}>
-        <DialogContent><DialogHeader><DialogTitle>Add Government Scheme</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div><Label>Scheme Name</Label><Input value={form.scheme_name || ""} onChange={e => setForm({ ...form, scheme_name: e.target.value })} /></div>
-            <div><Label>Scheme Type</Label>
-              <Select value={form.scheme_type || "PMJAY"} onValueChange={v => setForm({ ...form, scheme_type: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="PMJAY">PMJAY</SelectItem><SelectItem value="CGHS">CGHS</SelectItem><SelectItem value="ECHS">ECHS</SelectItem><SelectItem value="state_scheme">State Scheme</SelectItem><SelectItem value="ESI">ESI</SelectItem><SelectItem value="ESIC">ESIC</SelectItem></SelectContent>
-              </Select>
-            </div>
-            <div><Label>State (if state scheme)</Label><Input value={form.state || ""} onChange={e => setForm({ ...form, state: e.target.value })} /></div>
-            <div><Label>Scheme Code</Label><Input value={form.scheme_code || ""} onChange={e => setForm({ ...form, scheme_code: e.target.value })} /></div>
-            <div><Label>Portal URL</Label><Input value={form.portal_url || ""} onChange={e => setForm({ ...form, portal_url: e.target.value })} /></div>
-            <div className="grid grid-cols-2 gap-2">
-              <div><Label>Empanelment ID</Label><Input value={form.empanelment_id || ""} onChange={e => setForm({ ...form, empanelment_id: e.target.value })} /></div>
-              <div><Label>Valid Until</Label><Input type="date" value={form.empanelment_valid_upto || ""} onChange={e => setForm({ ...form, empanelment_valid_upto: e.target.value })} /></div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div><Label>Helpdesk Phone</Label><Input value={form.helpdesk_phone || ""} onChange={e => setForm({ ...form, helpdesk_phone: e.target.value })} /></div>
-              <div><Label>Helpdesk Email</Label><Input value={form.helpdesk_email || ""} onChange={e => setForm({ ...form, helpdesk_email: e.target.value })} /></div>
-            </div>
-          </div>
-          <DialogFooter><Button onClick={() => createMut.mutate(form)} disabled={!form.scheme_name}>Add Scheme</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
