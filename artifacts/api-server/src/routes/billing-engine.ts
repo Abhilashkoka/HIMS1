@@ -1558,6 +1558,178 @@ router.post("/billing/radiology/payment-confirm", requireAuth, async (req: Reque
   }
 });
 
+// ─── LAB BILLING INTEGRATION ───────────────────────────────────────────
+
+router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { patientId, labOrderId, investigations, doctorId, isEmergency } = req.body;
+    if (!patientId || !labOrderId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
+      res.status(400).json({ error: "patientId, labOrderId, and investigations array required" });
+      return;
+    }
+
+    const existing = await db.execute(sql`
+      SELECT id FROM patient_bills WHERE reference_type = 'lab_order' AND reference_id = ${String(labOrderId)}
+    `);
+    if (existing.rows.length > 0) {
+      res.json({ success: true, billId: (existing.rows[0] as any).id, message: "Bill already exists" });
+      return;
+    }
+
+    const items = investigations.map((inv: any) => ({
+      service_code: inv.testCode || inv.code || "LAB",
+      service_name: inv.testName || inv.name,
+      department: "lab",
+      quantity: 1,
+      unit_rate: Number(inv.rate || inv.price || 0),
+      gross_amount: Number(inv.rate || inv.price || 0),
+      discount_amount: 0,
+      tax_amount: 0,
+      net_amount: Number(inv.rate || inv.price || 0),
+    }));
+
+    const totalAmount = items.reduce((s: number, i: any) => s + i.net_amount, 0);
+
+    const billNum = "BILL/" + new Date().getFullYear() + "/1/" + String(labOrderId).padStart(4, "0");
+    const deadlineHours = isEmergency ? 2 : 24;
+    const deadline = new Date();
+    deadline.setHours(deadline.getHours() + deadlineHours);
+
+    const billResult = await db.execute(sql`
+      INSERT INTO patient_bills (
+        org_id, branch_id, patient_id, bill_number, bill_type,
+        items, gross_amount, discount_amount, tax_amount, net_amount,
+        amount_paid, balance_due, payment_status,
+        reference_type, reference_id, payment_deadline,
+        created_by
+      ) VALUES (
+        1, 1, ${patientId}, ${billNum}, 'lab',
+        ${JSON.stringify(items)}::jsonb, ${String(totalAmount)}, '0', '0', ${String(totalAmount)},
+        '0', ${String(totalAmount)}, 'pending',
+        'lab_order', ${String(labOrderId)}, ${deadline.toISOString()},
+        ${(req as any).user?.userId || null}
+      )
+      RETURNING id, bill_number, net_amount, balance_due
+    `);
+
+    const bill = billResult.rows[0] as any;
+    res.json({ success: true, billId: bill.id, billNumber: bill.bill_number, netAmount: bill.net_amount, balanceDue: bill.balance_due });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/gate/check/lab_order/:orderId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { orderId } = req.params;
+    const billResult = await db.execute(sql`
+      SELECT id, payment_status, balance_due, net_amount, amount_paid, payment_deadline
+      FROM patient_bills
+      WHERE reference_type = 'lab_order' AND reference_id = ${orderId}
+      ORDER BY created_at DESC LIMIT 1
+    `);
+    if (billResult.rows.length === 0) {
+      res.json({ hasBill: false, accessGranted: false, message: "No bill found for this lab order" });
+      return;
+    }
+    const bill = billResult.rows[0] as any;
+    const accessGranted = bill.payment_status === "paid" || bill.payment_status === "waived";
+    res.json({
+      hasBill: true,
+      billId: bill.id,
+      paymentStatus: bill.payment_status,
+      netAmount: bill.net_amount,
+      amountPaid: bill.amount_paid,
+      balanceDue: bill.balance_due,
+      paymentDeadline: bill.payment_deadline,
+      accessGranted,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── IPD CHARGE POSTING INTEGRATION ─────────────────────────────────────
+
+router.post("/billing/ipd/charge/add", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { admissionId, patientId, chargeType, serviceName, amount, serviceDate, sourceModule, sourceReferenceId, quantity } = req.body;
+    const parsedAdmissionId = parseInt(admissionId);
+    const parsedPatientId = parseInt(patientId);
+    const parsedAmount = Number(amount);
+    const parsedQty = Math.max(1, parseInt(quantity) || 1);
+
+    if (!parsedAdmissionId || isNaN(parsedAdmissionId)) {
+      res.status(400).json({ error: "Valid admissionId required" }); return;
+    }
+    if (!parsedPatientId || isNaN(parsedPatientId)) {
+      res.status(400).json({ error: "Valid patientId required" }); return;
+    }
+    if (!serviceName || typeof serviceName !== "string") {
+      res.status(400).json({ error: "serviceName required" }); return;
+    }
+    if (!parsedAmount || isNaN(parsedAmount) || parsedAmount <= 0) {
+      res.status(400).json({ error: "amount must be a positive number" }); return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO ipd_running_bills (
+        admission_id, patient_id, charge_category, description, quantity,
+        unit_rate, amount, charge_date, department_name, ordered_by
+      ) VALUES (
+        ${parsedAdmissionId}, ${parsedPatientId}, ${chargeType || 'misc'}, ${serviceName}, ${parsedQty},
+        ${String(parsedAmount)}, ${String(parsedAmount * parsedQty)},
+        ${serviceDate || new Date().toISOString()}, ${sourceModule || null}, ${(req as any).user?.userId || null}
+      )
+      RETURNING *
+    `);
+
+    res.json({ success: true, charge: result.rows[0] || null });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ipd/running-bill/:admissionId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { admissionId } = req.params;
+    const result = await db.execute(sql`
+      SELECT * FROM ipd_running_bills
+      WHERE admission_id = ${Number(admissionId)}
+      ORDER BY charge_date DESC, created_at DESC
+    `);
+    const items = result.rows;
+    const totalAmount = items.reduce((sum: number, item: any) => sum + Number(item.amount), 0);
+    res.json({ admissionId: Number(admissionId), items, totalAmount });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ipd/deposit-balance/:admissionId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const admId = Number(req.params.admissionId);
+    if (!admId || isNaN(admId)) {
+      res.status(400).json({ error: "Valid admissionId required" }); return;
+    }
+    const depositResult = await db.execute(sql`
+      SELECT COALESCE(SUM(amount), 0) AS total_deposited
+      FROM ipd_advance_deposits
+      WHERE admission_id = ${admId}
+    `);
+    const refundResult = await db.execute(sql`
+      SELECT COALESCE(SUM(refund_amount), 0) AS total_refunded
+      FROM ipd_refunds
+      WHERE admission_id = ${admId} AND status IN ('approved', 'processed')
+    `);
+    const totalDeposited = Number((depositResult.rows[0] as any)?.total_deposited || 0);
+    const totalRefunded = Number((refundResult.rows[0] as any)?.total_refunded || 0);
+    res.json({ admissionId: admId, totalDeposited, totalRefunded, balance: totalDeposited - totalRefunded });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ─── OT SURGERY ADVANCE & SLOT BLOCKING ───────────────────────────────
 
 router.post("/billing/ot/create-advance-request", requireAuth, async (req: Request, res: Response): Promise<void> => {
@@ -2046,12 +2218,6 @@ router.get("/billing/engine/concession-requests", async (req, res): Promise<void
     res.status(500).json({ error: err.message });
   }
 });
-    `);
-    res.json(result.rows);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 router.post("/billing/engine/counters", async (req, res): Promise<void> => {
   try {
@@ -2067,7 +2233,7 @@ router.post("/billing/engine/counters", async (req, res): Promise<void> => {
     }
     const validTypes = ["OPD", "IPD", "discharge", "insurance", "general", "pharmacy_OPD"];
     if (!validTypes.includes(counterType)) {
-      res.status(400).json({ error: `counterType must be one of: ${validTypes.join(", ")}` });
+      res.status(400).json({ error: "counterType must be one of: " + validTypes.join(", ") });
       return;
     }
     const result = await db.execute(sql`
@@ -2179,11 +2345,6 @@ router.post("/billing/engine/refund-requests", async (req, res): Promise<void> =
       ) RETURNING *
     `);
 
-    res.status(201).json(result.rows[0]);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
     res.status(201).json(result.rows[0]);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2367,19 +2528,6 @@ router.post("/billing/engine/refund-requests/:id/collect", async (req, res): Pro
       res.status(403).json({ error: "Insufficient permissions" });
       return;
     }
-    const id = parseInt(req.params.id);
-    const { counterName, counterType, location } = req.body;
-    const result = await db.execute(sql`
-      UPDATE billing_counters SET
-        counter_name = COALESCE(${counterName || null}, counter_name),
-        counter_type = COALESCE(${counterType || null}, counter_type),
-        location = COALESCE(${location || null}, location),
-        updated_at = NOW()
-      WHERE id = ${id}
-      RETURNING *
-    `);
-    if (!result.rows.length) { res.status(404).json({ error: "Counter not found" }); return; }
-    res.json(result.rows[0]);
 
     const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
     if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
@@ -2415,25 +2563,7 @@ router.post("/billing/engine/refund-requests/:id/cancel", async (req, res): Prom
     if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     const currentStatus = (rrResult.rows[0] as any).status;
     if (["collected", "cancelled", "written_off"].includes(currentStatus)) {
-      res.status(400).json({ error: `Cannot cancel a ${currentStatus} refund` }); return;
-    }
-
-    await db.execute(sql`
-      UPDATE refund_requests SET
-        status = 'cancelled', rejection_reason = ${reason || 'Cancelled'},
-        updated_at = NOW()
-      WHERE id = ${id}
-    `);
-    res.json({ success: true });
-      res.status(403).json({ error: "Only billing managers can cancel refunds" });
-      return;
-    }
-
-    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
-    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
-    const currentStatus = (rrResult.rows[0] as any).status;
-    if (["collected", "cancelled", "written_off"].includes(currentStatus)) {
-      res.status(400).json({ error: `Cannot cancel a ${currentStatus} refund` }); return;
+      res.status(400).json({ error: "Cannot cancel a " + currentStatus + " refund" }); return;
     }
 
     await db.execute(sql`
@@ -2597,12 +2727,6 @@ router.get("/billing/engine/refund-requests/unclaimed", async (_req, res): Promi
       WHERE rr.status = 'ready' AND rr.refund_mode = 'cash'
         AND rr.unclaimed_since IS NOT NULL
       ORDER BY rr.unclaimed_since ASC
-    `);
-    res.json(result.rows);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
     `);
     res.json(result.rows);
   } catch (err: any) {
@@ -2928,6 +3052,7 @@ router.post("/billing/engine/payment-exceptions/:id/expire", async (req, res): P
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
 });
 
 router.post("/billing/engine/payment-exceptions/:id/write-off", async (req, res): Promise<void> => {

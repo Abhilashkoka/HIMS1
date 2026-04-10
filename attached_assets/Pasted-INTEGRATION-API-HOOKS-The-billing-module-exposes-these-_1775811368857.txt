@@ -1,0 +1,48 @@
+INTEGRATION API HOOKS
+
+The billing module exposes these APIs that all other modules MUST call:
+
+// PAYMENT GATE (read-only check)
+GET /api/billing/gate/check/{service_type}/{service_id}
+→ Called by: OPD, Lab, Radiology, OT before allowing service
+
+// BILL CREATION (called by department modules on service order creation)
+POST /api/billing/appointment/create-bill
+POST /api/billing/lab/create-bill
+POST /api/billing/radiology/create-bill
+POST /api/billing/ot/create-advance-request
+POST /api/billing/health-checkup/unlock-all/{bill_id}
+
+// IPD BILLING (called by IPD/clinical modules)
+POST /api/billing/ipd/charge/add — add any charge to running bill
+  { admission_id, charge_type, service_name, amount, service_date, 
+    source_module, source_reference_id }
+GET /api/billing/ipd/running-bill/{admission_id} — get current bill summary
+GET /api/billing/ipd/deposit-balance/{admission_id} — get current deposit balance
+POST /api/billing/ipd/discharge-initiated/{admission_id} — trigger final billing
+POST /api/billing/ipd/discharge/billing-clearance/{admission_id} — confirm clearance
+
+// PAYMENT NOTIFICATIONS (billing sends to other modules)
+POST /api/opd/appointment/payment-confirm — sent on appointment payment
+POST /api/lab/order/payment-confirm — sent on lab payment
+POST /api/radiology/order/payment-confirm — sent on radiology payment
+POST /api/ot/slot/advance-confirm — sent on OT advance payment
+POST /api/ipd/discharge/billing-clearance — sent on final settlement
+
+---
+
+## ROLE-BASED ACCESS
+
+| Role | Access |
+|---|---|
+| super_admin, org_admin | Full access all billing functions |
+| billing_manager | Full operations, approvals, concessions up to limit, refunds |
+| billing_executive | Bill creation, payment collection, concessions within limit |
+| cashier | Payment collection, receipt printing, shift management |
+| tpa_coordinator | View insurance bills, process TPA clearances |
+| front_desk | View appointment payment status, direct patients to billing |
+| doctor | View own patients' payment status (read-only) |
+| nurse | View IPD patient deposit balance (read-only) |
+| auditor | Read-only all billing data and reports |
+
+---
