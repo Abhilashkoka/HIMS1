@@ -52,6 +52,7 @@ import accountsReceivableRouter from "./accounts-receivable";
 import governmentSchemesRouter from "./government-schemes";
 import tpaReportsRouter from "./tpa-reports";
 import fraudAuditRouter from "./fraud-audit";
+import notificationsRouter from "./notifications";
 
 const router: IRouter = Router();
 
@@ -108,5 +109,6 @@ router.use(accountsReceivableRouter);
 router.use(governmentSchemesRouter);
 router.use(tpaReportsRouter);
 router.use(fraudAuditRouter);
+router.use(notificationsRouter);
 
 export default router;

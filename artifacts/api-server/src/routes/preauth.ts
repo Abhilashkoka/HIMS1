@@ -87,7 +87,7 @@ router.post("/preauth/ensure-tables", async (_req: Request, res: Response) => {
         preauth_id INTEGER NOT NULL REFERENCES preauth_requests(id),
         document_name VARCHAR(200) NOT NULL,
         document_type VARCHAR(50) NOT NULL DEFAULT 'other',
-        file_url VARCHAR(500),
+        file_url TEXT,
         version INTEGER NOT NULL DEFAULT 1,
         is_submitted_to_tpa BOOLEAN NOT NULL DEFAULT false,
         submitted_at TIMESTAMPTZ,
@@ -97,6 +97,7 @@ router.post("/preauth/ensure-tables", async (_req: Request, res: Response) => {
       )
     `);
     await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS preauth_seq START 1`);
+    await db.execute(sql`ALTER TABLE preauth_documents ALTER COLUMN file_url TYPE TEXT`);
     res.json({ message: "Pre-auth tables ensured" });
   } catch (e: any) { handleError(res, e, "table setup"); }
 });
@@ -338,6 +339,20 @@ router.post("/preauth/approvals", async (req: Request, res: Response) => {
       await logAuditTrail(req, { entityType: "preauth", entityId: b.preauth_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: newStatus });
     }
     res.json({ message: "Approval recorded", data: result.rows[0] });
+  } catch (e: any) { handleError(res, e); }
+});
+
+router.get("/preauth/all-open-queries", async (_req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`
+      SELECT pq.*, pr.preauth_number, p.first_name || ' ' || p.last_name as patient_name
+      FROM preauth_queries pq
+      JOIN preauth_requests pr ON pq.preauth_id = pr.id
+      LEFT JOIN patients p ON pr.patient_id = p.id
+      WHERE pq.status = 'pending'
+      ORDER BY pq.query_date DESC
+    `);
+    res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
 });
 

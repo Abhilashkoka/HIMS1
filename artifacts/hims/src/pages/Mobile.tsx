@@ -12,9 +12,11 @@ import {
   Search, Bell, ArrowLeft, Send, AlertTriangle, Clock, XCircle,
   ChevronRight, Loader2, WifiOff, Wifi, RefreshCw, Box, Truck,
   Pill, ListChecks, Shield, FileText, ClipboardList,
+  Stethoscope, FilePlus, MessageSquare, DollarSign, BarChart3, CreditCard, Camera,
 } from "lucide-react";
 import { addToQueue, getQueue, syncQueue, isOnline } from "@/lib/offlineQueue";
 import { PrescriptionQueue, QuickDispense, PharmStockLookup, NearExpiryAlerts, NarcoticLogEntry, CounsellingChecklist, PharmTempLog, MyPharmTasks } from "./MobilePharmacy";
+import { PreAuthQueue, QuickPreAuthSubmit, QueryAlerts, ClaimStatusLookup, OutstandingSnapshot, SettlementEntry, MobileDocScannerScreen } from "./MobileTPA";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -27,13 +29,24 @@ function useMobileFetch<T>(key: string[], url: string, enabled = true) {
   });
 }
 
-type MobileView = "home" | "grn-scan" | "stock-issue" | "stock-count" | "temp-log" | "approvals" | "stock-lookup" | "notifications" | "rx-queue" | "quick-dispense" | "pharm-stock" | "near-expiry" | "narcotic-log" | "counsel-checklist" | "pharm-temp" | "my-tasks";
+type MobileView = "home" | "grn-scan" | "stock-issue" | "stock-count" | "temp-log" | "approvals" | "stock-lookup" | "notifications" | "rx-queue" | "quick-dispense" | "pharm-stock" | "near-expiry" | "narcotic-log" | "counsel-checklist" | "pharm-temp" | "my-tasks" | "preauth-queue" | "quick-preauth" | "query-alerts" | "claim-lookup" | "outstanding-snapshot" | "settlement-entry" | "doc-scanner";
 
 export default function Mobile() {
   const { user } = useAuth();
   const [view, setView] = useState<MobileView>("home");
   const [online, setOnline] = useState(navigator.onLine);
   const [offlineCount, setOfflineCount] = useState(getQueue().length);
+
+  useEffect(() => {
+    const hash = window.location.hash.replace("#", "") as MobileView;
+    if (hash && hash !== "home") setView(hash);
+    const onHashChange = () => {
+      const h = window.location.hash.replace("#", "") as MobileView;
+      if (h) setView(h);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   useEffect(() => {
     const onOnline = () => { setOnline(true); };
@@ -76,6 +89,13 @@ export default function Mobile() {
     "counsel-checklist": <CounsellingChecklist />,
     "pharm-temp": <PharmTempLog />,
     "my-tasks": <MyPharmTasks />,
+    "preauth-queue": <PreAuthQueue />,
+    "quick-preauth": <QuickPreAuthSubmit />,
+    "query-alerts": <QueryAlerts />,
+    "claim-lookup": <ClaimStatusLookup />,
+    "outstanding-snapshot": <OutstandingSnapshot />,
+    "settlement-entry": <SettlementEntry />,
+    "doc-scanner": <MobileDocScannerScreen />,
   };
 
   const titles: Record<MobileView, string> = {
@@ -87,6 +107,10 @@ export default function Mobile() {
     "pharm-stock": "Drug Stock Lookup", "near-expiry": "Near-Expiry Alerts",
     "narcotic-log": "Narcotic Log", "counsel-checklist": "Counselling Checklist",
     "pharm-temp": "Pharmacy Temp Log", "my-tasks": "My Pharmacy Tasks",
+    "preauth-queue": "Pre-Auth Queue", "quick-preauth": "Quick Pre-Auth Submit",
+    "query-alerts": "Query Alerts", "claim-lookup": "Claim Status Lookup",
+    "outstanding-snapshot": "Outstanding Snapshot", "settlement-entry": "Settlement Entry",
+    "doc-scanner": "Document Scanner",
   };
 
   return (
@@ -120,6 +144,16 @@ function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
     { id: "counsel-checklist", label: "Counselling", icon: <ListChecks className="h-6 w-6" />, color: "bg-purple-600", desc: "Patient checklist" },
     { id: "pharm-temp", label: "Pharm Temp Log", icon: <Thermometer className="h-6 w-6" />, color: "bg-cyan-600", desc: "Cold chain logging" },
     { id: "my-tasks", label: "My Tasks", icon: <FileText className="h-6 w-6" />, color: "bg-slate-600", desc: "Dashboard & pending" },
+  ];
+
+  const tpaItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
+    { id: "preauth-queue", label: "Pre-Auth Queue", icon: <Stethoscope className="h-6 w-6" />, color: "bg-blue-700", desc: "Live pre-auth requests" },
+    { id: "quick-preauth", label: "Quick Pre-Auth", icon: <FilePlus className="h-6 w-6" />, color: "bg-green-700", desc: "Submit new pre-auth" },
+    { id: "query-alerts", label: "Query Alerts", icon: <MessageSquare className="h-6 w-6" />, color: "bg-amber-600", desc: "Open TPA queries" },
+    { id: "claim-lookup", label: "Claim Lookup", icon: <Search className="h-6 w-6" />, color: "bg-indigo-600", desc: "Search claim status" },
+    { id: "outstanding-snapshot", label: "Outstanding", icon: <BarChart3 className="h-6 w-6" />, color: "bg-red-700", desc: "TPA-wise outstanding" },
+    { id: "settlement-entry", label: "Settlement Entry", icon: <CreditCard className="h-6 w-6" />, color: "bg-emerald-700", desc: "Record payment received" },
+    { id: "doc-scanner", label: "Doc Scanner", icon: <Camera className="h-6 w-6" />, color: "bg-slate-700", desc: "Scan & attach documents" },
   ];
 
   const menuItems = [
@@ -159,7 +193,18 @@ function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
       )}
 
       <div className="max-w-lg mx-auto px-4 py-4 space-y-4">
-        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1">Pharmacy</div>
+        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1">TPA / Insurance</div>
+        <div className="grid grid-cols-2 gap-3">
+          {tpaItems.map((item) => (
+            <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">
+              <div className={`${item.color} text-white rounded-lg w-10 h-10 flex items-center justify-center mb-3`}>{item.icon}</div>
+              <div className="font-medium text-sm">{item.label}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1 pt-2">Pharmacy</div>
         <div className="grid grid-cols-2 gap-3">
           {pharmacyItems.map((item) => (
             <button key={item.id} onClick={() => setView(item.id)} className="bg-white rounded-xl border p-4 text-left hover:shadow-md transition active:scale-[0.98]">

@@ -47,12 +47,27 @@ router.get("/claims/dashboard", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
+router.get("/claims/queries-open", async (_req: Request, res: Response) => {
+  try {
+    const result = await db.execute(sql`
+      SELECT cq.*, cs.claim_number, p.first_name || ' ' || p.last_name as patient_name
+      FROM claim_queries cq
+      JOIN claim_submissions cs ON cq.claim_id = cs.id
+      LEFT JOIN patients p ON cs.patient_id = p.id
+      WHERE cq.status IN ('open', 'overdue')
+      ORDER BY cq.query_received_at DESC
+    `);
+    res.json(result.rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
 router.get("/claims/list", async (req: Request, res: Response) => {
   try {
-    const { status, tpa_id } = req.query;
+    const { status, tpa_id, search } = req.query;
     let where = sql`WHERE 1=1`;
     if (status && status !== "all") where = sql`${where} AND cs.status = ${String(status)}`;
     if (tpa_id) where = sql`${where} AND cs.tpa_id = ${Number(tpa_id)}`;
+    if (search) where = sql`${where} AND (cs.claim_number ILIKE ${'%' + String(search) + '%'} OR p.first_name ILIKE ${'%' + String(search) + '%'} OR p.last_name ILIKE ${'%' + String(search) + '%'})`;
 
     const result = await db.execute(sql`
       SELECT cs.*, p.first_name, p.last_name, p.mrn,
@@ -372,6 +387,29 @@ router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
     if (result.rows[0] && b.status) {
       await logAuditTrail(req, { entityType: "claim_dispute", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: (oldDispute.rows[0] as any)?.status, newValue: b.status, metadata: { claimId: (oldDispute.rows[0] as any)?.claim_id } });
     }
+    res.json(result.rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/claims/documents", async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS claim_documents (
+        id SERIAL PRIMARY KEY,
+        claim_id INTEGER NOT NULL,
+        document_name VARCHAR(200) NOT NULL,
+        document_type VARCHAR(50) NOT NULL DEFAULT 'other',
+        file_url TEXT,
+        uploaded_by VARCHAR(100),
+        uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const result = await db.execute(sql`
+      INSERT INTO claim_documents (claim_id, document_name, document_type, file_url, uploaded_by, uploaded_at)
+      VALUES (${b.claim_id}, ${b.document_name}, ${b.document_type || 'other'}, ${b.file_url}, ${b.uploaded_by || 'mobile'}, NOW())
+      RETURNING *
+    `);
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
