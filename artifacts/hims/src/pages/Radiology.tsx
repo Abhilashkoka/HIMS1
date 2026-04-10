@@ -15,7 +15,7 @@ import {
   Syringe, BrainCircuit, Building2, Users, AlertTriangle, FileText, Radiation,
   UserPlus, ClipboardList, CheckCircle, XCircle, Clock, Phone, Calendar,
   Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
-  LayoutList, PlusCircle, CalendarClock, CalendarCheck,
+  LayoutList, PlusCircle, CalendarClock, CalendarCheck, ClipboardCheck,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -2815,6 +2815,413 @@ function AppointmentList() {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════
+// STAGE 5: Check-in & Safety Screening
+// ═══════════════════════════════════════════════════════════════
+
+function CheckinSafety() {
+  const [queue, setQueue] = useState<any[]>([]);
+  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [activeCheckin, setActiveCheckin] = useState<any>(null);
+  const [checkinData, setCheckinData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const loadQueue = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ date: selectedDate });
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      const data = await apiFetch(`/radiology/checkin/queue?${params}`);
+      setQueue(data);
+    } catch {}
+    setLoading(false);
+  }, [selectedDate, statusFilter]);
+
+  useEffect(() => { loadQueue(); }, [loadQueue]);
+
+  const initCheckin = async (item: any) => {
+    try {
+      const data = await apiFetch("/radiology/checkin/initialize", {
+        method: "POST", body: JSON.stringify({ order_id: item.order_id, appointment_id: item.appointment_id })
+      });
+      setActiveCheckin(item);
+      const detail = await apiFetch(`/radiology/checkin/${data.id}`);
+      setCheckinData(detail);
+    } catch {}
+  };
+
+  const updateField = async (field: string, value: any) => {
+    if (!checkinData) return;
+    setSaving(true);
+    try {
+      const updated = await apiFetch(`/radiology/checkin/${checkinData.id}`, {
+        method: "PATCH", body: JSON.stringify({ [field]: value })
+      });
+      setCheckinData((prev: any) => ({ ...prev, ...updated }));
+    } catch {}
+    setSaving(false);
+  };
+
+  const completeCheckin = async () => {
+    if (!checkinData) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/radiology/checkin/${checkinData.id}/complete`, { method: "POST" });
+      setActiveCheckin(null); setCheckinData(null); loadQueue();
+    } catch (err: any) {
+      alert(err.message || "Cannot complete: checklist items missing");
+    }
+    setSaving(false);
+  };
+
+  const isWalkin = (source: string) => (source || "").startsWith("walkin_");
+
+  if (activeCheckin && checkinData) {
+    const c = checkinData;
+    const walkin = isWalkin(c.source);
+    const completedItems = [
+      c.identity_verified,
+      c.payment_verified || c.order_payment_status === "paid" || c.order_payment_status === "ipd_running_bill" || c.order_payment_status === "corporate_credit",
+      !walkin || c.prescription_verified || c.source !== "walkin_external",
+      c.radiologist_approval_verified,
+      !c.pregnancy_screening_required || c.pregnancy_screening_done,
+      !c.mri_safety_required || c.mri_safety_done,
+      !c.contrast_consent_required || c.contrast_consent_done,
+    ].filter(Boolean).length;
+    const totalItems = 7;
+
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="sm" onClick={() => { setActiveCheckin(null); setCheckinData(null); }}>
+            <ArrowLeft className="w-4 h-4 mr-1" />Back to Queue
+          </Button>
+          <h3 className="text-lg font-semibold">Patient Check-in</h3>
+          {saving && <span className="text-xs text-gray-400">Saving...</span>}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Patient Info Panel */}
+          <Card className="lg:col-span-1">
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Patient Information</CardTitle></CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <div className="text-center pb-3 border-b">
+                <p className="text-lg font-bold">{c.first_name} {c.last_name}</p>
+                <p className="text-gray-500">{c.mrn}</p>
+                <div className="flex justify-center gap-2 mt-2">
+                  <Badge className={SOURCE_COLORS[c.source] || "bg-gray-100"}>{SOURCE_LABELS[c.source] || c.source}</Badge>
+                  <Badge className={URGENCY_COLORS[c.urgency] || ""}>{c.urgency}</Badge>
+                </div>
+              </div>
+              {walkin && c.walkin_number && (
+                <div className="bg-orange-50 p-3 rounded-md text-center border border-orange-200">
+                  <p className="text-xs text-orange-600 font-medium">Walk-in Number</p>
+                  <p className="text-xl font-bold font-mono text-orange-800">{c.walkin_number}</p>
+                </div>
+              )}
+              <div className="space-y-2">
+                <div className="flex justify-between"><span className="text-gray-500">Phone</span><span>{c.phone}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Gender</span><span>{c.gender}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">DOB</span><span>{c.date_of_birth ? new Date(c.date_of_birth).toLocaleDateString() : "-"}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Order #</span><span className="font-mono text-xs">{c.order_number}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Accession #</span><span className="font-mono text-xs">{c.accession_number}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Investigation</span><span>{c.investigation_name}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Modality</span><span>{c.modality}</span></div>
+                {c.clinical_indication && <div><p className="text-gray-500">Clinical Indication</p><p className="text-xs mt-1">{c.clinical_indication}</p></div>}
+                {c.special_instructions && <div><p className="text-gray-500">Special Instructions</p><p className="text-xs mt-1 text-amber-700">{c.special_instructions}</p></div>}
+                {c.known_allergies && <div className="bg-red-50 p-2 rounded"><p className="text-xs text-red-700 font-medium">Allergies: {c.known_allergies}</p></div>}
+              </div>
+              <Separator />
+              <div className="text-center">
+                <p className="text-xs text-gray-500">Checklist Progress</p>
+                <div className="w-full bg-gray-200 rounded-full h-2 mt-1">
+                  <div className="bg-green-500 h-2 rounded-full transition-all" style={{ width: `${(completedItems / totalItems) * 100}%` }} />
+                </div>
+                <p className="text-xs text-gray-500 mt-1">{completedItems} / {totalItems} completed</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Checklist Panel */}
+          <div className="lg:col-span-2 space-y-3">
+            {/* 1. Identity Verification */}
+            <Card className={c.identity_verified ? "border-green-300 bg-green-50/30" : ""}>
+              <CardContent className="pt-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {c.identity_verified ? <CheckCircle className="w-5 h-5 text-green-600" /> : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                    <div>
+                      <p className="font-medium text-sm">Identity Verification</p>
+                      <p className="text-xs text-gray-500">{walkin ? "Verify name + mobile + walk-in number" : "Verify name + wristband/OP number"}</p>
+                    </div>
+                  </div>
+                  {!c.identity_verified && (
+                    <div className="flex items-center gap-2">
+                      <Select onValueChange={v => updateField("identity_method", v)}>
+                        <SelectTrigger className="w-36 h-8"><SelectValue placeholder="Method" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="wristband">Wristband</SelectItem>
+                          <SelectItem value="id_card">ID Card</SelectItem>
+                          <SelectItem value="verbal">Verbal</SelectItem>
+                          <SelectItem value="walkin_number">Walk-in #</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button size="sm" className="h-8" onClick={() => updateField("identity_verified", true)}>Verify</Button>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* 2. Payment Verification */}
+            <Card className={c.payment_verified || c.order_payment_status === "paid" || c.order_payment_status === "ipd_running_bill" || c.order_payment_status === "corporate_credit" ? "border-green-300 bg-green-50/30" : ""}>
+              <CardContent className="pt-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {c.payment_verified || c.order_payment_status === "paid" || c.order_payment_status === "ipd_running_bill" || c.order_payment_status === "corporate_credit"
+                      ? <CheckCircle className="w-5 h-5 text-green-600" />
+                      : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                    <div>
+                      <p className="font-medium text-sm">Payment Verification</p>
+                      <p className="text-xs text-gray-500">
+                        {c.order_payment_status === "paid" ? "Payment confirmed" :
+                         c.order_payment_status === "ipd_running_bill" ? "IPD running bill - auto-cleared" :
+                         c.order_payment_status === "corporate_credit" ? "Corporate credit - auto-cleared" :
+                         walkin ? "Verify payment at radiology reception counter" : "Check billing gate payment"}
+                      </p>
+                    </div>
+                  </div>
+                  {c.order_payment_status !== "paid" && c.order_payment_status !== "ipd_running_bill" && c.order_payment_status !== "corporate_credit" && !c.payment_verified && (
+                    <Button size="sm" className="h-8" onClick={() => updateField("payment_verified", true)}>Confirm Payment</Button>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* 3. Prescription Verification (walk-in external) */}
+            {walkin && c.source === "walkin_external" && (
+              <Card className={c.prescription_verified ? "border-green-300 bg-green-50/30" : ""}>
+                <CardContent className="pt-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {c.prescription_verified ? <CheckCircle className="w-5 h-5 text-green-600" /> : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                      <div>
+                        <p className="font-medium text-sm">Prescription Verification</p>
+                        <p className="text-xs text-gray-500">Confirm investigations match prescription</p>
+                        {c.external_doctor_name && <p className="text-xs text-gray-400">Ref: Dr. {c.external_doctor_name}</p>}
+                      </div>
+                    </div>
+                    {!c.prescription_verified && (
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="outline" className="h-8" onClick={() => { updateField("prescription_verified", true); updateField("prescription_matches_order", true); }}>Matches</Button>
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 4. Radiologist Approval (self-referral) */}
+            {c.radiologist_approval_required && (
+              <Card className={c.radiologist_approval_verified ? "border-green-300 bg-green-50/30" : "border-amber-300 bg-amber-50/30"}>
+                <CardContent className="pt-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {c.radiologist_approval_verified ? <CheckCircle className="w-5 h-5 text-green-600" /> : <AlertTriangle className="w-5 h-5 text-amber-600" />}
+                      <div>
+                        <p className="font-medium text-sm">Radiologist Approval</p>
+                        <p className="text-xs text-gray-500">{c.radiologist_approval_verified ? "Approval confirmed" : "Self-referral requires radiologist approval"}</p>
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 5. Pregnancy Screening */}
+            {c.pregnancy_screening_required && (
+              <Card className={c.pregnancy_screening_done ? "border-green-300 bg-green-50/30" : ""}>
+                <CardContent className="pt-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    {c.pregnancy_screening_done ? <CheckCircle className="w-5 h-5 text-green-600" /> : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                    <div>
+                      <p className="font-medium text-sm">Pregnancy Screening</p>
+                      <p className="text-xs text-gray-500">Required for ionising radiation (female, age 12-55)</p>
+                    </div>
+                  </div>
+                  {!c.pregnancy_screening_done && (
+                    <div className="ml-7 space-y-2">
+                      <div className="flex gap-3">
+                        <Select onValueChange={v => updateField("pregnancy_status", v)}>
+                          <SelectTrigger className="w-44 h-8"><SelectValue placeholder="Pregnancy Status" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="not_pregnant">Not Pregnant</SelectItem>
+                            <SelectItem value="pregnant">Pregnant</SelectItem>
+                            <SelectItem value="unsure">Unsure</SelectItem>
+                            <SelectItem value="not_applicable">N/A (Post-menopause)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Input type="date" className="w-40 h-8" placeholder="LMP Date" onChange={e => updateField("lmp_date", e.target.value)} />
+                      </div>
+                      <Button size="sm" className="h-8" onClick={() => updateField("pregnancy_screening_done", true)}>Complete Screening</Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 6. MRI Safety */}
+            {c.mri_safety_required && (
+              <Card className={c.mri_safety_done ? "border-green-300 bg-green-50/30" : ""}>
+                <CardContent className="pt-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    {c.mri_safety_done ? <CheckCircle className="w-5 h-5 text-green-600" /> : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                    <div>
+                      <p className="font-medium text-sm">MRI Safety Form</p>
+                      <p className="text-xs text-gray-500">Required for all MRI investigations</p>
+                    </div>
+                  </div>
+                  {!c.mri_safety_done && (
+                    <div className="ml-7 space-y-2">
+                      <Textarea placeholder="Implant details (pacemaker, cochlear, surgical hardware, etc.)" rows={2} onChange={e => updateField("mri_implant_details", e.target.value)} />
+                      <div className="flex items-center gap-2">
+                        <Switch checked={c.mri_safety_cleared || false} onCheckedChange={v => updateField("mri_safety_cleared", v)} />
+                        <Label className="text-xs">MRI Safe - No contraindicated implants</Label>
+                      </div>
+                      <Button size="sm" className="h-8" onClick={() => updateField("mri_safety_done", true)}>Complete MRI Safety</Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 7. Contrast Consent */}
+            {c.contrast_consent_required && (
+              <Card className={c.contrast_consent_done ? "border-green-300 bg-green-50/30" : ""}>
+                <CardContent className="pt-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    {c.contrast_consent_done ? <CheckCircle className="w-5 h-5 text-green-600" /> : <div className="w-5 h-5 rounded-full border-2 border-gray-300" />}
+                    <div>
+                      <p className="font-medium text-sm">Contrast Consent & Creatinine Check</p>
+                      <p className="text-xs text-gray-500">Required for contrast-enhanced studies</p>
+                    </div>
+                  </div>
+                  {!c.contrast_consent_done && (
+                    <div className="ml-7 space-y-2">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div><Label className="text-xs">Creatinine (mg/dL)</Label><Input type="number" step="0.01" className="h-8" onChange={e => updateField("creatinine_value", parseFloat(e.target.value))} /></div>
+                        <div><Label className="text-xs">Creatinine Date</Label><Input type="date" className="h-8" onChange={e => updateField("creatinine_date", e.target.value)} /></div>
+                        <div><Label className="text-xs">eGFR (mL/min)</Label><Input type="number" step="0.1" className="h-8" onChange={e => updateField("egfr_value", parseFloat(e.target.value))} /></div>
+                      </div>
+                      <div><Label className="text-xs">Allergy History</Label><Input className="h-8" placeholder="Any known contrast allergies?" onChange={e => updateField("allergy_history", e.target.value)} /></div>
+                      <div className="flex items-center gap-2">
+                        <Switch checked={c.contrast_consent_signed || false} onCheckedChange={v => updateField("contrast_consent_signed", v)} />
+                        <Label className="text-xs">Patient consent obtained and signed</Label>
+                      </div>
+                      <Button size="sm" className="h-8" onClick={() => updateField("contrast_consent_done", true)}>Complete Consent</Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Notes */}
+            <Card>
+              <CardContent className="pt-4">
+                <Label className="text-xs">Check-in Notes</Label>
+                <Textarea rows={2} defaultValue={c.notes || ""} onBlur={e => updateField("notes", e.target.value)} placeholder="Additional notes..." />
+              </CardContent>
+            </Card>
+
+            {/* Complete Check-in Button */}
+            <Button className="w-full" size="lg" disabled={saving || completedItems < totalItems} onClick={completeCheckin}>
+              <CheckCircle className="w-5 h-5 mr-2" />
+              {completedItems >= totalItems ? "Complete Check-in" : `${totalItems - completedItems} items remaining`}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <CardTitle className="text-lg">Check-in Queue</CardTitle>
+            <div className="flex items-center gap-2">
+              <Input type="date" className="w-40" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} />
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All</SelectItem>
+                  <SelectItem value="pending">Pending</SelectItem>
+                  <SelectItem value="checked_in">Checked In</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" onClick={loadQueue}><RefreshCw className="w-4 h-4" /></Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {loading ? <p className="text-sm text-gray-400 py-4">Loading...</p> : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b bg-gray-50">
+                  <th className="text-left p-2 font-medium">Time</th>
+                  <th className="text-left p-2 font-medium">Patient</th>
+                  <th className="text-left p-2 font-medium">Order #</th>
+                  <th className="text-left p-2 font-medium">Investigation</th>
+                  <th className="text-left p-2 font-medium">Source</th>
+                  <th className="text-left p-2 font-medium">Payment</th>
+                  <th className="text-left p-2 font-medium">Check-in Status</th>
+                  <th className="text-left p-2 font-medium">Actions</th>
+                </tr></thead>
+                <tbody>
+                  {queue.map((item: any) => (
+                    <tr key={item.appointment_id} className="border-b hover:bg-gray-50">
+                      <td className="p-2 font-mono text-xs">{item.appointment_time?.slice(0, 5)}</td>
+                      <td className="p-2">
+                        <div className="font-medium">{item.first_name} {item.last_name}</div>
+                        <div className="text-xs text-gray-500">{item.mrn} | {item.phone}</div>
+                        {item.walkin_number && <div className="text-xs text-orange-600 font-mono">{item.walkin_number}</div>}
+                      </td>
+                      <td className="p-2 font-mono text-xs">{item.order_number}</td>
+                      <td className="p-2 text-xs">{item.investigation_name}</td>
+                      <td className="p-2"><Badge className={`text-xs ${SOURCE_COLORS[item.source] || "bg-gray-100"}`}>{SOURCE_LABELS[item.source] || item.source}</Badge></td>
+                      <td className="p-2"><Badge variant={item.payment_status === "paid" ? "default" : "outline"} className="text-xs">{item.payment_status}</Badge></td>
+                      <td className="p-2">
+                        {item.checkin_status === "completed" ? (
+                          <Badge className="bg-green-100 text-green-800 text-xs">Checked In</Badge>
+                        ) : item.checkin_status === "in_progress" ? (
+                          <Badge className="bg-amber-100 text-amber-800 text-xs">In Progress</Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-xs">Pending</Badge>
+                        )}
+                      </td>
+                      <td className="p-2">
+                        {item.checkin_status !== "completed" && (
+                          <Button size="sm" variant="outline" className="text-xs h-7" onClick={() => initCheckin(item)}>
+                            {item.checkin_status === "in_progress" ? "Continue" : "Start Check-in"}
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {queue.length === 0 && <tr><td colSpan={8} className="text-center py-8 text-gray-400">No appointments for check-in</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export default function Radiology() {
   const [activeTab, setActiveTab] = useState("order-queue");
 
@@ -2834,6 +3241,7 @@ export default function Radiology() {
             <TabsTrigger value="create-order" className="text-xs"><PlusCircle className="w-3.5 h-3.5 mr-1" />Create Order</TabsTrigger>
             <TabsTrigger value="scheduling" className="text-xs"><CalendarClock className="w-3.5 h-3.5 mr-1" />Scheduling</TabsTrigger>
             <TabsTrigger value="appointments" className="text-xs"><CalendarCheck className="w-3.5 h-3.5 mr-1" />Appointments</TabsTrigger>
+            <TabsTrigger value="checkin" className="text-xs"><ClipboardCheck className="w-3.5 h-3.5 mr-1" />Check-in</TabsTrigger>
             <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
             <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
             <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
@@ -2854,6 +3262,7 @@ export default function Radiology() {
         <TabsContent value="create-order"><CreateOrder /></TabsContent>
         <TabsContent value="scheduling"><SlotScheduling /></TabsContent>
         <TabsContent value="appointments"><AppointmentList /></TabsContent>
+        <TabsContent value="checkin"><CheckinSafety /></TabsContent>
         <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
         <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
         <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>

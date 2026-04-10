@@ -1652,4 +1652,220 @@ router.get("/radiology/scheduling/modalities", requireAuth, async (req: Request,
   }
 });
 
+// ═══════════════════════════════════════════════════════════════
+// STAGE 5: Patient Arrival, Check-in & Safety Screening
+// ═══════════════════════════════════════════════════════════════
+
+// Get orders ready for check-in (scheduled status with appointments)
+router.get("/radiology/checkin/queue", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { date, status } = req.query;
+    const dateFilter = date || new Date().toISOString().split("T")[0];
+    const conditions: string[] = [`a.appointment_date = '${dateFilter}'`];
+    if (status === "checked_in") {
+      conditions.push(`a.status = 'checked_in'`);
+    } else if (status === "pending") {
+      conditions.push(`a.status = 'scheduled'`);
+    } else {
+      conditions.push(`a.status IN ('scheduled','checked_in')`);
+    }
+    const where = conditions.join(" AND ");
+    const result = await db.execute(sql.raw(`
+      SELECT a.id as appointment_id, a.appointment_number, a.appointment_time, a.status as appt_status, a.check_in_time,
+             o.id as order_id, o.order_number, o.accession_number, o.source, o.urgency,
+             o.investigation_name, o.modality, o.payment_status, o.status as order_status,
+             o.contrast_required, o.radiologist_approval_required, o.radiologist_approved_by,
+             o.walkin_registration_id,
+             p.id as patient_id, p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth,
+             m.modality_name, m.modality_type,
+             c.id as checkin_id, c.checkin_status, c.checklist_complete,
+             c.identity_verified, c.payment_verified, c.prescription_verified,
+             c.radiologist_approval_verified, c.pregnancy_screening_done,
+             c.mri_safety_done, c.contrast_consent_done,
+             wr.walkin_number, wr.registration_type
+      FROM radiology_appointments a
+      JOIN radiology_orders o ON o.id = a.order_id
+      JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN radiology_modalities m ON m.id = a.modality_id
+      LEFT JOIN radiology_checkins c ON c.order_id = o.id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE ${where}
+      ORDER BY a.appointment_time ASC
+    `));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Initialize check-in for an order
+router.post("/radiology/checkin/initialize", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { order_id, appointment_id } = req.body;
+    if (!order_id) { res.status(400).json({ error: "order_id required" }); return; }
+
+    // Check if checkin already exists
+    const existing = await db.execute(sql`SELECT * FROM radiology_checkins WHERE order_id = ${order_id}`);
+    if (existing.rows.length > 0) { res.json(existing.rows[0]); return; }
+
+    // Get order details to determine requirements
+    const orderResult = await db.execute(sql`
+      SELECT o.*, p.gender, p.date_of_birth, wr.walkin_number, wr.registration_type
+      FROM radiology_orders o
+      LEFT JOIN patients p ON p.id = o.patient_id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE o.id = ${order_id}
+    `);
+    if (orderResult.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
+    const order = orderResult.rows[0] as any;
+
+    // Determine safety screening requirements
+    const isIonising = ["CT", "X-ray", "fluoroscopy", "nuclear_medicine", "PET_CT", "DEXA", "Mammography", "C_arm", "portable_X-ray"].includes(order.modality || "");
+    const isMRI = (order.modality || "").toUpperCase().includes("MRI");
+    const isFemale = order.gender === "female" || order.gender === "Female";
+    const age = order.date_of_birth ? Math.floor((Date.now() - new Date(order.date_of_birth).getTime()) / (365.25 * 24 * 60 * 60 * 1000)) : 0;
+    const pregnancyRequired = isFemale && age >= 12 && age <= 55 && isIonising;
+    const mriRequired = isMRI;
+    const contrastRequired = order.contrast_required || false;
+    const isWalkin = (order.source || "").startsWith("walkin_");
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_checkins (
+        order_id, appointment_id, patient_id, source,
+        walkin_registration_id, walkin_number,
+        payment_status,
+        pregnancy_screening_required, mri_safety_required, contrast_consent_required,
+        radiologist_approval_verified,
+        checkin_status
+      ) VALUES (
+        ${order_id}, ${appointment_id || null}, ${order.patient_id}, ${order.source},
+        ${order.walkin_registration_id || null}, ${(order as any).walkin_number || null},
+        ${order.payment_status},
+        ${pregnancyRequired}, ${mriRequired}, ${contrastRequired},
+        ${!order.radiologist_approval_required || !!order.radiologist_approved_by},
+        'in_progress'
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get check-in details
+router.get("/radiology/checkin/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT c.*,
+             o.order_number, o.accession_number, o.investigation_name, o.modality,
+             o.source, o.urgency, o.contrast_required, o.special_instructions,
+             o.clinical_indication, o.payment_status as order_payment_status,
+             o.external_doctor_name, o.radiologist_approval_required, o.radiologist_approved_by,
+             p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth, p.allergies as known_allergies,
+             wr.walkin_number, wr.registration_type
+      FROM radiology_checkins c
+      JOIN radiology_orders o ON o.id = c.order_id
+      JOIN patients p ON p.id = c.patient_id
+      LEFT JOIN walkin_registrations wr ON wr.id = c.walkin_registration_id
+      WHERE c.id = ${parseInt(id)}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Update check-in fields (identity, payment, prescription, safety)
+router.patch("/radiology/checkin/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const updates = req.body;
+    const user = (req as any).user;
+
+    const setClauses: string[] = ["updated_at = NOW()"];
+    const allowedFields = [
+      "identity_verified", "identity_method",
+      "payment_verified", "prescription_verified", "prescription_matches_order", "prescription_notes",
+      "radiologist_approval_verified",
+      "pregnancy_screening_done", "pregnancy_status", "lmp_date",
+      "mri_safety_done", "mri_safety_cleared", "mri_implant_details",
+      "contrast_consent_done", "contrast_consent_signed",
+      "creatinine_value", "creatinine_date", "egfr_value", "allergy_history",
+      "notes"
+    ];
+
+    for (const field of allowedFields) {
+      if (updates[field] !== undefined) {
+        const val = updates[field];
+        if (typeof val === "boolean") setClauses.push(`${field} = ${val}`);
+        else if (val === null) setClauses.push(`${field} = NULL`);
+        else if (typeof val === "number") setClauses.push(`${field} = ${val}`);
+        else setClauses.push(`${field} = '${String(val).replace(/'/g, "''")}'`);
+      }
+    }
+
+    if (updates.identity_verified) {
+      setClauses.push(`identity_verified_by = ${user?.id || "NULL"}`);
+      setClauses.push(`identity_verified_at = NOW()`);
+    }
+
+    const result = await db.execute(sql.raw(`
+      UPDATE radiology_checkins SET ${setClauses.join(", ")} WHERE id = ${parseInt(id)} RETURNING *
+    `));
+    if (result.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Complete check-in (verify all requirements met)
+router.post("/radiology/checkin/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = (req as any).user;
+
+    // Get current checkin state
+    const checkin = await db.execute(sql`SELECT * FROM radiology_checkins WHERE id = ${parseInt(id)}`);
+    if (checkin.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
+    const c = checkin.rows[0] as any;
+
+    // Validate checklist
+    const issues: string[] = [];
+    if (!c.identity_verified) issues.push("Identity not verified");
+    if (!c.payment_verified && c.payment_status !== "paid" && c.payment_status !== "ipd_running_bill" && c.payment_status !== "corporate_credit" && c.payment_status !== "not_required") issues.push("Payment not verified");
+    if (c.pregnancy_screening_required && !c.pregnancy_screening_done) issues.push("Pregnancy screening not completed");
+    if (c.mri_safety_required && !c.mri_safety_done) issues.push("MRI safety form not completed");
+    if (c.contrast_consent_required && !c.contrast_consent_done) issues.push("Contrast consent not obtained");
+    if (!c.radiologist_approval_verified && c.source === "walkin_self") issues.push("Radiologist approval not verified");
+
+    if (issues.length > 0) {
+      res.status(400).json({ error: "Checklist incomplete", issues }); return;
+    }
+
+    // Complete check-in
+    const result = await db.execute(sql`
+      UPDATE radiology_checkins SET
+        checklist_complete = true, checkin_status = 'completed',
+        checkin_completed_at = NOW(), checkin_completed_by = ${user?.id || null},
+        updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+
+    // Update order status to checked_in
+    await db.execute(sql`UPDATE radiology_orders SET status = 'checked_in', updated_at = NOW() WHERE id = ${c.order_id}`);
+
+    // Update appointment status if linked
+    if (c.appointment_id) {
+      await db.execute(sql`UPDATE radiology_appointments SET status = 'checked_in', check_in_time = NOW(), updated_at = NOW() WHERE id = ${c.appointment_id}`);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
