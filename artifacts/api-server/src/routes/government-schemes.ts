@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { sql, SQL } from "drizzle-orm";
 import { requireAuth, requireRole, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { seedGovernmentSchemes } from "../seed/government-schemes-seed";
+import { seedTpaModule, ensurePreauthTables } from "../seed/tpa-seed";
 
 const router = Router();
 
@@ -194,6 +195,8 @@ router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async
       )
     `);
     await seedGovernmentSchemes();
+    await ensurePreauthTables();
+    await seedTpaModule();
     res.json({ message: "Government scheme tables ensured and seed data loaded" });
   } catch (e: unknown) { handleError(res, e, "table setup"); }
 });
