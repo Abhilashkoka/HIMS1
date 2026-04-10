@@ -30,14 +30,25 @@ import type {
   ApprovePathResultBody,
   Bed,
   Bill,
+  CalculateCghsWardEntitlementBody,
   Case,
+  CghsTransactionInput,
+  CghsValidationResult,
+  CghsWardEntitlement,
   CheckPathTatBreaches200,
+  ClaimTrackerEntry,
   CreateAppointmentBody,
   CreateBedBody,
   CreateBillBody,
   CreateCaseBody,
+  CreateCghsTransaction200,
   CreateDepartmentBody,
   CreateDoctorBody,
+  CreateEchsTransaction200,
+  CreateEchsTransactionBody,
+  CreateEsiReferral200,
+  CreateEsiReferralBody,
+  CreateGovScheme200,
   CreateIpdAdmissionBody,
   CreateLabReportBody,
   CreateOpdVisitBody,
@@ -54,18 +65,27 @@ import type {
   CreatePatientBody,
   CreatePrescriptionBody,
   CreateQueueEntryBody,
+  CreateStateSchemeTransaction200,
+  CreateStateSchemeTransactionBody,
   CreateVitalsBody,
   DashboardStats,
+  DeleteGovScheme200,
   DeltaCheckResult,
   Department,
   DepartmentStat,
   Doctor,
+  EnsureGovSchemeTables200,
   ErrorResponse,
+  GetClaimTrackerParams,
   GetPathDeltaCheckParams,
   GetPathTatSummary200,
   GetPathologyAnalytics200,
   GetPathologyAnalyticsParams,
   GetRecentActivityParams,
+  GovSchemeDashboard,
+  GovernmentScheme,
+  GovernmentSchemeInput,
+  HbpPackage,
   HealthStatus,
   IpdAdmission,
   LabReport,
@@ -73,7 +93,9 @@ import type {
   ListBedsParams,
   ListBillsParams,
   ListCasesParams,
+  ListCghsTransactions200Item,
   ListDoctorsParams,
+  ListEchsTransactions200Item,
   ListIpdAdmissionsParams,
   ListLabReportsParams,
   ListOpdQueueParams,
@@ -91,8 +113,13 @@ import type {
   ListPathTestMasterParams,
   ListPathWorkQueueParams,
   ListPatientsParams,
+  ListPmjayTransactionsParams,
   ListPrescriptionsParams,
   ListRadiologyReportsParams,
+  ListStateSchemePackages200Item,
+  ListStateSchemePackagesParams,
+  ListStateSchemeTransactions200Item,
+  ListStateSchemeTransactionsParams,
   OpdTrend,
   OpdVisit,
   OtBooking,
@@ -111,16 +138,30 @@ import type {
   PathTestMaster,
   PathWorkQueueItem,
   Patient,
+  PmjayPreAuthInput,
+  PmjayTransaction,
+  PmjayVerificationResult,
   Prescription,
   QueueEntry,
   QueueStats,
   RadiologyTest,
   RejectPathResultBody,
+  SearchHbpPackagesParams,
+  SubmitEsiClaim200,
+  SubmitEsiClaimBody,
   SubmitPathResultsBody,
+  SubmitPmjayPreAuth200,
+  SyncPmjayClaimStatus200,
+  SyncPmjayClaimStatusBody,
   TimelineEntry,
   UpdateAppointmentBody,
   UpdateBedBody,
   UpdateCaseBody,
+  UpdateCghsTransaction200,
+  UpdateCghsTransactionBody,
+  UpdateEchsTransaction200,
+  UpdateEchsTransactionBody,
+  UpdateGovScheme200,
   UpdateIpdAdmissionBody,
   UpdateLabReportBody,
   UpdateOpdVisitBody,
@@ -131,9 +172,21 @@ import type {
   UpdatePathSampleBody,
   UpdatePathTestMasterBody,
   UpdatePatientBody,
+  UpdatePmjayTransaction200,
+  UpdatePmjayTransactionBody,
   UpdateQueueEntryBody,
   UpdateSettingsBody,
+  UpdateStateSchemeTransaction200,
+  UpdateStateSchemeTransactionBody,
   UpsertPathTatConfigBody,
+  ValidateCghsCardBody,
+  VerifyEchsCard200,
+  VerifyEchsCardBody,
+  VerifyEsiBeneficiary200,
+  VerifyEsiBeneficiaryBody,
+  VerifyPmjayBeneficiaryBody,
+  VerifyStateSchemeBeneficiary200,
+  VerifyStateSchemeBeneficiaryBody,
   Vitals,
 } from "./api.schemas";
 
@@ -9183,3 +9236,2660 @@ export const useCreateAbhaHealthId = <
 > => {
   return useMutation(getCreateAbhaHealthIdMutationOptions(options));
 };
+
+/**
+ * @summary Get government scheme dashboard summary
+ */
+export const getGetGovSchemeDashboardUrl = () => {
+  return `/api/government-schemes/dashboard`;
+};
+
+export const getGovSchemeDashboard = async (
+  options?: RequestInit,
+): Promise<GovSchemeDashboard> => {
+  return customFetch<GovSchemeDashboard>(getGetGovSchemeDashboardUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetGovSchemeDashboardQueryKey = () => {
+  return [`/api/government-schemes/dashboard`] as const;
+};
+
+export const getGetGovSchemeDashboardQueryOptions = <
+  TData = Awaited<ReturnType<typeof getGovSchemeDashboard>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getGovSchemeDashboard>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetGovSchemeDashboardQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getGovSchemeDashboard>>
+  > = ({ signal }) => getGovSchemeDashboard({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getGovSchemeDashboard>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetGovSchemeDashboardQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getGovSchemeDashboard>>
+>;
+export type GetGovSchemeDashboardQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get government scheme dashboard summary
+ */
+
+export function useGetGovSchemeDashboard<
+  TData = Awaited<ReturnType<typeof getGovSchemeDashboard>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getGovSchemeDashboard>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetGovSchemeDashboardQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List all government schemes
+ */
+export const getListGovSchemesUrl = () => {
+  return `/api/government-schemes/schemes`;
+};
+
+export const listGovSchemes = async (
+  options?: RequestInit,
+): Promise<GovernmentScheme[]> => {
+  return customFetch<GovernmentScheme[]>(getListGovSchemesUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListGovSchemesQueryKey = () => {
+  return [`/api/government-schemes/schemes`] as const;
+};
+
+export const getListGovSchemesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listGovSchemes>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listGovSchemes>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListGovSchemesQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listGovSchemes>>> = ({
+    signal,
+  }) => listGovSchemes({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listGovSchemes>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListGovSchemesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listGovSchemes>>
+>;
+export type ListGovSchemesQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List all government schemes
+ */
+
+export function useListGovSchemes<
+  TData = Awaited<ReturnType<typeof listGovSchemes>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listGovSchemes>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListGovSchemesQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create a government scheme
+ */
+export const getCreateGovSchemeUrl = () => {
+  return `/api/government-schemes/schemes`;
+};
+
+export const createGovScheme = async (
+  governmentSchemeInput: GovernmentSchemeInput,
+  options?: RequestInit,
+): Promise<CreateGovScheme200> => {
+  return customFetch<CreateGovScheme200>(getCreateGovSchemeUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(governmentSchemeInput),
+  });
+};
+
+export const getCreateGovSchemeMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createGovScheme>>,
+    TError,
+    { data: BodyType<GovernmentSchemeInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createGovScheme>>,
+  TError,
+  { data: BodyType<GovernmentSchemeInput> },
+  TContext
+> => {
+  const mutationKey = ["createGovScheme"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createGovScheme>>,
+    { data: BodyType<GovernmentSchemeInput> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createGovScheme(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateGovSchemeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createGovScheme>>
+>;
+export type CreateGovSchemeMutationBody = BodyType<GovernmentSchemeInput>;
+export type CreateGovSchemeMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create a government scheme
+ */
+export const useCreateGovScheme = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createGovScheme>>,
+    TError,
+    { data: BodyType<GovernmentSchemeInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createGovScheme>>,
+  TError,
+  { data: BodyType<GovernmentSchemeInput> },
+  TContext
+> => {
+  return useMutation(getCreateGovSchemeMutationOptions(options));
+};
+
+/**
+ * @summary Verify PMJAY beneficiary
+ */
+export const getVerifyPmjayBeneficiaryUrl = () => {
+  return `/api/government-schemes/pmjay/verify`;
+};
+
+export const verifyPmjayBeneficiary = async (
+  verifyPmjayBeneficiaryBody: VerifyPmjayBeneficiaryBody,
+  options?: RequestInit,
+): Promise<PmjayVerificationResult> => {
+  return customFetch<PmjayVerificationResult>(getVerifyPmjayBeneficiaryUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(verifyPmjayBeneficiaryBody),
+  });
+};
+
+export const getVerifyPmjayBeneficiaryMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyPmjayBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyPmjayBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof verifyPmjayBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyPmjayBeneficiaryBody> },
+  TContext
+> => {
+  const mutationKey = ["verifyPmjayBeneficiary"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof verifyPmjayBeneficiary>>,
+    { data: BodyType<VerifyPmjayBeneficiaryBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return verifyPmjayBeneficiary(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VerifyPmjayBeneficiaryMutationResult = NonNullable<
+  Awaited<ReturnType<typeof verifyPmjayBeneficiary>>
+>;
+export type VerifyPmjayBeneficiaryMutationBody =
+  BodyType<VerifyPmjayBeneficiaryBody>;
+export type VerifyPmjayBeneficiaryMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Verify PMJAY beneficiary
+ */
+export const useVerifyPmjayBeneficiary = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyPmjayBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyPmjayBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof verifyPmjayBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyPmjayBeneficiaryBody> },
+  TContext
+> => {
+  return useMutation(getVerifyPmjayBeneficiaryMutationOptions(options));
+};
+
+/**
+ * @summary Search PMJAY HBP packages
+ */
+export const getSearchHbpPackagesUrl = (params?: SearchHbpPackagesParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/government-schemes/pmjay/hbp-packages?${stringifiedParams}`
+    : `/api/government-schemes/pmjay/hbp-packages`;
+};
+
+export const searchHbpPackages = async (
+  params?: SearchHbpPackagesParams,
+  options?: RequestInit,
+): Promise<HbpPackage[]> => {
+  return customFetch<HbpPackage[]>(getSearchHbpPackagesUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getSearchHbpPackagesQueryKey = (
+  params?: SearchHbpPackagesParams,
+) => {
+  return [
+    `/api/government-schemes/pmjay/hbp-packages`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getSearchHbpPackagesQueryOptions = <
+  TData = Awaited<ReturnType<typeof searchHbpPackages>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: SearchHbpPackagesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof searchHbpPackages>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getSearchHbpPackagesQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof searchHbpPackages>>
+  > = ({ signal }) => searchHbpPackages(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof searchHbpPackages>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type SearchHbpPackagesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof searchHbpPackages>>
+>;
+export type SearchHbpPackagesQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Search PMJAY HBP packages
+ */
+
+export function useSearchHbpPackages<
+  TData = Awaited<ReturnType<typeof searchHbpPackages>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: SearchHbpPackagesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof searchHbpPackages>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getSearchHbpPackagesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Submit PMJAY pre-authorization
+ */
+export const getSubmitPmjayPreAuthUrl = () => {
+  return `/api/government-schemes/pmjay/pre-auth`;
+};
+
+export const submitPmjayPreAuth = async (
+  pmjayPreAuthInput: PmjayPreAuthInput,
+  options?: RequestInit,
+): Promise<SubmitPmjayPreAuth200> => {
+  return customFetch<SubmitPmjayPreAuth200>(getSubmitPmjayPreAuthUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(pmjayPreAuthInput),
+  });
+};
+
+export const getSubmitPmjayPreAuthMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitPmjayPreAuth>>,
+    TError,
+    { data: BodyType<PmjayPreAuthInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof submitPmjayPreAuth>>,
+  TError,
+  { data: BodyType<PmjayPreAuthInput> },
+  TContext
+> => {
+  const mutationKey = ["submitPmjayPreAuth"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof submitPmjayPreAuth>>,
+    { data: BodyType<PmjayPreAuthInput> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return submitPmjayPreAuth(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SubmitPmjayPreAuthMutationResult = NonNullable<
+  Awaited<ReturnType<typeof submitPmjayPreAuth>>
+>;
+export type SubmitPmjayPreAuthMutationBody = BodyType<PmjayPreAuthInput>;
+export type SubmitPmjayPreAuthMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Submit PMJAY pre-authorization
+ */
+export const useSubmitPmjayPreAuth = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitPmjayPreAuth>>,
+    TError,
+    { data: BodyType<PmjayPreAuthInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof submitPmjayPreAuth>>,
+  TError,
+  { data: BodyType<PmjayPreAuthInput> },
+  TContext
+> => {
+  return useMutation(getSubmitPmjayPreAuthMutationOptions(options));
+};
+
+/**
+ * @summary List PMJAY transactions
+ */
+export const getListPmjayTransactionsUrl = (
+  params?: ListPmjayTransactionsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/government-schemes/pmjay/transactions?${stringifiedParams}`
+    : `/api/government-schemes/pmjay/transactions`;
+};
+
+export const listPmjayTransactions = async (
+  params?: ListPmjayTransactionsParams,
+  options?: RequestInit,
+): Promise<PmjayTransaction[]> => {
+  return customFetch<PmjayTransaction[]>(getListPmjayTransactionsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPmjayTransactionsQueryKey = (
+  params?: ListPmjayTransactionsParams,
+) => {
+  return [
+    `/api/government-schemes/pmjay/transactions`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getListPmjayTransactionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPmjayTransactions>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPmjayTransactionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPmjayTransactions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPmjayTransactionsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPmjayTransactions>>
+  > = ({ signal }) =>
+    listPmjayTransactions(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPmjayTransactions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListPmjayTransactionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPmjayTransactions>>
+>;
+export type ListPmjayTransactionsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List PMJAY transactions
+ */
+
+export function useListPmjayTransactions<
+  TData = Awaited<ReturnType<typeof listPmjayTransactions>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListPmjayTransactionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listPmjayTransactions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPmjayTransactionsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Validate CGHS card number
+ */
+export const getValidateCghsCardUrl = () => {
+  return `/api/government-schemes/cghs/validate`;
+};
+
+export const validateCghsCard = async (
+  validateCghsCardBody: ValidateCghsCardBody,
+  options?: RequestInit,
+): Promise<CghsValidationResult> => {
+  return customFetch<CghsValidationResult>(getValidateCghsCardUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(validateCghsCardBody),
+  });
+};
+
+export const getValidateCghsCardMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof validateCghsCard>>,
+    TError,
+    { data: BodyType<ValidateCghsCardBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof validateCghsCard>>,
+  TError,
+  { data: BodyType<ValidateCghsCardBody> },
+  TContext
+> => {
+  const mutationKey = ["validateCghsCard"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof validateCghsCard>>,
+    { data: BodyType<ValidateCghsCardBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return validateCghsCard(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ValidateCghsCardMutationResult = NonNullable<
+  Awaited<ReturnType<typeof validateCghsCard>>
+>;
+export type ValidateCghsCardMutationBody = BodyType<ValidateCghsCardBody>;
+export type ValidateCghsCardMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Validate CGHS card number
+ */
+export const useValidateCghsCard = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof validateCghsCard>>,
+    TError,
+    { data: BodyType<ValidateCghsCardBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof validateCghsCard>>,
+  TError,
+  { data: BodyType<ValidateCghsCardBody> },
+  TContext
+> => {
+  return useMutation(getValidateCghsCardMutationOptions(options));
+};
+
+/**
+ * @summary Calculate CGHS ward entitlement by pay level
+ */
+export const getCalculateCghsWardEntitlementUrl = () => {
+  return `/api/government-schemes/cghs/ward-entitlement`;
+};
+
+export const calculateCghsWardEntitlement = async (
+  calculateCghsWardEntitlementBody: CalculateCghsWardEntitlementBody,
+  options?: RequestInit,
+): Promise<CghsWardEntitlement> => {
+  return customFetch<CghsWardEntitlement>(
+    getCalculateCghsWardEntitlementUrl(),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(calculateCghsWardEntitlementBody),
+    },
+  );
+};
+
+export const getCalculateCghsWardEntitlementMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof calculateCghsWardEntitlement>>,
+    TError,
+    { data: BodyType<CalculateCghsWardEntitlementBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof calculateCghsWardEntitlement>>,
+  TError,
+  { data: BodyType<CalculateCghsWardEntitlementBody> },
+  TContext
+> => {
+  const mutationKey = ["calculateCghsWardEntitlement"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof calculateCghsWardEntitlement>>,
+    { data: BodyType<CalculateCghsWardEntitlementBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return calculateCghsWardEntitlement(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CalculateCghsWardEntitlementMutationResult = NonNullable<
+  Awaited<ReturnType<typeof calculateCghsWardEntitlement>>
+>;
+export type CalculateCghsWardEntitlementMutationBody =
+  BodyType<CalculateCghsWardEntitlementBody>;
+export type CalculateCghsWardEntitlementMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Calculate CGHS ward entitlement by pay level
+ */
+export const useCalculateCghsWardEntitlement = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof calculateCghsWardEntitlement>>,
+    TError,
+    { data: BodyType<CalculateCghsWardEntitlementBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof calculateCghsWardEntitlement>>,
+  TError,
+  { data: BodyType<CalculateCghsWardEntitlementBody> },
+  TContext
+> => {
+  return useMutation(getCalculateCghsWardEntitlementMutationOptions(options));
+};
+
+/**
+ * @summary List CGHS transactions
+ */
+export const getListCghsTransactionsUrl = () => {
+  return `/api/government-schemes/cghs/transactions`;
+};
+
+export const listCghsTransactions = async (
+  options?: RequestInit,
+): Promise<ListCghsTransactions200Item[]> => {
+  return customFetch<ListCghsTransactions200Item[]>(
+    getListCghsTransactionsUrl(),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListCghsTransactionsQueryKey = () => {
+  return [`/api/government-schemes/cghs/transactions`] as const;
+};
+
+export const getListCghsTransactionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listCghsTransactions>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listCghsTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListCghsTransactionsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listCghsTransactions>>
+  > = ({ signal }) => listCghsTransactions({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listCghsTransactions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListCghsTransactionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listCghsTransactions>>
+>;
+export type ListCghsTransactionsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List CGHS transactions
+ */
+
+export function useListCghsTransactions<
+  TData = Awaited<ReturnType<typeof listCghsTransactions>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listCghsTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListCghsTransactionsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create CGHS transaction and claim form
+ */
+export const getCreateCghsTransactionUrl = () => {
+  return `/api/government-schemes/cghs/transactions`;
+};
+
+export const createCghsTransaction = async (
+  cghsTransactionInput: CghsTransactionInput,
+  options?: RequestInit,
+): Promise<CreateCghsTransaction200> => {
+  return customFetch<CreateCghsTransaction200>(getCreateCghsTransactionUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(cghsTransactionInput),
+  });
+};
+
+export const getCreateCghsTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createCghsTransaction>>,
+    TError,
+    { data: BodyType<CghsTransactionInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createCghsTransaction>>,
+  TError,
+  { data: BodyType<CghsTransactionInput> },
+  TContext
+> => {
+  const mutationKey = ["createCghsTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createCghsTransaction>>,
+    { data: BodyType<CghsTransactionInput> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createCghsTransaction(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateCghsTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createCghsTransaction>>
+>;
+export type CreateCghsTransactionMutationBody = BodyType<CghsTransactionInput>;
+export type CreateCghsTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create CGHS transaction and claim form
+ */
+export const useCreateCghsTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createCghsTransaction>>,
+    TError,
+    { data: BodyType<CghsTransactionInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createCghsTransaction>>,
+  TError,
+  { data: BodyType<CghsTransactionInput> },
+  TContext
+> => {
+  return useMutation(getCreateCghsTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Verify ECHS card
+ */
+export const getVerifyEchsCardUrl = () => {
+  return `/api/government-schemes/echs/verify`;
+};
+
+export const verifyEchsCard = async (
+  verifyEchsCardBody: VerifyEchsCardBody,
+  options?: RequestInit,
+): Promise<VerifyEchsCard200> => {
+  return customFetch<VerifyEchsCard200>(getVerifyEchsCardUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(verifyEchsCardBody),
+  });
+};
+
+export const getVerifyEchsCardMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyEchsCard>>,
+    TError,
+    { data: BodyType<VerifyEchsCardBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof verifyEchsCard>>,
+  TError,
+  { data: BodyType<VerifyEchsCardBody> },
+  TContext
+> => {
+  const mutationKey = ["verifyEchsCard"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof verifyEchsCard>>,
+    { data: BodyType<VerifyEchsCardBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return verifyEchsCard(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VerifyEchsCardMutationResult = NonNullable<
+  Awaited<ReturnType<typeof verifyEchsCard>>
+>;
+export type VerifyEchsCardMutationBody = BodyType<VerifyEchsCardBody>;
+export type VerifyEchsCardMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Verify ECHS card
+ */
+export const useVerifyEchsCard = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyEchsCard>>,
+    TError,
+    { data: BodyType<VerifyEchsCardBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof verifyEchsCard>>,
+  TError,
+  { data: BodyType<VerifyEchsCardBody> },
+  TContext
+> => {
+  return useMutation(getVerifyEchsCardMutationOptions(options));
+};
+
+/**
+ * @summary List ECHS transactions
+ */
+export const getListEchsTransactionsUrl = () => {
+  return `/api/government-schemes/echs/transactions`;
+};
+
+export const listEchsTransactions = async (
+  options?: RequestInit,
+): Promise<ListEchsTransactions200Item[]> => {
+  return customFetch<ListEchsTransactions200Item[]>(
+    getListEchsTransactionsUrl(),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListEchsTransactionsQueryKey = () => {
+  return [`/api/government-schemes/echs/transactions`] as const;
+};
+
+export const getListEchsTransactionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listEchsTransactions>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listEchsTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListEchsTransactionsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listEchsTransactions>>
+  > = ({ signal }) => listEchsTransactions({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listEchsTransactions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListEchsTransactionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listEchsTransactions>>
+>;
+export type ListEchsTransactionsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List ECHS transactions
+ */
+
+export function useListEchsTransactions<
+  TData = Awaited<ReturnType<typeof listEchsTransactions>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listEchsTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListEchsTransactionsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create ECHS transaction
+ */
+export const getCreateEchsTransactionUrl = () => {
+  return `/api/government-schemes/echs/transactions`;
+};
+
+export const createEchsTransaction = async (
+  createEchsTransactionBody: CreateEchsTransactionBody,
+  options?: RequestInit,
+): Promise<CreateEchsTransaction200> => {
+  return customFetch<CreateEchsTransaction200>(getCreateEchsTransactionUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createEchsTransactionBody),
+  });
+};
+
+export const getCreateEchsTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createEchsTransaction>>,
+    TError,
+    { data: BodyType<CreateEchsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createEchsTransaction>>,
+  TError,
+  { data: BodyType<CreateEchsTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["createEchsTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createEchsTransaction>>,
+    { data: BodyType<CreateEchsTransactionBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createEchsTransaction(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateEchsTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createEchsTransaction>>
+>;
+export type CreateEchsTransactionMutationBody =
+  BodyType<CreateEchsTransactionBody>;
+export type CreateEchsTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create ECHS transaction
+ */
+export const useCreateEchsTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createEchsTransaction>>,
+    TError,
+    { data: BodyType<CreateEchsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createEchsTransaction>>,
+  TError,
+  { data: BodyType<CreateEchsTransactionBody> },
+  TContext
+> => {
+  return useMutation(getCreateEchsTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Update a government scheme
+ */
+export const getUpdateGovSchemeUrl = (id: number) => {
+  return `/api/government-schemes/schemes/${id}`;
+};
+
+export const updateGovScheme = async (
+  id: number,
+  governmentSchemeInput: GovernmentSchemeInput,
+  options?: RequestInit,
+): Promise<UpdateGovScheme200> => {
+  return customFetch<UpdateGovScheme200>(getUpdateGovSchemeUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(governmentSchemeInput),
+  });
+};
+
+export const getUpdateGovSchemeMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateGovScheme>>,
+    TError,
+    { id: number; data: BodyType<GovernmentSchemeInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateGovScheme>>,
+  TError,
+  { id: number; data: BodyType<GovernmentSchemeInput> },
+  TContext
+> => {
+  const mutationKey = ["updateGovScheme"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateGovScheme>>,
+    { id: number; data: BodyType<GovernmentSchemeInput> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateGovScheme(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateGovSchemeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateGovScheme>>
+>;
+export type UpdateGovSchemeMutationBody = BodyType<GovernmentSchemeInput>;
+export type UpdateGovSchemeMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update a government scheme
+ */
+export const useUpdateGovScheme = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateGovScheme>>,
+    TError,
+    { id: number; data: BodyType<GovernmentSchemeInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateGovScheme>>,
+  TError,
+  { id: number; data: BodyType<GovernmentSchemeInput> },
+  TContext
+> => {
+  return useMutation(getUpdateGovSchemeMutationOptions(options));
+};
+
+/**
+ * @summary Delete a government scheme
+ */
+export const getDeleteGovSchemeUrl = (id: number) => {
+  return `/api/government-schemes/schemes/${id}`;
+};
+
+export const deleteGovScheme = async (
+  id: number,
+  options?: RequestInit,
+): Promise<DeleteGovScheme200> => {
+  return customFetch<DeleteGovScheme200>(getDeleteGovSchemeUrl(id), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteGovSchemeMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteGovScheme>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteGovScheme>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  const mutationKey = ["deleteGovScheme"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteGovScheme>>,
+    { id: number }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return deleteGovScheme(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteGovSchemeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteGovScheme>>
+>;
+
+export type DeleteGovSchemeMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Delete a government scheme
+ */
+export const useDeleteGovScheme = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteGovScheme>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof deleteGovScheme>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  return useMutation(getDeleteGovSchemeMutationOptions(options));
+};
+
+/**
+ * @summary Initialize government scheme tables and seed data (admin only)
+ */
+export const getEnsureGovSchemeTablesUrl = () => {
+  return `/api/government-schemes/ensure-tables`;
+};
+
+export const ensureGovSchemeTables = async (
+  options?: RequestInit,
+): Promise<EnsureGovSchemeTables200> => {
+  return customFetch<EnsureGovSchemeTables200>(getEnsureGovSchemeTablesUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getEnsureGovSchemeTablesMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ensureGovSchemeTables>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof ensureGovSchemeTables>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = ["ensureGovSchemeTables"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof ensureGovSchemeTables>>,
+    void
+  > = () => {
+    return ensureGovSchemeTables(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type EnsureGovSchemeTablesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof ensureGovSchemeTables>>
+>;
+
+export type EnsureGovSchemeTablesMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Initialize government scheme tables and seed data (admin only)
+ */
+export const useEnsureGovSchemeTables = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof ensureGovSchemeTables>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof ensureGovSchemeTables>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getEnsureGovSchemeTablesMutationOptions(options));
+};
+
+/**
+ * @summary Sync PMJAY claim status with NHA portal
+ */
+export const getSyncPmjayClaimStatusUrl = () => {
+  return `/api/government-schemes/pmjay/claim-status-sync`;
+};
+
+export const syncPmjayClaimStatus = async (
+  syncPmjayClaimStatusBody: SyncPmjayClaimStatusBody,
+  options?: RequestInit,
+): Promise<SyncPmjayClaimStatus200> => {
+  return customFetch<SyncPmjayClaimStatus200>(getSyncPmjayClaimStatusUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(syncPmjayClaimStatusBody),
+  });
+};
+
+export const getSyncPmjayClaimStatusMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof syncPmjayClaimStatus>>,
+    TError,
+    { data: BodyType<SyncPmjayClaimStatusBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof syncPmjayClaimStatus>>,
+  TError,
+  { data: BodyType<SyncPmjayClaimStatusBody> },
+  TContext
+> => {
+  const mutationKey = ["syncPmjayClaimStatus"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof syncPmjayClaimStatus>>,
+    { data: BodyType<SyncPmjayClaimStatusBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return syncPmjayClaimStatus(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SyncPmjayClaimStatusMutationResult = NonNullable<
+  Awaited<ReturnType<typeof syncPmjayClaimStatus>>
+>;
+export type SyncPmjayClaimStatusMutationBody =
+  BodyType<SyncPmjayClaimStatusBody>;
+export type SyncPmjayClaimStatusMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Sync PMJAY claim status with NHA portal
+ */
+export const useSyncPmjayClaimStatus = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof syncPmjayClaimStatus>>,
+    TError,
+    { data: BodyType<SyncPmjayClaimStatusBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof syncPmjayClaimStatus>>,
+  TError,
+  { data: BodyType<SyncPmjayClaimStatusBody> },
+  TContext
+> => {
+  return useMutation(getSyncPmjayClaimStatusMutationOptions(options));
+};
+
+/**
+ * @summary Update PMJAY transaction
+ */
+export const getUpdatePmjayTransactionUrl = (id: number) => {
+  return `/api/government-schemes/pmjay/transactions/${id}`;
+};
+
+export const updatePmjayTransaction = async (
+  id: number,
+  updatePmjayTransactionBody: UpdatePmjayTransactionBody,
+  options?: RequestInit,
+): Promise<UpdatePmjayTransaction200> => {
+  return customFetch<UpdatePmjayTransaction200>(
+    getUpdatePmjayTransactionUrl(id),
+    {
+      ...options,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(updatePmjayTransactionBody),
+    },
+  );
+};
+
+export const getUpdatePmjayTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePmjayTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdatePmjayTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePmjayTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdatePmjayTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePmjayTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePmjayTransaction>>,
+    { id: number; data: BodyType<UpdatePmjayTransactionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updatePmjayTransaction(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePmjayTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePmjayTransaction>>
+>;
+export type UpdatePmjayTransactionMutationBody =
+  BodyType<UpdatePmjayTransactionBody>;
+export type UpdatePmjayTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update PMJAY transaction
+ */
+export const useUpdatePmjayTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePmjayTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdatePmjayTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePmjayTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdatePmjayTransactionBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePmjayTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Update CGHS transaction
+ */
+export const getUpdateCghsTransactionUrl = (id: number) => {
+  return `/api/government-schemes/cghs/transactions/${id}`;
+};
+
+export const updateCghsTransaction = async (
+  id: number,
+  updateCghsTransactionBody: UpdateCghsTransactionBody,
+  options?: RequestInit,
+): Promise<UpdateCghsTransaction200> => {
+  return customFetch<UpdateCghsTransaction200>(
+    getUpdateCghsTransactionUrl(id),
+    {
+      ...options,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(updateCghsTransactionBody),
+    },
+  );
+};
+
+export const getUpdateCghsTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateCghsTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateCghsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateCghsTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateCghsTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["updateCghsTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateCghsTransaction>>,
+    { id: number; data: BodyType<UpdateCghsTransactionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateCghsTransaction(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateCghsTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateCghsTransaction>>
+>;
+export type UpdateCghsTransactionMutationBody =
+  BodyType<UpdateCghsTransactionBody>;
+export type UpdateCghsTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update CGHS transaction
+ */
+export const useUpdateCghsTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateCghsTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateCghsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateCghsTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateCghsTransactionBody> },
+  TContext
+> => {
+  return useMutation(getUpdateCghsTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Update ECHS transaction
+ */
+export const getUpdateEchsTransactionUrl = (id: number) => {
+  return `/api/government-schemes/echs/transactions/${id}`;
+};
+
+export const updateEchsTransaction = async (
+  id: number,
+  updateEchsTransactionBody: UpdateEchsTransactionBody,
+  options?: RequestInit,
+): Promise<UpdateEchsTransaction200> => {
+  return customFetch<UpdateEchsTransaction200>(
+    getUpdateEchsTransactionUrl(id),
+    {
+      ...options,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(updateEchsTransactionBody),
+    },
+  );
+};
+
+export const getUpdateEchsTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateEchsTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateEchsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateEchsTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateEchsTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["updateEchsTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateEchsTransaction>>,
+    { id: number; data: BodyType<UpdateEchsTransactionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateEchsTransaction(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateEchsTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateEchsTransaction>>
+>;
+export type UpdateEchsTransactionMutationBody =
+  BodyType<UpdateEchsTransactionBody>;
+export type UpdateEchsTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update ECHS transaction
+ */
+export const useUpdateEchsTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateEchsTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateEchsTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateEchsTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateEchsTransactionBody> },
+  TContext
+> => {
+  return useMutation(getUpdateEchsTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Verify state scheme beneficiary
+ */
+export const getVerifyStateSchemeBeneficiaryUrl = () => {
+  return `/api/government-schemes/state/verify`;
+};
+
+export const verifyStateSchemeBeneficiary = async (
+  verifyStateSchemeBeneficiaryBody: VerifyStateSchemeBeneficiaryBody,
+  options?: RequestInit,
+): Promise<VerifyStateSchemeBeneficiary200> => {
+  return customFetch<VerifyStateSchemeBeneficiary200>(
+    getVerifyStateSchemeBeneficiaryUrl(),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(verifyStateSchemeBeneficiaryBody),
+    },
+  );
+};
+
+export const getVerifyStateSchemeBeneficiaryMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyStateSchemeBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyStateSchemeBeneficiaryBody> },
+  TContext
+> => {
+  const mutationKey = ["verifyStateSchemeBeneficiary"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>,
+    { data: BodyType<VerifyStateSchemeBeneficiaryBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return verifyStateSchemeBeneficiary(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VerifyStateSchemeBeneficiaryMutationResult = NonNullable<
+  Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>
+>;
+export type VerifyStateSchemeBeneficiaryMutationBody =
+  BodyType<VerifyStateSchemeBeneficiaryBody>;
+export type VerifyStateSchemeBeneficiaryMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Verify state scheme beneficiary
+ */
+export const useVerifyStateSchemeBeneficiary = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyStateSchemeBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof verifyStateSchemeBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyStateSchemeBeneficiaryBody> },
+  TContext
+> => {
+  return useMutation(getVerifyStateSchemeBeneficiaryMutationOptions(options));
+};
+
+/**
+ * @summary List state scheme packages
+ */
+export const getListStateSchemePackagesUrl = (
+  params?: ListStateSchemePackagesParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/government-schemes/state/packages?${stringifiedParams}`
+    : `/api/government-schemes/state/packages`;
+};
+
+export const listStateSchemePackages = async (
+  params?: ListStateSchemePackagesParams,
+  options?: RequestInit,
+): Promise<ListStateSchemePackages200Item[]> => {
+  return customFetch<ListStateSchemePackages200Item[]>(
+    getListStateSchemePackagesUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListStateSchemePackagesQueryKey = (
+  params?: ListStateSchemePackagesParams,
+) => {
+  return [
+    `/api/government-schemes/state/packages`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getListStateSchemePackagesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listStateSchemePackages>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListStateSchemePackagesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listStateSchemePackages>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListStateSchemePackagesQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listStateSchemePackages>>
+  > = ({ signal }) =>
+    listStateSchemePackages(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listStateSchemePackages>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListStateSchemePackagesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listStateSchemePackages>>
+>;
+export type ListStateSchemePackagesQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List state scheme packages
+ */
+
+export function useListStateSchemePackages<
+  TData = Awaited<ReturnType<typeof listStateSchemePackages>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListStateSchemePackagesParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listStateSchemePackages>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListStateSchemePackagesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List state scheme transactions
+ */
+export const getListStateSchemeTransactionsUrl = (
+  params?: ListStateSchemeTransactionsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/government-schemes/state/transactions?${stringifiedParams}`
+    : `/api/government-schemes/state/transactions`;
+};
+
+export const listStateSchemeTransactions = async (
+  params?: ListStateSchemeTransactionsParams,
+  options?: RequestInit,
+): Promise<ListStateSchemeTransactions200Item[]> => {
+  return customFetch<ListStateSchemeTransactions200Item[]>(
+    getListStateSchemeTransactionsUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListStateSchemeTransactionsQueryKey = (
+  params?: ListStateSchemeTransactionsParams,
+) => {
+  return [
+    `/api/government-schemes/state/transactions`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getListStateSchemeTransactionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListStateSchemeTransactionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListStateSchemeTransactionsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listStateSchemeTransactions>>
+  > = ({ signal }) =>
+    listStateSchemeTransactions(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListStateSchemeTransactionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listStateSchemeTransactions>>
+>;
+export type ListStateSchemeTransactionsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List state scheme transactions
+ */
+
+export function useListStateSchemeTransactions<
+  TData = Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListStateSchemeTransactionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListStateSchemeTransactionsQueryOptions(
+    params,
+    options,
+  );
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create state scheme transaction
+ */
+export const getCreateStateSchemeTransactionUrl = () => {
+  return `/api/government-schemes/state/transactions`;
+};
+
+export const createStateSchemeTransaction = async (
+  createStateSchemeTransactionBody: CreateStateSchemeTransactionBody,
+  options?: RequestInit,
+): Promise<CreateStateSchemeTransaction200> => {
+  return customFetch<CreateStateSchemeTransaction200>(
+    getCreateStateSchemeTransactionUrl(),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(createStateSchemeTransactionBody),
+    },
+  );
+};
+
+export const getCreateStateSchemeTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createStateSchemeTransaction>>,
+    TError,
+    { data: BodyType<CreateStateSchemeTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createStateSchemeTransaction>>,
+  TError,
+  { data: BodyType<CreateStateSchemeTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["createStateSchemeTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createStateSchemeTransaction>>,
+    { data: BodyType<CreateStateSchemeTransactionBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createStateSchemeTransaction(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateStateSchemeTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createStateSchemeTransaction>>
+>;
+export type CreateStateSchemeTransactionMutationBody =
+  BodyType<CreateStateSchemeTransactionBody>;
+export type CreateStateSchemeTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create state scheme transaction
+ */
+export const useCreateStateSchemeTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createStateSchemeTransaction>>,
+    TError,
+    { data: BodyType<CreateStateSchemeTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createStateSchemeTransaction>>,
+  TError,
+  { data: BodyType<CreateStateSchemeTransactionBody> },
+  TContext
+> => {
+  return useMutation(getCreateStateSchemeTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Update state scheme transaction
+ */
+export const getUpdateStateSchemeTransactionUrl = (id: number) => {
+  return `/api/government-schemes/state/transactions/${id}`;
+};
+
+export const updateStateSchemeTransaction = async (
+  id: number,
+  updateStateSchemeTransactionBody: UpdateStateSchemeTransactionBody,
+  options?: RequestInit,
+): Promise<UpdateStateSchemeTransaction200> => {
+  return customFetch<UpdateStateSchemeTransaction200>(
+    getUpdateStateSchemeTransactionUrl(id),
+    {
+      ...options,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(updateStateSchemeTransactionBody),
+    },
+  );
+};
+
+export const getUpdateStateSchemeTransactionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateStateSchemeTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateStateSchemeTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateStateSchemeTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateStateSchemeTransactionBody> },
+  TContext
+> => {
+  const mutationKey = ["updateStateSchemeTransaction"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateStateSchemeTransaction>>,
+    { id: number; data: BodyType<UpdateStateSchemeTransactionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateStateSchemeTransaction(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateStateSchemeTransactionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateStateSchemeTransaction>>
+>;
+export type UpdateStateSchemeTransactionMutationBody =
+  BodyType<UpdateStateSchemeTransactionBody>;
+export type UpdateStateSchemeTransactionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update state scheme transaction
+ */
+export const useUpdateStateSchemeTransaction = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateStateSchemeTransaction>>,
+    TError,
+    { id: number; data: BodyType<UpdateStateSchemeTransactionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateStateSchemeTransaction>>,
+  TError,
+  { id: number; data: BodyType<UpdateStateSchemeTransactionBody> },
+  TContext
+> => {
+  return useMutation(getUpdateStateSchemeTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Verify ESI/ESIC beneficiary
+ */
+export const getVerifyEsiBeneficiaryUrl = () => {
+  return `/api/government-schemes/esi/verify`;
+};
+
+export const verifyEsiBeneficiary = async (
+  verifyEsiBeneficiaryBody: VerifyEsiBeneficiaryBody,
+  options?: RequestInit,
+): Promise<VerifyEsiBeneficiary200> => {
+  return customFetch<VerifyEsiBeneficiary200>(getVerifyEsiBeneficiaryUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(verifyEsiBeneficiaryBody),
+  });
+};
+
+export const getVerifyEsiBeneficiaryMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyEsiBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyEsiBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof verifyEsiBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyEsiBeneficiaryBody> },
+  TContext
+> => {
+  const mutationKey = ["verifyEsiBeneficiary"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof verifyEsiBeneficiary>>,
+    { data: BodyType<VerifyEsiBeneficiaryBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return verifyEsiBeneficiary(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type VerifyEsiBeneficiaryMutationResult = NonNullable<
+  Awaited<ReturnType<typeof verifyEsiBeneficiary>>
+>;
+export type VerifyEsiBeneficiaryMutationBody =
+  BodyType<VerifyEsiBeneficiaryBody>;
+export type VerifyEsiBeneficiaryMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Verify ESI/ESIC beneficiary
+ */
+export const useVerifyEsiBeneficiary = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof verifyEsiBeneficiary>>,
+    TError,
+    { data: BodyType<VerifyEsiBeneficiaryBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof verifyEsiBeneficiary>>,
+  TError,
+  { data: BodyType<VerifyEsiBeneficiaryBody> },
+  TContext
+> => {
+  return useMutation(getVerifyEsiBeneficiaryMutationOptions(options));
+};
+
+/**
+ * @summary Create ESI referral
+ */
+export const getCreateEsiReferralUrl = () => {
+  return `/api/government-schemes/esi/referral`;
+};
+
+export const createEsiReferral = async (
+  createEsiReferralBody: CreateEsiReferralBody,
+  options?: RequestInit,
+): Promise<CreateEsiReferral200> => {
+  return customFetch<CreateEsiReferral200>(getCreateEsiReferralUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createEsiReferralBody),
+  });
+};
+
+export const getCreateEsiReferralMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createEsiReferral>>,
+    TError,
+    { data: BodyType<CreateEsiReferralBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createEsiReferral>>,
+  TError,
+  { data: BodyType<CreateEsiReferralBody> },
+  TContext
+> => {
+  const mutationKey = ["createEsiReferral"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createEsiReferral>>,
+    { data: BodyType<CreateEsiReferralBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createEsiReferral(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateEsiReferralMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createEsiReferral>>
+>;
+export type CreateEsiReferralMutationBody = BodyType<CreateEsiReferralBody>;
+export type CreateEsiReferralMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create ESI referral
+ */
+export const useCreateEsiReferral = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createEsiReferral>>,
+    TError,
+    { data: BodyType<CreateEsiReferralBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createEsiReferral>>,
+  TError,
+  { data: BodyType<CreateEsiReferralBody> },
+  TContext
+> => {
+  return useMutation(getCreateEsiReferralMutationOptions(options));
+};
+
+/**
+ * @summary Submit ESI claim
+ */
+export const getSubmitEsiClaimUrl = () => {
+  return `/api/government-schemes/esi/claim`;
+};
+
+export const submitEsiClaim = async (
+  submitEsiClaimBody: SubmitEsiClaimBody,
+  options?: RequestInit,
+): Promise<SubmitEsiClaim200> => {
+  return customFetch<SubmitEsiClaim200>(getSubmitEsiClaimUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(submitEsiClaimBody),
+  });
+};
+
+export const getSubmitEsiClaimMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitEsiClaim>>,
+    TError,
+    { data: BodyType<SubmitEsiClaimBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof submitEsiClaim>>,
+  TError,
+  { data: BodyType<SubmitEsiClaimBody> },
+  TContext
+> => {
+  const mutationKey = ["submitEsiClaim"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof submitEsiClaim>>,
+    { data: BodyType<SubmitEsiClaimBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return submitEsiClaim(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SubmitEsiClaimMutationResult = NonNullable<
+  Awaited<ReturnType<typeof submitEsiClaim>>
+>;
+export type SubmitEsiClaimMutationBody = BodyType<SubmitEsiClaimBody>;
+export type SubmitEsiClaimMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Submit ESI claim
+ */
+export const useSubmitEsiClaim = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof submitEsiClaim>>,
+    TError,
+    { data: BodyType<SubmitEsiClaimBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof submitEsiClaim>>,
+  TError,
+  { data: BodyType<SubmitEsiClaimBody> },
+  TContext
+> => {
+  return useMutation(getSubmitEsiClaimMutationOptions(options));
+};
+
+/**
+ * @summary Get scheme-wise claim tracker
+ */
+export const getGetClaimTrackerUrl = (params?: GetClaimTrackerParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/government-schemes/claim-tracker?${stringifiedParams}`
+    : `/api/government-schemes/claim-tracker`;
+};
+
+export const getClaimTracker = async (
+  params?: GetClaimTrackerParams,
+  options?: RequestInit,
+): Promise<ClaimTrackerEntry[]> => {
+  return customFetch<ClaimTrackerEntry[]>(getGetClaimTrackerUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetClaimTrackerQueryKey = (params?: GetClaimTrackerParams) => {
+  return [
+    `/api/government-schemes/claim-tracker`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getGetClaimTrackerQueryOptions = <
+  TData = Awaited<ReturnType<typeof getClaimTracker>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: GetClaimTrackerParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getClaimTracker>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetClaimTrackerQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getClaimTracker>>> = ({
+    signal,
+  }) => getClaimTracker(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getClaimTracker>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetClaimTrackerQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getClaimTracker>>
+>;
+export type GetClaimTrackerQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get scheme-wise claim tracker
+ */
+
+export function useGetClaimTracker<
+  TData = Awaited<ReturnType<typeof getClaimTracker>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: GetClaimTrackerParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getClaimTracker>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetClaimTrackerQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}

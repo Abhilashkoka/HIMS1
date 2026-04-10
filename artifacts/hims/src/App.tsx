@@ -33,6 +33,7 @@ import CashlessBilling from "@/pages/CashlessBilling";
 import ClaimSubmission from "@/pages/ClaimSubmission";
 import PreAuth from "@/pages/PreAuth";
 import AccountsReceivable from "@/pages/AccountsReceivable";
+import GovernmentSchemes from "@/pages/GovernmentSchemes";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -90,6 +91,7 @@ function ProtectedRoutes() {
             <Route path="/claim-submission" component={ClaimSubmission} />
             <Route path="/pre-auth" component={PreAuth} />
             <Route path="/accounts-receivable" component={AccountsReceivable} />
+            <Route path="/government-schemes" component={GovernmentSchemes} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

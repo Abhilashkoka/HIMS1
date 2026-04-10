@@ -2732,3 +2732,499 @@ export const CreateAbhaHealthIdResponse = zod.object({
   name: zod.string(),
   message: zod.string(),
 });
+
+/**
+ * @summary Get government scheme dashboard summary
+ */
+export const GetGovSchemeDashboardResponse = zod.object({
+  pmjay: zod.object({}).passthrough().optional(),
+  cghs: zod.object({}).passthrough().optional(),
+  echs: zod.object({}).passthrough().optional(),
+  stateSchemes: zod.object({}).passthrough().optional(),
+  schemes: zod
+    .array(
+      zod.object({
+        id: zod.number(),
+        scheme_code: zod.string(),
+        scheme_name: zod.string(),
+        scheme_type: zod.string(),
+        description: zod.string().nullish(),
+        is_active: zod.boolean().optional(),
+        empanelment_id: zod.string().nullish(),
+        api_status: zod.string().optional(),
+      }),
+    )
+    .optional(),
+});
+
+/**
+ * @summary List all government schemes
+ */
+export const ListGovSchemesResponseItem = zod.object({
+  id: zod.number(),
+  scheme_code: zod.string(),
+  scheme_name: zod.string(),
+  scheme_type: zod.string(),
+  description: zod.string().nullish(),
+  is_active: zod.boolean().optional(),
+  empanelment_id: zod.string().nullish(),
+  api_status: zod.string().optional(),
+});
+export const ListGovSchemesResponse = zod.array(ListGovSchemesResponseItem);
+
+/**
+ * @summary Create a government scheme
+ */
+export const CreateGovSchemeBody = zod.object({
+  scheme_code: zod.string(),
+  scheme_name: zod.string(),
+  scheme_type: zod.string(),
+  description: zod.string().optional(),
+  empanelment_id: zod.string().optional(),
+  api_endpoint: zod.string().optional(),
+});
+
+export const CreateGovSchemeResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod
+    .object({
+      id: zod.number(),
+      scheme_code: zod.string(),
+      scheme_name: zod.string(),
+      scheme_type: zod.string(),
+      description: zod.string().nullish(),
+      is_active: zod.boolean().optional(),
+      empanelment_id: zod.string().nullish(),
+      api_status: zod.string().optional(),
+    })
+    .optional(),
+});
+
+/**
+ * @summary Verify PMJAY beneficiary
+ */
+export const VerifyPmjayBeneficiaryBody = zod.object({
+  pmjay_id: zod.string(),
+  patient_id: zod.number(),
+});
+
+export const VerifyPmjayBeneficiaryResponse = zod.object({
+  verified: zod.boolean().optional(),
+  beneficiary_name: zod.string().optional(),
+  family_id: zod.string().optional(),
+  status: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Search PMJAY HBP packages
+ */
+export const SearchHbpPackagesQueryParams = zod.object({
+  search: zod.coerce.string().optional(),
+  specialty: zod.coerce.string().optional(),
+});
+
+export const SearchHbpPackagesResponseItem = zod.object({
+  id: zod.number().optional(),
+  package_code: zod.string().optional(),
+  package_name: zod.string().optional(),
+  specialty: zod.string().optional(),
+  package_amount: zod.number().optional(),
+  procedure_type: zod.string().nullish(),
+});
+export const SearchHbpPackagesResponse = zod.array(
+  SearchHbpPackagesResponseItem,
+);
+
+/**
+ * @summary Submit PMJAY pre-authorization
+ */
+export const SubmitPmjayPreAuthBody = zod.object({
+  patient_id: zod.number(),
+  pmjay_id: zod.string(),
+  beneficiary_name: zod.string().optional(),
+  family_id: zod.string().optional(),
+  hbp_package_code: zod.string().optional(),
+  hbp_package_name: zod.string().optional(),
+  hbp_specialty: zod.string().optional(),
+  package_amount: zod.number().optional(),
+});
+
+export const SubmitPmjayPreAuthResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary List PMJAY transactions
+ */
+export const ListPmjayTransactionsQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  search: zod.coerce.string().optional(),
+});
+
+export const ListPmjayTransactionsResponseItem = zod.object({
+  id: zod.number().optional(),
+  patient_id: zod.number().optional(),
+  pmjay_id: zod.string().optional(),
+  beneficiary_name: zod.string().nullish(),
+  hbp_package_name: zod.string().nullish(),
+  package_amount: zod.number().optional(),
+  pre_auth_status: zod.string().optional(),
+  claim_status: zod.string().optional(),
+  claim_amount: zod.number().optional(),
+  patient_name: zod.string().nullish(),
+});
+export const ListPmjayTransactionsResponse = zod.array(
+  ListPmjayTransactionsResponseItem,
+);
+
+/**
+ * @summary Validate CGHS card number
+ */
+export const ValidateCghsCardBody = zod.object({
+  cghs_card_number: zod.string(),
+  patient_id: zod.number(),
+});
+
+export const ValidateCghsCardResponse = zod.object({
+  valid: zod.boolean().optional(),
+  beneficiary_name: zod.string().optional(),
+  beneficiary_type: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Calculate CGHS ward entitlement by pay level
+ */
+export const CalculateCghsWardEntitlementBody = zod.object({
+  pay_level: zod.string(),
+});
+
+export const CalculateCghsWardEntitlementResponse = zod.object({
+  pay_level: zod.string().optional(),
+  ward: zod.string().optional(),
+  room_rent_limit: zod.number().optional(),
+});
+
+/**
+ * @summary List CGHS transactions
+ */
+export const ListCghsTransactionsResponseItem = zod.object({}).passthrough();
+export const ListCghsTransactionsResponse = zod.array(
+  ListCghsTransactionsResponseItem,
+);
+
+/**
+ * @summary Create CGHS transaction and claim form
+ */
+export const CreateCghsTransactionBody = zod.object({
+  patient_id: zod.number(),
+  cghs_card_number: zod.string(),
+  beneficiary_name: zod.string().optional(),
+  pay_level: zod.number().optional(),
+  ward_entitlement: zod.string().optional(),
+  treatment_type: zod.string().optional(),
+  total_billed_amount: zod.number().optional(),
+  cghs_payable_amount: zod.number().optional(),
+});
+
+export const CreateCghsTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Verify ECHS card
+ */
+export const VerifyEchsCardBody = zod.object({
+  echs_card_number: zod.string(),
+  patient_id: zod.number(),
+});
+
+export const VerifyEchsCardResponse = zod.object({
+  valid: zod.boolean().optional(),
+  beneficiary_name: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary List ECHS transactions
+ */
+export const ListEchsTransactionsResponseItem = zod.object({}).passthrough();
+export const ListEchsTransactionsResponse = zod.array(
+  ListEchsTransactionsResponseItem,
+);
+
+/**
+ * @summary Create ECHS transaction
+ */
+export const CreateEchsTransactionBody = zod.object({
+  patient_id: zod.number(),
+  echs_card_number: zod.string(),
+  procedure_name: zod.string().optional(),
+  estimated_cost: zod.number().optional(),
+});
+
+export const CreateEchsTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+  zo_approval_required: zod.boolean().optional(),
+});
+
+/**
+ * @summary Update a government scheme
+ */
+export const UpdateGovSchemeParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateGovSchemeBody = zod.object({
+  scheme_code: zod.string(),
+  scheme_name: zod.string(),
+  scheme_type: zod.string(),
+  description: zod.string().optional(),
+  empanelment_id: zod.string().optional(),
+  api_endpoint: zod.string().optional(),
+});
+
+export const UpdateGovSchemeResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Delete a government scheme
+ */
+export const DeleteGovSchemeParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteGovSchemeResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod
+    .object({
+      id: zod.number().optional(),
+      scheme_name: zod.string().optional(),
+    })
+    .optional(),
+});
+
+/**
+ * @summary Initialize government scheme tables and seed data (admin only)
+ */
+export const EnsureGovSchemeTablesResponse = zod.object({
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Sync PMJAY claim status with NHA portal
+ */
+export const SyncPmjayClaimStatusBody = zod.object({
+  transaction_id: zod.number(),
+});
+
+export const SyncPmjayClaimStatusResponse = zod.object({
+  synced: zod.boolean().optional(),
+  portal_status: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Update PMJAY transaction
+ */
+export const UpdatePmjayTransactionParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdatePmjayTransactionBody = zod.object({}).passthrough();
+
+export const UpdatePmjayTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Update CGHS transaction
+ */
+export const UpdateCghsTransactionParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCghsTransactionBody = zod.object({}).passthrough();
+
+export const UpdateCghsTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Update ECHS transaction
+ */
+export const UpdateEchsTransactionParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateEchsTransactionBody = zod.object({}).passthrough();
+
+export const UpdateEchsTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Verify state scheme beneficiary
+ */
+export const VerifyStateSchemeBeneficiaryBody = zod.object({
+  beneficiary_id: zod.string(),
+  patient_id: zod.number(),
+  scheme_id: zod.number().optional(),
+});
+
+export const VerifyStateSchemeBeneficiaryResponse = zod.object({
+  verified: zod.boolean().optional(),
+  beneficiary_id: zod.string().optional(),
+  beneficiary_name: zod.string().optional(),
+  scheme_name: zod.string().optional(),
+  family_id: zod.string().optional(),
+  status: zod.string().optional(),
+  eligible: zod.boolean().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary List state scheme packages
+ */
+export const ListStateSchemePackagesQueryParams = zod.object({
+  scheme_id: zod.coerce.number().optional(),
+  search: zod.coerce.string().optional(),
+});
+
+export const ListStateSchemePackagesResponseItem = zod.object({
+  code: zod.string().optional(),
+  name: zod.string().optional(),
+  specialty: zod.string().optional(),
+  amount: zod.number().optional(),
+});
+export const ListStateSchemePackagesResponse = zod.array(
+  ListStateSchemePackagesResponseItem,
+);
+
+/**
+ * @summary List state scheme transactions
+ */
+export const ListStateSchemeTransactionsQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  search: zod.coerce.string().optional(),
+  scheme_id: zod.coerce.number().optional(),
+});
+
+export const ListStateSchemeTransactionsResponseItem = zod
+  .object({})
+  .passthrough();
+export const ListStateSchemeTransactionsResponse = zod.array(
+  ListStateSchemeTransactionsResponseItem,
+);
+
+/**
+ * @summary Create state scheme transaction
+ */
+export const CreateStateSchemeTransactionBody = zod.object({
+  patient_id: zod.number(),
+  scheme_id: zod.number(),
+  beneficiary_id: zod.string(),
+  beneficiary_name: zod.string().optional(),
+  package_code: zod.string().optional(),
+  package_name: zod.string().optional(),
+  package_amount: zod.number().optional(),
+});
+
+export const CreateStateSchemeTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Update state scheme transaction
+ */
+export const UpdateStateSchemeTransactionParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateStateSchemeTransactionBody = zod.object({}).passthrough();
+
+export const UpdateStateSchemeTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Verify ESI/ESIC beneficiary
+ */
+export const VerifyEsiBeneficiaryBody = zod.object({
+  esi_number: zod.string(),
+  patient_id: zod.number(),
+});
+
+export const VerifyEsiBeneficiaryResponse = zod.object({
+  valid: zod.boolean().optional(),
+  beneficiary_name: zod.string().optional(),
+  employer: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Create ESI referral
+ */
+export const CreateEsiReferralBody = zod.object({
+  esi_number: zod.string(),
+  patient_id: zod.number(),
+  referring_dispensary: zod.string().optional(),
+  referred_hospital: zod.string().optional(),
+  diagnosis: zod.string().optional(),
+  treatment_required: zod.string().optional(),
+});
+
+export const CreateEsiReferralResponse = zod.object({
+  referral_number: zod.string().optional(),
+  status: zod.string().optional(),
+  valid_until: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Submit ESI claim
+ */
+export const SubmitEsiClaimBody = zod.object({
+  esi_number: zod.string(),
+  patient_id: zod.number(),
+  referral_number: zod.string().optional(),
+  treatment_details: zod.string().optional(),
+  claim_amount: zod.number().optional(),
+});
+
+export const SubmitEsiClaimResponse = zod.object({
+  claim_id: zod.string().optional(),
+  status: zod.string().optional(),
+  message: zod.string().optional(),
+});
+
+/**
+ * @summary Get scheme-wise claim tracker
+ */
+export const GetClaimTrackerQueryParams = zod.object({
+  scheme_type: zod.enum(["pmjay", "cghs", "echs", "state"]).optional(),
+});
+
+export const GetClaimTrackerResponseItem = zod.object({
+  id: zod.number().optional(),
+  scheme: zod.string().optional(),
+  beneficiary_id: zod.string().optional(),
+  description: zod.string().nullish(),
+  status: zod.string().optional(),
+  amount: zod.number().optional(),
+  paid_amount: zod.number().optional(),
+  patient_name: zod.string().nullish(),
+  submitted_at: zod.string().nullish(),
+});
+export const GetClaimTrackerResponse = zod.array(GetClaimTrackerResponseItem);

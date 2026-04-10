@@ -1814,6 +1814,128 @@ export interface UpdateOtBookingBody {
   invoiceNo?: string | null;
 }
 
+export type GovSchemeDashboardPmjay = { [key: string]: unknown };
+
+export type GovSchemeDashboardCghs = { [key: string]: unknown };
+
+export type GovSchemeDashboardEchs = { [key: string]: unknown };
+
+export type GovSchemeDashboardStateSchemes = { [key: string]: unknown };
+
+export interface GovernmentScheme {
+  id: number;
+  scheme_code: string;
+  scheme_name: string;
+  scheme_type: string;
+  /** @nullable */
+  description?: string | null;
+  is_active?: boolean;
+  /** @nullable */
+  empanelment_id?: string | null;
+  api_status?: string;
+}
+
+export interface GovSchemeDashboard {
+  pmjay?: GovSchemeDashboardPmjay;
+  cghs?: GovSchemeDashboardCghs;
+  echs?: GovSchemeDashboardEchs;
+  stateSchemes?: GovSchemeDashboardStateSchemes;
+  schemes?: GovernmentScheme[];
+}
+
+export interface GovernmentSchemeInput {
+  scheme_code: string;
+  scheme_name: string;
+  scheme_type: string;
+  description?: string;
+  empanelment_id?: string;
+  api_endpoint?: string;
+}
+
+export interface PmjayVerificationResult {
+  verified?: boolean;
+  beneficiary_name?: string;
+  family_id?: string;
+  status?: string;
+  message?: string;
+}
+
+export interface HbpPackage {
+  id?: number;
+  package_code?: string;
+  package_name?: string;
+  specialty?: string;
+  package_amount?: number;
+  /** @nullable */
+  procedure_type?: string | null;
+}
+
+export interface PmjayPreAuthInput {
+  patient_id: number;
+  pmjay_id: string;
+  beneficiary_name?: string;
+  family_id?: string;
+  hbp_package_code?: string;
+  hbp_package_name?: string;
+  hbp_specialty?: string;
+  package_amount?: number;
+}
+
+export interface PmjayTransaction {
+  id?: number;
+  patient_id?: number;
+  pmjay_id?: string;
+  /** @nullable */
+  beneficiary_name?: string | null;
+  /** @nullable */
+  hbp_package_name?: string | null;
+  package_amount?: number;
+  pre_auth_status?: string;
+  claim_status?: string;
+  claim_amount?: number;
+  /** @nullable */
+  patient_name?: string | null;
+}
+
+export interface CghsValidationResult {
+  valid?: boolean;
+  beneficiary_name?: string;
+  beneficiary_type?: string;
+  message?: string;
+}
+
+export interface CghsWardEntitlement {
+  pay_level?: string;
+  ward?: string;
+  room_rent_limit?: number;
+}
+
+export interface CghsTransactionInput {
+  patient_id: number;
+  cghs_card_number: string;
+  beneficiary_name?: string;
+  pay_level?: number;
+  ward_entitlement?: string;
+  treatment_type?: string;
+  total_billed_amount?: number;
+  cghs_payable_amount?: number;
+}
+
+export interface ClaimTrackerEntry {
+  id?: number;
+  scheme?: string;
+  beneficiary_id?: string;
+  /** @nullable */
+  description?: string | null;
+  status?: string;
+  amount?: number;
+  paid_amount?: number;
+  /** @nullable */
+  patient_name?: string | null;
+  /** @nullable */
+  submitted_at?: string | null;
+}
+
 export type ListCasesParams = {
   patientId?: number;
   status?: ListCasesStatus;
@@ -2185,4 +2307,254 @@ export const ListOtBookingsStatus = {
   in_progress: "in_progress",
   completed: "completed",
   cancelled: "cancelled",
+} as const;
+
+export type CreateGovScheme200 = {
+  message?: string;
+  data?: GovernmentScheme;
+};
+
+export type VerifyPmjayBeneficiaryBody = {
+  pmjay_id: string;
+  patient_id: number;
+};
+
+export type SearchHbpPackagesParams = {
+  search?: string;
+  specialty?: string;
+};
+
+export type SubmitPmjayPreAuth200Data = { [key: string]: unknown };
+
+export type SubmitPmjayPreAuth200 = {
+  message?: string;
+  data?: SubmitPmjayPreAuth200Data;
+};
+
+export type ListPmjayTransactionsParams = {
+  status?: string;
+  search?: string;
+};
+
+export type ValidateCghsCardBody = {
+  cghs_card_number: string;
+  patient_id: number;
+};
+
+export type CalculateCghsWardEntitlementBody = {
+  pay_level: string;
+};
+
+export type ListCghsTransactions200Item = { [key: string]: unknown };
+
+export type CreateCghsTransaction200Data = { [key: string]: unknown };
+
+export type CreateCghsTransaction200 = {
+  message?: string;
+  data?: CreateCghsTransaction200Data;
+};
+
+export type VerifyEchsCardBody = {
+  echs_card_number: string;
+  patient_id: number;
+};
+
+export type VerifyEchsCard200 = {
+  valid?: boolean;
+  beneficiary_name?: string;
+  message?: string;
+};
+
+export type ListEchsTransactions200Item = { [key: string]: unknown };
+
+export type CreateEchsTransactionBody = {
+  patient_id: number;
+  echs_card_number: string;
+  procedure_name?: string;
+  estimated_cost?: number;
+};
+
+export type CreateEchsTransaction200Data = { [key: string]: unknown };
+
+export type CreateEchsTransaction200 = {
+  message?: string;
+  data?: CreateEchsTransaction200Data;
+  zo_approval_required?: boolean;
+};
+
+export type UpdateGovScheme200Data = { [key: string]: unknown };
+
+export type UpdateGovScheme200 = {
+  message?: string;
+  data?: UpdateGovScheme200Data;
+};
+
+export type DeleteGovScheme200Data = {
+  id?: number;
+  scheme_name?: string;
+};
+
+export type DeleteGovScheme200 = {
+  message?: string;
+  data?: DeleteGovScheme200Data;
+};
+
+export type EnsureGovSchemeTables200 = {
+  message?: string;
+};
+
+export type SyncPmjayClaimStatusBody = {
+  transaction_id: number;
+};
+
+export type SyncPmjayClaimStatus200 = {
+  synced?: boolean;
+  portal_status?: string;
+  message?: string;
+};
+
+export type UpdatePmjayTransactionBody = { [key: string]: unknown };
+
+export type UpdatePmjayTransaction200Data = { [key: string]: unknown };
+
+export type UpdatePmjayTransaction200 = {
+  message?: string;
+  data?: UpdatePmjayTransaction200Data;
+};
+
+export type UpdateCghsTransactionBody = { [key: string]: unknown };
+
+export type UpdateCghsTransaction200Data = { [key: string]: unknown };
+
+export type UpdateCghsTransaction200 = {
+  message?: string;
+  data?: UpdateCghsTransaction200Data;
+};
+
+export type UpdateEchsTransactionBody = { [key: string]: unknown };
+
+export type UpdateEchsTransaction200Data = { [key: string]: unknown };
+
+export type UpdateEchsTransaction200 = {
+  message?: string;
+  data?: UpdateEchsTransaction200Data;
+};
+
+export type VerifyStateSchemeBeneficiaryBody = {
+  beneficiary_id: string;
+  patient_id: number;
+  scheme_id?: number;
+};
+
+export type VerifyStateSchemeBeneficiary200 = {
+  verified?: boolean;
+  beneficiary_id?: string;
+  beneficiary_name?: string;
+  scheme_name?: string;
+  family_id?: string;
+  status?: string;
+  eligible?: boolean;
+  message?: string;
+};
+
+export type ListStateSchemePackagesParams = {
+  scheme_id?: number;
+  search?: string;
+};
+
+export type ListStateSchemePackages200Item = {
+  code?: string;
+  name?: string;
+  specialty?: string;
+  amount?: number;
+};
+
+export type ListStateSchemeTransactionsParams = {
+  status?: string;
+  search?: string;
+  scheme_id?: number;
+};
+
+export type ListStateSchemeTransactions200Item = { [key: string]: unknown };
+
+export type CreateStateSchemeTransactionBody = {
+  patient_id: number;
+  scheme_id: number;
+  beneficiary_id: string;
+  beneficiary_name?: string;
+  package_code?: string;
+  package_name?: string;
+  package_amount?: number;
+};
+
+export type CreateStateSchemeTransaction200Data = { [key: string]: unknown };
+
+export type CreateStateSchemeTransaction200 = {
+  message?: string;
+  data?: CreateStateSchemeTransaction200Data;
+};
+
+export type UpdateStateSchemeTransactionBody = { [key: string]: unknown };
+
+export type UpdateStateSchemeTransaction200Data = { [key: string]: unknown };
+
+export type UpdateStateSchemeTransaction200 = {
+  message?: string;
+  data?: UpdateStateSchemeTransaction200Data;
+};
+
+export type VerifyEsiBeneficiaryBody = {
+  esi_number: string;
+  patient_id: number;
+};
+
+export type VerifyEsiBeneficiary200 = {
+  valid?: boolean;
+  beneficiary_name?: string;
+  employer?: string;
+  message?: string;
+};
+
+export type CreateEsiReferralBody = {
+  esi_number: string;
+  patient_id: number;
+  referring_dispensary?: string;
+  referred_hospital?: string;
+  diagnosis?: string;
+  treatment_required?: string;
+};
+
+export type CreateEsiReferral200 = {
+  referral_number?: string;
+  status?: string;
+  valid_until?: string;
+  message?: string;
+};
+
+export type SubmitEsiClaimBody = {
+  esi_number: string;
+  patient_id: number;
+  referral_number?: string;
+  treatment_details?: string;
+  claim_amount?: number;
+};
+
+export type SubmitEsiClaim200 = {
+  claim_id?: string;
+  status?: string;
+  message?: string;
+};
+
+export type GetClaimTrackerParams = {
+  scheme_type?: GetClaimTrackerSchemeType;
+};
+
+export type GetClaimTrackerSchemeType =
+  (typeof GetClaimTrackerSchemeType)[keyof typeof GetClaimTrackerSchemeType];
+
+export const GetClaimTrackerSchemeType = {
+  pmjay: "pmjay",
+  cghs: "cghs",
+  echs: "echs",
+  state: "state",
 } as const;

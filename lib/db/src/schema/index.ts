@@ -21,3 +21,4 @@ export * from "./udd";
 export * from "./med-reconciliation";
 export * from "./cashless-billing";
 export * from "./preauth";
+export * from "./government-schemes";

@@ -24,6 +24,7 @@ import {
   FileOutput,
   ClipboardCheck,
   BookOpen,
+  Landmark,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -58,6 +59,7 @@ const MODULE_MAP: Record<string, string> = {
   "/claim-submission": "pharmacy",
   "/pre-auth": "pharmacy",
   "/accounts-receivable": "pharmacy",
+  "/government-schemes": "pharmacy",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -82,6 +84,7 @@ const navigation = [
   { name: "Cashless Billing", href: "/cashless-billing", icon: Receipt },
   { name: "Claims", href: "/claim-submission", icon: FileOutput },
   { name: "AR & Reconciliation", href: "/accounts-receivable", icon: BookOpen },
+  { name: "Govt Schemes", href: "/government-schemes", icon: Landmark },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Administration", href: "/admin", icon: Shield },

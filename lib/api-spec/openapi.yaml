@@ -43,6 +43,8 @@ tags:
     description: Operation theater rooms and booking management
   - name: abha
     description: ABHA ID generation via ABDM
+  - name: government-schemes
+    description: Government health scheme management (PMJAY, CGHS, ECHS, State Schemes, ESI)
 
 paths:
   /healthz:
@@ -2383,6 +2385,820 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  /government-schemes/dashboard:
+    get:
+      tags: [government-schemes]
+      operationId: getGovSchemeDashboard
+      summary: Get government scheme dashboard summary
+      responses:
+        "200":
+          description: Dashboard data with scheme-wise KPIs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GovSchemeDashboard"
+
+  /government-schemes/schemes:
+    get:
+      tags: [government-schemes]
+      operationId: listGovSchemes
+      summary: List all government schemes
+      responses:
+        "200":
+          description: List of schemes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GovernmentScheme"
+    post:
+      tags: [government-schemes]
+      operationId: createGovScheme
+      summary: Create a government scheme
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GovernmentSchemeInput"
+      responses:
+        "200":
+          description: Scheme created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/GovernmentScheme"
+
+  /government-schemes/pmjay/verify:
+    post:
+      tags: [government-schemes]
+      operationId: verifyPmjayBeneficiary
+      summary: Verify PMJAY beneficiary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pmjay_id:
+                  type: string
+                patient_id:
+                  type: integer
+              required: [pmjay_id, patient_id]
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PmjayVerificationResult"
+
+  /government-schemes/pmjay/hbp-packages:
+    get:
+      tags: [government-schemes]
+      operationId: searchHbpPackages
+      summary: Search PMJAY HBP packages
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: specialty
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of HBP packages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/HbpPackage"
+
+  /government-schemes/pmjay/pre-auth:
+    post:
+      tags: [government-schemes]
+      operationId: submitPmjayPreAuth
+      summary: Submit PMJAY pre-authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PmjayPreAuthInput"
+      responses:
+        "200":
+          description: Pre-auth submitted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/pmjay/transactions:
+    get:
+      tags: [government-schemes]
+      operationId: listPmjayTransactions
+      summary: List PMJAY transactions
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of PMJAY transactions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PmjayTransaction"
+
+  /government-schemes/cghs/validate:
+    post:
+      tags: [government-schemes]
+      operationId: validateCghsCard
+      summary: Validate CGHS card number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cghs_card_number:
+                  type: string
+                patient_id:
+                  type: integer
+              required: [cghs_card_number, patient_id]
+      responses:
+        "200":
+          description: Validation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CghsValidationResult"
+
+  /government-schemes/cghs/ward-entitlement:
+    post:
+      tags: [government-schemes]
+      operationId: calculateCghsWardEntitlement
+      summary: Calculate CGHS ward entitlement by pay level
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pay_level:
+                  type: string
+              required: [pay_level]
+      responses:
+        "200":
+          description: Ward entitlement details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CghsWardEntitlement"
+
+  /government-schemes/cghs/transactions:
+    get:
+      tags: [government-schemes]
+      operationId: listCghsTransactions
+      summary: List CGHS transactions
+      responses:
+        "200":
+          description: List of CGHS transactions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [government-schemes]
+      operationId: createCghsTransaction
+      summary: Create CGHS transaction and claim form
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CghsTransactionInput"
+      responses:
+        "200":
+          description: Transaction created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/echs/verify:
+    post:
+      tags: [government-schemes]
+      operationId: verifyEchsCard
+      summary: Verify ECHS card
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                echs_card_number:
+                  type: string
+                patient_id:
+                  type: integer
+              required: [echs_card_number, patient_id]
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid:
+                    type: boolean
+                  beneficiary_name:
+                    type: string
+                  message:
+                    type: string
+
+  /government-schemes/echs/transactions:
+    get:
+      tags: [government-schemes]
+      operationId: listEchsTransactions
+      summary: List ECHS transactions
+      responses:
+        "200":
+          description: List of ECHS transactions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [government-schemes]
+      operationId: createEchsTransaction
+      summary: Create ECHS transaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                patient_id:
+                  type: integer
+                echs_card_number:
+                  type: string
+                procedure_name:
+                  type: string
+                estimated_cost:
+                  type: number
+              required: [patient_id, echs_card_number]
+      responses:
+        "200":
+          description: Transaction created with ZO approval flag
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+                  zo_approval_required:
+                    type: boolean
+
+  /government-schemes/schemes/{id}:
+    patch:
+      tags: [government-schemes]
+      operationId: updateGovScheme
+      summary: Update a government scheme
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GovernmentSchemeInput"
+      responses:
+        "200":
+          description: Scheme updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+    delete:
+      tags: [government-schemes]
+      operationId: deleteGovScheme
+      summary: Delete a government scheme
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Scheme deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      scheme_name:
+                        type: string
+
+  /government-schemes/ensure-tables:
+    post:
+      tags: [government-schemes]
+      operationId: ensureGovSchemeTables
+      summary: Initialize government scheme tables and seed data (admin only)
+      responses:
+        "200":
+          description: Tables ensured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+
+  /government-schemes/pmjay/claim-status-sync:
+    post:
+      tags: [government-schemes]
+      operationId: syncPmjayClaimStatus
+      summary: Sync PMJAY claim status with NHA portal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                transaction_id:
+                  type: integer
+              required: [transaction_id]
+      responses:
+        "200":
+          description: Sync result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  synced:
+                    type: boolean
+                  portal_status:
+                    type: string
+                  message:
+                    type: string
+
+  /government-schemes/pmjay/transactions/{id}:
+    patch:
+      tags: [government-schemes]
+      operationId: updatePmjayTransaction
+      summary: Update PMJAY transaction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/cghs/transactions/{id}:
+    patch:
+      tags: [government-schemes]
+      operationId: updateCghsTransaction
+      summary: Update CGHS transaction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/echs/transactions/{id}:
+    patch:
+      tags: [government-schemes]
+      operationId: updateEchsTransaction
+      summary: Update ECHS transaction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/state/verify:
+    post:
+      tags: [government-schemes]
+      operationId: verifyStateSchemeBeneficiary
+      summary: Verify state scheme beneficiary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [beneficiary_id, patient_id]
+              properties:
+                beneficiary_id:
+                  type: string
+                patient_id:
+                  type: integer
+                scheme_id:
+                  type: integer
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified:
+                    type: boolean
+                  beneficiary_id:
+                    type: string
+                  beneficiary_name:
+                    type: string
+                  scheme_name:
+                    type: string
+                  family_id:
+                    type: string
+                  status:
+                    type: string
+                  eligible:
+                    type: boolean
+                  message:
+                    type: string
+
+  /government-schemes/state/packages:
+    get:
+      tags: [government-schemes]
+      operationId: listStateSchemePackages
+      summary: List state scheme packages
+      parameters:
+        - name: scheme_id
+          in: query
+          schema:
+            type: integer
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of state scheme packages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code:
+                      type: string
+                    name:
+                      type: string
+                    specialty:
+                      type: string
+                    amount:
+                      type: number
+
+  /government-schemes/state/transactions:
+    get:
+      tags: [government-schemes]
+      operationId: listStateSchemeTransactions
+      summary: List state scheme transactions
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: scheme_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: List of state scheme transactions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [government-schemes]
+      operationId: createStateSchemeTransaction
+      summary: Create state scheme transaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                patient_id:
+                  type: integer
+                scheme_id:
+                  type: integer
+                beneficiary_id:
+                  type: string
+                beneficiary_name:
+                  type: string
+                package_code:
+                  type: string
+                package_name:
+                  type: string
+                package_amount:
+                  type: number
+              required: [patient_id, scheme_id, beneficiary_id]
+      responses:
+        "200":
+          description: Transaction created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/state/transactions/{id}:
+    patch:
+      tags: [government-schemes]
+      operationId: updateStateSchemeTransaction
+      summary: Update state scheme transaction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+
+  /government-schemes/esi/verify:
+    post:
+      tags: [government-schemes]
+      operationId: verifyEsiBeneficiary
+      summary: Verify ESI/ESIC beneficiary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                esi_number:
+                  type: string
+                patient_id:
+                  type: integer
+              required: [esi_number, patient_id]
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid:
+                    type: boolean
+                  beneficiary_name:
+                    type: string
+                  employer:
+                    type: string
+                  message:
+                    type: string
+
+  /government-schemes/esi/referral:
+    post:
+      tags: [government-schemes]
+      operationId: createEsiReferral
+      summary: Create ESI referral
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                esi_number:
+                  type: string
+                patient_id:
+                  type: integer
+                referring_dispensary:
+                  type: string
+                referred_hospital:
+                  type: string
+                diagnosis:
+                  type: string
+                treatment_required:
+                  type: string
+              required: [esi_number, patient_id]
+      responses:
+        "200":
+          description: Referral created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  referral_number:
+                    type: string
+                  status:
+                    type: string
+                  valid_until:
+                    type: string
+                  message:
+                    type: string
+
+  /government-schemes/esi/claim:
+    post:
+      tags: [government-schemes]
+      operationId: submitEsiClaim
+      summary: Submit ESI claim
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                esi_number:
+                  type: string
+                patient_id:
+                  type: integer
+                referral_number:
+                  type: string
+                treatment_details:
+                  type: string
+                claim_amount:
+                  type: number
+              required: [esi_number, patient_id]
+      responses:
+        "200":
+          description: Claim submitted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  claim_id:
+                    type: string
+                  status:
+                    type: string
+                  message:
+                    type: string
+
+  /government-schemes/claim-tracker:
+    get:
+      tags: [government-schemes]
+      operationId: getClaimTracker
+      summary: Get scheme-wise claim tracker
+      parameters:
+        - name: scheme_type
+          in: query
+          schema:
+            type: string
+            enum: [pmjay, cghs, echs, state]
+      responses:
+        "200":
+          description: List of claims across all schemes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClaimTrackerEntry"
 
 components:
   schemas:
@@ -4909,4 +5725,199 @@ components:
         mrp:
           type: ["string", "null"]
         invoiceNo:
+          type: ["string", "null"]
+
+
+    GovSchemeDashboard:
+      type: object
+      properties:
+        pmjay:
+          type: object
+        cghs:
+          type: object
+        echs:
+          type: object
+        stateSchemes:
+          type: object
+        schemes:
+          type: array
+          items:
+            $ref: "#/components/schemas/GovernmentScheme"
+
+    GovernmentScheme:
+      type: object
+      properties:
+        id:
+          type: integer
+        scheme_code:
+          type: string
+        scheme_name:
+          type: string
+        scheme_type:
+          type: string
+        description:
+          type: ["string", "null"]
+        is_active:
+          type: boolean
+        empanelment_id:
+          type: ["string", "null"]
+        api_status:
+          type: string
+      required: [id, scheme_code, scheme_name, scheme_type]
+
+    GovernmentSchemeInput:
+      type: object
+      properties:
+        scheme_code:
+          type: string
+        scheme_name:
+          type: string
+        scheme_type:
+          type: string
+        description:
+          type: string
+        empanelment_id:
+          type: string
+        api_endpoint:
+          type: string
+      required: [scheme_code, scheme_name, scheme_type]
+
+    PmjayVerificationResult:
+      type: object
+      properties:
+        verified:
+          type: boolean
+        beneficiary_name:
+          type: string
+        family_id:
+          type: string
+        status:
+          type: string
+        message:
+          type: string
+
+    HbpPackage:
+      type: object
+      properties:
+        id:
+          type: integer
+        package_code:
+          type: string
+        package_name:
+          type: string
+        specialty:
+          type: string
+        package_amount:
+          type: number
+        procedure_type:
+          type: ["string", "null"]
+
+    PmjayPreAuthInput:
+      type: object
+      properties:
+        patient_id:
+          type: integer
+        pmjay_id:
+          type: string
+        beneficiary_name:
+          type: string
+        family_id:
+          type: string
+        hbp_package_code:
+          type: string
+        hbp_package_name:
+          type: string
+        hbp_specialty:
+          type: string
+        package_amount:
+          type: number
+      required: [patient_id, pmjay_id]
+
+    PmjayTransaction:
+      type: object
+      properties:
+        id:
+          type: integer
+        patient_id:
+          type: integer
+        pmjay_id:
+          type: string
+        beneficiary_name:
+          type: ["string", "null"]
+        hbp_package_name:
+          type: ["string", "null"]
+        package_amount:
+          type: number
+        pre_auth_status:
+          type: string
+        claim_status:
+          type: string
+        claim_amount:
+          type: number
+        patient_name:
+          type: ["string", "null"]
+
+    CghsValidationResult:
+      type: object
+      properties:
+        valid:
+          type: boolean
+        beneficiary_name:
+          type: string
+        beneficiary_type:
+          type: string
+        message:
+          type: string
+
+    CghsWardEntitlement:
+      type: object
+      properties:
+        pay_level:
+          type: string
+        ward:
+          type: string
+        room_rent_limit:
+          type: number
+
+    CghsTransactionInput:
+      type: object
+      properties:
+        patient_id:
+          type: integer
+        cghs_card_number:
+          type: string
+        beneficiary_name:
+          type: string
+        pay_level:
+          type: integer
+        ward_entitlement:
+          type: string
+        treatment_type:
+          type: string
+        total_billed_amount:
+          type: number
+        cghs_payable_amount:
+          type: number
+      required: [patient_id, cghs_card_number]
+
+    ClaimTrackerEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        scheme:
+          type: string
+        beneficiary_id:
+          type: string
+        description:
+          type: ["string", "null"]
+        status:
+          type: string
+        amount:
+          type: number
+        paid_amount:
+          type: number
+        patient_name:
+          type: ["string", "null"]
+        submitted_at:
           type: ["string", "null"]
