@@ -2497,6 +2497,1020 @@ function AdverseReactionsLog() {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 4: COMPONENT SEPARATION & PROCESSING
+// ═══════════════════════════════════════════════════════════════════════
+
+function ComponentSeparation() {
+  const [records, setRecords] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({ separation_method: "centrifugation" });
+  const [bags, setBags] = useState<any[]>([]);
+  const [components, setComponents] = useState<any[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/component-separation")
+      .then(setRecords)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/bags?status=unprocessed&limit=50").then((d) => setBags(d.bags)).catch(() => {});
+    apiFetch("/blood-bank/components").then(setComponents).catch(() => {});
+  }, []);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const startSeparation = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      const selectedBag = bags.find((b: any) => b.id === form.source_bag_id);
+      await apiFetch("/blood-bank/component-separation", {
+        method: "POST",
+        body: JSON.stringify({
+          ...form,
+          donation_id: selectedBag?.donation_id || form.donation_id,
+        }),
+      });
+      setMsg("Separation started");
+      setShowForm(false);
+      setForm({ separation_method: "centrifugation" });
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const completeSeparation = async (id: number) => {
+    try {
+      await apiFetch("/blood-bank/component-separation/" + id + "/complete", { method: "PUT", body: JSON.stringify({ produced_bags: [] }) });
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    }
+  };
+
+  const statusColor = (s: string) => {
+    if (s === "completed") return "bg-green-100 text-green-800";
+    if (s === "in_progress") return "bg-blue-100 text-blue-800";
+    if (s === "failed") return "bg-red-100 text-red-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Component Separation</h3>
+        <Button size="sm" onClick={() => setShowForm(!showForm)}><Plus className="w-4 h-4 mr-1" /> New Separation</Button>
+      </div>
+
+      {showForm && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs">Source Bag *</Label>
+                <Select value={form.source_bag_id ? String(form.source_bag_id) : "none_selected"} onValueChange={(v) => set("source_bag_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select bag</SelectItem>
+                    {bags.map((b: any) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.bag_number} - {b.blood_group_label || "Unknown"}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Method</Label>
+                <Select value={form.separation_method} onValueChange={(v) => set("separation_method", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="centrifugation">Centrifugation</SelectItem>
+                    <SelectItem value="apheresis">Apheresis</SelectItem>
+                    <SelectItem value="filtration">Filtration</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Centrifuge Type</Label>
+                <Select value={form.centrifuge_type || "none_selected"} onValueChange={(v) => set("centrifuge_type", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    <SelectItem value="heavy_spin">Heavy Spin</SelectItem>
+                    <SelectItem value="light_spin">Light Spin</SelectItem>
+                    <SelectItem value="double_spin">Double Spin</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Speed (RPM)</Label><Input type="number" value={form.centrifuge_speed_rpm || ""} onChange={(e) => set("centrifuge_speed_rpm", parseInt(e.target.value) || null)} /></div>
+              <div><Label className="text-xs">Duration (min)</Label><Input type="number" value={form.centrifuge_duration_min || ""} onChange={(e) => set("centrifuge_duration_min", parseInt(e.target.value) || null)} /></div>
+              <div><Label className="text-xs">Temp (C)</Label><Input type="number" step="0.1" value={form.centrifuge_temperature || ""} onChange={(e) => set("centrifuge_temperature", parseFloat(e.target.value) || null)} /></div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={startSeparation} disabled={saving || !form.source_bag_id}><Save className="w-4 h-4 mr-1" /> Start</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : records.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No separation records</CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Date</th><th className="px-3">Donation</th><th className="px-3">Source Bag</th><th className="px-3">Donor</th><th className="px-3">Method</th><th className="px-3">Components</th><th className="px-3">Status</th>
+              </tr></thead>
+              <tbody>
+                {records.map((r: any) => (
+                  <tr key={r.id} className="border-b last:border-0">
+                    <td className="py-3 px-4">{new Date(r.separation_date).toLocaleDateString()}</td>
+                    <td className="px-3 font-mono text-xs">{r.donation_number}</td>
+                    <td className="px-3 font-mono text-xs">{r.source_bag_number}</td>
+                    <td className="px-3">{r.first_name} {r.last_name}</td>
+                    <td className="px-3 capitalize">{r.separation_method}</td>
+                    <td className="px-3">{r.components_produced}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + statusColor(r.separation_status)}>{r.separation_status.replace(/_/g, " ")}</Badge></td>
+                    <td className="px-3">
+                      {r.separation_status === "in_progress" && (
+                        <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => completeSeparation(r.id)}>Complete</Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function ComponentProcessing() {
+  const [records, setRecords] = useState<any[]>([]);
+  const [bags, setBags] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({});
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/component-processing")
+      .then(setRecords)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    apiFetch("/blood-bank/bags?limit=100").then((d) => setBags(d.bags)).catch(() => {});
+  }, []);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/component-processing", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Processing started");
+      setShowForm(false);
+      setForm({});
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const completeProcessing = async (id: number) => {
+    try {
+      await apiFetch("/blood-bank/component-processing/" + id + "/complete", { method: "PUT", body: JSON.stringify({}) });
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    }
+  };
+
+  const statusColor = (s: string) => {
+    if (s === "completed") return "bg-green-100 text-green-800";
+    if (s === "in_progress") return "bg-blue-100 text-blue-800";
+    if (s === "failed") return "bg-red-100 text-red-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Component Processing</h3>
+        <Button size="sm" onClick={() => setShowForm(!showForm)}><Plus className="w-4 h-4 mr-1" /> New Processing</Button>
+      </div>
+
+      {showForm && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs">Blood Bag *</Label>
+                <Select value={form.bag_id ? String(form.bag_id) : "none_selected"} onValueChange={(v) => set("bag_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    {bags.map((b: any) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.bag_number} - {b.component_name || "Whole Blood"}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Processing Type *</Label>
+                <Select value={form.processing_type || "none_selected"} onValueChange={(v) => set("processing_type", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    <SelectItem value="leukoreduction">Leukoreduction</SelectItem>
+                    <SelectItem value="irradiation">Irradiation</SelectItem>
+                    <SelectItem value="washing">Washing</SelectItem>
+                    <SelectItem value="volume_reduction">Volume Reduction</SelectItem>
+                    <SelectItem value="pathogen_inactivation">Pathogen Inactivation</SelectItem>
+                    <SelectItem value="freezing">Freezing</SelectItem>
+                    <SelectItem value="thawing">Thawing</SelectItem>
+                    <SelectItem value="pooling">Pooling</SelectItem>
+                    <SelectItem value="aliquoting">Aliquoting</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Equipment Used</Label><Input value={form.equipment_used || ""} onChange={(e) => set("equipment_used", e.target.value)} /></div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving || !form.bag_id || !form.processing_type}><Save className="w-4 h-4 mr-1" /> Start</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : records.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No processing records</CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Date</th><th className="px-3">Bag</th><th className="px-3">Component</th><th className="px-3">Type</th><th className="px-3">Equipment</th><th className="px-3">Status</th><th className="px-3">Action</th>
+              </tr></thead>
+              <tbody>
+                {records.map((r: any) => (
+                  <tr key={r.id} className="border-b last:border-0">
+                    <td className="py-3 px-4 text-xs">{new Date(r.processing_date || r.created_at).toLocaleDateString()}</td>
+                    <td className="px-3 font-mono text-xs">{r.bag_number}</td>
+                    <td className="px-3 text-xs">{r.component_name || "-"}</td>
+                    <td className="px-3 capitalize text-xs">{r.processing_type.replace(/_/g, " ")}</td>
+                    <td className="px-3 text-xs">{r.equipment_used || "-"}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + statusColor(r.processing_status)}>{r.processing_status.replace(/_/g, " ")}</Badge></td>
+                    <td className="px-3">
+                      {r.processing_status === "in_progress" && (
+                        <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => completeProcessing(r.id)}>Complete</Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function QualityControl() {
+  const [bags, setBags] = useState<any[]>([]);
+  const [selectedBag, setSelectedBag] = useState<number | null>(null);
+  const [qcRecords, setQcRecords] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({ result: "pending" });
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    apiFetch("/blood-bank/bags?limit=50").then((d) => setBags(d.bags)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (selectedBag) {
+      apiFetch("/blood-bank/quality-control/" + selectedBag).then(setQcRecords).catch(() => {});
+    }
+  }, [selectedBag]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/quality-control", {
+        method: "POST",
+        body: JSON.stringify({ ...form, bag_id: selectedBag }),
+      });
+      setMsg("QC record saved");
+      setShowForm(false);
+      setForm({ result: "pending" });
+      if (selectedBag) {
+        apiFetch("/blood-bank/quality-control/" + selectedBag).then(setQcRecords).catch(() => {});
+      }
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resultColor = (r: string) => {
+    if (r === "pass") return "bg-green-100 text-green-800";
+    if (r === "fail") return "bg-red-100 text-red-800";
+    if (r === "borderline") return "bg-amber-100 text-amber-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-semibold">Quality Control</h3>
+      <div className="flex gap-3 items-end">
+        <div className="flex-1">
+          <Label className="text-xs">Select Blood Bag</Label>
+          <Select value={selectedBag ? String(selectedBag) : "none_selected"} onValueChange={(v) => setSelectedBag(v === "none_selected" ? null : parseInt(v))}>
+            <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_selected">Select a bag</SelectItem>
+              {bags.map((b: any) => (
+                <SelectItem key={b.id} value={String(b.id)}>{b.bag_number} - {b.component_name || "Whole Blood"} {b.blood_group_label ? "(" + b.blood_group_label + ")" : ""}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {selectedBag && (
+          <Button size="sm" onClick={() => setShowForm(true)}><Plus className="w-4 h-4 mr-1" /> Add QC Test</Button>
+        )}
+      </div>
+
+      {showForm && selectedBag && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <Label className="text-xs">QC Type *</Label>
+                <Select value={form.qc_type || "none_selected"} onValueChange={(v) => set("qc_type", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    <SelectItem value="volume">Volume</SelectItem>
+                    <SelectItem value="hemoglobin">Hemoglobin</SelectItem>
+                    <SelectItem value="platelet_count">Platelet Count</SelectItem>
+                    <SelectItem value="wbc_count">WBC Count</SelectItem>
+                    <SelectItem value="hematocrit">Hematocrit</SelectItem>
+                    <SelectItem value="ph">pH</SelectItem>
+                    <SelectItem value="swirl_test">Swirl Test</SelectItem>
+                    <SelectItem value="sterility">Sterility</SelectItem>
+                    <SelectItem value="visual_inspection">Visual Inspection</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Expected Value</Label><Input value={form.expected_value || ""} onChange={(e) => set("expected_value", e.target.value)} /></div>
+              <div><Label className="text-xs">Observed Value</Label><Input value={form.observed_value || ""} onChange={(e) => set("observed_value", e.target.value)} /></div>
+              <div><Label className="text-xs">Unit</Label><Input value={form.unit || ""} onChange={(e) => set("unit", e.target.value)} placeholder="ml, g/dL, etc." /></div>
+              <div>
+                <Label className="text-xs">Result</Label>
+                <Select value={form.result} onValueChange={(v) => set("result", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="pass">Pass</SelectItem>
+                    <SelectItem value="fail">Fail</SelectItem>
+                    <SelectItem value="borderline">Borderline</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="md:col-span-3"><Label className="text-xs">Remarks</Label><Input value={form.remarks || ""} onChange={(e) => set("remarks", e.target.value)} /></div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving || !form.qc_type}><Save className="w-4 h-4 mr-1" /> Save</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && qcRecords.length > 0 && (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Date</th><th className="px-3">Type</th><th className="px-3">Expected</th><th className="px-3">Observed</th><th className="px-3">Unit</th><th className="px-3">Result</th><th className="px-3">Remarks</th>
+              </tr></thead>
+              <tbody>
+                {qcRecords.map((q: any) => (
+                  <tr key={q.id} className="border-b last:border-0">
+                    <td className="py-3 px-4">{new Date(q.sample_date).toLocaleDateString()}</td>
+                    <td className="px-3 capitalize">{q.qc_type.replace(/_/g, " ")}</td>
+                    <td className="px-3">{q.expected_value || "-"}</td>
+                    <td className="px-3">{q.observed_value || "-"}</td>
+                    <td className="px-3">{q.unit || "-"}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + resultColor(q.result)}>{q.result}</Badge></td>
+                    <td className="px-3 text-xs">{q.remarks || "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && qcRecords.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-400">No QC records for this bag</CardContent></Card>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 5: TTI TESTING & BLOOD GROUPING
+// ═══════════════════════════════════════════════════════════════════════
+
+function TTITesting() {
+  const [summary, setSummary] = useState<any>(null);
+  const [bags, setBags] = useState<any[]>([]);
+  const [selectedBag, setSelectedBag] = useState<number | null>(null);
+  const [ttiResults, setTtiResults] = useState<any[]>([]);
+  const [ttiTests, setTtiTests] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({ result: "pending" });
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [selectedBagInfo, setSelectedBagInfo] = useState<any>(null);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/tti-results-summary").then(setSummary).catch(() => {});
+    apiFetch("/blood-bank/bags?limit=100").then((d) => setBags(d.bags)).catch(() => {});
+    apiFetch("/blood-bank/tti-tests").then(setTtiTests).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (selectedBag) {
+      apiFetch("/blood-bank/tti-results/" + selectedBag).then(setTtiResults).catch(() => {});
+      const info = bags.find((b: any) => b.id === selectedBag);
+      setSelectedBagInfo(info || null);
+    }
+  }, [selectedBag, bags]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      const bagInfo = bags.find((b: any) => b.id === selectedBag);
+      await apiFetch("/blood-bank/tti-results", {
+        method: "POST",
+        body: JSON.stringify({
+          ...form,
+          bag_id: selectedBag,
+          donation_id: bagInfo?.donation_id,
+          donor_id: bagInfo?.donor_id,
+        }),
+      });
+      setMsg("TTI result saved");
+      setShowForm(false);
+      setForm({ result: "pending" });
+      if (selectedBag) apiFetch("/blood-bank/tti-results/" + selectedBag).then(setTtiResults).catch(() => {});
+      apiFetch("/blood-bank/tti-results-summary").then(setSummary).catch(() => {});
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resultColor = (r: string) => {
+    if (r === "non_reactive") return "bg-green-100 text-green-800";
+    if (r === "reactive") return "bg-red-100 text-red-800";
+    if (r === "indeterminate") return "bg-amber-100 text-amber-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  return (
+    <div className="space-y-4">
+      {summary && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <Card className="bg-gray-50 border-0"><CardContent className="py-3 text-center"><div className="text-xl font-bold text-gray-700">{summary.pending}</div><div className="text-xs text-gray-500">Pending</div></CardContent></Card>
+          <Card className="bg-blue-50 border-0"><CardContent className="py-3 text-center"><div className="text-xl font-bold text-blue-700">{summary.in_progress}</div><div className="text-xs text-gray-500">In Progress</div></CardContent></Card>
+          <Card className="bg-green-50 border-0"><CardContent className="py-3 text-center"><div className="text-xl font-bold text-green-700">{summary.non_reactive}</div><div className="text-xs text-gray-500">Non-Reactive</div></CardContent></Card>
+          <Card className="bg-red-50 border-0"><CardContent className="py-3 text-center"><div className="text-xl font-bold text-red-700">{summary.reactive}</div><div className="text-xs text-gray-500">Reactive</div></CardContent></Card>
+        </div>
+      )}
+
+      <div className="flex gap-3 items-end">
+        <div className="flex-1">
+          <Label className="text-xs">Select Blood Bag for TTI Testing</Label>
+          <Select value={selectedBag ? String(selectedBag) : "none_selected"} onValueChange={(v) => setSelectedBag(v === "none_selected" ? null : parseInt(v))}>
+            <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_selected">Select a bag</SelectItem>
+              {bags.map((b: any) => (
+                <SelectItem key={b.id} value={String(b.id)}>
+                  {b.bag_number} - {b.blood_group_label || "?"} [{b.tti_status}]
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {selectedBag && <Button size="sm" onClick={() => setShowForm(true)}><Plus className="w-4 h-4 mr-1" /> Add Result</Button>}
+      </div>
+
+      {showForm && selectedBag && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <Label className="text-xs">TTI Test *</Label>
+                <Select value={form.tti_test_id ? String(form.tti_test_id) : "none_selected"} onValueChange={(v) => set("tti_test_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select test</SelectItem>
+                    {ttiTests.map((t: any) => (
+                      <SelectItem key={t.id} value={String(t.id)}>{t.test_name} {t.is_mandatory ? "(M)" : "(O)"}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Method</Label>
+                <Select value={form.test_method || "none_selected"} onValueChange={(v) => set("test_method", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    <SelectItem value="elisa">ELISA</SelectItem>
+                    <SelectItem value="rapid">Rapid</SelectItem>
+                    <SelectItem value="nat">NAT</SelectItem>
+                    <SelectItem value="clia">CLIA</SelectItem>
+                    <SelectItem value="chemiluminescence">Chemiluminescence</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Result *</Label>
+                <Select value={form.result} onValueChange={(v) => set("result", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="non_reactive">Non-Reactive</SelectItem>
+                    <SelectItem value="reactive">Reactive</SelectItem>
+                    <SelectItem value="indeterminate">Indeterminate</SelectItem>
+                    <SelectItem value="invalid">Invalid</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Sample ID</Label><Input value={form.sample_id || ""} onChange={(e) => set("sample_id", e.target.value)} /></div>
+              <div><Label className="text-xs">Kit Name</Label><Input value={form.kit_name || ""} onChange={(e) => set("kit_name", e.target.value)} /></div>
+              <div><Label className="text-xs">Kit Lot #</Label><Input value={form.kit_lot_number || ""} onChange={(e) => set("kit_lot_number", e.target.value)} /></div>
+              <div><Label className="text-xs">OD Value</Label><Input type="number" step="0.001" value={form.optical_density || ""} onChange={(e) => set("optical_density", parseFloat(e.target.value) || null)} /></div>
+              <div><Label className="text-xs">Cut-off Value</Label><Input type="number" step="0.001" value={form.cutoff_value || ""} onChange={(e) => set("cutoff_value", parseFloat(e.target.value) || null)} /></div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving || !form.tti_test_id}><Save className="w-4 h-4 mr-1" /> Save</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && ttiResults.length > 0 && (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Test</th><th className="px-3">Method</th><th className="px-3">OD</th><th className="px-3">Cut-off</th><th className="px-3">Kit</th><th className="px-3">Result</th><th className="px-3">Date</th>
+              </tr></thead>
+              <tbody>
+                {ttiResults.map((r: any) => (
+                  <tr key={r.id} className="border-b last:border-0">
+                    <td className="py-3 px-4">{r.test_name} {r.is_mandatory ? <Badge variant="outline" className="text-xs ml-1">M</Badge> : ""}</td>
+                    <td className="px-3 uppercase text-xs">{r.test_method || "-"}</td>
+                    <td className="px-3">{r.optical_density || "-"}</td>
+                    <td className="px-3">{r.cutoff_value || "-"}</td>
+                    <td className="px-3 text-xs">{r.kit_name || "-"}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + resultColor(r.result)}>{r.result.replace(/_/g, " ")}</Badge></td>
+                    <td className="px-3 text-xs">{new Date(r.test_date).toLocaleDateString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && ttiResults.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-400">No TTI results for this bag</CardContent></Card>
+      )}
+    </div>
+  );
+}
+
+function BloodGrouping() {
+  const [bags, setBags] = useState<any[]>([]);
+  const [bloodGroups, setBloodGroups] = useState<any[]>([]);
+  const [selectedBag, setSelectedBag] = useState<number | null>(null);
+  const [groupingRecords, setGroupingRecords] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({ grouping_status: "pending", test_method: "tube" });
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    apiFetch("/blood-bank/bags?limit=100").then((d) => setBags(d.bags)).catch(() => {});
+    apiFetch("/blood-bank/blood-groups").then(setBloodGroups).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (selectedBag) {
+      apiFetch("/blood-bank/blood-grouping/" + selectedBag).then(setGroupingRecords).catch(() => {});
+    }
+  }, [selectedBag]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      const bagInfo = bags.find((b: any) => b.id === selectedBag);
+      await apiFetch("/blood-bank/blood-grouping", {
+        method: "POST",
+        body: JSON.stringify({
+          ...form,
+          bag_id: selectedBag,
+          donation_id: bagInfo?.donation_id,
+          donor_id: bagInfo?.donor_id,
+        }),
+      });
+      setMsg("Blood grouping saved");
+      setShowForm(false);
+      setForm({ grouping_status: "pending", test_method: "tube" });
+      if (selectedBag) apiFetch("/blood-bank/blood-grouping/" + selectedBag).then(setGroupingRecords).catch(() => {});
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reactionSelect = (label: string, key: string) => (
+    <div>
+      <Label className="text-xs">{label}</Label>
+      <Select value={form[key] || "none_selected"} onValueChange={(v) => set(key, v === "none_selected" ? null : v)}>
+        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="none_selected">-</SelectItem>
+          <SelectItem value="positive">+</SelectItem>
+          <SelectItem value="negative">-ve</SelectItem>
+          <SelectItem value="weak">W+</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-semibold">Blood Grouping & Typing</h3>
+
+      <div className="flex gap-3 items-end">
+        <div className="flex-1">
+          <Label className="text-xs">Select Blood Bag</Label>
+          <Select value={selectedBag ? String(selectedBag) : "none_selected"} onValueChange={(v) => setSelectedBag(v === "none_selected" ? null : parseInt(v))}>
+            <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_selected">Select a bag</SelectItem>
+              {bags.map((b: any) => (
+                <SelectItem key={b.id} value={String(b.id)}>{b.bag_number} - {b.blood_group_label || "Untyped"}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {selectedBag && <Button size="sm" onClick={() => setShowForm(true)}><Plus className="w-4 h-4 mr-1" /> New Grouping</Button>}
+      </div>
+
+      {showForm && selectedBag && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-4">
+            <div>
+              <h4 className="text-xs font-semibold text-gray-600 mb-2">Forward Grouping (Cell)</h4>
+              <div className="grid grid-cols-4 gap-3">
+                {reactionSelect("Anti-A", "forward_anti_a")}
+                {reactionSelect("Anti-B", "forward_anti_b")}
+                {reactionSelect("Anti-D", "forward_anti_d")}
+                {reactionSelect("Anti-AB", "forward_anti_ab")}
+              </div>
+            </div>
+            <div>
+              <h4 className="text-xs font-semibold text-gray-600 mb-2">Reverse Grouping (Serum)</h4>
+              <div className="grid grid-cols-4 gap-3">
+                {reactionSelect("A1 Cells", "reverse_a1_cells")}
+                {reactionSelect("B Cells", "reverse_b_cells")}
+                <div>
+                  <Label className="text-xs">ABO Group</Label>
+                  <Input value={form.abo_group || ""} onChange={(e) => set("abo_group", e.target.value)} placeholder="A, B, AB, O" />
+                </div>
+                <div>
+                  <Label className="text-xs">Rh Factor</Label>
+                  <Select value={form.rh_factor || "none_selected"} onValueChange={(v) => set("rh_factor", v === "none_selected" ? null : v)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none_selected">Select</SelectItem>
+                      <SelectItem value="positive">Positive</SelectItem>
+                      <SelectItem value="negative">Negative</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <Label className="text-xs">Determined Blood Group</Label>
+                <Select value={form.determined_blood_group_id ? String(form.determined_blood_group_id) : "none_selected"} onValueChange={(v) => set("determined_blood_group_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    {bloodGroups.map((bg: any) => (
+                      <SelectItem key={bg.id} value={String(bg.id)}>{bg.full_label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Method</Label>
+                <Select value={form.test_method} onValueChange={(v) => set("test_method", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="tube">Tube</SelectItem>
+                    <SelectItem value="gel_card">Gel Card</SelectItem>
+                    <SelectItem value="microplate">Microplate</SelectItem>
+                    <SelectItem value="automated">Automated</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Status</Label>
+                <Select value={form.grouping_status} onValueChange={(v) => set("grouping_status", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="completed">Completed</SelectItem>
+                    <SelectItem value="discrepancy">Discrepancy</SelectItem>
+                    <SelectItem value="resolved">Resolved</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-2 pt-4">
+                <Switch checked={form.antibody_screen_done || false} onCheckedChange={(v) => set("antibody_screen_done", v)} />
+                <Label className="text-xs">Antibody Screen</Label>
+              </div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving}><Save className="w-4 h-4 mr-1" /> Save</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && groupingRecords.length > 0 && (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Date</th><th className="px-3">Anti-A</th><th className="px-3">Anti-B</th><th className="px-3">Anti-D</th><th className="px-3">A1 Cells</th><th className="px-3">B Cells</th><th className="px-3">Group</th><th className="px-3">Method</th><th className="px-3">Status</th>
+              </tr></thead>
+              <tbody>
+                {groupingRecords.map((g: any) => (
+                  <tr key={g.id} className="border-b last:border-0">
+                    <td className="py-3 px-4 text-xs">{new Date(g.test_date).toLocaleDateString()}</td>
+                    <td className="px-3">{g.forward_anti_a === "positive" ? "+" : g.forward_anti_a === "negative" ? "-" : g.forward_anti_a === "weak" ? "W+" : "-"}</td>
+                    <td className="px-3">{g.forward_anti_b === "positive" ? "+" : g.forward_anti_b === "negative" ? "-" : g.forward_anti_b === "weak" ? "W+" : "-"}</td>
+                    <td className="px-3">{g.forward_anti_d === "positive" ? "+" : g.forward_anti_d === "negative" ? "-" : g.forward_anti_d === "weak" ? "W+" : "-"}</td>
+                    <td className="px-3">{g.reverse_a1_cells === "positive" ? "+" : g.reverse_a1_cells === "negative" ? "-" : "-"}</td>
+                    <td className="px-3">{g.reverse_b_cells === "positive" ? "+" : g.reverse_b_cells === "negative" ? "-" : "-"}</td>
+                    <td className="px-3"><Badge className="bg-red-100 text-red-800 border-0 text-xs">{g.determined_group_label || (g.abo_group ? g.abo_group + " " + (g.rh_factor || "") : "-")}</Badge></td>
+                    <td className="px-3 capitalize text-xs">{g.test_method.replace(/_/g, " ")}</td>
+                    <td className="px-3"><Badge variant={g.grouping_status === "completed" ? "default" : g.grouping_status === "discrepancy" ? "destructive" : "secondary"} className="text-xs capitalize">{g.grouping_status}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBag && groupingRecords.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-400">No grouping records for this bag</CardContent></Card>
+      )}
+    </div>
+  );
+}
+
+function CrossmatchPanel() {
+  const [records, setRecords] = useState<any[]>([]);
+  const [bags, setBags] = useState<any[]>([]);
+  const [bloodGroups, setBloodGroups] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({ crossmatch_result: "pending", crossmatch_method: "tube" });
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/crossmatch")
+      .then(setRecords)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+    apiFetch("/blood-bank/bags?status=released&limit=100").then((d) => setBags(d.bags)).catch(() => {});
+    apiFetch("/blood-bank/blood-groups").then(setBloodGroups).catch(() => {});
+  }, [load]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/crossmatch", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Crossmatch saved");
+      setShowForm(false);
+      setForm({ crossmatch_result: "pending", crossmatch_method: "tube" });
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resultColor = (r: string) => {
+    if (r === "compatible") return "bg-green-100 text-green-800";
+    if (r === "incompatible") return "bg-red-100 text-red-800";
+    if (r === "cancelled") return "bg-gray-100 text-gray-800";
+    return "bg-amber-100 text-amber-800";
+  };
+
+  const phaseIcon = (v: string | null) => {
+    if (v === "compatible") return <CheckCircle2 className="w-4 h-4 text-green-600" />;
+    if (v === "incompatible") return <XCircle className="w-4 h-4 text-red-600" />;
+    return <span className="text-gray-400">-</span>;
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Crossmatch Testing</h3>
+        <Button size="sm" onClick={() => setShowForm(!showForm)}><Plus className="w-4 h-4 mr-1" /> New Crossmatch</Button>
+      </div>
+
+      {showForm && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <Label className="text-xs">Blood Bag *</Label>
+                <Select value={form.bag_id ? String(form.bag_id) : "none_selected"} onValueChange={(v) => set("bag_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue placeholder="Select bag" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    {bags.map((b: any) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.bag_number} {b.blood_group_label ? "(" + b.blood_group_label + ")" : ""}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Patient MRN *</Label><Input value={form.patient_mrn || ""} onChange={(e) => set("patient_mrn", e.target.value)} /></div>
+              <div><Label className="text-xs">Patient Name</Label><Input value={form.patient_name || ""} onChange={(e) => set("patient_name", e.target.value)} /></div>
+              <div>
+                <Label className="text-xs">Patient Blood Group</Label>
+                <Select value={form.patient_blood_group_id ? String(form.patient_blood_group_id) : "none_selected"} onValueChange={(v) => set("patient_blood_group_id", v === "none_selected" ? null : parseInt(v))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select</SelectItem>
+                    {bloodGroups.map((bg: any) => (<SelectItem key={bg.id} value={String(bg.id)}>{bg.full_label}</SelectItem>))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <Label className="text-xs">IS Phase</Label>
+                <Select value={form.immediate_spin || "none_selected"} onValueChange={(v) => set("immediate_spin", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="none_selected">-</SelectItem><SelectItem value="compatible">Compatible</SelectItem><SelectItem value="incompatible">Incompatible</SelectItem></SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">37C Phase</Label>
+                <Select value={form.incubation_37c || "none_selected"} onValueChange={(v) => set("incubation_37c", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="none_selected">-</SelectItem><SelectItem value="compatible">Compatible</SelectItem><SelectItem value="incompatible">Incompatible</SelectItem></SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">IAT Phase</Label>
+                <Select value={form.iat_phase || "none_selected"} onValueChange={(v) => set("iat_phase", v === "none_selected" ? null : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="none_selected">-</SelectItem><SelectItem value="compatible">Compatible</SelectItem><SelectItem value="incompatible">Incompatible</SelectItem></SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Overall Result</Label>
+                <Select value={form.crossmatch_result} onValueChange={(v) => set("crossmatch_result", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="compatible">Compatible</SelectItem>
+                    <SelectItem value="incompatible">Incompatible</SelectItem>
+                    <SelectItem value="cancelled">Cancelled</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving || !form.bag_id || !form.patient_mrn}><Save className="w-4 h-4 mr-1" /> Save</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : records.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No crossmatch records</CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Date</th><th className="px-3">Bag</th><th className="px-3">Patient</th><th className="px-3">IS</th><th className="px-3">37C</th><th className="px-3">IAT</th><th className="px-3">Result</th><th className="px-3">Method</th>
+              </tr></thead>
+              <tbody>
+                {records.map((r: any) => (
+                  <tr key={r.id} className="border-b last:border-0">
+                    <td className="py-3 px-4 text-xs">{new Date(r.crossmatch_date).toLocaleDateString()}</td>
+                    <td className="px-3 font-mono text-xs">{r.bag_number}</td>
+                    <td className="px-3"><div>{r.patient_name || "-"}</div><div className="text-xs text-gray-500">{r.patient_mrn}</div></td>
+                    <td className="px-3">{phaseIcon(r.immediate_spin)}</td>
+                    <td className="px-3">{phaseIcon(r.incubation_37c)}</td>
+                    <td className="px-3">{phaseIcon(r.iat_phase)}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + resultColor(r.crossmatch_result)}>{r.crossmatch_result}</Badge></td>
+                    <td className="px-3 capitalize text-xs">{r.crossmatch_method.replace(/_/g, " ")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
 export default function BloodBank() {
   const [tab, setTab] = useState("config");
 
@@ -2505,7 +3519,7 @@ export default function BloodBank() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Blood Bank Management</h1>
-          <p className="text-sm text-gray-500 mt-1">Master Setup, Donor Management & Collection</p>
+          <p className="text-sm text-gray-500 mt-1">Complete Blood Bank Information System</p>
         </div>
         <div className="flex items-center gap-2">
           <AlertsPanel />
@@ -2564,6 +3578,25 @@ export default function BloodBank() {
           <TabsTrigger value="adverse-reactions" className="text-xs gap-1">
             <AlertTriangle className="w-3.5 h-3.5" /> Reactions
           </TabsTrigger>
+          <Separator orientation="vertical" className="h-6 mx-1" />
+          <TabsTrigger value="separation" className="text-xs gap-1">
+            <Droplets className="w-3.5 h-3.5" /> Separation
+          </TabsTrigger>
+          <TabsTrigger value="processing" className="text-xs gap-1">
+            <RefreshCw className="w-3.5 h-3.5" /> Processing
+          </TabsTrigger>
+          <TabsTrigger value="quality-control" className="text-xs gap-1">
+            <ClipboardCheck className="w-3.5 h-3.5" /> QC
+          </TabsTrigger>
+          <TabsTrigger value="tti-testing" className="text-xs gap-1">
+            <ShieldCheck className="w-3.5 h-3.5" /> TTI Testing
+          </TabsTrigger>
+          <TabsTrigger value="blood-grouping" className="text-xs gap-1">
+            <Droplets className="w-3.5 h-3.5" /> Grouping
+          </TabsTrigger>
+          <TabsTrigger value="crossmatch" className="text-xs gap-1">
+            <CheckCircle2 className="w-3.5 h-3.5" /> Crossmatch
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="config"><BloodBankConfig /></TabsContent>
@@ -2582,6 +3615,12 @@ export default function BloodBank() {
         <TabsContent value="donations"><DonationsList /></TabsContent>
         <TabsContent value="blood-bags"><BloodBagInventory /></TabsContent>
         <TabsContent value="adverse-reactions"><AdverseReactionsLog /></TabsContent>
+        <TabsContent value="separation"><ComponentSeparation /></TabsContent>
+        <TabsContent value="processing"><ComponentProcessing /></TabsContent>
+        <TabsContent value="quality-control"><QualityControl /></TabsContent>
+        <TabsContent value="tti-testing"><TTITesting /></TabsContent>
+        <TabsContent value="blood-grouping"><BloodGrouping /></TabsContent>
+        <TabsContent value="crossmatch"><CrossmatchPanel /></TabsContent>
       </Tabs>
     </div>
   );

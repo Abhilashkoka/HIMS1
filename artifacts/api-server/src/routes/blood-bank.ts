@@ -1565,4 +1565,565 @@ router.post("/blood-bank/adverse-reactions", requireAuth, async (req: Request, r
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 4: COMPONENT SEPARATION & PROCESSING
+// ═══════════════════════════════════════════════════════════════════════
+
+router.post("/blood-bank/component-separation", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      donation_id, source_bag_id, separation_method, centrifuge_type,
+      centrifuge_speed_rpm, centrifuge_duration_min, centrifuge_temperature, notes
+    } = req.body;
+
+    if (!donation_id || !source_bag_id) {
+      res.status(400).json({ error: "donation_id and source_bag_id are required" });
+      return;
+    }
+
+    const bag = await db.execute(sql`SELECT id, processing_status FROM bb_blood_bags WHERE id = ${source_bag_id}`);
+    if (bag.rows.length === 0) { res.status(404).json({ error: "Source bag not found" }); return; }
+
+    const validMethods = ["centrifugation", "apheresis", "filtration", "irradiation", "pathogen_reduction"];
+    const method = validMethods.includes(separation_method) ? separation_method : "centrifugation";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_component_separation (
+        donation_id, source_bag_id, separation_method, centrifuge_type,
+        centrifuge_speed_rpm, centrifuge_duration_min, centrifuge_temperature,
+        notes, performed_by, separation_status
+      ) VALUES (
+        ${donation_id}, ${source_bag_id}, ${method}, ${centrifuge_type || null},
+        ${centrifuge_speed_rpm || null}, ${centrifuge_duration_min || null},
+        ${centrifuge_temperature || null}, ${notes || null},
+        ${(req as any).user?.id || null}, 'in_progress'
+      ) RETURNING *
+    `);
+
+    await db.execute(sql`
+      UPDATE bb_blood_bags SET processing_status = 'processing', updated_at = NOW()
+      WHERE id = ${source_bag_id}
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/component-separation/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const { produced_bags } = req.body;
+
+    const sep = await db.execute(sql`
+      SELECT * FROM bb_component_separation WHERE id = ${id}
+    `);
+    if (sep.rows.length === 0) { res.status(404).json({ error: "Separation record not found" }); return; }
+    const sepRecord = sep.rows[0] as any;
+
+    if (Array.isArray(produced_bags) && produced_bags.length > 0) {
+      for (const bag of produced_bags) {
+        if (!bag.bag_number || !bag.component_id) continue;
+        await db.execute(sql`
+          INSERT INTO bb_blood_bags (
+            bag_number, donation_id, component_id, blood_group_id,
+            bag_type, volume_ml, collection_date, processing_status
+          ) VALUES (
+            ${bag.bag_number}, ${sepRecord.donation_id}, ${bag.component_id},
+            ${bag.blood_group_id || null},
+            ${bag.bag_type || "satellite_1"}, ${bag.volume_ml || null},
+            NOW(), 'processed'
+          )
+        `);
+      }
+    }
+
+    await db.execute(sql`
+      UPDATE bb_component_separation SET
+        separation_status = 'completed',
+        components_produced = ${Array.isArray(produced_bags) ? produced_bags.length : 0},
+        verified_by = ${(req as any).user?.id || null},
+        updated_at = NOW()
+      WHERE id = ${id}
+    `);
+
+    await db.execute(sql`
+      UPDATE bb_blood_bags SET processing_status = 'processed', updated_at = NOW()
+      WHERE id = ${sepRecord.source_bag_id}
+    `);
+
+    res.json({ message: "Separation completed", components_produced: Array.isArray(produced_bags) ? produced_bags.length : 0 });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/component-separation", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status } = req.query;
+    let query = "SELECT cs.*, dn.donation_number, b.bag_number AS source_bag_number, " +
+      "d.first_name, d.last_name, d.donor_id AS donor_code " +
+      "FROM bb_component_separation cs " +
+      "JOIN bb_donations dn ON dn.id = cs.donation_id " +
+      "JOIN bb_blood_bags b ON b.id = cs.source_bag_id " +
+      "JOIN bb_donors d ON d.id = dn.donor_id";
+    if (status && status !== "all") {
+      query += " WHERE cs.separation_status = '" + String(status).replace(/'/g, "''") + "'";
+    }
+    query += " ORDER BY cs.created_at DESC LIMIT 50";
+
+    const result = await db.execute(sql.raw(query));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/component-processing", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { bag_id, processing_type, equipment_used, parameters } = req.body;
+
+    if (!bag_id || !processing_type) {
+      res.status(400).json({ error: "bag_id and processing_type are required" });
+      return;
+    }
+
+    const validTypes = ["leukoreduction", "irradiation", "washing", "volume_reduction", "pathogen_inactivation", "freezing", "thawing", "pooling", "aliquoting"];
+    if (!validTypes.includes(processing_type)) {
+      res.status(400).json({ error: "Invalid processing_type" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_component_processing (
+        bag_id, processing_type, equipment_used, parameters,
+        processing_status, performed_by
+      ) VALUES (
+        ${bag_id}, ${processing_type}, ${equipment_used || null},
+        ${parameters || null}, 'in_progress', ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/component-processing/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const { result_notes } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_component_processing SET
+        processing_status = 'completed',
+        result_notes = ${result_notes || null},
+        verified_by = ${(req as any).user?.id || null}
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/component-processing", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT cp.*, b.bag_number, bc.component_name
+      FROM bb_component_processing cp
+      JOIN bb_blood_bags b ON b.id = cp.bag_id
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      ORDER BY cp.created_at DESC
+      LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/quality-control", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { bag_id, qc_type, expected_value, observed_value, unit, result: qcResult, remarks } = req.body;
+
+    if (!bag_id || !qc_type) {
+      res.status(400).json({ error: "bag_id and qc_type are required" });
+      return;
+    }
+
+    const validTypes = ["volume", "hemoglobin", "platelet_count", "wbc_count", "rbc_count", "hematocrit", "factor_viii", "fibrinogen", "ph", "swirl_test", "sterility", "visual_inspection"];
+    if (!validTypes.includes(qc_type)) {
+      res.status(400).json({ error: "Invalid qc_type" });
+      return;
+    }
+
+    const validResults = ["pending", "pass", "fail", "borderline"];
+    const finalResult = validResults.includes(qcResult) ? qcResult : "pending";
+
+    const r = await db.execute(sql`
+      INSERT INTO bb_quality_control (
+        bag_id, qc_type, expected_value, observed_value, unit, result, remarks, tested_by
+      ) VALUES (
+        ${bag_id}, ${qc_type}, ${expected_value || null}, ${observed_value || null},
+        ${unit || null}, ${finalResult}, ${remarks || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    if (finalResult === "fail") {
+      await db.execute(sql`
+        UPDATE bb_blood_bags SET quality_check_passed = false, updated_at = NOW()
+        WHERE id = ${bag_id}
+      `);
+    }
+
+    res.status(201).json(r.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/quality-control/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const bagId = parseInt(req.params.bagId);
+    if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT * FROM bb_quality_control WHERE bag_id = ${bagId} ORDER BY sample_date DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 5: TTI TESTING & BLOOD GROUPING
+// ═══════════════════════════════════════════════════════════════════════
+
+router.post("/blood-bank/tti-results", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      bag_id, donation_id, donor_id, tti_test_id, test_method, sample_id,
+      result: ttiResult, optical_density, cutoff_value,
+      kit_name, kit_lot_number, kit_expiry_date, remarks
+    } = req.body;
+
+    if (!bag_id || !donation_id || !donor_id || !tti_test_id) {
+      res.status(400).json({ error: "bag_id, donation_id, donor_id, and tti_test_id are required" });
+      return;
+    }
+
+    const validResults = ["pending", "non_reactive", "reactive", "indeterminate", "invalid"];
+    const finalResult = validResults.includes(ttiResult) ? ttiResult : "pending";
+    const validMethods = ["elisa", "rapid", "nat", "clia", "chemiluminescence"];
+    const method = validMethods.includes(test_method) ? test_method : null;
+
+    const r = await db.execute(sql`
+      INSERT INTO bb_tti_results (
+        bag_id, donation_id, donor_id, tti_test_id, test_method, sample_id,
+        result, optical_density, cutoff_value,
+        kit_name, kit_lot_number, kit_expiry_date, remarks, tested_by
+      ) VALUES (
+        ${bag_id}, ${donation_id}, ${donor_id}, ${tti_test_id}, ${method},
+        ${sample_id || null}, ${finalResult}, ${optical_density || null},
+        ${cutoff_value || null}, ${kit_name || null}, ${kit_lot_number || null},
+        ${kit_expiry_date || null}, ${remarks || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    if (finalResult === "reactive") {
+      await db.execute(sql`
+        UPDATE bb_blood_bags SET tti_status = 'reactive', processing_status = 'quarantine', updated_at = NOW()
+        WHERE id = ${bag_id}
+      `);
+      await db.execute(sql`
+        UPDATE bb_blood_bags SET tti_status = 'reactive', processing_status = 'quarantine', updated_at = NOW()
+        WHERE donation_id = ${donation_id} AND id != ${bag_id}
+      `);
+    } else if (finalResult === "non_reactive") {
+      const pendingTests = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM bb_tti_results
+        WHERE bag_id = ${bag_id} AND result = 'pending'
+      `);
+      const reactiveTests = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM bb_tti_results
+        WHERE bag_id = ${bag_id} AND result = 'reactive'
+      `);
+      const missingMandatory = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM tti_tests tt
+        WHERE tt.is_mandatory = true AND tt.is_active = true
+        AND tt.id NOT IN (
+          SELECT tr.tti_test_id FROM bb_tti_results tr
+          WHERE tr.bag_id = ${bag_id} AND tr.result = 'non_reactive'
+        )
+      `);
+      if (
+        parseInt((pendingTests.rows[0] as any).cnt) === 0 &&
+        parseInt((reactiveTests.rows[0] as any).cnt) === 0 &&
+        parseInt((missingMandatory.rows[0] as any).cnt) === 0
+      ) {
+        await db.execute(sql`
+          UPDATE bb_blood_bags SET tti_status = 'non_reactive', updated_at = NOW()
+          WHERE id = ${bag_id}
+        `);
+      } else {
+        await db.execute(sql`
+          UPDATE bb_blood_bags SET tti_status = 'in_progress', updated_at = NOW()
+          WHERE id = ${bag_id}
+        `);
+      }
+    }
+
+    res.status(201).json(r.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/tti-results/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const bagId = parseInt(req.params.bagId);
+    if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT tr.*, tt.test_name, tt.test_code, tt.is_mandatory
+      FROM bb_tti_results tr
+      JOIN tti_tests tt ON tt.id = tr.tti_test_id
+      WHERE tr.bag_id = ${bagId}
+      ORDER BY tt.is_mandatory DESC, tt.test_name
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/tti-results-summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const pending = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_blood_bags WHERE tti_status = 'pending'
+    `);
+    const reactive = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_blood_bags WHERE tti_status = 'reactive'
+    `);
+    const nonReactive = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_blood_bags WHERE tti_status = 'non_reactive'
+    `);
+    const inProgress = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_blood_bags WHERE tti_status = 'in_progress'
+    `);
+
+    res.json({
+      pending: parseInt((pending.rows[0] as any).cnt),
+      reactive: parseInt((reactive.rows[0] as any).cnt),
+      non_reactive: parseInt((nonReactive.rows[0] as any).cnt),
+      in_progress: parseInt((inProgress.rows[0] as any).cnt),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/blood-grouping", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      bag_id, donation_id, donor_id,
+      forward_anti_a, forward_anti_b, forward_anti_d, forward_anti_ab,
+      reverse_a1_cells, reverse_b_cells,
+      weak_d_tested, weak_d_result,
+      antibody_screen_done, antibody_screen_result, antibody_identified,
+      abo_group, rh_factor, determined_blood_group_id,
+      grouping_status, discrepancy_notes, test_method
+    } = req.body;
+
+    if (!bag_id || !donation_id || !donor_id) {
+      res.status(400).json({ error: "bag_id, donation_id, and donor_id are required" });
+      return;
+    }
+
+    const validStatuses = ["pending", "completed", "discrepancy", "resolved"];
+    const finalStatus = validStatuses.includes(grouping_status) ? grouping_status : "pending";
+
+    const r = await db.execute(sql`
+      INSERT INTO bb_blood_grouping (
+        bag_id, donation_id, donor_id,
+        forward_anti_a, forward_anti_b, forward_anti_d, forward_anti_ab,
+        reverse_a1_cells, reverse_b_cells,
+        weak_d_tested, weak_d_result,
+        antibody_screen_done, antibody_screen_result, antibody_identified,
+        abo_group, rh_factor, determined_blood_group_id,
+        grouping_status, discrepancy_notes, test_method, tested_by
+      ) VALUES (
+        ${bag_id}, ${donation_id}, ${donor_id},
+        ${forward_anti_a || null}, ${forward_anti_b || null}, ${forward_anti_d || null}, ${forward_anti_ab || null},
+        ${reverse_a1_cells || null}, ${reverse_b_cells || null},
+        ${weak_d_tested || false}, ${weak_d_result || null},
+        ${antibody_screen_done || false}, ${antibody_screen_result || null}, ${antibody_identified || null},
+        ${abo_group || null}, ${rh_factor || null}, ${determined_blood_group_id || null},
+        ${finalStatus}, ${discrepancy_notes || null}, ${test_method || "tube"},
+        ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    if (determined_blood_group_id && (finalStatus === "completed" || finalStatus === "resolved")) {
+      await db.execute(sql`
+        UPDATE bb_blood_bags SET blood_group_id = ${determined_blood_group_id}, updated_at = NOW()
+        WHERE id = ${bag_id}
+      `);
+      await db.execute(sql`
+        UPDATE bb_donors SET
+          blood_group_id = ${determined_blood_group_id},
+          rh_confirmed = true,
+          updated_at = NOW()
+        WHERE id = ${donor_id} AND (rh_confirmed = false OR blood_group_id IS NULL)
+      `);
+    }
+
+    res.status(201).json(r.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/blood-grouping/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const bagId = parseInt(req.params.bagId);
+    if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT bg_r.*, bg.full_label AS determined_group_label
+      FROM bb_blood_grouping bg_r
+      LEFT JOIN blood_groups bg ON bg.id = bg_r.determined_blood_group_id
+      WHERE bg_r.bag_id = ${bagId}
+      ORDER BY bg_r.test_date DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      bag_id, patient_mrn, patient_name, patient_blood_group_id,
+      immediate_spin, incubation_37c, iat_phase,
+      crossmatch_result, crossmatch_method, valid_until, remarks
+    } = req.body;
+
+    if (!bag_id || !patient_mrn) {
+      res.status(400).json({ error: "bag_id and patient_mrn are required" });
+      return;
+    }
+
+    const validResults = ["pending", "compatible", "incompatible", "cancelled"];
+    const finalResult = validResults.includes(crossmatch_result) ? crossmatch_result : "pending";
+
+    const r = await db.execute(sql`
+      INSERT INTO bb_crossmatch (
+        bag_id, patient_mrn, patient_name, patient_blood_group_id,
+        immediate_spin, incubation_37c, iat_phase,
+        crossmatch_result, crossmatch_method, valid_until, remarks, tested_by
+      ) VALUES (
+        ${bag_id}, ${patient_mrn}, ${patient_name || null}, ${patient_blood_group_id || null},
+        ${immediate_spin || null}, ${incubation_37c || null}, ${iat_phase || null},
+        ${finalResult}, ${crossmatch_method || "tube"},
+        ${valid_until || null}, ${remarks || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    if (finalResult === "compatible" || finalResult === "incompatible") {
+      await db.execute(sql`
+        UPDATE bb_blood_bags SET crossmatch_status = ${finalResult}, updated_at = NOW()
+        WHERE id = ${bag_id}
+      `);
+    }
+
+    res.status(201).json(r.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { bag_id, patient_mrn } = req.query;
+    let conditions = "WHERE 1=1";
+    if (bag_id) conditions += " AND cm.bag_id = " + parseInt(bag_id as string);
+    if (patient_mrn) conditions += " AND cm.patient_mrn = '" + String(patient_mrn).replace(/'/g, "''") + "'";
+
+    const result = await db.execute(sql.raw(
+      "SELECT cm.*, b.bag_number, bg.full_label AS patient_blood_group_label " +
+      "FROM bb_crossmatch cm " +
+      "JOIN bb_blood_bags b ON b.id = cm.bag_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = cm.patient_blood_group_id " +
+      conditions + " ORDER BY cm.crossmatch_date DESC LIMIT 50"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/bags/:id/release", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
+
+    const bag = await db.execute(sql`SELECT * FROM bb_blood_bags WHERE id = ${id}`);
+    if (bag.rows.length === 0) { res.status(404).json({ error: "Bag not found" }); return; }
+
+    const b = bag.rows[0] as any;
+    if (b.tti_status !== "non_reactive") {
+      res.status(409).json({ error: "Cannot release: TTI status is " + b.tti_status + " (must be non_reactive)" });
+      return;
+    }
+
+    const mandatoryTti = await db.execute(sql`
+      SELECT tt.id, tt.test_name FROM tti_tests tt
+      WHERE tt.is_mandatory = true AND tt.is_active = true
+      AND tt.id NOT IN (
+        SELECT tr.tti_test_id FROM bb_tti_results tr
+        WHERE tr.bag_id = ${id} AND tr.result = 'non_reactive'
+      )
+    `);
+    if (mandatoryTti.rows.length > 0) {
+      const missing = (mandatoryTti.rows as any[]).map((t: any) => t.test_name).join(", ");
+      res.status(409).json({ error: "Cannot release: mandatory TTI tests incomplete: " + missing });
+      return;
+    }
+
+    const qcFails = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_quality_control WHERE bag_id = ${id} AND result = 'fail'
+    `);
+    if (parseInt((qcFails.rows[0] as any).cnt) > 0) {
+      res.status(409).json({ error: "Cannot release: bag has failed QC tests" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      UPDATE bb_blood_bags SET
+        processing_status = 'released',
+        quality_check_passed = true,
+        quality_check_date = NOW(),
+        quality_check_by = ${(req as any).user?.id || null},
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
