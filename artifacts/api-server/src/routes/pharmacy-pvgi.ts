@@ -1,8 +1,11 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 const router = Router();
+router.use("/pharmacy/pvgi", requireAuth, requirePharmacyAccess("pvgi"));
 
 function dbError(res: Response, e: unknown) {
   console.error(e);

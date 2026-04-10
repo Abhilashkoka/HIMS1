@@ -1,8 +1,11 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 const router = Router();
+router.use("/pharmacy/buffer", requireAuth, requirePharmacyAccess("buffer"));
 
 // ── Critical Drug List ──
 

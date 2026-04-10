@@ -1,9 +1,12 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 const router = Router();
+router.use("/opd/prescriptions", requireAuth, requirePharmacyAccess("dispensing"));
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
 const acknowledgeSchema = z.object({

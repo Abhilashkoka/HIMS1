@@ -39,9 +39,47 @@ import UddMar from "./UddMar";
 import UddReconciliation from "./UddReconciliation";
 import UddPrnWorkflow from "./UddPrnWorkflow";
 import { TallManText } from "@/components/TallManText";
+import { useAuth } from "@/contexts/AuthContext";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
+
+type PharmacyRbacModule = "dispensing" | "pos_billing" | "returns" | "stock" | "counselling" | "reports" | "high_alert" | "lasa" | "ade" | "crash_cart" | "compounding" | "udd" | "pvgi" | "buffer" | "formulary" | "med_recon" | "vial_tracking" | "abdm" | "branches";
+
+const TAB_MODULE_MAP: Record<string, PharmacyRbacModule> = {
+  "udd-dashboard": "udd", "udd-orders": "udd", "udd-cart-fill": "udd", "udd-mar": "udd", "udd-reconciliation": "med_recon", "udd-prn": "udd",
+  prescriptions: "dispensing", dispensing: "dispensing", otc: "pos_billing",
+  billing: "pos_billing", returns: "returns", inventory: "stock",
+  counselling: "counselling", "high-alert": "high_alert", lasa: "lasa",
+  ade: "ade", "crash-cart": "crash_cart", compounding: "compounding",
+  "vial-tracking": "vial_tracking", pvgi: "pvgi", buffer: "buffer",
+  "formulary-mgmt": "formulary", abdm: "abdm", branches: "branches",
+  reports: "reports", patients: "dispensing", drugs: "dispensing",
+  categories: "dispensing", formulary: "dispensing", interactions: "dispensing",
+  checker: "dispensing", allergies: "dispensing", racks: "stock",
+};
+
+const PHARMACY_READ_ROLES: Record<PharmacyRbacModule, string[]> = {
+  dispensing: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "billing_cashier", "doctor", "nurse", "branch_manager", "auditor", "compliance_officer", "store_keeper", "branch_admin"],
+  pos_billing: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "billing_cashier", "branch_manager", "auditor", "compliance_officer", "accountant", "branch_admin"],
+  returns: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "billing_cashier", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  stock: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "store_keeper", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  counselling: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "doctor", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  reports: ["org_admin", "pharmacy_manager", "senior_pharmacist", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  high_alert: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  lasa: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  ade: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "doctor", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  crash_cart: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  compounding: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  udd: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  pvgi: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "doctor", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  buffer: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "store_keeper", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  formulary: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "doctor", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  med_recon: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "doctor", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  vial_tracking: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "pharmacy_technician", "nurse", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  abdm: ["org_admin", "pharmacy_manager", "senior_pharmacist", "pharmacist", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+  branches: ["org_admin", "pharmacy_manager", "branch_manager", "auditor", "compliance_officer", "branch_admin"],
+};
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
 
 async function apiFetch(url: string) {
@@ -127,8 +165,19 @@ const ZONE_COLORS: Record<string, string> = {
   narcotic_safe: "bg-red-100 text-red-700",
 };
 
+function canAccessTab(tabId: string, role: string): boolean {
+  const mod = TAB_MODULE_MAP[tabId];
+  if (!mod) return true;
+  const allowed = PHARMACY_READ_ROLES[mod];
+  return allowed ? allowed.includes(role) : true;
+}
+
 export default function Pharmacy() {
-  const [tab, setTab] = useState<Tab>("udd-dashboard");
+  const { user } = useAuth();
+  const userRole = user?.role || "pharmacist";
+  const visibleTabs = TABS.filter((t) => canAccessTab(t.id, userRole));
+  const defaultTab = visibleTabs[0]?.id || "drugs";
+  const [tab, setTab] = useState<Tab>(defaultTab);
   const { data: stats } = useQuery({ queryKey: ["pharm-stats"], queryFn: () => apiFetch("/pharmacy/stats") });
   useQuery({ queryKey: ["pharm-drugs-list"], queryFn: () => apiFetch("/pharmacy/drugs") });
 
@@ -155,8 +204,8 @@ export default function Pharmacy() {
         )}
       </div>
 
-      <div className="flex gap-1 bg-muted/50 rounded-lg p-1">
-        {TABS.map((t) => (
+      <div className="flex gap-1 bg-muted/50 rounded-lg p-1 flex-wrap">
+        {visibleTabs.map((t) => (
           <button key={t.id} onClick={() => setTab(t.id)}
             className={`flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-all ${
               tab === t.id ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}>

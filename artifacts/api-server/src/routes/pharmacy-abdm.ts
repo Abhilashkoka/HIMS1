@@ -1,8 +1,11 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 const router = Router();
+router.use("/pharmacy/abdm", requireAuth, requirePharmacyAccess("abdm"));
 
 router.get("/pharmacy/abdm/dashboard", async (_req: Request, res: Response) => {
   try {

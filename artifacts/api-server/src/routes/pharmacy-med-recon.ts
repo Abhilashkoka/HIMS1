@@ -1,9 +1,12 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 const router = Router();
+router.use("/pharmacy/med-reconciliation", requireAuth, requirePharmacyAccess("med_recon"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const validIntParam = (v: any) => { if (!v) return null; const n = parseInt(v as string); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };

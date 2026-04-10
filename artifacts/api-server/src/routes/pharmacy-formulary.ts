@@ -1,8 +1,11 @@
+import { requireAuth } from "../middleware/auth";
+import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 const router = Router();
+router.use("/pharmacy/formulary", requireAuth, requirePharmacyAccess("formulary"));
 
 function nextReqNumber(): string {
   const d = new Date();
