@@ -13,6 +13,8 @@ import {
   Settings2, Save, Plus, Search, RefreshCw, Eye,
   ArrowLeft, Trash2, ScanLine, Shield,
   Syringe, BrainCircuit, Building2, Users, AlertTriangle, FileText, Radiation,
+  UserPlus, ClipboardList, CheckCircle, XCircle, Clock, Phone, Calendar,
+  Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -1249,22 +1251,720 @@ function CriticalFindingsManager() {
   );
 }
 
+const REG_TYPES = [
+  { value: "external_referral", label: "External Doctor Prescription", icon: Stethoscope, desc: "Patient has a referral from an external doctor" },
+  { value: "self_referred", label: "Self-Referred", icon: UserPlus, desc: "Patient requests investigation without a prescription" },
+  { value: "corporate_checkup", label: "Corporate Health Checkup", icon: Briefcase, desc: "Employee health checkup via company program" },
+  { value: "insurance_direct", label: "Insurance / TPA Direct", icon: ShieldCheck, desc: "Patient with TPA authorization letter" },
+  { value: "camp_referral", label: "Camp Referral", icon: Heart, desc: "Referred from health/blood camp" },
+];
+
+const PATIENT_CATEGORIES = [
+  { value: "general", label: "General Public" },
+  { value: "senior_citizen", label: "Senior Citizen (60+)" },
+  { value: "hospital_staff", label: "Hospital Staff" },
+  { value: "corporate", label: "Corporate" },
+  { value: "tpa_insurance", label: "TPA / Insurance" },
+  { value: "bpl_ews", label: "BPL / EWS (Concessional)" },
+];
+
+function WalkinRegistration() {
+  const [step, setStep] = useState(1);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [patientHistory, setPatientHistory] = useState<any>(null);
+  const [isNewPatient, setIsNewPatient] = useState(false);
+  const [newPatientForm, setNewPatientForm] = useState<any>({ gender: "male" });
+  const [regType, setRegType] = useState("");
+  const [regForm, setRegForm] = useState<any>({});
+  const [investigations, setInvestigations] = useState<any[]>([]);
+  const [selectedInvestigations, setSelectedInvestigations] = useState<any[]>([]);
+  const [clinicalIndication, setClinicalIndication] = useState("");
+  const [patientCategory, setPatientCategory] = useState("general");
+  const [referralSources, setReferralSources] = useState<any[]>([]);
+  const [corporateAccounts, setCorporateAccounts] = useState<any[]>([]);
+  const [corpEmployees, setCorpEmployees] = useState<any[]>([]);
+  const [msg, setMsg] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [completedReg, setCompletedReg] = useState<any>(null);
+
+  useEffect(() => {
+    apiFetch("/radiology/referral-sources?source_type=all&search=").then(setReferralSources).catch(() => {});
+    apiFetch("/radiology/corporate-accounts").then(setCorporateAccounts).catch(() => {});
+  }, []);
+
+  const searchPatients = async () => {
+    if (searchQuery.length < 2) return;
+    try {
+      const results = await apiFetch(`/radiology/walkin/patient-search?q=${encodeURIComponent(searchQuery)}`);
+      setSearchResults(results);
+    } catch (err: any) { setMsg("Error: " + err.message); }
+  };
+
+  const selectPatient = async (patient: any) => {
+    setSelectedPatient(patient);
+    setIsNewPatient(false);
+    const dob = new Date(patient.date_of_birth);
+    const age = Math.floor((Date.now() - dob.getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+    if (age >= 60) setPatientCategory("senior_citizen");
+    try {
+      const history = await apiFetch(`/radiology/walkin/patient-history/${patient.id}`);
+      setPatientHistory(history);
+    } catch {}
+    setStep(2);
+  };
+
+  const registerNewPatient = async () => {
+    setMsg("");
+    const f = newPatientForm;
+    if (!f.first_name || !f.last_name || !f.gender || !f.phone) {
+      setMsg("First name, last name, gender, and mobile number are required"); return;
+    }
+    try {
+      const result = await apiFetch("/radiology/walkin/quick-register", { method: "POST", body: JSON.stringify(f) });
+      setSelectedPatient(result);
+      setIsNewPatient(true);
+      setStep(2);
+    } catch (err: any) {
+      if (err.message.includes("already exists")) {
+        setMsg("A patient with this phone number already exists. Please search instead.");
+      } else { setMsg("Error: " + err.message); }
+    }
+  };
+
+  const loadInvestigations = async () => {
+    try {
+      const selfRef = regType === "self_referred" ? "&self_referral=true" : "";
+      const inv = await apiFetch(`/radiology/walkin/available-investigations?${selfRef}`);
+      setInvestigations(inv);
+    } catch {}
+  };
+
+  const selectRegType = (type: string) => {
+    setRegType(type);
+    setRegForm({});
+    setStep(3);
+    loadInvestigations();
+  };
+
+  const loadCorpEmployees = async (accId: number) => {
+    try {
+      const emps = await apiFetch(`/radiology/corporate-employees?account_id=${accId}`);
+      setCorpEmployees(emps);
+    } catch {}
+  };
+
+  const toggleInvestigation = (inv: any) => {
+    const exists = selectedInvestigations.find((s) => s.id === inv.id);
+    if (exists) {
+      setSelectedInvestigations(selectedInvestigations.filter((s) => s.id !== inv.id));
+    } else {
+      setSelectedInvestigations([...selectedInvestigations, inv]);
+    }
+  };
+
+  const submitRegistration = async () => {
+    setSubmitting(true); setMsg("");
+    try {
+      const needsApproval = regType === "self_referred" && selectedInvestigations.some((inv) => inv.self_referral_requires_radiologist_approval);
+      const body: any = {
+        patient_id: selectedPatient.id,
+        registration_type: regType,
+        patient_category: patientCategory,
+        clinical_indication: clinicalIndication,
+        selected_investigations: selectedInvestigations.map((inv) => ({ id: inv.id, investigation_name: inv.investigation_name, modality: inv.modality })),
+        radiologist_approval_required: needsApproval,
+      };
+      if (regType === "external_referral") {
+        Object.assign(body, {
+          referral_source_id: regForm.referral_source_id || null,
+          referring_doctor_name: regForm.referring_doctor_name,
+          referring_doctor_qualification: regForm.referring_doctor_qualification,
+          referring_doctor_reg_number: regForm.referring_doctor_reg_number,
+          referring_clinic_hospital: regForm.referring_clinic_hospital,
+          referring_doctor_phone: regForm.referring_doctor_phone,
+          prescription_date: regForm.prescription_date,
+        });
+      }
+      if (regType === "self_referred") {
+        body.self_referral_reason = regForm.self_referral_reason;
+      }
+      if (regType === "corporate_checkup") {
+        Object.assign(body, {
+          corporate_account_id: regForm.corporate_account_id,
+          corporate_employee_id: regForm.corporate_employee_id,
+          corporate_voucher_number: regForm.corporate_voucher_number,
+          corporate_package_authorized: regForm.corporate_package_authorized,
+        });
+      }
+      if (regType === "insurance_direct") {
+        Object.assign(body, {
+          tpa_id: regForm.tpa_id,
+          insurance_policy_number: regForm.insurance_policy_number,
+          tpa_auth_number: regForm.tpa_auth_number,
+          tpa_auth_valid_upto: regForm.tpa_auth_valid_upto,
+        });
+      }
+      if (regType === "camp_referral") {
+        Object.assign(body, {
+          camp_reference_number: regForm.camp_reference_number,
+          camp_name: regForm.camp_name,
+        });
+      }
+      const result = await apiFetch("/radiology/walkin/registrations", { method: "POST", body: JSON.stringify(body) });
+      setCompletedReg(result);
+      setStep(5);
+    } catch (err: any) { setMsg("Error: " + err.message); }
+    setSubmitting(false);
+  };
+
+  const reset = () => {
+    setStep(1); setSearchQuery(""); setSearchResults([]); setSelectedPatient(null);
+    setPatientHistory(null); setIsNewPatient(false); setNewPatientForm({ gender: "male" });
+    setRegType(""); setRegForm({}); setSelectedInvestigations([]); setClinicalIndication("");
+    setPatientCategory("general"); setCompletedReg(null); setMsg("");
+  };
+
+  const stepLabels = ["Patient", "Type", "Details", "Review", "Done"];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 mb-4">
+        {stepLabels.map((label, idx) => {
+          const stepNum = idx + 1;
+          const active = step === stepNum;
+          const done = step > stepNum;
+          return (
+            <div key={label} className="flex items-center gap-1">
+              <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium ${active ? "bg-black text-white" : done ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-400"}`}>
+                {done ? <CheckCircle className="w-4 h-4" /> : stepNum}
+              </div>
+              <span className={`text-xs ${active ? "font-medium" : "text-gray-400"}`}>{label}</span>
+              {idx < 4 && <ChevronRight className="w-3.5 h-3.5 text-gray-300" />}
+            </div>
+          );
+        })}
+      </div>
+      {msg && <div className={`p-3 rounded text-sm ${msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-yellow-50 text-yellow-700"}`}>{msg}</div>}
+
+      {step === 1 && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="pb-3"><CardTitle className="text-base">Step 1: Patient Identification</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
+                  <Input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && searchPatients()} placeholder="Search by phone, name, MRN, or Aadhaar last 4 digits..." className="pl-9 h-9" />
+                </div>
+                <Button size="sm" onClick={searchPatients}><Search className="w-4 h-4 mr-1" />Search</Button>
+              </div>
+
+              {searchResults.length > 0 && (
+                <div className="border rounded">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b"><tr>
+                      <th className="text-left p-2 font-medium text-gray-600">MRN</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Name</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Gender</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Phone</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Walk-in Visits</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Action</th>
+                    </tr></thead>
+                    <tbody>
+                      {searchResults.map((p) => (
+                        <tr key={p.id} className="border-b hover:bg-gray-50">
+                          <td className="p-2 font-mono text-xs">{p.mrn}</td>
+                          <td className="p-2 font-medium">{p.first_name} {p.last_name}</td>
+                          <td className="p-2">{p.gender}</td>
+                          <td className="p-2">{p.phone}</td>
+                          <td className="p-2">{p.walkin_count || 0}</td>
+                          <td className="p-2"><Button variant="outline" size="sm" onClick={() => selectPatient(p)}>Select</Button></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <Separator />
+              <p className="text-sm font-medium">New Patient? Quick Registration</p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">First Name *</Label><Input value={newPatientForm.first_name || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, first_name: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Last Name *</Label><Input value={newPatientForm.last_name || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, last_name: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Date of Birth</Label><Input type="date" value={newPatientForm.date_of_birth || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, date_of_birth: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium text-gray-600">Gender *</Label>
+                  <Select value={newPatientForm.gender || "male"} onValueChange={(v) => setNewPatientForm({ ...newPatientForm, gender: v })}>
+                    <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="male">Male</SelectItem><SelectItem value="female">Female</SelectItem><SelectItem value="other">Other</SelectItem></SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Mobile Number *</Label><Input value={newPatientForm.phone || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, phone: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Email</Label><Input value={newPatientForm.email || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, email: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">City</Label><Input value={newPatientForm.city || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, city: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Pincode</Label><Input value={newPatientForm.pincode || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, pincode: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Known Allergies</Label><Input value={newPatientForm.allergies || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, allergies: e.target.value })} placeholder="e.g., contrast dye, shellfish" className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Medical Conditions</Label><Input value={newPatientForm.medical_history || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, medical_history: e.target.value })} placeholder="e.g., diabetes, renal disease" className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Emergency Contact</Label><Input value={newPatientForm.emergency_contact || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, emergency_contact: e.target.value })} className="h-9" /></div>
+                <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Emergency Phone</Label><Input value={newPatientForm.emergency_phone || ""} onChange={(e) => setNewPatientForm({ ...newPatientForm, emergency_phone: e.target.value })} className="h-9" /></div>
+              </div>
+              <div className="flex justify-end">
+                <Button onClick={registerNewPatient}><UserPlus className="w-4 h-4 mr-1" />Register & Continue</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {step === 2 && selectedPatient && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-base">Patient: {selectedPatient.first_name} {selectedPatient.last_name}</CardTitle>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="font-mono">{selectedPatient.mrn}</Badge>
+                  <Badge variant="outline"><Phone className="w-3 h-3 mr-1" />{selectedPatient.phone}</Badge>
+                  {selectedPatient.allergies && <Badge className="bg-red-50 text-red-700">Allergies: {selectedPatient.allergies}</Badge>}
+                </div>
+              </div>
+            </CardHeader>
+            {patientHistory && patientHistory.registrations.length > 0 && (
+              <CardContent className="pt-0">
+                <p className="text-xs font-medium text-gray-500 mb-2">Previous Walk-in Visits ({patientHistory.registrations.length})</p>
+                <div className="flex gap-2 flex-wrap">
+                  {patientHistory.registrations.slice(0, 5).map((r: any) => (
+                    <Badge key={r.id} variant="outline" className="text-xs">
+                      {r.walkin_number} - {r.registration_type} - {new Date(r.created_at).toLocaleDateString()}
+                    </Badge>
+                  ))}
+                </div>
+              </CardContent>
+            )}
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3"><CardTitle className="text-base">Step 2: Patient Category & Registration Type</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-gray-600">Patient Category</Label>
+                <Select value={patientCategory} onValueChange={setPatientCategory}>
+                  <SelectTrigger className="h-9 w-64"><SelectValue /></SelectTrigger>
+                  <SelectContent>{PATIENT_CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <Separator />
+              <p className="text-sm font-medium">Select Registration Type</p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {REG_TYPES.map((rt) => {
+                  const Icon = rt.icon;
+                  return (
+                    <div key={rt.value} onClick={() => selectRegType(rt.value)} className="border rounded-lg p-4 cursor-pointer hover:border-black hover:bg-gray-50 transition-colors">
+                      <div className="flex items-start gap-3">
+                        <div className="p-2 bg-gray-100 rounded"><Icon className="w-5 h-5" /></div>
+                        <div>
+                          <p className="text-sm font-medium">{rt.label}</p>
+                          <p className="text-xs text-gray-500 mt-0.5">{rt.desc}</p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+          <Button variant="ghost" size="sm" onClick={() => { setStep(1); setSelectedPatient(null); }}><ArrowLeft className="w-4 h-4 mr-1" />Back to Search</Button>
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-base">Step 3: {REG_TYPES.find((r) => r.value === regType)?.label} Details</CardTitle>
+                <Badge variant="outline">{selectedPatient?.first_name} {selectedPatient?.last_name} ({selectedPatient?.mrn})</Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {regType === "external_referral" && (
+                <div className="space-y-4">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-medium text-gray-600">Search Existing Referral Source</Label>
+                    <Select value={regForm.referral_source_id ? String(regForm.referral_source_id) : "none_selected"} onValueChange={(v) => {
+                      if (v !== "none_selected") {
+                        const src = referralSources.find((s: any) => s.id === parseInt(v));
+                        if (src) setRegForm({ ...regForm, referral_source_id: src.id, referring_doctor_name: src.doctor_name, referring_doctor_qualification: src.qualification, referring_doctor_reg_number: src.registration_number, referring_clinic_hospital: src.clinic_hospital_name, referring_doctor_phone: src.phone });
+                      } else {
+                        setRegForm({ ...regForm, referral_source_id: null });
+                      }
+                    }}>
+                      <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="none_selected">-- New Referrer --</SelectItem>{referralSources.map((s: any) => <SelectItem key={s.id} value={String(s.id)}>{s.doctor_name || s.clinic_hospital_name} ({s.source_type})</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Doctor Name</Label><Input value={regForm.referring_doctor_name || ""} onChange={(e) => setRegForm({ ...regForm, referring_doctor_name: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Qualification</Label><Input value={regForm.referring_doctor_qualification || ""} onChange={(e) => setRegForm({ ...regForm, referring_doctor_qualification: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Registration No.</Label><Input value={regForm.referring_doctor_reg_number || ""} onChange={(e) => setRegForm({ ...regForm, referring_doctor_reg_number: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Clinic / Hospital</Label><Input value={regForm.referring_clinic_hospital || ""} onChange={(e) => setRegForm({ ...regForm, referring_clinic_hospital: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Doctor Phone</Label><Input value={regForm.referring_doctor_phone || ""} onChange={(e) => setRegForm({ ...regForm, referring_doctor_phone: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Prescription Date</Label><Input type="date" value={regForm.prescription_date || ""} onChange={(e) => setRegForm({ ...regForm, prescription_date: e.target.value })} className="h-9" /></div>
+                  </div>
+                </div>
+              )}
+
+              {regType === "self_referred" && (
+                <div className="space-y-3">
+                  <div className="p-3 bg-yellow-50 rounded text-sm text-yellow-700">
+                    Self-referral: Some investigations (CT, MRI, PET, Nuclear) may require radiologist approval before proceeding.
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-medium text-gray-600">Reason for Visit / Symptoms</Label>
+                    <Textarea value={regForm.self_referral_reason || ""} onChange={(e) => setRegForm({ ...regForm, self_referral_reason: e.target.value })} rows={3} placeholder="Describe symptoms or reason for requesting investigation..." />
+                  </div>
+                </div>
+              )}
+
+              {regType === "corporate_checkup" && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs font-medium text-gray-600">Company *</Label>
+                      <Select value={regForm.corporate_account_id ? String(regForm.corporate_account_id) : "none_selected"} onValueChange={(v) => {
+                        if (v !== "none_selected") {
+                          setRegForm({ ...regForm, corporate_account_id: parseInt(v), corporate_employee_id: null });
+                          loadCorpEmployees(parseInt(v));
+                        }
+                      }}>
+                        <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="none_selected">-- Select Company --</SelectItem>{corporateAccounts.map((a: any) => <SelectItem key={a.id} value={String(a.id)}>{a.company_name}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                    {corpEmployees.length > 0 && (
+                      <div className="space-y-1">
+                        <Label className="text-xs font-medium text-gray-600">Employee</Label>
+                        <Select value={regForm.corporate_employee_id ? String(regForm.corporate_employee_id) : "none_selected"} onValueChange={(v) => {
+                          if (v !== "none_selected") {
+                            const emp = corpEmployees.find((e: any) => e.id === parseInt(v));
+                            setRegForm({ ...regForm, corporate_employee_id: parseInt(v), corporate_package_authorized: emp?.package_authorized || "" });
+                          }
+                        }}>
+                          <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                          <SelectContent><SelectItem value="none_selected">-- Select --</SelectItem>{corpEmployees.map((e: any) => <SelectItem key={e.id} value={String(e.id)}>{e.employee_name} ({e.employee_id})</SelectItem>)}</SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Voucher Number</Label><Input value={regForm.corporate_voucher_number || ""} onChange={(e) => setRegForm({ ...regForm, corporate_voucher_number: e.target.value })} className="h-9" /></div>
+                    <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Package Authorized</Label><Input value={regForm.corporate_package_authorized || ""} onChange={(e) => setRegForm({ ...regForm, corporate_package_authorized: e.target.value })} className="h-9" /></div>
+                  </div>
+                </div>
+              )}
+
+              {regType === "insurance_direct" && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">TPA / Insurance Name</Label><Input value={regForm.tpa_name || ""} onChange={(e) => setRegForm({ ...regForm, tpa_name: e.target.value })} className="h-9" /></div>
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Policy Number</Label><Input value={regForm.insurance_policy_number || ""} onChange={(e) => setRegForm({ ...regForm, insurance_policy_number: e.target.value })} className="h-9" /></div>
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Pre-Auth Number</Label><Input value={regForm.tpa_auth_number || ""} onChange={(e) => setRegForm({ ...regForm, tpa_auth_number: e.target.value })} className="h-9" /></div>
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Auth Valid Upto</Label><Input type="date" value={regForm.tpa_auth_valid_upto || ""} onChange={(e) => setRegForm({ ...regForm, tpa_auth_valid_upto: e.target.value })} className="h-9" /></div>
+                </div>
+              )}
+
+              {regType === "camp_referral" && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Camp Name</Label><Input value={regForm.camp_name || ""} onChange={(e) => setRegForm({ ...regForm, camp_name: e.target.value })} className="h-9" /></div>
+                  <div className="space-y-1"><Label className="text-xs font-medium text-gray-600">Camp Reference Number</Label><Input value={regForm.camp_reference_number || ""} onChange={(e) => setRegForm({ ...regForm, camp_reference_number: e.target.value })} className="h-9" /></div>
+                </div>
+              )}
+
+              <Separator />
+              <p className="text-sm font-medium">Select Investigations</p>
+              {investigations.length === 0 ? (
+                <p className="text-sm text-gray-500">No walk-in investigations available. Add investigations in the Investigations master tab first.</p>
+              ) : (
+                <div className="border rounded max-h-64 overflow-y-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b sticky top-0"><tr>
+                      <th className="text-left p-2 w-8"></th>
+                      <th className="text-left p-2 font-medium text-gray-600">Investigation</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Modality</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Category</th>
+                      <th className="text-left p-2 font-medium text-gray-600">Duration</th>
+                      {regType === "self_referred" && <th className="text-left p-2 font-medium text-gray-600">Approval</th>}
+                    </tr></thead>
+                    <tbody>
+                      {investigations.map((inv) => {
+                        const selected = selectedInvestigations.some((s) => s.id === inv.id);
+                        return (
+                          <tr key={inv.id} className={`border-b cursor-pointer ${selected ? "bg-blue-50" : "hover:bg-gray-50"}`} onClick={() => toggleInvestigation(inv)}>
+                            <td className="p-2"><input type="checkbox" checked={selected} readOnly className="rounded" /></td>
+                            <td className="p-2 font-medium">{inv.investigation_name}</td>
+                            <td className="p-2"><Badge variant="outline">{inv.modality}</Badge></td>
+                            <td className="p-2">{inv.category}</td>
+                            <td className="p-2">{inv.standard_duration_mins} min</td>
+                            {regType === "self_referred" && <td className="p-2">{inv.self_referral_requires_radiologist_approval ? <Badge className="bg-yellow-100 text-yellow-700">Needs Approval</Badge> : <Badge className="bg-green-100 text-green-700">Auto</Badge>}</td>}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-gray-600">Clinical Indication / Symptoms</Label>
+                <Textarea value={clinicalIndication} onChange={(e) => setClinicalIndication(e.target.value)} rows={2} placeholder="Describe clinical indication or presenting symptoms..." />
+              </div>
+
+              <div className="flex justify-between">
+                <Button variant="ghost" size="sm" onClick={() => setStep(2)}><ArrowLeft className="w-4 h-4 mr-1" />Back</Button>
+                <Button onClick={() => setStep(4)} disabled={selectedInvestigations.length === 0}>Review & Submit<ChevronRight className="w-4 h-4 ml-1" /></Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {step === 4 && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="pb-3"><CardTitle className="text-base">Step 4: Review & Submit</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-gray-500 uppercase">Patient</p>
+                  <p className="text-sm font-medium">{selectedPatient?.first_name} {selectedPatient?.last_name}</p>
+                  <p className="text-xs text-gray-500">MRN: {selectedPatient?.mrn} | Phone: {selectedPatient?.phone} | Gender: {selectedPatient?.gender}</p>
+                  {selectedPatient?.allergies && <p className="text-xs text-red-600">Allergies: {selectedPatient.allergies}</p>}
+                </div>
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-gray-500 uppercase">Registration</p>
+                  <p className="text-sm font-medium">{REG_TYPES.find((r) => r.value === regType)?.label}</p>
+                  <p className="text-xs text-gray-500">Category: {PATIENT_CATEGORIES.find((c) => c.value === patientCategory)?.label}</p>
+                  {regType === "external_referral" && regForm.referring_doctor_name && <p className="text-xs text-gray-500">Referrer: Dr. {regForm.referring_doctor_name}</p>}
+                  {regType === "corporate_checkup" && regForm.corporate_package_authorized && <p className="text-xs text-gray-500">Package: {regForm.corporate_package_authorized}</p>}
+                </div>
+              </div>
+              <Separator />
+              <p className="text-xs font-medium text-gray-500 uppercase">Selected Investigations ({selectedInvestigations.length})</p>
+              <div className="flex flex-wrap gap-2">
+                {selectedInvestigations.map((inv) => (
+                  <Badge key={inv.id} variant="outline" className="py-1">
+                    {inv.investigation_name} ({inv.modality})
+                  </Badge>
+                ))}
+              </div>
+              {clinicalIndication && (
+                <>
+                  <p className="text-xs font-medium text-gray-500 uppercase">Clinical Indication</p>
+                  <p className="text-sm text-gray-700">{clinicalIndication}</p>
+                </>
+              )}
+              {regType === "self_referred" && selectedInvestigations.some((inv) => inv.self_referral_requires_radiologist_approval) && (
+                <div className="p-3 bg-yellow-50 border border-yellow-200 rounded text-sm text-yellow-700">
+                  Some selected investigations require radiologist approval. The registration will be created with "Awaiting Approval" status.
+                </div>
+              )}
+              <div className="flex justify-between">
+                <Button variant="ghost" size="sm" onClick={() => setStep(3)}><ArrowLeft className="w-4 h-4 mr-1" />Back</Button>
+                <Button onClick={submitRegistration} disabled={submitting}><Save className="w-4 h-4 mr-2" />{submitting ? "Submitting..." : "Submit Registration"}</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {step === 5 && completedReg && (
+        <Card>
+          <CardContent className="py-12 text-center space-y-4">
+            <CheckCircle className="w-16 h-16 mx-auto text-green-600" />
+            <h3 className="text-xl font-semibold">Walk-in Registration Complete</h3>
+            <div className="space-y-1">
+              <p className="text-lg font-mono font-medium">{completedReg.walkin_number}</p>
+              <p className="text-sm text-gray-500">Patient: {selectedPatient?.first_name} {selectedPatient?.last_name} ({selectedPatient?.mrn})</p>
+              <p className="text-sm text-gray-500">Type: {REG_TYPES.find((r) => r.value === completedReg.registration_type)?.label}</p>
+              <p className="text-sm text-gray-500">Investigations: {selectedInvestigations.length} selected</p>
+              {completedReg.status === "awaiting_approval" && (
+                <Badge className="bg-yellow-100 text-yellow-700 mt-2">Awaiting Radiologist Approval</Badge>
+              )}
+              {completedReg.status === "registered" && (
+                <Badge className="bg-green-100 text-green-700 mt-2">Ready to Proceed</Badge>
+              )}
+            </div>
+            <div className="pt-4">
+              <Button onClick={reset}><Plus className="w-4 h-4 mr-1" />New Walk-in Registration</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function WalkinRegistrationList() {
+  const [items, setItems] = useState<any[]>([]);
+  const [dateFilter, setDateFilter] = useState(new Date().toISOString().slice(0, 10));
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+
+  const load = useCallback(() => {
+    let url = `/radiology/walkin/registrations?date=${dateFilter}&status=${statusFilter}&registration_type=${typeFilter}`;
+    apiFetch(url).then(setItems).catch(() => {});
+  }, [dateFilter, statusFilter, typeFilter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const statusColor: Record<string, string> = {
+    registered: "bg-green-100 text-green-700",
+    awaiting_approval: "bg-yellow-100 text-yellow-700",
+    declined: "bg-red-100 text-red-700",
+    completed: "bg-blue-100 text-blue-700",
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <Input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="h-9 w-40" />
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Status</SelectItem>
+              <SelectItem value="registered">Registered</SelectItem>
+              <SelectItem value="awaiting_approval">Awaiting Approval</SelectItem>
+              <SelectItem value="declined">Declined</SelectItem>
+              <SelectItem value="completed">Completed</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <SelectTrigger className="h-9 w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Types</SelectItem>
+              {REG_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+      </div>
+      <Card><CardContent className="p-0"><div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-gray-50 border-b"><tr>
+            <th className="text-left p-3 font-medium text-gray-600">Walk-in #</th>
+            <th className="text-left p-3 font-medium text-gray-600">Patient</th>
+            <th className="text-left p-3 font-medium text-gray-600">MRN</th>
+            <th className="text-left p-3 font-medium text-gray-600">Phone</th>
+            <th className="text-left p-3 font-medium text-gray-600">Type</th>
+            <th className="text-left p-3 font-medium text-gray-600">Category</th>
+            <th className="text-left p-3 font-medium text-gray-600">Investigations</th>
+            <th className="text-left p-3 font-medium text-gray-600">Status</th>
+            <th className="text-left p-3 font-medium text-gray-600">Time</th>
+          </tr></thead>
+          <tbody>
+            {items.length === 0 ? (
+              <tr><td colSpan={9} className="p-8 text-center text-gray-500">No walk-in registrations for the selected filters.</td></tr>
+            ) : items.map((item) => (
+              <tr key={item.id} className="border-b hover:bg-gray-50">
+                <td className="p-3 font-mono text-xs font-medium">{item.walkin_number}</td>
+                <td className="p-3 font-medium">{item.first_name} {item.last_name}</td>
+                <td className="p-3 font-mono text-xs">{item.mrn}</td>
+                <td className="p-3">{item.phone}</td>
+                <td className="p-3"><Badge variant="outline" className="text-xs">{item.registration_type?.replace(/_/g, " ")}</Badge></td>
+                <td className="p-3 text-xs">{item.patient_category}</td>
+                <td className="p-3 text-xs">{(item.selected_investigations || []).length} items</td>
+                <td className="p-3"><Badge className={statusColor[item.status] || ""}>{item.status?.replace(/_/g, " ")}</Badge></td>
+                <td className="p-3 text-xs">{new Date(item.created_at).toLocaleTimeString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div></CardContent></Card>
+    </div>
+  );
+}
+
+function PendingApprovals() {
+  const [items, setItems] = useState<any[]>([]);
+  const [approvalNotes, setApprovalNotes] = useState<Record<number, string>>({});
+
+  const load = useCallback(() => { apiFetch("/radiology/walkin/pending-approvals").then(setItems).catch(() => {}); }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const handleApproval = async (id: number, approved: boolean) => {
+    try {
+      await apiFetch(`/radiology/walkin/registrations/${id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ approved, approval_notes: approvalNotes[id] || "" }),
+      });
+      load();
+    } catch {}
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-gray-500">Self-referral registrations awaiting radiologist approval</p>
+        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+      </div>
+      {items.length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-gray-500">No pending approvals.</CardContent></Card>
+      ) : items.map((item) => (
+        <Card key={item.id}>
+          <CardContent className="py-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-medium">{item.first_name} {item.last_name} <span className="text-xs text-gray-500">({item.mrn})</span></p>
+                <p className="text-xs text-gray-500">Walk-in: {item.walkin_number} | Phone: {item.phone} | Gender: {item.gender}</p>
+              </div>
+              <Badge className="bg-yellow-100 text-yellow-700"><Clock className="w-3 h-3 mr-1" />Pending</Badge>
+            </div>
+            {item.self_referral_reason && (
+              <div className="p-2 bg-gray-50 rounded text-sm"><span className="font-medium text-xs text-gray-500">Patient's reason:</span> {item.self_referral_reason}</div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <p className="text-xs font-medium text-gray-500 w-full">Requested Investigations:</p>
+              {(item.selected_investigations || []).map((inv: any, idx: number) => (
+                <Badge key={idx} variant="outline">{inv.investigation_name} ({inv.modality})</Badge>
+              ))}
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium text-gray-600">Approval Notes</Label>
+              <Textarea value={approvalNotes[item.id] || ""} onChange={(e) => setApprovalNotes({ ...approvalNotes, [item.id]: e.target.value })} rows={2} placeholder="Clinical justification or reason for decline..." />
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" className="text-red-600 border-red-200 hover:bg-red-50" onClick={() => handleApproval(item.id, false)}>
+                <XCircle className="w-4 h-4 mr-1" />Decline
+              </Button>
+              <Button size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => handleApproval(item.id, true)}>
+                <CheckCircle className="w-4 h-4 mr-1" />Approve
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
 export default function Radiology() {
-  const [activeTab, setActiveTab] = useState("config");
+  const [activeTab, setActiveTab] = useState("walkin-register");
 
   return (
     <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Radiology (RIS)</h1>
-          <p className="text-sm text-gray-500 mt-1">Radiology Information System - Master Setup & Configuration</p>
+          <p className="text-sm text-gray-500 mt-1">Radiology Information System</p>
         </div>
-        <Badge variant="outline" className="text-xs">Stage 1: Master Setup</Badge>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <div className="overflow-x-auto">
           <TabsList className="flex w-max">
+            <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
+            <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
+            <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
             <TabsTrigger value="config" className="text-xs"><Settings2 className="w-3.5 h-3.5 mr-1" />Config</TabsTrigger>
             <TabsTrigger value="investigations" className="text-xs"><ScanLine className="w-3.5 h-3.5 mr-1" />Investigations</TabsTrigger>
             <TabsTrigger value="modalities" className="text-xs"><Radiation className="w-3.5 h-3.5 mr-1" />Modalities</TabsTrigger>
@@ -1278,6 +1978,9 @@ export default function Radiology() {
           </TabsList>
         </div>
 
+        <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
+        <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
+        <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>
         <TabsContent value="config"><RadiologyConfig /></TabsContent>
         <TabsContent value="investigations"><InvestigationMaster /></TabsContent>
         <TabsContent value="modalities"><ModalityManager /></TabsContent>

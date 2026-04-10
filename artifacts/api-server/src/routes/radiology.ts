@@ -721,4 +721,312 @@ router.put("/radiology/critical-findings/:id", requireAuth, async (req: Request,
   }
 });
 
+// ══════════════════════════════════════════════════════════════════
+// STAGE 2: Walk-in Registration & Patient Management
+// ══════════════════════════════════════════════════════════════════
+
+// Generate walk-in number
+async function generateWalkinNumber(): Promise<string> {
+  const year = new Date().getFullYear();
+  const result = await db.execute(sql`
+    SELECT COUNT(*)::int as cnt FROM walkin_registrations 
+    WHERE EXTRACT(YEAR FROM created_at) = ${year}
+  `);
+  const seq = (result.rows[0] as any).cnt + 1;
+  return `WLK/${year}/HQ/${String(seq).padStart(4, "0")}`;
+}
+
+// Search patients for walk-in registration
+router.get("/radiology/walkin/patient-search", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { q } = req.query;
+    if (!q || String(q).length < 2) { res.json([]); return; }
+    const search = `%${String(q)}%`;
+    const result = await db.execute(sql`
+      SELECT p.*, 
+        wp.total_walkin_visits, wp.last_walkin_date, wp.preferred_report_delivery,
+        (SELECT COUNT(*)::int FROM walkin_registrations wr WHERE wr.patient_id = p.id) as walkin_count
+      FROM patients p
+      LEFT JOIN walkin_patients wp ON wp.patient_id = p.id
+      WHERE p.phone ILIKE ${search}
+        OR (p.first_name || ' ' || p.last_name) ILIKE ${search}
+        OR p.mrn ILIKE ${search}
+        OR (p.aadhaar_number IS NOT NULL AND RIGHT(p.aadhaar_number, 4) = ${String(q)})
+      ORDER BY p.created_at DESC LIMIT 20
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get walkin patient history
+router.get("/radiology/walkin/patient-history/:patientId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const patientId = parseInt(req.params.patientId);
+    if (isNaN(patientId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const regs = await db.execute(sql`
+      SELECT * FROM walkin_registrations 
+      WHERE patient_id = ${patientId} 
+      ORDER BY created_at DESC LIMIT 10
+    `);
+    const walkinInfo = await db.execute(sql`
+      SELECT * FROM walkin_patients WHERE patient_id = ${patientId} LIMIT 1
+    `);
+    res.json({
+      registrations: regs.rows,
+      walkin_info: walkinInfo.rows[0] || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Quick patient registration (new walk-in patient)
+router.post("/radiology/walkin/quick-register", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      first_name, last_name, date_of_birth, gender, phone,
+      email, address, city, pincode, allergies, medical_history,
+      id_proof_type, id_proof_number, emergency_contact, emergency_phone,
+    } = req.body;
+    if (!first_name || !last_name || !gender || !phone) {
+      res.status(400).json({ error: "First name, last name, gender, and phone are required" }); return;
+    }
+
+    // Check duplicate phone
+    const existing = await db.execute(sql`SELECT id, mrn, first_name, last_name FROM patients WHERE phone = ${phone} LIMIT 1`);
+    if (existing.rows.length > 0) {
+      res.status(409).json({ error: "Patient with this phone already exists", existing_patient: existing.rows[0] }); return;
+    }
+
+    // Generate MRN
+    const mrnResult = await db.execute(sql`SELECT COUNT(*)::int as cnt FROM patients`);
+    const mrnSeq = (mrnResult.rows[0] as any).cnt + 1;
+    const mrn = `MRN${String(mrnSeq).padStart(6, "0")}`;
+
+    const dob = date_of_birth || new Date().toISOString().slice(0, 10);
+    const fullAddress = [address, city, pincode].filter(Boolean).join(", ");
+
+    const result = await db.execute(sql`
+      INSERT INTO patients (mrn, first_name, last_name, date_of_birth, gender, phone, email, address, allergies, medical_history, emergency_contact, emergency_phone)
+      VALUES (${mrn}, ${first_name}, ${last_name}, ${dob}, ${gender}, ${phone}, ${email || null}, ${fullAddress || null}, ${allergies || null}, ${medical_history || null}, ${emergency_contact || null}, ${emergency_phone || null})
+      RETURNING *
+    `);
+
+    const patient = result.rows[0] as any;
+
+    // Create walkin_patients record
+    const walkinNum = await generateWalkinNumber();
+    await db.execute(sql`
+      INSERT INTO walkin_patients (patient_id, walkin_number_first, total_walkin_visits, last_walkin_date)
+      VALUES (${patient.id}, ${walkinNum}, 1, CURRENT_DATE)
+    `);
+
+    res.json({ ...patient, walkin_number: walkinNum, is_new: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// List walk-in registrations
+router.get("/radiology/walkin/registrations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status, date, registration_type } = req.query;
+    let conditions = sql`1=1`;
+    if (status && status !== "all") conditions = sql`${conditions} AND wr.status = ${String(status)}`;
+    if (date) conditions = sql`${conditions} AND wr.registration_date = ${String(date)}`;
+    if (registration_type && registration_type !== "all") conditions = sql`${conditions} AND wr.registration_type = ${String(registration_type)}`;
+
+    const result = await db.execute(sql`
+      SELECT wr.*, 
+        p.first_name, p.last_name, p.phone, p.gender, p.date_of_birth, p.mrn,
+        p.allergies, p.medical_history
+      FROM walkin_registrations wr
+      LEFT JOIN patients p ON p.id = wr.patient_id
+      WHERE ${conditions}
+      ORDER BY wr.created_at DESC LIMIT 100
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get single walk-in registration
+router.get("/radiology/walkin/registrations/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const result = await db.execute(sql`
+      SELECT wr.*, 
+        p.first_name, p.last_name, p.phone, p.gender, p.date_of_birth, p.mrn,
+        p.allergies, p.medical_history, p.email, p.address
+      FROM walkin_registrations wr
+      LEFT JOIN patients p ON p.id = wr.patient_id
+      WHERE wr.id = ${id}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create walk-in registration
+router.post("/radiology/walkin/registrations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      patient_id, registration_type, patient_category,
+      referral_source_id, referring_doctor_name, referring_doctor_qualification,
+      referring_doctor_reg_number, referring_clinic_hospital, referring_doctor_phone,
+      referring_doctor_email, prescription_document_url, prescription_date,
+      corporate_account_id, corporate_employee_id, corporate_voucher_number, corporate_package_authorized,
+      tpa_id, insurance_policy_number, tpa_auth_number, tpa_auth_valid_upto, tpa_authorized_investigations,
+      self_referral_reason, radiologist_approval_required,
+      camp_reference_number, camp_name,
+      clinical_indication, selected_investigations,
+    } = req.body;
+
+    if (!patient_id || !registration_type) {
+      res.status(400).json({ error: "patient_id and registration_type are required" }); return;
+    }
+
+    const walkin_number = await generateWalkinNumber();
+    const userId = (req as any).user?.id || null;
+
+    // Determine if new patient
+    const walkinCheck = await db.execute(sql`SELECT id FROM walkin_registrations WHERE patient_id = ${patient_id} LIMIT 1`);
+    const is_new_patient = walkinCheck.rows.length === 0;
+
+    const result = await db.execute(sql`
+      INSERT INTO walkin_registrations (
+        walkin_number, patient_id, is_new_patient, registration_type, patient_category,
+        referral_source_id, referring_doctor_name, referring_doctor_qualification,
+        referring_doctor_reg_number, referring_clinic_hospital, referring_doctor_phone,
+        referring_doctor_email, prescription_document_url, prescription_date,
+        corporate_account_id, corporate_employee_id, corporate_voucher_number, corporate_package_authorized,
+        tpa_id, insurance_policy_number, tpa_auth_number, tpa_auth_valid_upto, tpa_authorized_investigations,
+        self_referral_reason, radiologist_approval_required,
+        camp_reference_number, camp_name,
+        clinical_indication, selected_investigations, registered_by, status
+      ) VALUES (
+        ${walkin_number}, ${patient_id}, ${is_new_patient}, ${registration_type}, ${patient_category || "general"},
+        ${referral_source_id || null}, ${referring_doctor_name || null}, ${referring_doctor_qualification || null},
+        ${referring_doctor_reg_number || null}, ${referring_clinic_hospital || null}, ${referring_doctor_phone || null},
+        ${referring_doctor_email || null}, ${prescription_document_url || null}, ${prescription_date || null},
+        ${corporate_account_id || null}, ${corporate_employee_id || null}, ${corporate_voucher_number || null}, ${corporate_package_authorized || null},
+        ${tpa_id || null}, ${insurance_policy_number || null}, ${tpa_auth_number || null}, ${tpa_auth_valid_upto || null}, ${tpa_authorized_investigations ? JSON.stringify(tpa_authorized_investigations) : null}::jsonb,
+        ${self_referral_reason || null}, ${radiologist_approval_required || false},
+        ${camp_reference_number || null}, ${camp_name || null},
+        ${clinical_indication || null}, ${selected_investigations ? JSON.stringify(selected_investigations) : "[]"}::jsonb, ${userId}, ${registration_type === "self_referred" && radiologist_approval_required ? "awaiting_approval" : "registered"}
+      ) RETURNING *
+    `);
+
+    // Update walkin_patients record
+    const existingWP = await db.execute(sql`SELECT id FROM walkin_patients WHERE patient_id = ${patient_id} LIMIT 1`);
+    if (existingWP.rows.length > 0) {
+      await db.execute(sql`
+        UPDATE walkin_patients SET total_walkin_visits = total_walkin_visits + 1, last_walkin_date = CURRENT_DATE, updated_at = NOW()
+        WHERE patient_id = ${patient_id}
+      `);
+    } else {
+      await db.execute(sql`
+        INSERT INTO walkin_patients (patient_id, walkin_number_first, total_walkin_visits, last_walkin_date)
+        VALUES (${patient_id}, ${walkin_number}, 1, CURRENT_DATE)
+      `);
+    }
+
+    // If external referral, increment referral count
+    if (registration_type === "external_referral" && referral_source_id) {
+      await db.execute(sql`
+        UPDATE external_referral_sources SET total_referrals = total_referrals + 1,
+        is_frequent_referrer = (total_referrals + 1 >= 10),
+        last_referral_date = CURRENT_DATE
+        WHERE id = ${referral_source_id}
+      `);
+    }
+
+    // If corporate, update outstanding
+    if (registration_type === "corporate_checkup" && corporate_account_id) {
+      // Outstanding will be updated at billing stage
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Radiologist approval for self-referral
+router.post("/radiology/walkin/registrations/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { approved, approval_notes } = req.body;
+    const userId = (req as any).user?.id || null;
+
+    if (approved) {
+      const result = await db.execute(sql`
+        UPDATE walkin_registrations SET
+          status = 'registered',
+          radiologist_approved_by = ${userId},
+          radiologist_approval_notes = ${approval_notes || null},
+          radiologist_approved_at = NOW(),
+          updated_at = NOW()
+        WHERE id = ${id} AND status = 'awaiting_approval' RETURNING *
+      `);
+      if (result.rows.length === 0) { res.status(404).json({ error: "Not found or not awaiting approval" }); return; }
+      res.json(result.rows[0]);
+    } else {
+      const result = await db.execute(sql`
+        UPDATE walkin_registrations SET
+          status = 'declined',
+          radiologist_approved_by = ${userId},
+          radiologist_approval_notes = ${approval_notes || 'Declined - prescription recommended'},
+          radiologist_approved_at = NOW(),
+          updated_at = NOW()
+        WHERE id = ${id} AND status = 'awaiting_approval' RETURNING *
+      `);
+      if (result.rows.length === 0) { res.status(404).json({ error: "Not found or not awaiting approval" }); return; }
+      res.json(result.rows[0]);
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get investigations available for walk-in (filtered)
+router.get("/radiology/walkin/available-investigations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { self_referral } = req.query;
+    let filter = sql`is_active = true AND walkin_allowed = true`;
+    if (self_referral === "true") {
+      filter = sql`${filter} AND self_referral_allowed = true`;
+    }
+    const result = await db.execute(sql`
+      SELECT * FROM investigation_master WHERE ${filter} ORDER BY modality, investigation_name
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get pending approvals (for radiologist dashboard)
+router.get("/radiology/walkin/pending-approvals", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT wr.*, p.first_name, p.last_name, p.phone, p.gender, p.date_of_birth, p.mrn
+      FROM walkin_registrations wr
+      LEFT JOIN patients p ON p.id = wr.patient_id
+      WHERE wr.status = 'awaiting_approval'
+      ORDER BY wr.created_at ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
