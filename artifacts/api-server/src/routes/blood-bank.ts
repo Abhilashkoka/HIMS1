@@ -2126,4 +2126,567 @@ router.put("/blood-bank/bags/:id/release", requireAuth, async (req: Request, res
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 6: INVENTORY & STOCK MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════
+
+router.post("/blood-bank/stock/add-to-inventory", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      bag_id, storage_location_id, shelf_number, slot_position,
+      temperature_at_storage, expiry_date, notes
+    } = req.body;
+    if (!bag_id) { res.status(400).json({ error: "bag_id is required" }); return; }
+
+    const bag = await db.execute(sql`
+      SELECT b.*, bc.shelf_life_days, bc.component_name, bg.full_label AS blood_group_label
+      FROM bb_blood_bags b
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      WHERE b.id = ${bag_id}
+    `);
+    if (bag.rows.length === 0) { res.status(404).json({ error: "Bag not found" }); return; }
+    const b = bag.rows[0] as any;
+
+    if (b.processing_status !== "released") {
+      res.status(409).json({ error: "Bag must be released before adding to inventory (current: " + b.processing_status + ")" });
+      return;
+    }
+
+    const existing = await db.execute(sql`SELECT id FROM bb_blood_stock WHERE bag_id = ${bag_id} AND stock_status NOT IN ('discarded','transferred')`);
+    if (existing.rows.length > 0) { res.status(409).json({ error: "Bag already in inventory" }); return; }
+
+    const expDate = expiry_date || (b.shelf_life_days ? new Date(Date.now() + b.shelf_life_days * 86400000).toISOString() : new Date(Date.now() + 35 * 86400000).toISOString());
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_blood_stock (
+        bag_id, component_id, blood_group_id, storage_location_id,
+        shelf_number, slot_position, volume_ml, expiry_date,
+        stock_status, temperature_at_storage, notes
+      ) VALUES (
+        ${bag_id}, ${b.component_id || null}, ${b.blood_group_id || null},
+        ${storage_location_id || null}, ${shelf_number || null}, ${slot_position || null},
+        ${b.volume_ml || null}, ${expDate}, 'available',
+        ${temperature_at_storage || null}, ${notes || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/stock", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status, blood_group_id, component_id } = req.query;
+    let conditions = "WHERE 1=1";
+    if (status && status !== "all") conditions += " AND s.stock_status = '" + String(status).replace(/'/g, "''") + "'";
+    if (blood_group_id) conditions += " AND s.blood_group_id = " + parseInt(blood_group_id as string);
+    if (component_id) conditions += " AND s.component_id = " + parseInt(component_id as string);
+
+    const result = await db.execute(sql.raw(
+      "SELECT s.*, b.bag_number, bc.component_name, bc.component_code, bg.full_label AS blood_group_label, " +
+      "se.equipment_name AS storage_name " +
+      "FROM bb_blood_stock s " +
+      "JOIN bb_blood_bags b ON b.id = s.bag_id " +
+      "LEFT JOIN blood_components bc ON bc.id = s.component_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = s.blood_group_id " +
+      "LEFT JOIN bb_storage_equipment se ON se.id = s.storage_location_id " +
+      conditions + " ORDER BY s.expiry_date ASC LIMIT 100"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/stock/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'available'`);
+    const reserved = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'reserved'`);
+    const expiringSoon = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'available' AND expiry_date <= NOW() + INTERVAL '7 days'`);
+    const expired = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'available' AND expiry_date <= NOW()`);
+
+    const byGroup = await db.execute(sql`
+      SELECT bg.full_label, bg.id AS group_id, COUNT(*) AS cnt
+      FROM bb_blood_stock s
+      JOIN blood_groups bg ON bg.id = s.blood_group_id
+      WHERE s.stock_status = 'available'
+      GROUP BY bg.id, bg.full_label
+      ORDER BY bg.full_label
+    `);
+
+    const byComponent = await db.execute(sql`
+      SELECT bc.component_name, bc.id AS comp_id, COUNT(*) AS cnt
+      FROM bb_blood_stock s
+      JOIN blood_components bc ON bc.id = s.component_id
+      WHERE s.stock_status = 'available'
+      GROUP BY bc.id, bc.component_name
+      ORDER BY bc.component_name
+    `);
+
+    res.json({
+      total_available: parseInt((total.rows[0] as any).cnt),
+      reserved: parseInt((reserved.rows[0] as any).cnt),
+      expiring_soon: parseInt((expiringSoon.rows[0] as any).cnt),
+      expired: parseInt((expired.rows[0] as any).cnt),
+      by_group: byGroup.rows,
+      by_component: byComponent.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/stock/transfer", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { stock_id, to_location_id, to_shelf, transfer_reason, notes } = req.body;
+    if (!stock_id || !to_location_id) { res.status(400).json({ error: "stock_id and to_location_id required" }); return; }
+
+    const stock = await db.execute(sql`SELECT * FROM bb_blood_stock WHERE id = ${stock_id}`);
+    if (stock.rows.length === 0) { res.status(404).json({ error: "Stock not found" }); return; }
+    const s = stock.rows[0] as any;
+
+    await db.execute(sql`
+      INSERT INTO bb_stock_transfers (
+        bag_id, stock_id, from_location_id, to_location_id,
+        from_shelf, to_shelf, transfer_reason, transferred_by, notes
+      ) VALUES (
+        ${s.bag_id}, ${stock_id}, ${s.storage_location_id || null},
+        ${to_location_id}, ${s.shelf_number || null}, ${to_shelf || null},
+        ${transfer_reason || "reallocation"}, ${(req as any).user?.id || null}, ${notes || null}
+      )
+    `);
+
+    await db.execute(sql`
+      UPDATE bb_blood_stock SET
+        storage_location_id = ${to_location_id},
+        shelf_number = ${to_shelf || null},
+        updated_at = NOW()
+      WHERE id = ${stock_id}
+    `);
+
+    res.json({ message: "Transfer completed" });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/stock/transfers", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT st.*, b.bag_number,
+        fe.equipment_name AS from_location_name,
+        te.equipment_name AS to_location_name
+      FROM bb_stock_transfers st
+      JOIN bb_blood_bags b ON b.id = st.bag_id
+      LEFT JOIN bb_storage_equipment fe ON fe.id = st.from_location_id
+      LEFT JOIN bb_storage_equipment te ON te.id = st.to_location_id
+      ORDER BY st.transfer_date DESC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/stock/discard", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { bag_id, stock_id, discard_reason, discard_method, certificate_number, notes } = req.body;
+    if (!bag_id || !discard_reason) { res.status(400).json({ error: "bag_id and discard_reason required" }); return; }
+
+    await db.execute(sql`
+      INSERT INTO bb_stock_discards (
+        bag_id, stock_id, discard_reason, discard_method,
+        certificate_number, authorized_by, notes
+      ) VALUES (
+        ${bag_id}, ${stock_id || null}, ${discard_reason},
+        ${discard_method || null}, ${certificate_number || null},
+        ${(req as any).user?.id || null}, ${notes || null}
+      )
+    `);
+
+    if (stock_id) {
+      await db.execute(sql`UPDATE bb_blood_stock SET stock_status = 'discarded', updated_at = NOW() WHERE id = ${stock_id}`);
+    }
+    await db.execute(sql`UPDATE bb_blood_bags SET processing_status = 'discarded', updated_at = NOW() WHERE id = ${bag_id}`);
+
+    res.json({ message: "Bag discarded" });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/stock/discards", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT sd.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name
+      FROM bb_stock_discards sd
+      JOIN bb_blood_bags b ON b.id = sd.bag_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      ORDER BY sd.discard_date DESC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/temperature-log", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { equipment_id, recorded_temperature, min_temperature, max_temperature, deviation_action_taken } = req.body;
+    if (!equipment_id || recorded_temperature === undefined) {
+      res.status(400).json({ error: "equipment_id and recorded_temperature required" });
+      return;
+    }
+
+    const equip = await db.execute(sql`SELECT * FROM bb_storage_equipment WHERE id = ${equipment_id}`);
+    if (equip.rows.length === 0) { res.status(404).json({ error: "Equipment not found" }); return; }
+    const e = equip.rows[0] as any;
+
+    const isWithinRange = recorded_temperature >= (e.min_temperature || -999) && recorded_temperature <= (e.max_temperature || 999);
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_temperature_logs (
+        equipment_id, recorded_temperature, min_temperature, max_temperature,
+        is_within_range, deviation_action_taken, recorded_by
+      ) VALUES (
+        ${equipment_id}, ${recorded_temperature}, ${min_temperature || null},
+        ${max_temperature || null}, ${isWithinRange},
+        ${deviation_action_taken || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/temperature-log/:equipmentId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const equipmentId = parseInt(req.params.equipmentId);
+    if (isNaN(equipmentId)) { res.status(400).json({ error: "Invalid equipment ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT * FROM bb_temperature_logs
+      WHERE equipment_id = ${equipmentId}
+      ORDER BY recorded_at DESC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 7: REQUISITION & ISSUE
+// ═══════════════════════════════════════════════════════════════════════
+
+router.post("/blood-bank/requisitions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      patient_mrn, patient_name, patient_age, patient_gender,
+      patient_blood_group_id, ward, bed_number, requesting_doctor,
+      diagnosis, component_id, units_requested, urgency,
+      clinical_indication, previous_transfusion_history, previous_reactions, notes
+    } = req.body;
+
+    if (!patient_mrn || !patient_name || !units_requested) {
+      res.status(400).json({ error: "patient_mrn, patient_name, and units_requested are required" });
+      return;
+    }
+
+    const reqNum = "REQ-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).substring(2, 5).toUpperCase();
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_requisitions (
+        requisition_number, patient_mrn, patient_name, patient_age, patient_gender,
+        patient_blood_group_id, ward, bed_number, requesting_doctor,
+        diagnosis, component_id, units_requested, urgency,
+        clinical_indication, previous_transfusion_history, previous_reactions, notes
+      ) VALUES (
+        ${reqNum}, ${patient_mrn}, ${patient_name}, ${patient_age || null}, ${patient_gender || null},
+        ${patient_blood_group_id || null}, ${ward || null}, ${bed_number || null}, ${requesting_doctor || null},
+        ${diagnosis || null}, ${component_id || null}, ${units_requested}, ${urgency || "routine"},
+        ${clinical_indication || null}, ${previous_transfusion_history || null},
+        ${previous_reactions || false}, ${notes || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/requisitions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status } = req.query;
+    let conditions = "WHERE 1=1";
+    if (status && status !== "all") conditions += " AND r.requisition_status = '" + String(status).replace(/'/g, "''") + "'";
+
+    const result = await db.execute(sql.raw(
+      "SELECT r.*, bg.full_label AS patient_blood_group_label, bc.component_name " +
+      "FROM bb_requisitions r " +
+      "LEFT JOIN blood_groups bg ON bg.id = r.patient_blood_group_id " +
+      "LEFT JOIN blood_components bc ON bc.id = r.component_id " +
+      conditions + " ORDER BY r.created_at DESC LIMIT 50"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/requisitions/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const result = await db.execute(sql`
+      UPDATE bb_requisitions SET
+        requisition_status = 'approved',
+        approved_by = ${(req as any).user?.id || null},
+        approved_date = NOW(),
+        updated_at = NOW()
+      WHERE id = ${id} AND requisition_status = 'pending'
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Requisition not found or not pending" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/requisitions/:id/reject", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { rejection_reason } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_requisitions SET
+        requisition_status = 'rejected',
+        rejection_reason = ${rejection_reason || null},
+        updated_at = NOW()
+      WHERE id = ${id} AND requisition_status = 'pending'
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found or not pending" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/issue", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      requisition_id, bag_id, stock_id, crossmatch_id,
+      compatibility_verified, issue_type, received_by_name,
+      received_by_designation, transport_conditions, notes
+    } = req.body;
+
+    if (!requisition_id || !bag_id) {
+      res.status(400).json({ error: "requisition_id and bag_id are required" });
+      return;
+    }
+
+    const reqn = await db.execute(sql`SELECT * FROM bb_requisitions WHERE id = ${requisition_id}`);
+    if (reqn.rows.length === 0) { res.status(404).json({ error: "Requisition not found" }); return; }
+    const r = reqn.rows[0] as any;
+
+    if (r.requisition_status !== "approved" && r.requisition_status !== "partially_issued") {
+      res.status(409).json({ error: "Requisition must be approved before issuing (current: " + r.requisition_status + ")" });
+      return;
+    }
+
+    if (r.units_issued >= r.units_requested) {
+      res.status(409).json({ error: "All requested units already issued" });
+      return;
+    }
+
+    const bag = await db.execute(sql`SELECT * FROM bb_blood_bags WHERE id = ${bag_id}`);
+    if (bag.rows.length === 0) { res.status(404).json({ error: "Bag not found" }); return; }
+
+    const issueNum = "ISS-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).substring(2, 5).toUpperCase();
+
+    const issueResult = await db.execute(sql`
+      INSERT INTO bb_blood_issues (
+        issue_number, requisition_id, bag_id, stock_id, patient_mrn, patient_name,
+        crossmatch_id, compatibility_verified, issue_type,
+        issued_by, received_by_name, received_by_designation,
+        transport_conditions, notes
+      ) VALUES (
+        ${issueNum}, ${requisition_id}, ${bag_id}, ${stock_id || null},
+        ${r.patient_mrn}, ${r.patient_name},
+        ${crossmatch_id || null}, ${compatibility_verified || false},
+        ${issue_type || "crossmatched"},
+        ${(req as any).user?.id || null}, ${received_by_name || null},
+        ${received_by_designation || null}, ${transport_conditions || null}, ${notes || null}
+      ) RETURNING *
+    `);
+
+    const newIssued = (r.units_issued || 0) + 1;
+    const newStatus = newIssued >= r.units_requested ? "fully_issued" : "partially_issued";
+    await db.execute(sql`
+      UPDATE bb_requisitions SET
+        units_issued = ${newIssued},
+        requisition_status = ${newStatus},
+        updated_at = NOW()
+      WHERE id = ${requisition_id}
+    `);
+
+    if (stock_id) {
+      await db.execute(sql`UPDATE bb_blood_stock SET stock_status = 'issued', updated_at = NOW() WHERE id = ${stock_id}`);
+    }
+    await db.execute(sql`UPDATE bb_blood_bags SET processing_status = 'issued', updated_at = NOW() WHERE id = ${bag_id}`);
+
+    res.status(201).json(issueResult.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/issues", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { requisition_id } = req.query;
+    let conditions = "WHERE 1=1";
+    if (requisition_id) conditions += " AND i.requisition_id = " + parseInt(requisition_id as string);
+
+    const result = await db.execute(sql.raw(
+      "SELECT i.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name " +
+      "FROM bb_blood_issues i " +
+      "JOIN bb_blood_bags b ON b.id = i.bag_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
+      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
+      conditions + " ORDER BY i.issue_date DESC LIMIT 50"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/issues/:id/return", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const { return_status, return_reason } = req.body;
+
+    const validStatuses = ["returned_unused", "returned_partial", "transfused"];
+    if (!validStatuses.includes(return_status)) { res.status(400).json({ error: "Invalid return_status" }); return; }
+
+    const result = await db.execute(sql`
+      UPDATE bb_blood_issues SET
+        return_status = ${return_status},
+        return_date = NOW(),
+        return_reason = ${return_reason || null},
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Issue not found" }); return; }
+
+    const issue = result.rows[0] as any;
+    if (return_status === "returned_unused") {
+      if (issue.stock_id) {
+        await db.execute(sql`UPDATE bb_blood_stock SET stock_status = 'available', updated_at = NOW() WHERE id = ${issue.stock_id}`);
+      }
+      await db.execute(sql`UPDATE bb_blood_bags SET processing_status = 'released', updated_at = NOW() WHERE id = ${issue.bag_id}`);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/transfusions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      issue_id, bag_id, patient_mrn, patient_name,
+      transfusion_start, transfusion_end, volume_transfused_ml,
+      pre_vitals_temp, pre_vitals_pulse, pre_vitals_bp_sys, pre_vitals_bp_dia,
+      post_vitals_temp, post_vitals_pulse, post_vitals_bp_sys, post_vitals_bp_dia,
+      transfusion_reaction, reaction_type, reaction_severity, reaction_details, reaction_management,
+      transfusion_outcome, administered_by, supervised_by, notes
+    } = req.body;
+
+    if (!issue_id || !bag_id || !patient_mrn) {
+      res.status(400).json({ error: "issue_id, bag_id, and patient_mrn are required" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_transfusions (
+        issue_id, bag_id, patient_mrn, patient_name,
+        transfusion_start, transfusion_end, volume_transfused_ml,
+        pre_vitals_temp, pre_vitals_pulse, pre_vitals_bp_sys, pre_vitals_bp_dia,
+        post_vitals_temp, post_vitals_pulse, post_vitals_bp_sys, post_vitals_bp_dia,
+        transfusion_reaction, reaction_type, reaction_severity, reaction_details, reaction_management,
+        transfusion_outcome, administered_by, supervised_by, notes
+      ) VALUES (
+        ${issue_id}, ${bag_id}, ${patient_mrn}, ${patient_name || null},
+        ${transfusion_start || null}, ${transfusion_end || null}, ${volume_transfused_ml || null},
+        ${pre_vitals_temp || null}, ${pre_vitals_pulse || null}, ${pre_vitals_bp_sys || null}, ${pre_vitals_bp_dia || null},
+        ${post_vitals_temp || null}, ${post_vitals_pulse || null}, ${post_vitals_bp_sys || null}, ${post_vitals_bp_dia || null},
+        ${transfusion_reaction || false}, ${reaction_type || null}, ${reaction_severity || null},
+        ${reaction_details || null}, ${reaction_management || null},
+        ${transfusion_outcome || "completed"}, ${administered_by || null}, ${supervised_by || null}, ${notes || null}
+      ) RETURNING *
+    `);
+
+    await db.execute(sql`
+      UPDATE bb_blood_issues SET return_status = 'transfused', updated_at = NOW()
+      WHERE id = ${issue_id}
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/transfusions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { patient_mrn } = req.query;
+    let conditions = "WHERE 1=1";
+    if (patient_mrn) conditions += " AND t.patient_mrn = '" + String(patient_mrn).replace(/'/g, "''") + "'";
+
+    const result = await db.execute(sql.raw(
+      "SELECT t.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name, " +
+      "i.issue_number " +
+      "FROM bb_transfusions t " +
+      "JOIN bb_blood_bags b ON b.id = t.bag_id " +
+      "JOIN bb_blood_issues i ON i.id = t.issue_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
+      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
+      conditions + " ORDER BY t.created_at DESC LIMIT 50"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/requisition-stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const pending = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE requisition_status = 'pending'`);
+    const approved = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE requisition_status = 'approved'`);
+    const issued = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE requisition_status IN ('partially_issued','fully_issued')`);
+    const emergency = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE urgency IN ('emergency','massive_transfusion') AND requisition_status = 'pending'`);
+
+    res.json({
+      pending: parseInt((pending.rows[0] as any).cnt),
+      approved: parseInt((approved.rows[0] as any).cnt),
+      issued: parseInt((issued.rows[0] as any).cnt),
+      emergency_pending: parseInt((emergency.rows[0] as any).cnt),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
