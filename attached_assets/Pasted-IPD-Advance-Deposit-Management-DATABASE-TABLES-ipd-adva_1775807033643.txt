@@ -1,0 +1,222 @@
+IPD Advance Deposit Management
+
+DATABASE TABLES:
+- ipd_advance_deposits (id, org_id, branch_id,
+  deposit_number AUTO (format: ADV/YYYY/BRANCH/NNNN),
+  admission_id FK nullable (null if pre-admission deposit),
+  patient_id FK,
+  deposit_type: pre_admission | admission_advance | 
+                top_up | insurance_deposit | surgical_advance,
+  admission_type: general | surgical | ICU | maternity | 
+                  day_care | emergency,
+  amount_deposited: decimal,
+  deposited_via: cash | upi | card | neft | cheque | insurance | corporate,
+  payment_reference varchar nullable,
+  cashier_id FK → users,
+  receipt_id FK → payment_receipts,
+  is_refunded: bool, refund_amount: decimal, refund_id FK nullable,
+  notes text,
+  created_at)
+
+- ipd_deposit_ledger (id, admission_id FK,
+  patient_id FK,
+  transaction_type: deposit | top_up | adjustment | refund | write_off,
+  amount: decimal,
+  running_balance: decimal,
+  reference_id varchar (deposit_number or bill_number),
+  transaction_date, narration text,
+  posted_by FK → users)
+
+- ipd_running_bills (id, admission_id FK, patient_id FK,
+  bill_date,
+  room_charges: decimal, doctor_visit_charges: decimal,
+  nursing_charges: decimal, procedure_charges: decimal,
+  lab_charges: decimal, radiology_charges: decimal,
+  pharmacy_charges: decimal, OT_charges: decimal,
+  consumable_charges: decimal, blood_charges: decimal,
+  other_charges: decimal,
+  gross_total: decimal,
+  discount: decimal, concession: decimal,
+  net_total: decimal,
+  advance_deposited: decimal,
+  balance_due: decimal,
+  deposit_utilization_percent: decimal,
+  alert_sent: bool, alert_sent_at nullable,
+  last_updated_at)
+
+- bed_blocking_requests (id, org_id, branch_id,
+  patient_id FK, requested_by FK → users,
+  bed_id FK, room_id FK,
+  admission_type: elective | emergency | surgical,
+  expected_admission_date, expected_procedure_date nullable,
+  estimated_stay_days: int,
+  estimated_cost: decimal,
+  advance_required: decimal,
+  advance_received: decimal,
+  advance_deposit_id FK nullable,
+  status: pending_payment | advance_paid | bed_blocked | 
+          admitted | cancelled | expired,
+  blocked_at nullable, blocked_till nullable,
+  cancellation_reason nullable, cancelled_by FK → users nullable)
+
+- ipd_refunds (id, org_id, branch_id,
+  refund_number AUTO (format: REF/YYYY/BRANCH/NNNN),
+  admission_id FK,
+  patient_id FK,
+  refund_type: partial_during_stay | final_discharge_refund | 
+               advance_cancellation,
+  total_advance_deposited: decimal,
+  total_charges: decimal,
+  refund_amount: decimal,
+  refund_mode: cash | upi | neft | cheque,
+  payment_reference nullable,
+  approved_by FK → users,
+  processed_by FK → users,
+  processed_at,
+  status: requested | approved | processed | collected | unclaimed)
+
+WORKFLOW INTEGRATION:
+
+--- BED BLOCKING / PLANNED ADMISSION ---
+STEP 1 — BED REQUEST:
+  Doctor advises admission or surgery scheduled
+  Admission desk creates bed blocking request:
+  Input: patient, expected date, admission type, procedure (if surgical),
+         preferred room category
+  System calculates:
+    Estimated cost = (room_rate × estimated_days) + procedure_package_rate +
+                     OT_charges + anaesthesia_estimate + pharmacy_estimate
+    Advance required = per advance_deposit_rules for admission_type
+    (e.g., surgical → 50% of estimated cost)
+  Status: PENDING_PAYMENT
+
+STEP 2 — ADVANCE PAYMENT:
+  Patient goes to billing counter
+  Cashier opens bed blocking request → shows advance required
+  Patient pays advance → receipt generated → advance_deposit record created
+  Bed blocking request status: ADVANCE_PAID → BED_BLOCKED
+  Bed status in IPD module: AVAILABLE → RESERVED (patient name shown)
+  OT slot blocked (if surgical) only after advance confirmed
+  Confirmation SMS to patient:
+  "Your bed [Room/Bed No] has been blocked for [date]. 
+   Advance received: ₹[amount]. Receipt: ADV/XXXX"
+
+STEP 3 — ADVANCE NOT PAID:
+  If advance not paid within 24 hours of bed blocking request:
+  Reminder SMS/WhatsApp sent to patient
+  If not paid within 48 hours (configurable):
+  Bed blocking request status: EXPIRED
+  Bed released back to AVAILABLE
+  Admission desk notified
+
+--- ACTUAL ADMISSION ---
+STEP 4 — PATIENT ARRIVES:
+  Admission desk confirms admission against bed blocking request
+  OR creates fresh admission (for unplanned)
+  Fresh admission: advance collected at admission time
+  IPD advance deposit ledger initialized with opening balance
+
+STEP 5 — RUNNING BILL ACCUMULATION:
+  All departmental charges auto-post to running bill:
+  Room rent: auto-posted daily at midnight per occupied bed
+  Doctor visits: posted when doctor marks visit in clinical module
+  Lab/Radiology: posted when test ordered (IPD = no payment gate)
+  Pharmacy: posted on each dispensing (IPD = no payment gate)
+  OT charges: posted when OT record closed
+  Nursing/consumables: posted by nursing staff
+
+  System runs deposit utilization check every 4 hours:
+  utilization% = (running_bill_total / total_advance_deposited) × 100
+  
+  When utilization ≥ 80% (configurable):
+  → SMS/WhatsApp alert to patient attendant's registered phone:
+    "Your advance deposit is 80% utilized. 
+     Outstanding charges: ₹[amount]. Please deposit ₹[topup_amount] 
+     at billing counter to avoid service interruption."
+  → In-app alert to assigned TPA coordinator (if insurance patient)
+  → alert_sent = true, alert_sent_at = now
+
+  When utilization ≥ 100% (deposit exhausted):
+  → Escalation alert to billing_manager and ward_nurse
+  → Non-emergency elective services soft-blocked (with override)
+  → Emergency services NEVER blocked
+
+STEP 6 — TOP-UP PAYMENT:
+  Patient attendant goes to billing counter
+  Cashier opens patient's deposit account → shows current balance + running bill
+  Top-up amount paid → new deposit record created with type: top_up
+  Running balance updated in deposit_ledger
+  Alert status cleared
+
+--- DISCHARGE ---
+STEP 7 — DISCHARGE INITIATION:
+  Doctor issues discharge order in clinical module
+  Billing receives discharge notification:
+  POST /api/billing/ipd/discharge-initiated/{admission_id}
+  
+  Billing team:
+  1. Finalizes all pending charges (last day room rent, pending lab/radiology, 
+     pharmacy charges for last 24 hours)
+  2. Checks for any pending orders not yet billed
+  3. Generates FINAL BILL:
+     Itemized: all charges by category with dates
+     Applied: TPA tariff if insurance patient
+     Split: TPA payable vs patient payable (if insurance)
+     Adjusted: advance deposits against final bill
+     
+  Final bill calculation:
+  final_bill_amount = sum of all ipd_running_bill charges
+  total_advance = sum of all deposits in ipd_deposit_ledger
+  
+  If final_bill > total_advance:
+    balance_due = final_bill - total_advance
+    Patient pays balance → discharge clearance issued
+  
+  If total_advance > final_bill:
+    refund_amount = total_advance - final_bill
+    Refund processed via preferred mode → discharge clearance issued
+
+STEP 8 — DISCHARGE CLEARANCE:
+  All dues settled → billing issues DISCHARGE CLEARANCE
+  POST /api/ipd/discharge/billing-clearance/{admission_id}
+  {clearance_granted: true, receipt_number, final_amount, refund_amount}
+  IPD module allows discharge process to complete
+  Bed status → AVAILABLE (after patient physically vacates)
+
+STEP 9 — REFUND PROCESSING:
+  Refund amount determined → refund request created
+  billing_manager approves refund
+  Refund paid:
+  Cash: cashier hands over cash → patient signs acknowledgement
+  UPI: transfer to patient's UPI ID registered at admission
+  NEFT: transfer to bank account (24-48 hours)
+  Refund receipt generated
+  If patient does not collect cash refund within 7 days → UNCLAIMED status
+  Unclaimed refunds tracked and reported monthly
+
+FEATURES:
+- Bed blocking dashboard: all blocked beds with advance status and 
+  expected admission dates
+- Running bill live view: real-time charge accumulation per patient
+- Deposit balance indicator: always visible on patient's admission screen
+  (balance shown as: green >40% remaining, yellow 20-40%, red <20%, 
+   black = exhausted)
+- Top-up collection: quick screen (patient name → show balance → collect → done)
+- Advance deposit receipt: separate format from regular receipt
+- Final bill generation: comprehensive itemized bill with all charges
+- Refund tracker: pending refunds, processed refunds, unclaimed refunds
+- Advance cancellation: if bed blocking cancelled before admission
+  Apply cancellation policy (full refund | partial refund per policy)
+
+UI:
+- Bed blocking request screen:
+  Left: patient + bed selection
+  Right: cost estimate calculator with advance required amount prominently shown
+- Active admission deposit dashboard:
+  Patient card with: name | bed | admission days | 
+  running bill total | advance deposited | balance/deficit (color-coded)
+- Deposit exhaustion alert banner: 
+  appears at top of any screen showing patient whose deposit is exhausted
+- Final bill screen:
+  Three-column layout: charges | advance adjustments | balance/refund
+- Refund screen: refund mode selector + patient account details + approval

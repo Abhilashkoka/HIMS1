@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -61,6 +61,7 @@ import {
   Clock,
   AlertCircle,
   Eye,
+  Zap,
 } from "lucide-react";
 
 const API = "/api";
@@ -98,7 +99,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -106,6 +107,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "receipts", label: "Receipts", icon: Receipt },
   { id: "concessions", label: "Concessions", icon: Percent },
   { id: "appt-billing", label: "OPD Billing Queue", icon: Stethoscope },
+  { id: "rad-billing", label: "Radiology Billing", icon: Zap },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
   { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
   { id: "category-matrix", label: "Patient Category Matrix", icon: DollarSign },
@@ -215,6 +217,7 @@ export default function Billing() {
       {activeTab === "receipts" && <ReceiptList />}
       {activeTab === "concessions" && <ConcessionManager />}
       {activeTab === "appt-billing" && <AppointmentBillingQueue />}
+      {activeTab === "rad-billing" && <RadiologyBillingQueue />}
       {activeTab === "rates" && <ServiceRateMaster />}
       {activeTab === "doctor-rates" && <DoctorRateCard />}
       {activeTab === "category-matrix" && <PatientCategoryMatrix />}
@@ -2797,6 +2800,326 @@ function AppointmentBillingQueue() {
               apiFetch("/opd/appointment/payment-confirm", {
                 method: "POST",
                 body: JSON.stringify({ appointmentId: apptId }),
+              }).catch(() => {});
+            }
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+
+function RadiologyBillingQueue() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showPayment, setShowPayment] = useState(false);
+  const [selectedBill, setSelectedBill] = useState<any>(null);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  const [contrastDialog, setContrastDialog] = useState<{ billId: number; invId: string; invName: string } | null>(null);
+  const [contrastRate, setContrastRate] = useState("");
+  const [slotDialog, setSlotDialog] = useState<{ billId: number } | null>(null);
+  const [slotDatetime, setSlotDatetime] = useState("");
+
+  const { data: pendingBills = [] } = useQuery({
+    queryKey: ["radiology-billing-pending"],
+    queryFn: () => apiFetch("/billing/radiology/pending"),
+    refetchInterval: 15000,
+  });
+
+  const { data: overdueBills = [] } = useQuery({
+    queryKey: ["radiology-billing-overdue"],
+    queryFn: () => apiFetch("/billing/radiology/overdue"),
+    refetchInterval: 30000,
+  });
+
+  const contrastMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/radiology/add-contrast", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["radiology-billing-pending"] });
+      toast({ title: "Contrast charges added" });
+      setContrastDialog(null);
+      setContrastRate("");
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const slotMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/radiology/book-slot", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["radiology-billing-pending"] });
+      toast({ title: "Slot booked" });
+      setSlotDialog(null);
+      setSlotDatetime("");
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function handlePayClick(bill: any) {
+    setSelectedBill({
+      id: bill.bill_id,
+      bill_number: bill.bill_number,
+      net_amount: bill.net_amount,
+      amount_paid: bill.amount_paid,
+      balance_due: bill.balance_due,
+      radiologyBillId: bill.id,
+    });
+    setShowPayment(true);
+  }
+
+  function formatDeadline(d: string | null) {
+    if (!d) return null;
+    const deadline = new Date(d);
+    const now = new Date();
+    const diff = deadline.getTime() - now.getTime();
+    if (diff < 0) return "OVERDUE";
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return `${mins}m remaining`;
+    const hrs = Math.floor(mins / 60);
+    return `${hrs}h ${mins % 60}m remaining`;
+  }
+
+  return (
+    <>
+      {overdueBills.length > 0 && (
+        <Card className="border-red-200 bg-red-50 mb-4">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <AlertCircle className="h-4 w-4 text-red-600" />
+              <span className="font-semibold text-red-700">{overdueBills.length} Overdue Radiology Bill{overdueBills.length > 1 ? "s" : ""}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {overdueBills.map((b: any) => (
+                <Badge key={b.id} variant="destructive" className="text-xs">
+                  {b.patient_name} - {b.bill_number} ({formatCurrency(b.balance_due)})
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Zap className="h-5 w-5" />
+              Radiology Billing Queue
+            </CardTitle>
+            <Badge variant="outline">{pendingBills.length} pending</Badge>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {pendingBills.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">No pending radiology bills</div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8"></TableHead>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>Bill #</TableHead>
+                  <TableHead>Doctor</TableHead>
+                  <TableHead>Investigations</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead className="text-right">Balance</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Deadline</TableHead>
+                  <TableHead></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pendingBills.map((bill: any) => {
+                  const investigations = bill.investigations as any[] || [];
+                  const deadlineText = formatDeadline(bill.payment_deadline);
+                  const isOverdue = deadlineText === "OVERDUE";
+                  return (
+                    <React.Fragment key={bill.id}>
+                      <TableRow className={isOverdue ? "bg-red-50" : bill.is_emergency ? "bg-amber-50" : ""}>
+                        <TableCell>
+                          <Button variant="ghost" size="sm" onClick={() => setExpandedRow(expandedRow === bill.id ? null : bill.id)}>
+                            {expandedRow === bill.id ? <XCircle className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </Button>
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium text-sm">{bill.patient_name}</div>
+                          <div className="text-xs text-muted-foreground">{bill.mrn}</div>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{bill.bill_number}</TableCell>
+                        <TableCell className="text-sm">{bill.doctor_name || "--"}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {investigations.slice(0, 3).map((inv: any, i: number) => (
+                              <Badge key={i} variant="outline" className="text-xs">
+                                {inv.name?.length > 20 ? inv.name.substring(0, 20) + "..." : inv.name}
+                                {inv.contrast_required && <span className="ml-1 text-amber-600">+C</span>}
+                              </Badge>
+                            ))}
+                            {investigations.length > 3 && <Badge variant="secondary" className="text-xs">+{investigations.length - 3}</Badge>}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-medium">{formatCurrency(bill.net_amount)}</TableCell>
+                        <TableCell className="text-right font-medium text-red-600">{formatCurrency(bill.balance_due)}</TableCell>
+                        <TableCell>
+                          {bill.is_emergency ? (
+                            <Badge variant="destructive">Emergency</Badge>
+                          ) : bill.payment_status === "partial" ? (
+                            <Badge variant="secondary">Partial</Badge>
+                          ) : (
+                            <Badge variant="outline">Pending</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {deadlineText && (
+                            <span className={`text-xs font-medium ${isOverdue ? "text-red-600" : "text-amber-600"}`}>
+                              {deadlineText}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" onClick={() => handlePayClick(bill)}>
+                            <DollarSign className="h-3.5 w-3.5 mr-1" /> Collect
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                      {expandedRow === bill.id && (
+                        <TableRow>
+                          <TableCell colSpan={10} className="bg-muted/30 p-4">
+                            <div className="space-y-2">
+                              <h4 className="text-sm font-semibold mb-2">Investigation Details</h4>
+                              <Table>
+                                <TableHeader>
+                                  <TableRow>
+                                    <TableHead>Investigation</TableHead>
+                                    <TableHead>Modality</TableHead>
+                                    <TableHead className="text-right">Rate</TableHead>
+                                    <TableHead>Contrast</TableHead>
+                                    <TableHead className="text-right">Contrast Rate</TableHead>
+                                    <TableHead className="text-right">Total</TableHead>
+                                    <TableHead>Status</TableHead>
+                                    <TableHead></TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {investigations.map((inv: any, i: number) => (
+                                    <TableRow key={i}>
+                                      <TableCell className="text-sm font-medium">{inv.name}</TableCell>
+                                      <TableCell className="text-xs">{inv.modality || "--"}</TableCell>
+                                      <TableCell className="text-right">{formatCurrency(inv.rate)}</TableCell>
+                                      <TableCell>
+                                        {inv.contrast_required ? (
+                                          <Badge variant="secondary" className="text-xs">Yes</Badge>
+                                        ) : (
+                                          <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            className="text-xs h-6"
+                                            onClick={() => setContrastDialog({ billId: bill.bill_id, invId: String(inv.investigation_id), invName: inv.name })}
+                                          >
+                                            + Add Contrast
+                                          </Button>
+                                        )}
+                                      </TableCell>
+                                      <TableCell className="text-right">{inv.contrast_required ? formatCurrency(inv.contrast_rate) : "--"}</TableCell>
+                                      <TableCell className="text-right font-medium">{formatCurrency(inv.rate + (inv.contrast_required ? inv.contrast_rate : 0))}</TableCell>
+                                      <TableCell>
+                                        <Badge variant={inv.status === "paid" ? "default" : inv.status === "waived" ? "secondary" : "outline"} className="text-xs capitalize">{inv.status}</Badge>
+                                      </TableCell>
+                                      <TableCell>
+                                        {(inv.modality === "MRI" || inv.modality === "CT") && inv.status === "paid" && !bill.slot_blocked && (
+                                          <Button variant="outline" size="sm" className="text-xs h-6" onClick={() => setSlotDialog({ billId: bill.bill_id })}>
+                                            Book Slot
+                                          </Button>
+                                        )}
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                              {bill.slot_blocked && bill.slot_datetime && (
+                                <div className="flex items-center gap-2 mt-2 p-2 bg-green-50 rounded text-sm">
+                                  <CheckCircle className="h-4 w-4 text-green-600" />
+                                  <span>Slot booked: {new Date(bill.slot_datetime).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+                                </div>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {contrastDialog && (
+        <Dialog open={true} onOpenChange={() => { setContrastDialog(null); setContrastRate(""); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Add Contrast Charges</DialogTitle></DialogHeader>
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">Adding contrast for: <strong>{contrastDialog.invName}</strong></p>
+              <div>
+                <Label>Contrast Rate (INR)</Label>
+                <Input type="number" value={contrastRate} onChange={(e) => setContrastRate(e.target.value)} placeholder="e.g. 1500" />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => { setContrastDialog(null); setContrastRate(""); }}>Cancel</Button>
+                <Button
+                  disabled={!contrastRate || Number(contrastRate) <= 0}
+                  onClick={() => contrastMutation.mutate({
+                    billId: contrastDialog.billId,
+                    investigationId: contrastDialog.invId,
+                    contrastRate: Number(contrastRate),
+                  })}
+                >
+                  Add Charges
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {slotDialog && (
+        <Dialog open={true} onOpenChange={() => { setSlotDialog(null); setSlotDatetime(""); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Book Investigation Slot</DialogTitle></DialogHeader>
+            <div className="space-y-3">
+              <div>
+                <Label>Slot Date and Time</Label>
+                <Input type="datetime-local" value={slotDatetime} onChange={(e) => setSlotDatetime(e.target.value)} />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => { setSlotDialog(null); setSlotDatetime(""); }}>Cancel</Button>
+                <Button
+                  disabled={!slotDatetime}
+                  onClick={() => slotMutation.mutate({ billId: slotDialog.billId, slotDatetime })}
+                >
+                  Confirm Slot
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {showPayment && selectedBill && (
+        <PaymentCollectionDialog
+          bill={selectedBill}
+          onClose={() => {
+            const radBillId = selectedBill?.radiologyBillId;
+            setShowPayment(false);
+            setSelectedBill(null);
+            qc.invalidateQueries({ queryKey: ["radiology-billing-pending"] });
+            qc.invalidateQueries({ queryKey: ["radiology-billing-overdue"] });
+            qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+            if (selectedBill?.id) {
+              apiFetch("/billing/radiology/payment-confirm", {
+                method: "POST",
+                body: JSON.stringify({ billId: selectedBill.id }),
               }).catch(() => {});
             }
           }}

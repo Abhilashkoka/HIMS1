@@ -1,0 +1,68 @@
+Radiology Billing Gate
+
+DATABASE TABLES:
+- radiology_order_bills (id, bill_id FK → patient_bills,
+  radiology_order_id FK → radiology_orders,
+  patient_id FK, prescribed_by FK → users,
+  investigations JSON (investigation_id, name, rate, 
+                       contrast_required: bool, contrast_rate: decimal,
+                       status: paid | pending | waived),
+  slot_blocked: bool, slot_datetime nullable,
+  payment_deadline nullable)
+
+WORKFLOW INTEGRATION:
+When doctor prescribes radiology investigations:
+
+STEP 1 — INVESTIGATION PRESCRIPTION:
+  Doctor prescribes: X-ray / USG / CT / MRI / ECG / Echo / etc.
+  Radiology order created: status: PRESCRIBED
+  System calls: POST /api/billing/radiology/create-bill
+  For OPD/Walk-in: separate bill created with investigation rates
+  For IPD: added to running IPD bill (no gate)
+  If contrast required: contrast charges added to bill automatically
+  Returns: bill_id, total_amount
+
+STEP 2 — PAYMENT AT BILLING COUNTER:
+  Patient pays for investigations
+  For MRI/CT: slot selection happens AFTER payment confirmation
+  For X-ray/USG/ECG: immediate (no slot needed) — payment → proceed
+  Bill status → PAID
+
+STEP 3 — SLOT BOOKING (MRI / CT only):
+  After payment confirmed → patient directed to radiology reception
+  Radiology reception: GET /api/billing/gate/check/radiology_order/{order_id}
+  access_granted: true → slot booking screen opens
+  Slot allocated → appointment confirmed
+  UNPAID: slot booking screen locked with "Payment Required" message
+  This prevents slot blocking without intent (reduces no-shows)
+
+STEP 4 — INVESTIGATION ACCESS:
+  Patient arrives for investigation at appointed time
+  Technician scans patient → gate check → PAID → proceed
+  Investigation performed → report generated → released
+
+SPECIAL CASES:
+- Emergency radiology (trauma, acute abdomen):
+  Investigation access granted immediately
+  Bill created with payment_deadline = 1 hour
+  Alert to billing counter
+
+- Contrast charges:
+  If radiologist decides contrast is needed after patient arrival:
+  Additional charge raised → patient/attendant pays at counter or 
+  billing_manager approves credit → investigation proceeds
+
+- Package investigations (e.g., cardiac package: ECG + Echo + TMT):
+  Single package bill → all investigations unlocked together
+
+FEATURES:
+- Radiology billing shows contrast charges separately with toggle
+- Slot blocking only after payment (prevents slot wastage)
+- Emergency bypass with auto-billing alert
+- Investigation-level payment status in radiology queue
+
+UI:
+- Radiology reception: patient queue with PAYMENT CLEARED | PENDING badges
+- Slot booking: opens only for PAID orders
+- Radiology technician screen: payment status shown at investigation start
+- Billing counter: radiology bill queue with investigation itemization

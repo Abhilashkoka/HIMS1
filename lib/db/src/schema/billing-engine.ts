@@ -130,5 +130,22 @@ export const opdPaymentWaiversTable = pgTable("opd_payment_waivers", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const radiologyOrderBillsTable = pgTable("radiology_order_bills", {
+  id: serial("id").primaryKey(),
+  billId: integer("bill_id").notNull().references(() => patientBillsTable.id),
+  radiologyOrderId: integer("radiology_order_id"),
+  patientId: integer("patient_id").notNull().references(() => patientsTable.id),
+  prescribedBy: integer("prescribed_by"),
+  investigations: jsonb("investigations").notNull().default([]),
+  slotBlocked: boolean("slot_blocked").notNull().default(false),
+  slotDatetime: timestamp("slot_datetime", { withTimezone: true }),
+  paymentDeadline: timestamp("payment_deadline", { withTimezone: true }),
+  isEmergency: boolean("is_emergency").notNull().default(false),
+  isIpd: boolean("is_ipd").notNull().default(false),
+  admissionId: integer("admission_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const insertPatientBillSchema = createInsertSchema(patientBillsTable).omit({ id: true, createdAt: true, lastUpdatedAt: true });
 export const insertPaymentReceiptSchema = createInsertSchema(paymentReceiptsTable).omit({ id: true, createdAt: true });

@@ -1225,4 +1225,310 @@ router.get("/billing/appointment/gate/:appointmentId", async (req, res): Promise
   }
 });
 
+router.post("/billing/radiology/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { patientId, prescribedBy, investigations, isEmergency, isIpd, admissionId, radiologyOrderId } = req.body;
+    if (!patientId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
+      res.status(400).json({ error: "patientId and investigations array required" });
+      return;
+    }
+
+    if (radiologyOrderId) {
+      const existing = await db.execute(sql`
+        SELECT rob.id, pb.bill_number, pb.net_amount, pb.payment_status
+        FROM radiology_order_bills rob
+        JOIN patient_bills pb ON rob.bill_id = pb.id
+        WHERE rob.radiology_order_id = ${radiologyOrderId} AND pb.is_cancelled = false
+      `);
+      if (existing.rows.length > 0) {
+        const eb = existing.rows[0] as any;
+        res.json({ billId: eb.bill_id || eb.id, billNumber: eb.bill_number, totalAmount: Number(eb.net_amount), paymentStatus: eb.payment_status, alreadyExists: true });
+        return;
+      }
+    }
+
+    const investigationItems = investigations.map((inv: any) => ({
+      investigation_id: inv.investigationId || inv.id,
+      name: inv.name || inv.testName,
+      rate: Number(inv.rate || inv.price || 0),
+      contrast_required: inv.contrastRequired || false,
+      contrast_rate: Number(inv.contrastRate || 0),
+      modality: inv.modality || null,
+      status: "pending",
+    }));
+
+    const totalAmount = investigationItems.reduce((sum: number, inv: any) => {
+      return sum + inv.rate + (inv.contrast_required ? inv.contrast_rate : 0);
+    }, 0);
+
+    const seqResult = await db.execute(sql`SELECT nextval('patient_bill_seq') as seq`);
+    const seq = String((seqResult.rows[0] as any).seq).padStart(4, "0");
+    const year = new Date().getFullYear().toString().slice(-2);
+    const billNumber = `BILL/${year}/RAD/${seq}`;
+
+    const paymentDeadline = isEmergency ? new Date(Date.now() + 60 * 60 * 1000) : null;
+
+    const billResult = await db.execute(sql`
+      INSERT INTO patient_bills (org_id, branch_id, bill_number, patient_id, bill_type, bill_date,
+        gross_amount, discount_amount, tax_amount, net_amount, amount_paid, balance_due,
+        payment_status, created_by, doctor_id)
+      VALUES (1, 1, ${billNumber}, ${patientId}, 'radiology', NOW(),
+        ${String(totalAmount)}, '0', '0', ${String(totalAmount)}, '0', ${String(totalAmount)},
+        'unpaid', ${(req as any).user?.userId || null}, ${prescribedBy || null})
+      RETURNING id, bill_number, net_amount, payment_status
+    `);
+    const bill = billResult.rows[0] as any;
+
+    await db.execute(sql`
+      INSERT INTO radiology_order_bills (bill_id, radiology_order_id, patient_id, prescribed_by,
+        investigations, is_emergency, is_ipd, admission_id, payment_deadline)
+      VALUES (${bill.id}, ${radiologyOrderId || null}, ${patientId}, ${prescribedBy || null},
+        ${JSON.stringify(investigationItems)}::jsonb, ${isEmergency || false}, ${isIpd || false},
+        ${admissionId || null}, ${paymentDeadline})
+    `);
+
+    res.json({
+      billId: bill.id,
+      billNumber: bill.bill_number,
+      totalAmount: Number(bill.net_amount),
+      investigationCount: investigationItems.length,
+      paymentDeadline: paymentDeadline?.toISOString() || null,
+      isEmergency: isEmergency || false,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/radiology/pending", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT rob.id, rob.bill_id, rob.radiology_order_id, rob.patient_id, rob.prescribed_by,
+        rob.investigations, rob.slot_blocked, rob.slot_datetime, rob.payment_deadline,
+        rob.is_emergency, rob.is_ipd, rob.admission_id, rob.created_at,
+        pb.bill_number, pb.net_amount, pb.amount_paid, pb.balance_due, pb.payment_status,
+        concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn,
+        concat(d.first_name, ' ', d.last_name) as doctor_name
+      FROM radiology_order_bills rob
+      JOIN patient_bills pb ON rob.bill_id = pb.id
+      JOIN patients p ON rob.patient_id = p.id
+      LEFT JOIN doctors d ON rob.prescribed_by = d.id
+      WHERE pb.is_cancelled = false
+        AND pb.payment_status IN ('unpaid', 'partial')
+      ORDER BY
+        CASE WHEN rob.is_emergency THEN 0 ELSE 1 END,
+        CASE WHEN rob.payment_deadline IS NOT NULL AND rob.payment_deadline < NOW() THEN 0 ELSE 1 END,
+        rob.created_at ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/radiology/overdue", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT rob.id, rob.bill_id, rob.patient_id, rob.payment_deadline, rob.is_emergency,
+        rob.investigations,
+        pb.bill_number, pb.net_amount, pb.balance_due, pb.payment_status,
+        concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn
+      FROM radiology_order_bills rob
+      JOIN patient_bills pb ON rob.bill_id = pb.id
+      JOIN patients p ON rob.patient_id = p.id
+      WHERE pb.is_cancelled = false
+        AND pb.payment_status IN ('unpaid', 'partial')
+        AND rob.payment_deadline IS NOT NULL
+        AND rob.payment_deadline < NOW()
+      ORDER BY rob.payment_deadline ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/gate/check/radiology_order/:orderId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parseInt(req.params.orderId);
+    const result = await db.execute(sql`
+      SELECT rob.id, rob.bill_id, rob.is_emergency, rob.slot_blocked, rob.slot_datetime,
+        rob.investigations, rob.payment_deadline,
+        pb.payment_status, pb.balance_due, pb.net_amount, pb.amount_paid
+      FROM radiology_order_bills rob
+      JOIN patient_bills pb ON rob.bill_id = pb.id
+      WHERE rob.radiology_order_id = ${orderId}
+        AND pb.is_cancelled = false
+      ORDER BY rob.created_at DESC LIMIT 1
+    `);
+    if (result.rows.length === 0) {
+      res.json({ access_granted: false, reason: "no_bill_found" });
+      return;
+    }
+    const row = result.rows[0] as any;
+    const paid = row.payment_status === "paid";
+    const emergency = row.is_emergency;
+
+    res.json({
+      access_granted: paid || emergency,
+      reason: paid ? "paid" : emergency ? "emergency_bypass" : "payment_pending",
+      paymentStatus: row.payment_status,
+      balanceDue: Number(row.balance_due),
+      netAmount: Number(row.net_amount),
+      amountPaid: Number(row.amount_paid),
+      slotBlocked: row.slot_blocked,
+      slotDatetime: row.slot_datetime,
+      isEmergency: emergency,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/gate/check/radiology_bill/:billId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const billId = parseInt(req.params.billId);
+    const result = await db.execute(sql`
+      SELECT rob.id, rob.bill_id, rob.is_emergency, rob.slot_blocked, rob.slot_datetime,
+        rob.investigations, rob.payment_deadline,
+        pb.payment_status, pb.balance_due, pb.net_amount, pb.amount_paid
+      FROM radiology_order_bills rob
+      JOIN patient_bills pb ON rob.bill_id = pb.id
+      WHERE rob.bill_id = ${billId}
+        AND pb.is_cancelled = false
+      ORDER BY rob.created_at DESC LIMIT 1
+    `);
+    if (result.rows.length === 0) {
+      res.json({ access_granted: false, reason: "no_bill_found" });
+      return;
+    }
+    const row = result.rows[0] as any;
+    const paid = row.payment_status === "paid";
+    const emergency = row.is_emergency;
+
+    res.json({
+      access_granted: paid || emergency,
+      reason: paid ? "paid" : emergency ? "emergency_bypass" : "payment_pending",
+      paymentStatus: row.payment_status,
+      balanceDue: Number(row.balance_due),
+      isEmergency: emergency,
+      slotBlocked: row.slot_blocked,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/radiology/add-contrast", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { billId, investigationId, contrastRate } = req.body;
+    if (!billId || !investigationId || !contrastRate) {
+      res.status(400).json({ error: "billId, investigationId, and contrastRate required" });
+      return;
+    }
+
+    const robResult = await db.execute(sql`
+      SELECT id, investigations FROM radiology_order_bills WHERE bill_id = ${billId}
+    `);
+    if (robResult.rows.length === 0) {
+      res.status(404).json({ error: "Radiology bill not found" });
+      return;
+    }
+    const rob = robResult.rows[0] as any;
+    const investigations = rob.investigations as any[];
+    let additionalCharge = 0;
+
+    const updated = investigations.map((inv: any) => {
+      if (String(inv.investigation_id) === String(investigationId) && !inv.contrast_required) {
+        additionalCharge = Number(contrastRate);
+        return { ...inv, contrast_required: true, contrast_rate: Number(contrastRate) };
+      }
+      return inv;
+    });
+
+    if (additionalCharge === 0) {
+      res.status(400).json({ error: "Investigation not found or contrast already added" });
+      return;
+    }
+
+    await db.execute(sql`
+      UPDATE radiology_order_bills SET investigations = ${JSON.stringify(updated)}::jsonb, updated_at = NOW()
+      WHERE id = ${rob.id}
+    `);
+    await db.execute(sql`
+      UPDATE patient_bills SET
+        gross_amount = (gross_amount::numeric + ${additionalCharge})::text,
+        net_amount = (net_amount::numeric + ${additionalCharge})::text,
+        balance_due = (balance_due::numeric + ${additionalCharge})::text,
+        last_updated_at = NOW()
+      WHERE id = ${billId}
+    `);
+
+    res.json({ success: true, additionalCharge, message: "Contrast charges added" });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/radiology/book-slot", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { billId, slotDatetime } = req.body;
+    if (!billId || !slotDatetime) {
+      res.status(400).json({ error: "billId and slotDatetime required" });
+      return;
+    }
+
+    const gateCheck = await db.execute(sql`
+      SELECT rob.id, pb.payment_status, rob.is_emergency
+      FROM radiology_order_bills rob
+      JOIN patient_bills pb ON rob.bill_id = pb.id
+      WHERE rob.bill_id = ${billId} AND pb.is_cancelled = false
+    `);
+    if (gateCheck.rows.length === 0) {
+      res.status(404).json({ error: "Radiology bill not found" });
+      return;
+    }
+    const gate = gateCheck.rows[0] as any;
+    if (gate.payment_status !== "paid" && !gate.is_emergency) {
+      res.status(403).json({ error: "Payment required before slot booking" });
+      return;
+    }
+
+    await db.execute(sql`
+      UPDATE radiology_order_bills SET slot_blocked = true, slot_datetime = ${slotDatetime}, updated_at = NOW()
+      WHERE id = ${gate.id}
+    `);
+
+    res.json({ success: true, slotDatetime, message: "Slot booked successfully" });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/radiology/payment-confirm", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { billId } = req.body;
+    if (!billId) { res.status(400).json({ error: "billId required" }); return; }
+
+    const robResult = await db.execute(sql`
+      SELECT id, investigations FROM radiology_order_bills WHERE bill_id = ${billId}
+    `);
+    if (robResult.rows.length === 0) {
+      res.json({ success: true });
+      return;
+    }
+    const rob = robResult.rows[0] as any;
+    const investigations = (rob.investigations as any[]).map((inv: any) => ({ ...inv, status: "paid" }));
+
+    await db.execute(sql`
+      UPDATE radiology_order_bills SET investigations = ${JSON.stringify(investigations)}::jsonb, updated_at = NOW()
+      WHERE id = ${rob.id}
+    `);
+
+    res.json({ success: true, message: "Investigation statuses updated to paid" });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
