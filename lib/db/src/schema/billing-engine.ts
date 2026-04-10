@@ -48,6 +48,7 @@ export const patientBillsTable = pgTable("patient_bills", {
   concessionReason: varchar("concession_reason", { length: 100 }),
   concessionApprovedBy: integer("concession_approved_by"),
   concessionStatus: varchar("concession_status", { length: 20 }),
+  doctorId: integer("doctor_id"),
 });
 
 export const paymentReceiptsTable = pgTable("payment_receipts", {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -1612,11 +1612,103 @@ function BillCreation() {
   const [lineItems, setLineItems] = useState<Array<{
     serviceId: number | null; serviceName: string; quantity: number;
     unitRate: number; discountPercent: number; gstRate: number;
+    isAutoConsultation?: boolean;
   }>>([]);
+  const [selectedDoctor, setSelectedDoctor] = useState<any>(null);
+  const [doctorSearch, setDoctorSearch] = useState("");
   const [concessionAmount, setConcessionAmount] = useState("");
   const [concessionReason, setConcessionReason] = useState("");
   const [showPayment, setShowPayment] = useState(false);
   const [createdBill, setCreatedBill] = useState<any>(null);
+
+  const { data: doctors = [] } = useQuery({
+    queryKey: ["doctors-list"],
+    queryFn: () => apiFetch("/doctors"),
+  });
+
+  const filteredDoctors = (doctors as any[]).filter((d: any) => {
+    if (d.isAvailable === false) return false;
+    if (!doctorSearch || doctorSearch.length < 1) return true;
+    const name = `${d.firstName || ""} ${d.lastName || ""}`.toLowerCase();
+    return name.includes(doctorSearch.toLowerCase());
+  });
+
+  const { data: doctorRates, isFetched: doctorRatesFetched } = useQuery({
+    queryKey: ["doctor-rates-for-bill", selectedDoctor?.id],
+    queryFn: () => apiFetch(`/billing/config/doctor-rates?doctorId=${selectedDoctor.id}`),
+    enabled: !!selectedDoctor,
+  });
+
+  const { data: defaultOpdServices } = useQuery({
+    queryKey: ["default-opd-consultation-rate"],
+    queryFn: () => apiFetch(`/billing/engine/services/search?q=consultation&patientCategory=general`),
+  });
+
+  const isConsultationType = billType === "OPD_consultation";
+
+  const getVisitType = useCallback((bt: string): string => {
+    if (bt === "OPD_consultation") return "new";
+    return "new";
+  }, []);
+
+  const getDefaultConsultationRate = useCallback((): number => {
+    if (Array.isArray(defaultOpdServices) && defaultOpdServices.length > 0) {
+      const opdSvc = defaultOpdServices.find((s: any) => s.department === "OPD" && s.service_type === "consultation");
+      if (opdSvc) return Number(opdSvc.effectiveRate || opdSvc.base_rate) || 0;
+      return Number(defaultOpdServices[0].effectiveRate || defaultOpdServices[0].base_rate) || 0;
+    }
+    return 0;
+  }, [defaultOpdServices]);
+
+  useEffect(() => {
+    if (!selectedDoctor || !isConsultationType) {
+      setLineItems(prev => {
+        const hasAuto = prev.some(item => item.isAutoConsultation);
+        return hasAuto ? prev.filter(item => !item.isAutoConsultation) : prev;
+      });
+      return;
+    }
+
+    if (!doctorRatesFetched) return;
+
+    const visitType = getVisitType(billType);
+    const rates = Array.isArray(doctorRates) ? doctorRates : [];
+    const today = new Date().toISOString().split("T")[0];
+    const validRates = rates.filter((r: any) =>
+      r.visit_type === visitType &&
+      r.patient_category === patientCategory &&
+      r.is_active !== false &&
+      r.valid_from <= today &&
+      (!r.valid_to || r.valid_to >= today)
+    );
+    validRates.sort((a: any, b: any) => (b.valid_from || "").localeCompare(a.valid_from || ""));
+    const matchedRate = validRates.length > 0 ? validRates[0] : null;
+    const consultationRate = matchedRate ? Number(matchedRate.rate) : getDefaultConsultationRate();
+    const consultationName = `${visitType.charAt(0).toUpperCase() + visitType.slice(1)} Consultation`;
+
+    setLineItems(prev => {
+      const idx = prev.findIndex(item => item.isAutoConsultation);
+      const newItem = {
+        serviceId: null as number | null,
+        serviceName: consultationName,
+        quantity: 1,
+        unitRate: consultationRate,
+        discountPercent: 0,
+        gstRate: 0,
+        isAutoConsultation: true as const,
+      };
+
+      if (idx >= 0) {
+        if (prev[idx].unitRate === consultationRate && prev[idx].serviceName === consultationName) {
+          return prev;
+        }
+        const updated = [...prev];
+        updated[idx] = newItem;
+        return updated;
+      }
+      return [newItem, ...prev];
+    });
+  }, [selectedDoctor, doctorRates, doctorRatesFetched, billType, patientCategory, isConsultationType, getVisitType, getDefaultConsultationRate]);
 
   const { data: patients = [] } = useQuery({
     queryKey: ["patients-search", patientSearch],
@@ -1683,6 +1775,7 @@ function BillCreation() {
 
     createMutation.mutate({
       patientId: selectedPatient.id,
+      doctorId: selectedDoctor?.id || null,
       billType,
       patientCategory,
       items: lineItems.map((item) => ({
@@ -1708,7 +1801,7 @@ function BillCreation() {
               <CardTitle className="text-lg">Bill Creation</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
                   <Label>Patient</Label>
                   {selectedPatient ? (
@@ -1735,6 +1828,41 @@ function BillCreation() {
                               onClick={() => { setSelectedPatient(p); setPatientSearch(""); }}
                             >
                               {p.firstName} {p.lastName} <span className="text-muted-foreground">({p.mrn})</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="relative z-10">
+                  <Label>Doctor</Label>
+                  {selectedDoctor ? (
+                    <div className="flex items-center gap-1 border rounded px-2 py-2 min-w-0">
+                      <Stethoscope className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <span className="font-medium text-sm truncate">{selectedDoctor.firstName} {selectedDoctor.lastName}</span>
+                      {selectedDoctor.specialization && <Badge variant="outline" className="text-xs shrink-0 hidden sm:inline-flex">{selectedDoctor.specialization}</Badge>}
+                      <Button variant="ghost" size="sm" className="ml-auto shrink-0 h-6 w-6 p-0" onClick={() => { setSelectedDoctor(null); setDoctorSearch(""); }}>
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <Input
+                        placeholder="Search doctor name..."
+                        value={doctorSearch}
+                        onChange={(e) => setDoctorSearch(e.target.value)}
+                      />
+                      {doctorSearch.length >= 1 && filteredDoctors.length > 0 && (
+                        <div className="absolute z-20 top-full left-0 right-0 bg-background border rounded-md shadow-lg max-h-48 overflow-y-auto mt-1">
+                          {filteredDoctors.slice(0, 20).map((d: any) => (
+                            <button
+                              key={d.id}
+                              className="w-full text-left px-3 py-2 hover:bg-muted text-sm"
+                              onClick={() => { setSelectedDoctor(d); setDoctorSearch(""); }}
+                            >
+                              {d.firstName} {d.lastName}
+                              {d.specialization && <span className="text-muted-foreground ml-1">({d.specialization})</span>}
                             </button>
                           ))}
                         </div>
@@ -1912,7 +2040,7 @@ function BillCreation() {
       {showPayment && createdBill && (
         <PaymentCollectionDialog
           bill={createdBill}
-          onClose={() => { setShowPayment(false); setCreatedBill(null); setLineItems([]); setSelectedPatient(null); }}
+          onClose={() => { setShowPayment(false); setCreatedBill(null); setLineItems([]); setSelectedPatient(null); setSelectedDoctor(null); setDoctorSearch(""); }}
         />
       )}
     </>

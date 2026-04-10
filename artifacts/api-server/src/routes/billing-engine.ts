@@ -99,7 +99,7 @@ router.get("/billing/engine/bills/:id", async (req, res): Promise<void> => {
 
 router.post("/billing/engine/bills", async (req, res): Promise<void> => {
   try {
-    const { patientId, billType, patientCategory, items, visitId, admissionId,
+    const { patientId, doctorId, billType, patientCategory, items, visitId, admissionId,
             insuranceProfileId, tpaId, isDraft, concessionAmount, concessionReason } = req.body;
 
     if (!patientId || !billType || !items || !Array.isArray(items) || items.length === 0) {
@@ -152,13 +152,13 @@ router.post("/billing/engine/bills", async (req, res): Promise<void> => {
 
     const result = await db.execute(sql`
       INSERT INTO patient_bills (
-        bill_number, patient_id, visit_id, admission_id, bill_type, patient_category,
+        bill_number, patient_id, doctor_id, visit_id, admission_id, bill_type, patient_category,
         items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
         net_amount, amount_paid, balance_due, payment_status,
         insurance_profile_id, tpa_id, created_by, is_draft,
         concession_reason, concession_status
       ) VALUES (
-        ${billNumber}, ${patientId}, ${visitId || null}, ${admissionId || null},
+        ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
         ${billType}, ${patientCategory || "general"},
         ${JSON.stringify(processedItems)}::jsonb,
         ${String(Math.round(subtotal * 100) / 100)},
