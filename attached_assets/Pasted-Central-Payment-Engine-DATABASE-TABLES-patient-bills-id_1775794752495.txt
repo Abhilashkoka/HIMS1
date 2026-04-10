@@ -1,0 +1,153 @@
+Central Payment Engine
+
+DATABASE TABLES:
+- patient_bills (id, org_id, branch_id,
+  bill_number AUTO (format: BILL/YYYY/BRANCH/NNNN),
+  patient_id FK, visit_id FK nullable,
+  admission_id FK nullable,
+  bill_type: OPD_consultation | OPD_services | lab | radiology | 
+             IPD_advance | IPD_running | IPD_final | OT_advance | 
+             health_checkup | pharmacy_OPD | other,
+  bill_date, bill_time,
+  patient_category: general | staff | vip | senior_citizen | bpl | government | corporate,
+  items JSON (service_id, service_name, quantity, unit_rate, 
+              discount_percent, discount_amount, taxable_amount,
+              gst_rate, gst_amount, net_amount),
+  subtotal: decimal,
+  discount_amount: decimal,
+  concession_amount: decimal,
+  taxable_amount: decimal,
+  gst_amount: decimal,
+  net_amount: decimal,
+  amount_paid: decimal,
+  balance_due: decimal,
+  payment_status: pending | partial | paid | waived | insurance_cleared | 
+                  advance_adjusted | refunded,
+  insurance_profile_id FK nullable,
+  tpa_id FK nullable,
+  created_by FK → users, created_at,
+  last_updated_by FK → users, last_updated_at,
+  is_cancelled: bool, cancellation_reason nullable,
+  cancelled_by FK → users nullable)
+
+- payment_receipts (id, org_id, branch_id,
+  receipt_number AUTO (format: RCP/YYYY/BRANCH/NNNN),
+  bill_id FK,
+  patient_id FK,
+  receipt_date, receipt_time,
+  payment_mode: cash | upi | card | neft | rtgs | cheque | 
+                insurance | corporate_credit | advance_adjustment,
+  amount: decimal,
+  payment_reference varchar nullable (UTR for UPI/NEFT, cheque no., auth code),
+  bank_name varchar nullable,
+  upi_id varchar nullable,
+  card_last_4 varchar nullable,
+  pos_terminal_id varchar nullable,
+  cashier_id FK → users,
+  counter_id FK nullable,
+  shift_id FK nullable,
+  is_advance_payment: bool,
+  advance_deposit_id FK nullable,
+  notes text nullable,
+  is_cancelled: bool,
+  cancellation_reason nullable,
+  cancelled_by FK → users nullable,
+  cancelled_at nullable)
+
+- payment_gate_log (id, org_id,
+  service_type: appointment | lab_order | radiology_order | 
+                bed_allocation | ot_slot | pharmacy_opd,
+  service_id varchar,
+  patient_id FK,
+  bill_id FK nullable,
+  check_timestamp,
+  access_granted: bool,
+  payment_status varchar,
+  checked_by FK → users,
+  override_granted: bool,
+  override_by FK → users nullable,
+  override_reason text nullable)
+
+- cash_denominations (id, receipt_id FK, 
+  denomination: 2000 | 500 | 200 | 100 | 50 | 20 | 10 | 5 | 2 | 1,
+  count: int, amount: decimal)
+
+FEATURES:
+- Bill creation engine:
+  * Create bill for any department with service line items
+  * Auto-fetch rate based on patient_category and current effective rate
+  * Multiple services in one bill (e.g., OPD consultation + ECG + dressing)
+  * GST auto-calculation per line item based on tax_configuration
+  * Discount per line item (within allowed limits per cashier role)
+  * Bill number auto-generated per branch per year
+
+- Payment collection:
+  * Collect payment against any bill
+  * Multiple payment modes in one transaction (split payment):
+    e.g., ₹500 cash + ₹1200 UPI = ₹1700 total
+  * Cash payment: denomination entry (optional for audit) + change calculation
+  * UPI: enter reference number (future: QR code generation + auto-verify)
+  * Card: enter last 4 digits + approval code + POS terminal
+  * NEFT/RTGS: UTR number + bank name
+  * Cheque: cheque number + bank + date (with cheque clearance tracking)
+  * Advance adjustment: select advance deposit → auto-apply against bill
+
+- Payment gate API:
+  GET /api/billing/gate/check/{service_type}/{service_id}
+  Logic:
+  * Find bill linked to this service_id and service_type
+  * If no bill exists → return access_granted: false, status: PENDING
+  * If bill exists and payment_status = paid/waived/insurance_cleared → 
+    return access_granted: true
+  * If bill exists and payment_status = partial/pending → 
+    return access_granted: false, balance_due: X
+  * Log every gate check in payment_gate_log
+
+- Receipt generation:
+  * Unique receipt number per payment
+  * Receipt content: hospital letterhead, patient name, bill number, 
+    services rendered, amounts, payment mode, cashier name, date/time
+  * GST invoice format if GST applicable (GSTIN, HSN/SAC, tax breakup)
+  * Print (thermal 80mm or A4) + digital (PDF download + WhatsApp/SMS link)
+  * Duplicate receipt: reprint with "DUPLICATE" watermark
+
+- Payment reversal:
+  * Cancel payment: billing_manager approval + mandatory reason
+  * Reversal creates a mirror negative entry (does not delete original)
+  * Bill status reverts to pending after reversal
+  * Reversal receipt generated
+  * Audit trail: original payment + reversal linked
+
+- Concession & waiver:
+  * Apply concession at bill level or line item level
+  * Role-based concession limits:
+    billing_executive: up to 10% or ₹500 (configurable)
+    billing_manager: up to 30% or ₹5000
+    org_admin: unlimited
+  * Concession reason mandatory (Doctor's discretion | BPL | Staff | Hardship | Management)
+  * Concession approval workflow for amounts above role limit:
+    billing_executive requests → billing_manager approves in-app → bill updated
+  * Full waiver: mark bill as WAIVED with reason + approval
+
+UI:
+- Bill creation screen:
+  * Service search (type to search from rate master)
+  * Line item table with inline quantity, discount edit
+  * Running total panel (subtotal → discount → GST → net)
+  * Patient category selector (auto-adjusts rates)
+  * Save as draft or finalize
+  
+- Payment collection panel (right side of bill screen):
+  * Payment mode tabs (Cash | UPI | Card | Other)
+  * Amount to pay auto-filled with balance_due
+  * Split payment: add multiple payment lines
+  * Cash change calculator (enter amount tendered → show change)
+  * Collect & Print Receipt button
+
+- Payment gate result overlay:
+  * Green overlay: "PAYMENT CLEARED ✓" with receipt number + proceed button
+  * Red overlay: "PAYMENT REQUIRED" with bill amount + "Go to Billing Counter" prompt
+  * Yellow overlay: "PARTIAL PAYMENT — Balance ₹X due" 
+
+- Receipt viewer: full receipt preview with print button
+- Concession request form with justification and approval status indicator

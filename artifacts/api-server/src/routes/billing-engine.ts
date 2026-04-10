@@ -1,0 +1,763 @@
+import { Router, type IRouter } from "express";
+import { eq, desc, and, sql, or } from "drizzle-orm";
+import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
+import { db, patientBillsTable, paymentReceiptsTable, patientsTable } from "@workspace/db";
+
+const router: IRouter = Router();
+
+router.use("/billing/engine", requireAuth, requirePermission("billing"));
+
+const CONCESSION_LIMITS: Record<string, { percent: number; amount: number }> = {
+  billing_executive: { percent: 10, amount: 500 },
+  billing_cashier: { percent: 10, amount: 500 },
+  billing_manager: { percent: 30, amount: 5000 },
+  org_admin: { percent: 100, amount: 999999999 },
+  super_admin: { percent: 100, amount: 999999999 },
+  branch_admin: { percent: 50, amount: 50000 },
+};
+
+async function generateBillNumber(branchId?: number): Promise<string> {
+  const seqResult = await db.execute(sql`SELECT nextval('patient_bill_seq') as seq`);
+  const seq = String((seqResult.rows[0] as any).seq).padStart(4, "0");
+  const year = new Date().getFullYear();
+  const branch = branchId ? `B${branchId}` : "HQ";
+  return `BILL/${year}/${branch}/${seq}`;
+}
+
+async function generateReceiptNumber(branchId?: number): Promise<string> {
+  const seqResult = await db.execute(sql`SELECT nextval('payment_receipt_seq') as seq`);
+  const seq = String((seqResult.rows[0] as any).seq).padStart(4, "0");
+  const year = new Date().getFullYear();
+  const branch = branchId ? `B${branchId}` : "HQ";
+  return `RCP/${year}/${branch}/${seq}`;
+}
+
+
+router.get("/billing/engine/bills", async (req, res): Promise<void> => {
+  try {
+    const status = req.query.status as string | undefined;
+    const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
+    const billType = req.query.billType as string | undefined;
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
+    const offset = (page - 1) * limit;
+
+    let conditions = [sql`pb.is_cancelled = false`];
+    if (status && status !== "all") conditions.push(sql`pb.payment_status = ${status}`);
+    if (patientId) conditions.push(sql`pb.patient_id = ${patientId}`);
+    if (billType && billType !== "all") conditions.push(sql`pb.bill_type = ${billType}`);
+
+    const whereClause = sql.join(conditions, sql` AND `);
+
+    const result = await db.execute(sql`
+      SELECT pb.*,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn,
+        u.full_name as created_by_name
+      FROM patient_bills pb
+      LEFT JOIN patients p ON pb.patient_id = p.id
+      LEFT JOIN auth_users u ON pb.created_by = u.id
+      WHERE ${whereClause}
+      ORDER BY pb.created_at DESC
+      LIMIT ${limit} OFFSET ${offset}
+    `);
+
+    const countResult = await db.execute(sql`
+      SELECT COUNT(*) as total FROM patient_bills pb WHERE ${whereClause}
+    `);
+
+    res.json({
+      bills: result.rows,
+      total: parseInt((countResult.rows[0] as any).total),
+      page,
+      limit,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/bills/:id", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const result = await db.execute(sql`
+      SELECT pb.*,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        u.full_name as created_by_name
+      FROM patient_bills pb
+      LEFT JOIN patients p ON pb.patient_id = p.id
+      LEFT JOIN auth_users u ON pb.created_by = u.id
+      WHERE pb.id = ${id}
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Bill not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/bills", async (req, res): Promise<void> => {
+  try {
+    const { patientId, billType, patientCategory, items, visitId, admissionId,
+            insuranceProfileId, tpaId, isDraft, concessionAmount, concessionReason } = req.body;
+
+    if (!patientId || !billType || !items || !Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: "patientId, billType, and items are required" });
+      return;
+    }
+
+    let subtotal = 0;
+    let totalDiscount = 0;
+    let totalTaxable = 0;
+    let totalGst = 0;
+    let totalNet = 0;
+
+    const processedItems = items.map((item: any) => {
+      const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+      const unitRate = Math.max(0, Number(item.unitRate) || 0);
+      const discountPercent = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
+      const gstRate = Math.max(0, Number(item.gstRate) || 0);
+
+      const lineSubtotal = qty * unitRate;
+      const discountAmount = lineSubtotal * (discountPercent / 100);
+      const taxableAmount = lineSubtotal - discountAmount;
+      const gstAmount = taxableAmount * (gstRate / 100);
+      const netAmount = taxableAmount + gstAmount;
+
+      subtotal += lineSubtotal;
+      totalDiscount += discountAmount;
+      totalTaxable += taxableAmount;
+      totalGst += gstAmount;
+      totalNet += netAmount;
+
+      return {
+        serviceId: item.serviceId || null,
+        serviceName: item.serviceName || "Unknown Service",
+        quantity: qty,
+        unitRate,
+        discountPercent,
+        discountAmount: Math.round(discountAmount * 100) / 100,
+        taxableAmount: Math.round(taxableAmount * 100) / 100,
+        gstRate,
+        gstAmount: Math.round(gstAmount * 100) / 100,
+        netAmount: Math.round(netAmount * 100) / 100,
+      };
+    });
+
+    const conc = Number(concessionAmount) || 0;
+    const finalNet = Math.round((totalNet - conc) * 100) / 100;
+
+    const billNumber = await generateBillNumber(req.user?.branchId || undefined);
+
+    const result = await db.execute(sql`
+      INSERT INTO patient_bills (
+        bill_number, patient_id, visit_id, admission_id, bill_type, patient_category,
+        items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
+        net_amount, amount_paid, balance_due, payment_status,
+        insurance_profile_id, tpa_id, created_by, is_draft,
+        concession_reason, concession_status
+      ) VALUES (
+        ${billNumber}, ${patientId}, ${visitId || null}, ${admissionId || null},
+        ${billType}, ${patientCategory || "general"},
+        ${JSON.stringify(processedItems)}::jsonb,
+        ${String(Math.round(subtotal * 100) / 100)},
+        ${String(Math.round(totalDiscount * 100) / 100)},
+        ${String(conc)},
+        ${String(Math.round(totalTaxable * 100) / 100)},
+        ${String(Math.round(totalGst * 100) / 100)},
+        ${String(finalNet)},
+        ${"0"}, ${String(finalNet)},
+        ${isDraft ? "draft" : "pending"},
+        ${insuranceProfileId || null}, ${tpaId || null},
+        ${req.user?.userId || null}, ${isDraft || false},
+        ${concessionReason || null},
+        ${conc > 0 ? "pending" : null}
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/billing/engine/bills/:id", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { items, patientCategory, isDraft, concessionAmount, concessionReason } = req.body;
+
+    const [existing] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, id));
+    if (!existing) { res.status(404).json({ error: "Bill not found" }); return; }
+    if (existing.paymentStatus === "paid") { res.status(400).json({ error: "Cannot edit a paid bill" }); return; }
+
+    if (items && Array.isArray(items)) {
+      let subtotal = 0, totalDiscount = 0, totalTaxable = 0, totalGst = 0, totalNet = 0;
+      const processedItems = items.map((item: any) => {
+        const qty = Number(item.quantity) || 1;
+        const unitRate = Number(item.unitRate) || 0;
+        const discountPercent = Number(item.discountPercent) || 0;
+        const gstRate = Number(item.gstRate) || 0;
+        const lineSubtotal = qty * unitRate;
+        const discountAmount = lineSubtotal * (discountPercent / 100);
+        const taxableAmount = lineSubtotal - discountAmount;
+        const gstAmount = taxableAmount * (gstRate / 100);
+        const netAmount = taxableAmount + gstAmount;
+        subtotal += lineSubtotal; totalDiscount += discountAmount;
+        totalTaxable += taxableAmount; totalGst += gstAmount; totalNet += netAmount;
+        return {
+          serviceId: item.serviceId || null, serviceName: item.serviceName || "Unknown",
+          quantity: qty, unitRate, discountPercent,
+          discountAmount: Math.round(discountAmount * 100) / 100,
+          taxableAmount: Math.round(taxableAmount * 100) / 100,
+          gstRate, gstAmount: Math.round(gstAmount * 100) / 100,
+          netAmount: Math.round(netAmount * 100) / 100,
+        };
+      });
+
+      const conc = Number(concessionAmount) || Number(existing.concessionAmount) || 0;
+      const paid = Number(existing.amountPaid) || 0;
+      const finalNet = Math.round((totalNet - conc) * 100) / 100;
+
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          items = ${JSON.stringify(processedItems)}::jsonb,
+          patient_category = ${patientCategory || existing.patientCategory},
+          subtotal = ${String(Math.round(subtotal * 100) / 100)},
+          discount_amount = ${String(Math.round(totalDiscount * 100) / 100)},
+          concession_amount = ${String(conc)},
+          taxable_amount = ${String(Math.round(totalTaxable * 100) / 100)},
+          gst_amount = ${String(Math.round(totalGst * 100) / 100)},
+          net_amount = ${String(finalNet)},
+          balance_due = ${String(Math.max(0, finalNet - paid))},
+          is_draft = ${isDraft || false},
+          concession_reason = ${concessionReason || existing.concessionReason || null},
+          last_updated_by = ${req.user?.userId || null},
+          last_updated_at = NOW()
+        WHERE id = ${id}
+      `);
+    }
+
+    const updated = await db.execute(sql`SELECT * FROM patient_bills WHERE id = ${id}`);
+    res.json(updated.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/bills/:id/cancel", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+    if (!reason) { res.status(400).json({ error: "Cancellation reason required" }); return; }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can cancel bills" });
+      return;
+    }
+
+    await db.execute(sql`
+      UPDATE patient_bills SET
+        is_cancelled = true,
+        cancellation_reason = ${reason},
+        cancelled_by = ${req.user.userId},
+        payment_status = 'refunded',
+        last_updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.post("/billing/engine/bills/:id/concession", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { amount, reason } = req.body;
+    if (!amount || Number(amount) <= 0 || !reason) { res.status(400).json({ error: "Positive amount and reason required" }); return; }
+
+    const role = req.user?.role || "";
+    const limits = CONCESSION_LIMITS[role];
+
+    const [bill] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, id));
+    if (!bill) { res.status(404).json({ error: "Bill not found" }); return; }
+
+    const grossAmount = Number(bill.netAmount) + Number(bill.concessionAmount);
+    if (Number(amount) > grossAmount) { res.status(400).json({ error: "Concession cannot exceed bill gross amount" }); return; }
+    const concPercent = (Number(amount) / grossAmount) * 100;
+
+    let status = "approved";
+    if (limits && (concPercent > limits.percent || Number(amount) > limits.amount)) {
+      status = "pending_approval";
+    }
+
+    if (status === "approved") {
+      const newNet = Math.round((grossAmount - Number(amount)) * 100) / 100;
+      const paid = Number(bill.amountPaid) || 0;
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          concession_amount = ${String(amount)},
+          concession_reason = ${reason},
+          concession_status = 'approved',
+          concession_approved_by = ${req.user?.userId || null},
+          net_amount = ${String(newNet)},
+          balance_due = ${String(Math.max(0, newNet - paid))},
+          last_updated_at = NOW()
+        WHERE id = ${id}
+      `);
+    } else {
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          concession_amount = ${String(amount)},
+          concession_reason = ${reason},
+          concession_status = 'pending_approval',
+          last_updated_at = NOW()
+        WHERE id = ${id}
+      `);
+    }
+
+    res.json({ status, amount, reason });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/bills/:id/approve-concession", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can approve concessions" });
+      return;
+    }
+
+    const [bill] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, id));
+    if (!bill) { res.status(404).json({ error: "Bill not found" }); return; }
+    if (bill.concessionStatus !== "pending_approval") {
+      res.status(400).json({ error: "Concession is not pending approval" }); return;
+    }
+
+    const grossAmount = Number(bill.netAmount) + Number(bill.concessionAmount);
+    const concAmount = Number(bill.concessionAmount);
+    const newNet = Math.round((grossAmount - concAmount) * 100) / 100;
+    const paid = Number(bill.amountPaid) || 0;
+
+    await db.execute(sql`
+      UPDATE patient_bills SET
+        concession_status = 'approved',
+        concession_approved_by = ${req.user.userId},
+        net_amount = ${String(newNet)},
+        balance_due = ${String(Math.max(0, newNet - paid))},
+        last_updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/bills/:id/waive", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can waive bills" });
+      return;
+    }
+
+    await db.execute(sql`
+      UPDATE patient_bills SET
+        payment_status = 'waived',
+        balance_due = '0',
+        concession_reason = ${reason || 'Full waiver'},
+        last_updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.post("/billing/engine/payments", async (req, res): Promise<void> => {
+  try {
+    const { billId, payments } = req.body;
+    if (!billId || !payments || !Array.isArray(payments) || payments.length === 0) {
+      res.status(400).json({ error: "billId and payments array required" });
+      return;
+    }
+
+    const billResult = await db.execute(sql`
+      SELECT pb.*, concat(p.first_name, ' ', p.last_name) as patient_name
+      FROM patient_bills pb
+      LEFT JOIN patients p ON pb.patient_id = p.id
+      WHERE pb.id = ${billId}
+    `);
+    if (!billResult.rows.length) { res.status(404).json({ error: "Bill not found" }); return; }
+
+    const bill = billResult.rows[0] as any;
+    if (bill.is_cancelled) { res.status(400).json({ error: "Cannot pay a cancelled bill" }); return; }
+    if (bill.payment_status === "paid") { res.status(400).json({ error: "Bill already paid" }); return; }
+
+    let totalCollected = 0;
+    const totalPaymentAmount = payments.reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0);
+    const currentBalance = Number(bill.balance_due) || Number(bill.net_amount) || 0;
+    if (totalPaymentAmount > currentBalance + 0.01) {
+      res.status(400).json({ error: `Payment ${totalPaymentAmount} exceeds balance due ${currentBalance}` });
+      return;
+    }
+
+    const receipts = [];
+
+    for (const p of payments) {
+      const amount = Number(p.amount) || 0;
+      if (amount <= 0) continue;
+
+      totalCollected += amount;
+      const receiptNumber = await generateReceiptNumber(req.user?.branchId || undefined);
+
+      const receiptResult = await db.execute(sql`
+        INSERT INTO payment_receipts (
+          receipt_number, bill_id, patient_id, payment_mode, amount,
+          payment_reference, bank_name, upi_id, card_last_4,
+          pos_terminal_id, cashier_id, is_advance_payment, notes
+        ) VALUES (
+          ${receiptNumber}, ${billId}, ${bill.patient_id},
+          ${p.paymentMode || "cash"}, ${String(amount)},
+          ${p.paymentReference || null}, ${p.bankName || null},
+          ${p.upiId || null}, ${p.cardLast4 || null},
+          ${p.posTerminalId || null}, ${req.user?.userId || null},
+          ${p.isAdvancePayment || false}, ${p.notes || null}
+        ) RETURNING *
+      `);
+
+      receipts.push(receiptResult.rows[0]);
+
+      if (p.paymentMode === "cash" && p.denominations && Array.isArray(p.denominations)) {
+        const receiptId = (receiptResult.rows[0] as any).id;
+        for (const d of p.denominations) {
+          if (d.count > 0) {
+            await db.execute(sql`
+              INSERT INTO cash_denominations (receipt_id, denomination, count, amount)
+              VALUES (${receiptId}, ${d.denomination}, ${d.count}, ${String(d.denomination * d.count)})
+            `);
+          }
+        }
+      }
+    }
+
+    const previousPaid = Number(bill.amount_paid) || 0;
+    const newPaid = previousPaid + totalCollected;
+    const netAmount = Number(bill.net_amount);
+    const newBalance = Math.max(0, Math.round((netAmount - newPaid) * 100) / 100);
+    const newStatus = newBalance <= 0 ? "paid" : newPaid > 0 ? "partial" : "pending";
+
+    await db.execute(sql`
+      UPDATE patient_bills SET
+        amount_paid = ${String(Math.round(newPaid * 100) / 100)},
+        balance_due = ${String(newBalance)},
+        payment_status = ${newStatus},
+        last_updated_at = NOW()
+      WHERE id = ${billId}
+    `);
+
+    res.status(201).json({
+      receipts,
+      totalCollected,
+      newBalance,
+      paymentStatus: newStatus,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.get("/billing/engine/receipts", async (req, res): Promise<void> => {
+  try {
+    const billId = req.query.billId ? parseInt(req.query.billId as string) : undefined;
+    const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
+
+    let conditions = [sql`pr.is_cancelled = false`];
+    if (billId) conditions.push(sql`pr.bill_id = ${billId}`);
+    if (patientId) conditions.push(sql`pr.patient_id = ${patientId}`);
+
+    const whereClause = sql.join(conditions, sql` AND `);
+
+    const result = await db.execute(sql`
+      SELECT pr.*,
+        pb.bill_number,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn,
+        u.full_name as cashier_name
+      FROM payment_receipts pr
+      LEFT JOIN patient_bills pb ON pr.bill_id = pb.id
+      LEFT JOIN patients p ON pr.patient_id = p.id
+      LEFT JOIN auth_users u ON pr.cashier_id = u.id
+      WHERE ${whereClause}
+      ORDER BY pr.created_at DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/receipts/:id", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const result = await db.execute(sql`
+      SELECT pr.*,
+        pb.bill_number, pb.items, pb.subtotal, pb.discount_amount,
+        pb.gst_amount, pb.net_amount, pb.bill_type,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        u.full_name as cashier_name,
+        os.org_name, os.address as org_address, os.city as org_city,
+        os.phone as org_phone, os.gstin
+      FROM payment_receipts pr
+      LEFT JOIN patient_bills pb ON pr.bill_id = pb.id
+      LEFT JOIN patients p ON pr.patient_id = p.id
+      LEFT JOIN auth_users u ON pr.cashier_id = u.id
+      LEFT JOIN org_settings os ON os.id = 1
+      WHERE pr.id = ${id}
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Receipt not found" }); return; }
+
+    const denomResult = await db.execute(sql`
+      SELECT * FROM cash_denominations WHERE receipt_id = ${id}
+    `);
+
+    res.json({ ...result.rows[0], denominations: denomResult.rows });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.post("/billing/engine/receipts/:id/cancel", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can reverse payments" });
+      return;
+    }
+    if (!reason) { res.status(400).json({ error: "Cancellation reason required" }); return; }
+
+    const receiptResult = await db.execute(sql`SELECT * FROM payment_receipts WHERE id = ${id}`);
+    if (!receiptResult.rows.length) { res.status(404).json({ error: "Receipt not found" }); return; }
+
+    const receipt = receiptResult.rows[0] as any;
+    if (receipt.is_cancelled) { res.status(400).json({ error: "Already cancelled" }); return; }
+
+    await db.execute(sql`
+      UPDATE payment_receipts SET
+        is_cancelled = true, cancellation_reason = ${reason},
+        cancelled_by = ${req.user.userId}, cancelled_at = NOW()
+      WHERE id = ${id}
+    `);
+
+    const reversalReceiptNumber = await generateReceiptNumber(req.user.branchId || undefined);
+    await db.execute(sql`
+      INSERT INTO payment_receipts (
+        receipt_number, bill_id, patient_id, payment_mode, amount,
+        payment_reference, cashier_id, notes
+      ) VALUES (
+        ${reversalReceiptNumber}, ${receipt.bill_id}, ${receipt.patient_id},
+        ${receipt.payment_mode}, ${String(-Number(receipt.amount))},
+        ${'REV-' + receipt.receipt_number}, ${req.user.userId},
+        ${'Reversal of ' + receipt.receipt_number + ': ' + reason}
+      )
+    `);
+
+    const billResult = await db.execute(sql`SELECT * FROM patient_bills WHERE id = ${receipt.bill_id}`);
+    if (billResult.rows.length) {
+      const bill = billResult.rows[0] as any;
+      const newPaid = Math.max(0, Number(bill.amount_paid) - Number(receipt.amount));
+      const newBalance = Number(bill.net_amount) - newPaid;
+
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          amount_paid = ${String(Math.round(newPaid * 100) / 100)},
+          balance_due = ${String(Math.round(Math.max(0, newBalance) * 100) / 100)},
+          payment_status = ${newPaid <= 0 ? 'pending' : 'partial'},
+          last_updated_at = NOW()
+        WHERE id = ${receipt.bill_id}
+      `);
+    }
+
+    res.json({ success: true, reversalReceipt: reversalReceiptNumber });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.get("/billing/engine/gate/check/:serviceType/:serviceId", async (req, res): Promise<void> => {
+  try {
+    const { serviceType, serviceId } = req.params;
+
+    const billResult = await db.execute(sql`
+      SELECT pb.id, pb.bill_number, pb.net_amount, pb.amount_paid, pb.balance_due, pb.payment_status
+      FROM patient_bills pb
+      WHERE pb.bill_type = ${serviceType}
+        AND pb.is_cancelled = false
+        AND (pb.visit_id = ${parseInt(serviceId)} OR pb.admission_id = ${parseInt(serviceId)} OR pb.id = ${parseInt(serviceId)})
+      ORDER BY pb.created_at DESC
+      LIMIT 1
+    `);
+
+    const bill = billResult.rows[0] as any;
+    let accessGranted = false;
+    let paymentStatus = "PENDING";
+    let gateMessage = "No billing record found. Payment required before service access.";
+    let paidAmount = 0;
+    let balanceDue = 0;
+    let receiptNumber: string | null = null;
+    let billId: number | null = null;
+
+    if (bill) {
+      billId = bill.id;
+      paidAmount = Number(bill.amount_paid || 0);
+      balanceDue = Number(bill.balance_due || 0);
+      receiptNumber = bill.bill_number;
+
+      if (["paid", "waived", "insurance_cleared"].includes(bill.payment_status)) {
+        accessGranted = true;
+        paymentStatus = bill.payment_status.toUpperCase();
+        gateMessage = "Payment cleared. Service access granted.";
+      } else if (bill.payment_status === "partial") {
+        paymentStatus = "PARTIAL";
+        gateMessage = `Partial payment. Balance due: ${balanceDue.toFixed(2)}`;
+      } else {
+        paymentStatus = "PENDING";
+        gateMessage = `Payment pending. Amount due: ${balanceDue.toFixed(2)}`;
+      }
+    }
+
+    const overrideResult = await db.execute(sql`
+      SELECT id FROM payment_gate_overrides
+      WHERE service_type = ${serviceType} AND service_id = ${parseInt(serviceId)}
+      ORDER BY created_at DESC LIMIT 1
+    `);
+    const overrideGranted = (overrideResult.rows?.length || 0) > 0;
+    if (overrideGranted) {
+      accessGranted = true;
+      gateMessage = "Emergency override active. Service access granted.";
+    }
+
+    await db.execute(sql`
+      INSERT INTO payment_gate_log (
+        service_type, service_id, patient_id, bill_id,
+        access_granted, payment_status, checked_by,
+        override_granted, override_by, override_reason
+      ) VALUES (
+        ${serviceType}, ${serviceId}, ${null}, ${billId},
+        ${accessGranted}, ${paymentStatus}, ${req.user?.userId || null},
+        ${overrideGranted}, ${overrideGranted ? req.user?.userId || null : null}, ${null}
+      )
+    `);
+
+    res.json({
+      access_granted: accessGranted,
+      payment_status: paymentStatus,
+      paid_amount: paidAmount,
+      balance_due: balanceDue,
+      receipt_number: receiptNumber,
+      gate_message: gateMessage,
+      bill_id: billId,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/gate/log", async (req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT pgl.*,
+        u.full_name as checked_by_name,
+        u2.full_name as override_by_name
+      FROM payment_gate_log pgl
+      LEFT JOIN auth_users u ON pgl.checked_by = u.id
+      LEFT JOIN auth_users u2 ON pgl.override_by = u2.id
+      ORDER BY pgl.check_timestamp DESC
+      LIMIT 100
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.get("/billing/engine/stats", async (_req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM patient_bills WHERE is_cancelled = false) as total_bills,
+        (SELECT COUNT(*) FROM patient_bills WHERE payment_status = 'pending' AND is_cancelled = false) as pending_bills,
+        (SELECT COUNT(*) FROM patient_bills WHERE payment_status = 'partial' AND is_cancelled = false) as partial_bills,
+        (SELECT COUNT(*) FROM patient_bills WHERE payment_status = 'paid' AND is_cancelled = false) as paid_bills,
+        (SELECT COALESCE(SUM(CAST(net_amount AS NUMERIC)), 0) FROM patient_bills WHERE is_cancelled = false) as total_billed,
+        (SELECT COALESCE(SUM(CAST(amount_paid AS NUMERIC)), 0) FROM patient_bills WHERE is_cancelled = false) as total_collected,
+        (SELECT COALESCE(SUM(CAST(balance_due AS NUMERIC)), 0) FROM patient_bills WHERE is_cancelled = false AND payment_status != 'waived') as total_outstanding,
+        (SELECT COUNT(*) FROM payment_receipts WHERE is_cancelled = false) as total_receipts,
+        (SELECT COUNT(*) FROM patient_bills WHERE concession_status = 'pending_approval') as pending_concessions
+    `);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.get("/billing/engine/services/search", async (req, res): Promise<void> => {
+  try {
+    const q = req.query.q as string || "";
+    const patientCategory = req.query.patientCategory as string || "general";
+
+    const result = await db.execute(sql`
+      SELECT srm.id, srm.service_code, srm.service_name, srm.department,
+        srm.service_type, srm.base_rate, srm.is_gst_applicable, srm.gst_rate
+      FROM service_rate_master srm
+      WHERE srm.is_active = true
+        AND (srm.effective_to IS NULL OR srm.effective_to >= CURRENT_DATE)
+        AND (
+          LOWER(srm.service_name) LIKE ${'%' + q.toLowerCase() + '%'}
+          OR LOWER(srm.service_code) LIKE ${'%' + q.toLowerCase() + '%'}
+        )
+      ORDER BY srm.service_name
+      LIMIT 20
+    `);
+
+    const services = await Promise.all((result.rows as any[]).map(async (svc) => {
+      const catRate = await db.execute(sql`
+        SELECT rate, discount_percent FROM patient_category_rates
+        WHERE service_rate_id = ${svc.id} AND patient_category = ${patientCategory}
+        LIMIT 1
+      `);
+      const cr = catRate.rows[0] as any;
+      return {
+        ...svc,
+        effectiveRate: cr ? Number(cr.rate) : Number(svc.base_rate),
+        categoryDiscount: cr ? Number(cr.discount_percent) : 0,
+      };
+    }));
+
+    res.json(services);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+export default router;

@@ -53,6 +53,14 @@ import {
   TrendingUp,
   FileText,
   BarChart3,
+  Search,
+  Banknote,
+  Printer,
+  XCircle,
+  CheckCircle,
+  Clock,
+  AlertCircle,
+  Eye,
 } from "lucide-react";
 
 const API = "/api";
@@ -83,16 +91,20 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
+  { id: "bill-create", label: "Create Bill", icon: FileText },
+  { id: "bill-list", label: "Bills & Payments", icon: Banknote },
+  { id: "receipts", label: "Receipts", icon: Receipt },
+  { id: "concessions", label: "Concessions", icon: Percent },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
   { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
-  { id: "category-matrix", label: "Patient Category Matrix", icon: Percent },
+  { id: "category-matrix", label: "Patient Category Matrix", icon: DollarSign },
   { id: "advance-rules", label: "Advance Deposit Rules", icon: CreditCard },
   { id: "surgery-rules", label: "Surgery Advance Rules", icon: Scissors },
   { id: "packages", label: "Health Checkup Packages", icon: PackageCheck },
-  { id: "tax", label: "GST / Tax Configuration", icon: Receipt },
+  { id: "tax", label: "GST / Tax Config", icon: BarChart3 },
   { id: "payment-gate", label: "Payment Gate", icon: ShieldCheck },
   { id: "rate-history", label: "Rate History", icon: History },
 ];
@@ -148,26 +160,26 @@ const ADMISSION_TYPES = [
 ];
 
 export default function Billing() {
-  const [activeTab, setActiveTab] = useState<Tab>("rates");
+  const [activeTab, setActiveTab] = useState<Tab>("bill-create");
 
-  const { data: stats } = useQuery({
-    queryKey: ["billing-config-stats"],
-    queryFn: () => apiFetch("/billing/config/stats"),
+  const { data: engineStats } = useQuery({
+    queryKey: ["billing-engine-stats"],
+    queryFn: () => apiFetch("/billing/engine/stats"),
   });
 
   return (
     <div className="p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Billing Module</h1>
-        <p className="text-sm text-muted-foreground">Service Rate Master and Configuration</p>
+        <p className="text-sm text-muted-foreground">Central Payment Engine and Rate Configuration</p>
       </div>
 
       <div className="grid grid-cols-3 md:grid-cols-5 gap-3">
-        <StatCard label="Active Services" value={stats?.active_services || 0} icon={LayoutList} />
-        <StatCard label="Categories" value={stats?.active_categories || 0} icon={FileText} />
-        <StatCard label="Doctor Rates" value={stats?.doctor_rates || 0} icon={Stethoscope} />
-        <StatCard label="Packages" value={stats?.active_packages || 0} icon={PackageCheck} />
-        <StatCard label="Rate Changes" value={stats?.rate_changes || 0} icon={TrendingUp} />
+        <StatCard label="Total Bills" value={engineStats?.total_bills || 0} icon={FileText} />
+        <StatCard label="Pending" value={engineStats?.pending_bills || 0} icon={Clock} />
+        <StatCard label="Collected" value={formatCurrency(engineStats?.total_collected || 0)} icon={Banknote} />
+        <StatCard label="Outstanding" value={formatCurrency(engineStats?.total_outstanding || 0)} icon={AlertCircle} />
+        <StatCard label="Receipts" value={engineStats?.total_receipts || 0} icon={Receipt} />
       </div>
 
       <div className="flex gap-1 overflow-x-auto border-b pb-px">
@@ -190,6 +202,10 @@ export default function Billing() {
         })}
       </div>
 
+      {activeTab === "bill-create" && <BillCreation />}
+      {activeTab === "bill-list" && <BillList />}
+      {activeTab === "receipts" && <ReceiptList />}
+      {activeTab === "concessions" && <ConcessionManager />}
       {activeTab === "rates" && <ServiceRateMaster />}
       {activeTab === "doctor-rates" && <DoctorRateCard />}
       {activeTab === "category-matrix" && <PatientCategoryMatrix />}
@@ -1570,6 +1586,923 @@ function RateHistoryView() {
             )}
           </div>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+
+function BillCreation() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [patientSearch, setPatientSearch] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [patientCategory, setPatientCategory] = useState("general");
+  const [billType, setBillType] = useState("OPD_consultation");
+  const [lineItems, setLineItems] = useState<Array<{
+    serviceId: number | null; serviceName: string; quantity: number;
+    unitRate: number; discountPercent: number; gstRate: number;
+  }>>([]);
+  const [concessionAmount, setConcessionAmount] = useState("");
+  const [concessionReason, setConcessionReason] = useState("");
+  const [showPayment, setShowPayment] = useState(false);
+  const [createdBill, setCreatedBill] = useState<any>(null);
+
+  const { data: patients = [] } = useQuery({
+    queryKey: ["patients-search", patientSearch],
+    queryFn: () => patientSearch.length >= 2 ? apiFetch(`/patients?search=${encodeURIComponent(patientSearch)}`) : Promise.resolve([]),
+    enabled: patientSearch.length >= 2,
+  });
+
+  const { data: services = [] } = useQuery({
+    queryKey: ["service-search", searchQuery, patientCategory],
+    queryFn: () => searchQuery.length >= 2 ? apiFetch(`/billing/engine/services/search?q=${encodeURIComponent(searchQuery)}&patientCategory=${patientCategory}`) : Promise.resolve([]),
+    enabled: searchQuery.length >= 2,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/bills", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (bill: any) => {
+      qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+      setCreatedBill(bill);
+      toast({ title: `Bill ${bill.bill_number} created` });
+      setShowPayment(true);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function addService(svc: any) {
+    setLineItems([...lineItems, {
+      serviceId: svc.id,
+      serviceName: svc.service_name,
+      quantity: 1,
+      unitRate: svc.effectiveRate || Number(svc.base_rate),
+      discountPercent: svc.categoryDiscount || 0,
+      gstRate: svc.is_gst_applicable ? Number(svc.gst_rate) : 0,
+    }]);
+    setSearchQuery("");
+  }
+
+  function updateLineItem(index: number, field: string, value: any) {
+    const updated = [...lineItems];
+    (updated[index] as any)[field] = value;
+    setLineItems(updated);
+  }
+
+  function removeLineItem(index: number) {
+    setLineItems(lineItems.filter((_, i) => i !== index));
+  }
+
+  const subtotal = lineItems.reduce((sum, item) => sum + item.quantity * item.unitRate, 0);
+  const totalDiscount = lineItems.reduce((sum, item) => {
+    const line = item.quantity * item.unitRate;
+    return sum + line * (item.discountPercent / 100);
+  }, 0);
+  const taxable = subtotal - totalDiscount;
+  const totalGst = lineItems.reduce((sum, item) => {
+    const line = item.quantity * item.unitRate;
+    const disc = line * (item.discountPercent / 100);
+    return sum + (line - disc) * (item.gstRate / 100);
+  }, 0);
+  const conc = Number(concessionAmount) || 0;
+  const netAmount = taxable + totalGst - conc;
+
+  function handleCreateBill(isDraft: boolean) {
+    if (!selectedPatient) { toast({ title: "Select a patient" }); return; }
+    if (lineItems.length === 0) { toast({ title: "Add at least one service" }); return; }
+
+    createMutation.mutate({
+      patientId: selectedPatient.id,
+      billType,
+      patientCategory,
+      items: lineItems.map((item) => ({
+        serviceId: item.serviceId,
+        serviceName: item.serviceName,
+        quantity: item.quantity,
+        unitRate: item.unitRate,
+        discountPercent: item.discountPercent,
+        gstRate: item.gstRate,
+      })),
+      concessionAmount: conc,
+      concessionReason: concessionReason || null,
+      isDraft,
+    });
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-lg">Bill Creation</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label>Patient</Label>
+                  {selectedPatient ? (
+                    <div className="flex items-center gap-2 border rounded px-3 py-2">
+                      <span className="font-medium">{selectedPatient.firstName} {selectedPatient.lastName}</span>
+                      <Badge variant="outline" className="text-xs">{selectedPatient.mrn}</Badge>
+                      <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelectedPatient(null)}>
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <Input
+                        placeholder="Search patient name or MRN..."
+                        value={patientSearch}
+                        onChange={(e) => setPatientSearch(e.target.value)}
+                      />
+                      {patients.length > 0 && patientSearch.length >= 2 && (
+                        <div className="absolute z-20 top-full left-0 right-0 bg-background border rounded-md shadow-lg max-h-48 overflow-y-auto mt-1">
+                          {patients.map((p: any) => (
+                            <button
+                              key={p.id}
+                              className="w-full text-left px-3 py-2 hover:bg-muted text-sm"
+                              onClick={() => { setSelectedPatient(p); setPatientSearch(""); }}
+                            >
+                              {p.firstName} {p.lastName} <span className="text-muted-foreground">({p.mrn})</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label>Bill Type</Label>
+                    <Select value={billType} onValueChange={setBillType}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="OPD_consultation">OPD Consultation</SelectItem>
+                        <SelectItem value="OPD_services">OPD Services</SelectItem>
+                        <SelectItem value="lab">Laboratory</SelectItem>
+                        <SelectItem value="radiology">Radiology</SelectItem>
+                        <SelectItem value="IPD_advance">IPD Advance</SelectItem>
+                        <SelectItem value="IPD_running">IPD Running</SelectItem>
+                        <SelectItem value="IPD_final">IPD Final</SelectItem>
+                        <SelectItem value="OT_advance">OT Advance</SelectItem>
+                        <SelectItem value="health_checkup">Health Checkup</SelectItem>
+                        <SelectItem value="pharmacy_OPD">Pharmacy OPD</SelectItem>
+                        <SelectItem value="other">Other</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Patient Category</Label>
+                    <Select value={patientCategory} onValueChange={setPatientCategory}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {PATIENT_CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <Label>Add Services</Label>
+                <div className="relative">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    className="pl-9"
+                    placeholder="Search services from rate master..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                  {services.length > 0 && searchQuery.length >= 2 && (
+                    <div className="absolute z-20 top-full left-0 right-0 bg-background border rounded-md shadow-lg max-h-48 overflow-y-auto mt-1">
+                      {services.map((s: any) => (
+                        <button
+                          key={s.id}
+                          className="w-full text-left px-3 py-2 hover:bg-muted text-sm flex justify-between"
+                          onClick={() => addService(s)}
+                        >
+                          <span>{s.service_name} <span className="text-muted-foreground">({s.department})</span></span>
+                          <span className="font-medium">{formatCurrency(s.effectiveRate)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Service</TableHead>
+                    <TableHead className="w-20">Qty</TableHead>
+                    <TableHead className="w-28">Unit Rate</TableHead>
+                    <TableHead className="w-24">Disc %</TableHead>
+                    <TableHead className="w-20">GST %</TableHead>
+                    <TableHead className="text-right w-28">Net</TableHead>
+                    <TableHead className="w-10"></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {lineItems.length === 0 ? (
+                    <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">No services added</TableCell></TableRow>
+                  ) : lineItems.map((item, i) => {
+                    const lineTotal = item.quantity * item.unitRate;
+                    const disc = lineTotal * (item.discountPercent / 100);
+                    const tax = (lineTotal - disc) * (item.gstRate / 100);
+                    const net = lineTotal - disc + tax;
+                    return (
+                      <TableRow key={i}>
+                        <TableCell className="text-sm">{item.serviceName}</TableCell>
+                        <TableCell>
+                          <Input type="number" min={1} className="h-8" value={item.quantity} onChange={(e) => updateLineItem(i, "quantity", parseInt(e.target.value) || 1)} />
+                        </TableCell>
+                        <TableCell>
+                          <Input type="number" className="h-8" value={item.unitRate} onChange={(e) => updateLineItem(i, "unitRate", parseFloat(e.target.value) || 0)} />
+                        </TableCell>
+                        <TableCell>
+                          <Input type="number" className="h-8" value={item.discountPercent} onChange={(e) => updateLineItem(i, "discountPercent", parseFloat(e.target.value) || 0)} />
+                        </TableCell>
+                        <TableCell className="text-sm text-center">{item.gstRate}%</TableCell>
+                        <TableCell className="text-right font-medium">{formatCurrency(net)}</TableCell>
+                        <TableCell>
+                          <Button variant="ghost" size="sm" onClick={() => removeLineItem(i)}><X className="h-3.5 w-3.5" /></Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Bill Summary</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span>{formatCurrency(subtotal)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Discount</span>
+                <span className="text-red-600">-{formatCurrency(totalDiscount)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">GST</span>
+                <span>+{formatCurrency(totalGst)}</span>
+              </div>
+              {conc > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Concession</span>
+                  <span className="text-red-600">-{formatCurrency(conc)}</span>
+                </div>
+              )}
+              <div className="border-t pt-2 flex justify-between font-semibold">
+                <span>Net Amount</span>
+                <span className="text-lg">{formatCurrency(netAmount)}</span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Concession</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Input type="number" placeholder="Amount" value={concessionAmount} onChange={(e) => setConcessionAmount(e.target.value)} />
+              <Select value={concessionReason || "none"} onValueChange={(v) => setConcessionReason(v === "none" ? "" : v)}>
+                <SelectTrigger><SelectValue placeholder="Reason" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">-- Select Reason --</SelectItem>
+                  <SelectItem value="Doctor's discretion">Doctor's discretion</SelectItem>
+                  <SelectItem value="BPL">BPL</SelectItem>
+                  <SelectItem value="Staff">Staff</SelectItem>
+                  <SelectItem value="Hardship">Hardship</SelectItem>
+                  <SelectItem value="Management">Management</SelectItem>
+                </SelectContent>
+              </Select>
+            </CardContent>
+          </Card>
+
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1" onClick={() => handleCreateBill(true)} disabled={lineItems.length === 0}>
+              Save Draft
+            </Button>
+            <Button className="flex-1" onClick={() => handleCreateBill(false)} disabled={lineItems.length === 0 || !selectedPatient}>
+              Create Bill
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {showPayment && createdBill && (
+        <PaymentCollectionDialog
+          bill={createdBill}
+          onClose={() => { setShowPayment(false); setCreatedBill(null); setLineItems([]); setSelectedPatient(null); }}
+        />
+      )}
+    </>
+  );
+}
+
+
+function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [paymentMode, setPaymentMode] = useState("cash");
+  const [amount, setAmount] = useState(String(bill.balance_due || bill.net_amount || 0));
+  const [paymentRef, setPaymentRef] = useState("");
+  const [upiId, setUpiId] = useState("");
+  const [cardLast4, setCardLast4] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [amountTendered, setAmountTendered] = useState("");
+  const [splitPayments, setSplitPayments] = useState<Array<{ mode: string; amount: string; ref: string }>>([]);
+
+  const payMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/payments", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["billing-engine"] });
+      qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+      toast({ title: `Payment collected. Status: ${result.paymentStatus}` });
+      onClose();
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function addSplitPayment() {
+    setSplitPayments([...splitPayments, { mode: "upi", amount: "", ref: "" }]);
+  }
+
+  function handleCollect() {
+    const payments: any[] = [];
+
+    if (splitPayments.length > 0) {
+      payments.push({
+        paymentMode,
+        amount: Number(amount),
+        paymentReference: paymentRef || upiId || cardLast4 || null,
+        upiId: paymentMode === "upi" ? upiId : null,
+        cardLast4: paymentMode === "card" ? cardLast4 : null,
+        bankName: ["neft", "rtgs", "cheque"].includes(paymentMode) ? bankName : null,
+      });
+      for (const sp of splitPayments) {
+        if (Number(sp.amount) > 0) {
+          payments.push({ paymentMode: sp.mode, amount: Number(sp.amount), paymentReference: sp.ref || null });
+        }
+      }
+    } else {
+      payments.push({
+        paymentMode,
+        amount: Number(amount),
+        paymentReference: paymentRef || upiId || cardLast4 || null,
+        upiId: paymentMode === "upi" ? upiId : null,
+        cardLast4: paymentMode === "card" ? cardLast4 : null,
+        bankName: ["neft", "rtgs", "cheque"].includes(paymentMode) ? bankName : null,
+      });
+    }
+
+    payMutation.mutate({ billId: bill.id, payments });
+  }
+
+  const changeAmount = paymentMode === "cash" && Number(amountTendered) > Number(amount)
+    ? Number(amountTendered) - Number(amount) : 0;
+
+  return (
+    <Dialog open onOpenChange={() => onClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Collect Payment - {bill.bill_number}</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="flex justify-between p-3 bg-muted rounded">
+            <div>
+              <span className="text-sm text-muted-foreground">Net Amount</span>
+              <p className="font-semibold">{formatCurrency(bill.net_amount)}</p>
+            </div>
+            <div>
+              <span className="text-sm text-muted-foreground">Paid</span>
+              <p className="font-semibold">{formatCurrency(bill.amount_paid || 0)}</p>
+            </div>
+            <div>
+              <span className="text-sm text-muted-foreground">Balance Due</span>
+              <p className="font-semibold text-red-600">{formatCurrency(bill.balance_due || bill.net_amount)}</p>
+            </div>
+          </div>
+
+          <div>
+            <Label>Payment Mode</Label>
+            <div className="flex gap-1 mt-1">
+              {[
+                { value: "cash", label: "Cash" },
+                { value: "upi", label: "UPI" },
+                { value: "card", label: "Card" },
+                { value: "neft", label: "NEFT" },
+                { value: "cheque", label: "Cheque" },
+              ].map((m) => (
+                <Button
+                  key={m.value}
+                  variant={paymentMode === m.value ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setPaymentMode(m.value)}
+                >
+                  {m.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <Label>Amount</Label>
+            <Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </div>
+
+          {paymentMode === "cash" && (
+            <div>
+              <Label>Amount Tendered</Label>
+              <Input type="number" value={amountTendered} onChange={(e) => setAmountTendered(e.target.value)} />
+              {changeAmount > 0 && (
+                <p className="text-sm mt-1">Change to return: <span className="font-semibold text-green-600">{formatCurrency(changeAmount)}</span></p>
+              )}
+            </div>
+          )}
+
+          {paymentMode === "upi" && (
+            <div>
+              <Label>UPI Reference / UTR</Label>
+              <Input value={upiId} onChange={(e) => setUpiId(e.target.value)} placeholder="Enter UTR number" />
+            </div>
+          )}
+
+          {paymentMode === "card" && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label>Card Last 4 Digits</Label>
+                <Input maxLength={4} value={cardLast4} onChange={(e) => setCardLast4(e.target.value)} />
+              </div>
+              <div>
+                <Label>Approval Code</Label>
+                <Input value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} />
+              </div>
+            </div>
+          )}
+
+          {(paymentMode === "neft" || paymentMode === "rtgs" || paymentMode === "cheque") && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label>{paymentMode === "cheque" ? "Cheque No." : "UTR Number"}</Label>
+                <Input value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} />
+              </div>
+              <div>
+                <Label>Bank Name</Label>
+                <Input value={bankName} onChange={(e) => setBankName(e.target.value)} />
+              </div>
+            </div>
+          )}
+
+          {splitPayments.length > 0 && (
+            <div className="space-y-2 border-t pt-2">
+              <Label>Split Payments</Label>
+              {splitPayments.map((sp, i) => (
+                <div key={i} className="flex gap-2">
+                  <Select value={sp.mode} onValueChange={(v) => {
+                    const u = [...splitPayments]; u[i].mode = v; setSplitPayments(u);
+                  }}>
+                    <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="cash">Cash</SelectItem>
+                      <SelectItem value="upi">UPI</SelectItem>
+                      <SelectItem value="card">Card</SelectItem>
+                      <SelectItem value="neft">NEFT</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input type="number" placeholder="Amount" value={sp.amount} className="flex-1"
+                    onChange={(e) => { const u = [...splitPayments]; u[i].amount = e.target.value; setSplitPayments(u); }} />
+                  <Input placeholder="Ref" value={sp.ref} className="flex-1"
+                    onChange={(e) => { const u = [...splitPayments]; u[i].ref = e.target.value; setSplitPayments(u); }} />
+                  <Button variant="ghost" size="sm" onClick={() => setSplitPayments(splitPayments.filter((_, j) => j !== i))}><X className="h-3.5 w-3.5" /></Button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <Button variant="outline" size="sm" onClick={addSplitPayment}>
+            <Plus className="h-3.5 w-3.5 mr-1" /> Add Split Payment
+          </Button>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={onClose}>Skip Payment</Button>
+            <Button onClick={handleCollect} disabled={!amount || Number(amount) <= 0}>
+              <Banknote className="h-4 w-4 mr-1" /> Collect {formatCurrency(amount)}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+
+function BillList() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [selectedBill, setSelectedBill] = useState<any>(null);
+  const [showPayment, setShowPayment] = useState(false);
+  const [showCancel, setShowCancel] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const { data, isLoading } = useQuery({
+    queryKey: ["billing-engine-bills", statusFilter, typeFilter],
+    queryFn: () => apiFetch(`/billing/engine/bills?status=${statusFilter}&billType=${typeFilter}`),
+  });
+
+  const bills = data?.bills || [];
+
+  const cancelMutation = useMutation({
+    mutationFn: (data: { id: number; reason: string }) =>
+      apiFetch(`/billing/engine/bills/${data.id}/cancel`, { method: "POST", body: JSON.stringify({ reason: data.reason }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["billing-engine"] });
+      qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+      toast({ title: "Bill cancelled" });
+      setShowCancel(false);
+      setSelectedBill(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const statusColor: Record<string, string> = {
+    pending: "destructive",
+    partial: "secondary",
+    paid: "default",
+    waived: "outline",
+    refunded: "destructive",
+  };
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">Bills and Payments</CardTitle>
+          <div className="flex gap-2 mt-2">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-[140px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Status</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="partial">Partial</SelectItem>
+                <SelectItem value="paid">Paid</SelectItem>
+                <SelectItem value="waived">Waived</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={typeFilter} onValueChange={setTypeFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Types</SelectItem>
+                <SelectItem value="OPD_consultation">OPD Consultation</SelectItem>
+                <SelectItem value="lab">Laboratory</SelectItem>
+                <SelectItem value="radiology">Radiology</SelectItem>
+                <SelectItem value="IPD_advance">IPD Advance</SelectItem>
+                <SelectItem value="IPD_final">IPD Final</SelectItem>
+                <SelectItem value="pharmacy_OPD">Pharmacy OPD</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Bill #</TableHead>
+                <TableHead>Patient</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Net Amount</TableHead>
+                <TableHead className="text-right">Paid</TableHead>
+                <TableHead className="text-right">Balance</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : bills.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No bills found</TableCell></TableRow>
+              ) : bills.map((b: any) => (
+                <TableRow key={b.id}>
+                  <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
+                  <TableCell>
+                    <div className="text-sm font-medium">{b.patient_name}</div>
+                    <div className="text-xs text-muted-foreground">{b.patient_mrn}</div>
+                  </TableCell>
+                  <TableCell className="text-xs capitalize">{b.bill_type?.replace(/_/g, " ")}</TableCell>
+                  <TableCell className="text-xs">{formatDate(b.bill_date)}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(b.net_amount)}</TableCell>
+                  <TableCell className="text-right">{formatCurrency(b.amount_paid)}</TableCell>
+                  <TableCell className="text-right text-red-600">{formatCurrency(b.balance_due)}</TableCell>
+                  <TableCell>
+                    <Badge variant={statusColor[b.payment_status] as any || "secondary"}>{b.payment_status}</Badge>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex gap-1">
+                      {(b.payment_status === "pending" || b.payment_status === "partial") && (
+                        <Button variant="outline" size="sm" onClick={() => { setSelectedBill(b); setShowPayment(true); }}>
+                          <Banknote className="h-3.5 w-3.5 mr-1" /> Pay
+                        </Button>
+                      )}
+                      {b.payment_status !== "paid" && (
+                        <Button variant="ghost" size="sm" onClick={() => { setSelectedBill(b); setShowCancel(true); }}>
+                          <XCircle className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      {showPayment && selectedBill && (
+        <PaymentCollectionDialog
+          bill={selectedBill}
+          onClose={() => {
+            setShowPayment(false);
+            setSelectedBill(null);
+            qc.invalidateQueries({ queryKey: ["billing-engine-bills"] });
+          }}
+        />
+      )}
+
+      <Dialog open={showCancel} onOpenChange={setShowCancel}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Cancel Bill</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">This action requires billing manager approval.</p>
+          <div>
+            <Label>Cancellation Reason</Label>
+            <Textarea value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setShowCancel(false)}>Close</Button>
+            <Button variant="destructive" onClick={() => selectedBill && cancelMutation.mutate({ id: selectedBill.id, reason: cancelReason })} disabled={!cancelReason.trim()}>
+              Cancel Bill
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function ReceiptList() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [selectedReceipt, setSelectedReceipt] = useState<any>(null);
+  const [showReverse, setShowReverse] = useState(false);
+  const [reverseReason, setReverseReason] = useState("");
+  const [reverseId, setReverseId] = useState<number | null>(null);
+
+  const { data: receipts = [], isLoading } = useQuery({
+    queryKey: ["billing-engine-receipts"],
+    queryFn: () => apiFetch("/billing/engine/receipts"),
+  });
+
+  const { data: receiptDetail } = useQuery({
+    queryKey: ["receipt-detail", selectedReceipt],
+    queryFn: () => selectedReceipt ? apiFetch(`/billing/engine/receipts/${selectedReceipt}`) : Promise.resolve(null),
+    enabled: !!selectedReceipt,
+  });
+
+  const reverseMutation = useMutation({
+    mutationFn: (data: { id: number; reason: string }) =>
+      apiFetch(`/billing/engine/receipts/${data.id}/cancel`, { method: "POST", body: JSON.stringify({ reason: data.reason }) }),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["billing-engine"] });
+      qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+      toast({ title: `Payment reversed. Reversal receipt: ${result.reversalReceipt}` });
+      setShowReverse(false);
+      setReverseId(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">Payment Receipts</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Receipt #</TableHead>
+                <TableHead>Bill #</TableHead>
+                <TableHead>Patient</TableHead>
+                <TableHead>Mode</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Reference</TableHead>
+                <TableHead>Cashier</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : receipts.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No receipts found</TableCell></TableRow>
+              ) : receipts.map((r: any) => (
+                <TableRow key={r.id} className={Number(r.amount) < 0 ? "text-red-600" : ""}>
+                  <TableCell className="font-mono text-xs">{r.receipt_number}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.bill_number}</TableCell>
+                  <TableCell className="text-sm">{r.patient_name}</TableCell>
+                  <TableCell className="capitalize text-sm">{r.payment_mode}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(r.amount)}</TableCell>
+                  <TableCell className="text-xs">{r.payment_reference || "--"}</TableCell>
+                  <TableCell className="text-sm">{r.cashier_name || "--"}</TableCell>
+                  <TableCell className="text-xs">{formatDate(r.receipt_date)}</TableCell>
+                  <TableCell>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => setSelectedReceipt(r.id)}>
+                        <Eye className="h-3.5 w-3.5" />
+                      </Button>
+                      {Number(r.amount) > 0 && (
+                        <Button variant="ghost" size="sm" onClick={() => { setReverseId(r.id); setShowReverse(true); }}>
+                          <XCircle className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!receiptDetail} onOpenChange={() => setSelectedReceipt(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>Receipt Details</DialogTitle></DialogHeader>
+          {receiptDetail && (
+            <div className="space-y-3">
+              <div className="text-center border-b pb-3">
+                <h3 className="font-bold text-lg">{receiptDetail.org_name || "MedCore Hospital"}</h3>
+                <p className="text-xs text-muted-foreground">{receiptDetail.org_address}, {receiptDetail.org_city}</p>
+                {receiptDetail.gstin && <p className="text-xs">GSTIN: {receiptDetail.gstin}</p>}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <div><span className="text-muted-foreground">Receipt #:</span> {receiptDetail.receipt_number}</div>
+                <div><span className="text-muted-foreground">Date:</span> {formatDate(receiptDetail.receipt_date)}</div>
+                <div><span className="text-muted-foreground">Bill #:</span> {receiptDetail.bill_number}</div>
+                <div><span className="text-muted-foreground">Patient:</span> {receiptDetail.patient_name}</div>
+                <div><span className="text-muted-foreground">MRN:</span> {receiptDetail.patient_mrn}</div>
+                <div><span className="text-muted-foreground">Mode:</span> <span className="capitalize">{receiptDetail.payment_mode}</span></div>
+              </div>
+
+              {receiptDetail.items && (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-xs">Service</TableHead>
+                      <TableHead className="text-xs text-right">Amount</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(receiptDetail.items as any[]).map((item: any, i: number) => (
+                      <TableRow key={i}>
+                        <TableCell className="text-xs">{item.serviceName} x{item.quantity}</TableCell>
+                        <TableCell className="text-xs text-right">{formatCurrency(item.netAmount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+
+              <div className="border-t pt-2 flex justify-between font-bold">
+                <span>Amount Paid</span>
+                <span>{formatCurrency(receiptDetail.amount)}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">Cashier: {receiptDetail.cashier_name || "System"}</p>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showReverse} onOpenChange={setShowReverse}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Reverse Payment</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">This creates a mirror negative entry. Original receipt is preserved for audit. Requires billing manager role.</p>
+          <div>
+            <Label>Reversal Reason</Label>
+            <Textarea value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setShowReverse(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => reverseId && reverseMutation.mutate({ id: reverseId, reason: reverseReason })} disabled={!reverseReason.trim()}>
+              Reverse Payment
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function ConcessionManager() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data, isLoading } = useQuery({
+    queryKey: ["billing-engine-bills", "all", "all"],
+    queryFn: () => apiFetch("/billing/engine/bills?status=all"),
+  });
+
+  const bills = (data?.bills || []).filter((b: any) => b.concession_amount && Number(b.concession_amount) > 0);
+
+  const approveMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/bills/${id}/approve-concession`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["billing-engine"] });
+      toast({ title: "Concession approved" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const waiveMutation = useMutation({
+    mutationFn: (data: { id: number; reason: string }) =>
+      apiFetch(`/billing/engine/bills/${data.id}/waive`, { method: "POST", body: JSON.stringify({ reason: data.reason }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["billing-engine"] });
+      toast({ title: "Bill waived" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-lg">Concession & Waiver Management</CardTitle>
+        <p className="text-sm text-muted-foreground">Review and approve concession requests. Role-based limits apply.</p>
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Bill #</TableHead>
+              <TableHead>Patient</TableHead>
+              <TableHead className="text-right">Net Amount</TableHead>
+              <TableHead className="text-right">Concession</TableHead>
+              <TableHead>Reason</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {isLoading ? (
+              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+            ) : bills.length === 0 ? (
+              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">No concessions found</TableCell></TableRow>
+            ) : bills.map((b: any) => (
+              <TableRow key={b.id}>
+                <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
+                <TableCell className="text-sm">{b.patient_name}</TableCell>
+                <TableCell className="text-right">{formatCurrency(b.net_amount)}</TableCell>
+                <TableCell className="text-right font-medium text-red-600">{formatCurrency(b.concession_amount)}</TableCell>
+                <TableCell className="text-sm">{b.concession_reason || "--"}</TableCell>
+                <TableCell>
+                  <Badge variant={b.concession_status === "approved" ? "default" : b.concession_status === "pending_approval" ? "destructive" : "secondary"}>
+                    {b.concession_status || "auto"}
+                  </Badge>
+                </TableCell>
+                <TableCell>
+                  <div className="flex gap-1">
+                    {b.concession_status === "pending_approval" && (
+                      <Button size="sm" variant="outline" onClick={() => approveMutation.mutate(b.id)}>
+                        <CheckCircle className="h-3.5 w-3.5 mr-1" /> Approve
+                      </Button>
+                    )}
+                    {b.payment_status !== "waived" && b.payment_status !== "paid" && (
+                      <Button size="sm" variant="ghost" onClick={() => waiveMutation.mutate({ id: b.id, reason: "Full waiver" })}>
+                        Full Waiver
+                      </Button>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );
