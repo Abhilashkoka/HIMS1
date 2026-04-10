@@ -38,6 +38,7 @@ import FraudDashboard from "@/pages/FraudDashboard";
 import AuditTrail from "@/pages/AuditTrail";
 import BillAmendments from "@/pages/BillAmendments";
 import TpaReports from "@/pages/TpaReports";
+import TpaReportCenter from "@/pages/TpaReportCenter";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -90,6 +91,7 @@ function ProtectedRoutes() {
             <Route path="/inventory" component={Inventory} />
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
+            <Route path="/tpa-report-center" component={TpaReportCenter} />
             <Route path="/patient-insurance" component={PatientInsurance} />
             <Route path="/cashless-billing" component={CashlessBilling} />
             <Route path="/claim-submission" component={ClaimSubmission} />
