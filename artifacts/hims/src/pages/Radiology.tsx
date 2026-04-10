@@ -17,7 +17,8 @@ import {
   Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
   LayoutList, PlusCircle, CalendarClock, CalendarCheck, ClipboardCheck,
   Camera, Pen, Lock, PhoneCall, Edit, Send, Printer, Disc, Package,
-  Truck, BedDouble, Repeat, PlayCircle,
+  Truck, BedDouble, Repeat, PlayCircle, BarChart3, DollarSign, TrendingUp,
+  CreditCard, Receipt, Building,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -4740,6 +4741,461 @@ function IPDWorkflows() {
   );
 }
 
+// ==================== STAGE 10: BILLING GATE ====================
+function RadiologyBilling() {
+  const [activeSubTab, setActiveSubTab] = useState("gate");
+  const [gateOrderId, setGateOrderId] = useState("");
+  const [gateResult, setGateResult] = useState<any>(null);
+  const [paymentForm, setPaymentForm] = useState<any>({ order_id: "", patient_id: "", amount: "", payment_mode: "none_sel", payment_reference: "" });
+  const [corpForm, setCorpForm] = useState<any>({ order_id: "", patient_id: "", corporate_account_id: "", employee_id: "", amount: "" });
+  const [tpaForm, setTpaForm] = useState<any>({ order_id: "", patient_id: "", tpa_id: "", auth_number: "", amount: "" });
+  const [paymentResult, setPaymentResult] = useState<any>(null);
+
+  const checkGate = async () => {
+    if (!gateOrderId) return;
+    try {
+      const data = await apiFetch(`/radiology/billing/gate/check/${gateOrderId}`);
+      setGateResult(data);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const collectPayment = async () => {
+    if (!paymentForm.order_id || !paymentForm.amount || paymentForm.payment_mode === "none_sel") {
+      alert("Order ID, amount, and payment mode required."); return;
+    }
+    try {
+      const data = await apiFetch("/radiology/billing/walkin/collect-payment", { method: "POST", body: JSON.stringify(paymentForm) });
+      setPaymentResult(data);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const postCorporate = async () => {
+    if (!corpForm.order_id || !corpForm.amount) { alert("Order ID and amount required."); return; }
+    try {
+      const data = await apiFetch("/radiology/billing/corporate/post-charge", { method: "POST", body: JSON.stringify(corpForm) });
+      setPaymentResult(data);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const createTpaClaim = async () => {
+    if (!tpaForm.order_id || !tpaForm.tpa_id) { alert("Order ID and TPA ID required."); return; }
+    try {
+      const data = await apiFetch("/radiology/tpa/walkin/claim/create", { method: "POST", body: JSON.stringify(tpaForm) });
+      setPaymentResult(data);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold">Radiology Billing</h2>
+      <Tabs value={activeSubTab} onValueChange={setActiveSubTab}>
+        <TabsList>
+          <TabsTrigger value="gate" className="text-xs"><ShieldCheck className="w-3.5 h-3.5 mr-1" />Billing Gate</TabsTrigger>
+          <TabsTrigger value="walkin-pay" className="text-xs"><CreditCard className="w-3.5 h-3.5 mr-1" />Walk-in Payment</TabsTrigger>
+          <TabsTrigger value="corporate" className="text-xs"><Building className="w-3.5 h-3.5 mr-1" />Corporate</TabsTrigger>
+          <TabsTrigger value="tpa" className="text-xs"><Receipt className="w-3.5 h-3.5 mr-1" />TPA Claim</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="gate" className="space-y-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Check Billing Gate</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-xs text-gray-500">Verify payment status before proceeding with radiology order.</p>
+              <div className="flex gap-2 items-end">
+                <div><Label className="text-xs">Order ID</Label><Input value={gateOrderId} onChange={e => setGateOrderId(e.target.value)} placeholder="Enter order ID" className="w-48" /></div>
+                <Button onClick={checkGate}><ShieldCheck className="w-4 h-4 mr-1" />Check</Button>
+              </div>
+              {gateResult && (
+                <div className={`p-4 border rounded ${gateResult.access_granted ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
+                  <div className="flex items-center gap-2 mb-2">
+                    {gateResult.access_granted ? <CheckCircle className="w-5 h-5 text-green-600" /> : <XCircle className="w-5 h-5 text-red-600" />}
+                    <span className="font-medium">{gateResult.access_granted ? "Access Granted" : "Access Denied"}</span>
+                  </div>
+                  <p className="text-sm text-gray-600">{gateResult.reason}</p>
+                  <Badge variant="outline" className="mt-2">Source: {gateResult.source}</Badge>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="walkin-pay" className="space-y-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Collect Walk-in Payment</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div><Label className="text-xs">Order ID *</Label><Input value={paymentForm.order_id} onChange={e => setPaymentForm({...paymentForm, order_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Patient ID *</Label><Input value={paymentForm.patient_id} onChange={e => setPaymentForm({...paymentForm, patient_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Amount (INR) *</Label><Input type="number" value={paymentForm.amount} onChange={e => setPaymentForm({...paymentForm, amount: e.target.value})} /></div>
+                <div><Label className="text-xs">Payment Mode *</Label>
+                  <Select value={paymentForm.payment_mode} onValueChange={v => setPaymentForm({...paymentForm, payment_mode: v})}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none_sel">Select</SelectItem>
+                      <SelectItem value="cash">Cash</SelectItem>
+                      <SelectItem value="upi">UPI</SelectItem>
+                      <SelectItem value="card">Card</SelectItem>
+                      <SelectItem value="online">Online</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div><Label className="text-xs">Payment Reference</Label><Input value={paymentForm.payment_reference} onChange={e => setPaymentForm({...paymentForm, payment_reference: e.target.value})} placeholder="Transaction ID / Reference" /></div>
+              <Button onClick={collectPayment}><DollarSign className="w-4 h-4 mr-1" />Collect Payment</Button>
+            </CardContent>
+          </Card>
+          {paymentResult && (
+            <Card><CardContent className="pt-4">
+              <div className="flex items-center gap-2 text-green-600 mb-2"><CheckCircle className="w-5 h-5" /><span className="font-medium">Payment Recorded</span></div>
+              <div className="grid grid-cols-3 gap-4 text-sm">
+                <div><span className="text-gray-500">Receipt</span><p className="font-mono">{paymentResult.receipt_number}</p></div>
+                <div><span className="text-gray-500">Amount</span><p>INR {paymentResult.amount}</p></div>
+                <div><span className="text-gray-500">Status</span><Badge className="bg-green-100 text-green-800">{paymentResult.payment_status}</Badge></div>
+              </div>
+            </CardContent></Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="corporate" className="space-y-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Post Corporate Charge</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div><Label className="text-xs">Order ID *</Label><Input value={corpForm.order_id} onChange={e => setCorpForm({...corpForm, order_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Patient ID *</Label><Input value={corpForm.patient_id} onChange={e => setCorpForm({...corpForm, patient_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Corporate Account ID *</Label><Input value={corpForm.corporate_account_id} onChange={e => setCorpForm({...corpForm, corporate_account_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Employee ID</Label><Input value={corpForm.employee_id} onChange={e => setCorpForm({...corpForm, employee_id: e.target.value})} /></div>
+              </div>
+              <div><Label className="text-xs">Amount (INR) *</Label><Input type="number" value={corpForm.amount} onChange={e => setCorpForm({...corpForm, amount: e.target.value})} className="w-48" /></div>
+              <Button onClick={postCorporate}><Building className="w-4 h-4 mr-1" />Post Charge</Button>
+            </CardContent>
+          </Card>
+          {paymentResult && paymentResult.payment_mode === "corporate" && (
+            <Card><CardContent className="pt-4">
+              <div className="flex items-center gap-2 text-green-600 mb-2"><CheckCircle className="w-5 h-5" /><span className="font-medium">Corporate Charge Posted</span></div>
+              <p className="text-sm">Receipt: <span className="font-mono">{paymentResult.receipt_number}</span></p>
+            </CardContent></Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="tpa" className="space-y-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Create TPA Walk-in Claim</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div><Label className="text-xs">Order ID *</Label><Input value={tpaForm.order_id} onChange={e => setTpaForm({...tpaForm, order_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Patient ID *</Label><Input value={tpaForm.patient_id} onChange={e => setTpaForm({...tpaForm, patient_id: e.target.value})} /></div>
+                <div><Label className="text-xs">TPA ID *</Label><Input value={tpaForm.tpa_id} onChange={e => setTpaForm({...tpaForm, tpa_id: e.target.value})} /></div>
+                <div><Label className="text-xs">Auth Number</Label><Input value={tpaForm.auth_number} onChange={e => setTpaForm({...tpaForm, auth_number: e.target.value})} /></div>
+              </div>
+              <div><Label className="text-xs">Amount (INR)</Label><Input type="number" value={tpaForm.amount} onChange={e => setTpaForm({...tpaForm, amount: e.target.value})} className="w-48" /></div>
+              <Button onClick={createTpaClaim}><Receipt className="w-4 h-4 mr-1" />Create Claim</Button>
+            </CardContent>
+          </Card>
+          {paymentResult && paymentResult.payment_mode === "tpa" && (
+            <Card><CardContent className="pt-4">
+              <div className="flex items-center gap-2 text-blue-600 mb-2"><Clock className="w-5 h-5" /><span className="font-medium">TPA Claim Created (Pending TPA Approval)</span></div>
+              <p className="text-sm">Receipt: <span className="font-mono">{paymentResult.receipt_number}</span></p>
+              <p className="text-sm">Auth: {paymentResult.tpa_auth_number || "N/A"}</p>
+            </CardContent></Card>
+          )}
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+// ==================== STAGE 10: ANALYTICS & REPORTS ====================
+function RadiologyAnalytics() {
+  const [activeReport, setActiveReport] = useState("kpis");
+  const [kpis, setKpis] = useState<any>(null);
+  const [reportData, setReportData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [dateFilter, setDateFilter] = useState(new Date().toISOString().split("T")[0]);
+  const [startDate, setStartDate] = useState(() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split("T")[0]; });
+  const [endDate, setEndDate] = useState(new Date().toISOString().split("T")[0]);
+
+  const loadKpis = useCallback(async () => {
+    try {
+      const data = await apiFetch("/radiology/dashboard/walkin-kpis");
+      setKpis(data);
+    } catch { setKpis(null); }
+  }, []);
+
+  useEffect(() => { loadKpis(); }, [loadKpis]);
+
+  const loadReport = async (report: string) => {
+    setLoading(true);
+    setReportData(null);
+    try {
+      let url = "";
+      switch (report) {
+        case "daily-register": url = `/radiology/reports/daily-register?date=${dateFilter}`; break;
+        case "walkin-daily": url = `/radiology/reports/walkin-daily-register?date=${dateFilter}`; break;
+        case "walkin-revenue": url = `/radiology/reports/walkin-revenue?start_date=${startDate}&end_date=${endDate}`; break;
+        case "referrer": url = `/radiology/reports/referrer-analytics?start_date=${startDate}&end_date=${endDate}`; break;
+        case "corporate": url = `/radiology/reports/corporate-checkup?start_date=${startDate}&end_date=${endDate}`; break;
+        case "delivery-status": url = `/radiology/reports/walkin-delivery-status?date=${dateFilter}`; break;
+        case "self-referral": url = `/radiology/reports/self-referral-audit?start_date=${startDate}&end_date=${endDate}`; break;
+        case "modality": url = `/radiology/reports/modality-utilization?start_date=${startDate}&end_date=${endDate}`; break;
+      }
+      const data = await apiFetch(url);
+      setReportData(data);
+    } catch (e: any) { alert(e.message); }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    if (activeReport !== "kpis") loadReport(activeReport);
+  }, [activeReport]);
+
+  const reportOptions = [
+    { key: "kpis", label: "Walk-in KPIs", icon: TrendingUp },
+    { key: "daily-register", label: "Daily Investigation Register", icon: ClipboardList },
+    { key: "walkin-daily", label: "Walk-in Daily Register", icon: List },
+    { key: "walkin-revenue", label: "Walk-in Revenue Report", icon: DollarSign },
+    { key: "referrer", label: "Referrer Analytics", icon: Users },
+    { key: "corporate", label: "Corporate Health Checkup", icon: Building },
+    { key: "delivery-status", label: "Delivery Status Report", icon: Send },
+    { key: "self-referral", label: "Self-Referral Audit", icon: FileText },
+    { key: "modality", label: "Modality Utilization", icon: BarChart3 },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold">Reports & Analytics</h2>
+
+      {kpis && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <Card><CardContent className="pt-4 text-center"><p className="text-2xl font-bold">{kpis.today_registrations}</p><p className="text-xs text-gray-500 mt-1">Walk-in Today</p></CardContent></Card>
+          <Card><CardContent className="pt-4 text-center"><p className="text-2xl font-bold">INR {Number(kpis.today_revenue || 0).toLocaleString()}</p><p className="text-xs text-gray-500 mt-1">Walk-in Revenue</p></CardContent></Card>
+          <Card><CardContent className="pt-4 text-center"><p className="text-2xl font-bold text-green-600">{kpis.delivered_today}</p><p className="text-xs text-gray-500 mt-1">Reports Delivered</p></CardContent></Card>
+          <Card><CardContent className="pt-4 text-center"><p className="text-2xl font-bold text-amber-600">{kpis.pending_delivery_today}</p><p className="text-xs text-gray-500 mt-1">Pending Delivery</p></CardContent></Card>
+          <Card><CardContent className="pt-4 text-center"><p className="text-sm font-medium">{kpis.top_referrer_today?.referring_doctor_name || "-"}</p><p className="text-xs text-gray-500 mt-1">Top Referrer ({kpis.top_referrer_today?.count || 0})</p></CardContent></Card>
+        </div>
+      )}
+
+      <div className="flex gap-4">
+        <div className="w-56 space-y-1">
+          {reportOptions.map(opt => (
+            <button key={opt.key} onClick={() => setActiveReport(opt.key)} className={`w-full flex items-center gap-2 px-3 py-2 text-xs rounded text-left ${activeReport === opt.key ? "bg-gray-900 text-white" : "hover:bg-gray-100"}`}>
+              <opt.icon className="w-3.5 h-3.5" />{opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 space-y-4">
+          <div className="flex gap-3 items-end">
+            {["daily-register", "walkin-daily", "delivery-status"].includes(activeReport) ? (
+              <div><Label className="text-xs">Date</Label><Input type="date" value={dateFilter} onChange={e => setDateFilter(e.target.value)} className="w-40" /></div>
+            ) : activeReport !== "kpis" ? (
+              <>
+                <div><Label className="text-xs">Start Date</Label><Input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-40" /></div>
+                <div><Label className="text-xs">End Date</Label><Input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-40" /></div>
+              </>
+            ) : null}
+            {activeReport !== "kpis" && <Button size="sm" onClick={() => loadReport(activeReport)}><RefreshCw className="w-3.5 h-3.5 mr-1" />Load</Button>}
+          </div>
+
+          {loading && <p className="text-sm text-gray-500">Loading report...</p>}
+
+          {!loading && activeReport === "daily-register" && reportData && (
+            <div className="space-y-3">
+              {reportData.summary && (
+                <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.total_orders}</p><p className="text-xs text-gray-500">Total</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.opd_count}</p><p className="text-xs text-gray-500">OPD</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.ipd_count}</p><p className="text-xs text-gray-500">IPD</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.walkin_count}</p><p className="text-xs text-gray-500">Walk-in</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-red-600">{reportData.summary.emergency_count}</p><p className="text-xs text-gray-500">Emergency</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-green-600">{reportData.summary.completed_count}</p><p className="text-xs text-gray-500">Completed</p></CardContent></Card>
+                </div>
+              )}
+              <Card><CardContent className="p-0">
+                <table className="w-full text-xs">
+                  <thead><tr className="border-b bg-gray-50">
+                    <th className="p-2 text-left">Order</th><th className="p-2 text-left">Patient</th><th className="p-2 text-left">Investigation</th><th className="p-2 text-left">Modality</th><th className="p-2 text-left">Source</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Report</th>
+                  </tr></thead>
+                  <tbody>
+                    {(reportData.orders || []).map((o: any, i: number) => (
+                      <tr key={i} className="border-b">
+                        <td className="p-2 font-mono">{o.order_number}</td>
+                        <td className="p-2">{o.first_name} {o.last_name}<br/><span className="text-gray-400">{o.mrn}</span></td>
+                        <td className="p-2">{o.investigation_name}</td>
+                        <td className="p-2"><Badge variant="outline" className="text-xs">{o.modality}</Badge></td>
+                        <td className="p-2"><Badge variant="outline">{o.source}</Badge></td>
+                        <td className="p-2"><Badge className="bg-gray-100">{o.status}</Badge></td>
+                        <td className="p-2">{o.report_status ? <Badge className={o.is_critical ? "bg-red-100 text-red-800" : "bg-green-100 text-green-800"}>{o.report_status}</Badge> : "-"}</td>
+                      </tr>
+                    ))}
+                    {(!reportData.orders || reportData.orders.length === 0) && <tr><td colSpan={7} className="p-4 text-center text-gray-500">No orders for this date.</td></tr>}
+                  </tbody>
+                </table>
+              </CardContent></Card>
+            </div>
+          )}
+
+          {!loading && activeReport === "walkin-revenue" && reportData && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Card>
+                  <CardHeader className="pb-2"><CardTitle className="text-sm">Revenue by Registration Type</CardTitle></CardHeader>
+                  <CardContent>
+                    {reportData.by_registration_type?.length > 0 ? (
+                      <div className="space-y-2">{reportData.by_registration_type.map((r: any, i: number) => (
+                        <div key={i} className="flex justify-between items-center p-2 border-b">
+                          <span className="text-sm">{r.registration_type}</span>
+                          <div className="text-right"><p className="font-medium">INR {Number(r.total_revenue).toLocaleString()}</p><p className="text-xs text-gray-500">{r.count} orders</p></div>
+                        </div>
+                      ))}</div>
+                    ) : <p className="text-sm text-gray-500">No data for period.</p>}
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader className="pb-2"><CardTitle className="text-sm">Revenue by Payment Mode</CardTitle></CardHeader>
+                  <CardContent>
+                    {reportData.by_payment_mode?.length > 0 ? (
+                      <div className="space-y-2">{reportData.by_payment_mode.map((r: any, i: number) => (
+                        <div key={i} className="flex justify-between items-center p-2 border-b">
+                          <Badge variant="outline">{r.payment_mode}</Badge>
+                          <div className="text-right"><p className="font-medium">INR {Number(r.total).toLocaleString()}</p><p className="text-xs text-gray-500">{r.count} transactions</p></div>
+                        </div>
+                      ))}</div>
+                    ) : <p className="text-sm text-gray-500">No data for period.</p>}
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {!loading && activeReport === "referrer" && reportData && (
+            <div className="space-y-3">
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Top Referring Doctors</CardTitle></CardHeader>
+                <CardContent className="p-0">
+                  <table className="w-full text-xs">
+                    <thead><tr className="border-b bg-gray-50"><th className="p-2 text-left">Doctor</th><th className="p-2 text-left">Clinic</th><th className="p-2 text-left">Referrals</th><th className="p-2 text-left">Revenue</th></tr></thead>
+                    <tbody>
+                      {(reportData.top_referrers || []).map((r: any, i: number) => (
+                        <tr key={i} className="border-b"><td className="p-2 font-medium">{r.referring_doctor_name}</td><td className="p-2">{r.referring_clinic_name || "-"}</td><td className="p-2">{r.referral_count}</td><td className="p-2">INR {Number(r.total_revenue).toLocaleString()}</td></tr>
+                      ))}
+                      {(!reportData.top_referrers || reportData.top_referrers.length === 0) && <tr><td colSpan={4} className="p-4 text-center text-gray-500">No referrer data.</td></tr>}
+                    </tbody>
+                  </table>
+                </CardContent>
+              </Card>
+              {reportData.new_referrers_this_month?.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-2"><CardTitle className="text-sm">New Referrers This Month</CardTitle></CardHeader>
+                  <CardContent><div className="flex flex-wrap gap-2">{reportData.new_referrers_this_month.map((r: any, i: number) => (
+                    <Badge key={i} variant="outline">{r.referring_doctor_name} - {r.referring_clinic_name || "Independent"}</Badge>
+                  ))}</div></CardContent>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {!loading && activeReport === "delivery-status" && reportData && (
+            <div className="space-y-3">
+              {reportData.summary && (
+                <div className="grid grid-cols-4 gap-2">
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.total}</p><p className="text-xs text-gray-500">Total</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-green-600">{reportData.summary.delivered}</p><p className="text-xs text-gray-500">Delivered</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-amber-600">{reportData.summary.pending}</p><p className="text-xs text-gray-500">Pending</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.total_portal_views || 0}</p><p className="text-xs text-gray-500">Portal Views</p></CardContent></Card>
+                </div>
+              )}
+              <Card><CardContent className="p-0">
+                <table className="w-full text-xs">
+                  <thead><tr className="border-b bg-gray-50"><th className="p-2 text-left">Patient</th><th className="p-2 text-left">Order</th><th className="p-2 text-left">WA</th><th className="p-2 text-left">SMS</th><th className="p-2 text-left">Email</th><th className="p-2 text-left">Portal</th><th className="p-2 text-left">Print</th><th className="p-2 text-left">CD</th><th className="p-2 text-left">Counter</th></tr></thead>
+                  <tbody>
+                    {(reportData.deliveries || []).map((d: any) => (
+                      <tr key={d.id} className="border-b">
+                        <td className="p-2">{d.first_name} {d.last_name}</td>
+                        <td className="p-2 font-mono">{d.order_number}</td>
+                        <td className="p-2">{d.patient_whatsapp_sent ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.patient_sms_sent ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.patient_email_sent ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.patient_portal_link_sent ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.report_printed ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.cd_burned ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                        <td className="p-2">{d.counter_collected ? <CheckCircle className="w-3.5 h-3.5 text-green-600" /> : <XCircle className="w-3.5 h-3.5 text-gray-300" />}</td>
+                      </tr>
+                    ))}
+                    {(!reportData.deliveries || reportData.deliveries.length === 0) && <tr><td colSpan={9} className="p-4 text-center text-gray-500">No deliveries for this date.</td></tr>}
+                  </tbody>
+                </table>
+              </CardContent></Card>
+            </div>
+          )}
+
+          {!loading && activeReport === "self-referral" && reportData && (
+            <div className="space-y-3">
+              {reportData.summary && (
+                <div className="grid grid-cols-4 gap-2">
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold">{reportData.summary.total}</p><p className="text-xs text-gray-500">Total</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-green-600">{reportData.summary.approved}</p><p className="text-xs text-gray-500">Approved</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-red-600">{reportData.summary.declined}</p><p className="text-xs text-gray-500">Declined</p></CardContent></Card>
+                  <Card><CardContent className="pt-3 text-center"><p className="text-lg font-bold text-amber-600">{reportData.summary.pending}</p><p className="text-xs text-gray-500">Pending</p></CardContent></Card>
+                </div>
+              )}
+              <Card><CardContent className="p-0">
+                <table className="w-full text-xs">
+                  <thead><tr className="border-b bg-gray-50"><th className="p-2 text-left">Walk-in #</th><th className="p-2 text-left">Patient</th><th className="p-2 text-left">Investigation</th><th className="p-2 text-left">Reason</th><th className="p-2 text-left">Approval</th></tr></thead>
+                  <tbody>
+                    {(reportData.records || []).map((r: any, i: number) => (
+                      <tr key={i} className="border-b"><td className="p-2 font-mono">{r.walkin_number}</td><td className="p-2">{r.first_name} {r.last_name}</td><td className="p-2">{r.investigation_name}</td><td className="p-2">{r.self_referral_reason}</td><td className="p-2"><Badge className={r.radiologist_approval_status === "approved" ? "bg-green-100 text-green-800" : r.radiologist_approval_status === "declined" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}>{r.radiologist_approval_status || "pending"}</Badge></td></tr>
+                    ))}
+                    {(!reportData.records || reportData.records.length === 0) && <tr><td colSpan={5} className="p-4 text-center text-gray-500">No self-referral records.</td></tr>}
+                  </tbody>
+                </table>
+              </CardContent></Card>
+            </div>
+          )}
+
+          {!loading && activeReport === "modality" && reportData && (
+            <div className="space-y-3">
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Orders by Source & Modality</CardTitle></CardHeader>
+                <CardContent className="p-0">
+                  <table className="w-full text-xs">
+                    <thead><tr className="border-b bg-gray-50"><th className="p-2 text-left">Modality</th><th className="p-2 text-left">Source</th><th className="p-2 text-left">Orders</th><th className="p-2 text-left">Completed</th><th className="p-2 text-left">Cancelled</th></tr></thead>
+                    <tbody>
+                      {(reportData.by_source_and_modality || []).map((r: any, i: number) => (
+                        <tr key={i} className="border-b"><td className="p-2"><Badge variant="outline">{r.modality}</Badge></td><td className="p-2">{r.source}</td><td className="p-2 font-medium">{r.order_count}</td><td className="p-2 text-green-600">{r.completed}</td><td className="p-2 text-red-600">{r.cancelled}</td></tr>
+                      ))}
+                      {(!reportData.by_source_and_modality || reportData.by_source_and_modality.length === 0) && <tr><td colSpan={5} className="p-4 text-center text-gray-500">No utilization data.</td></tr>}
+                    </tbody>
+                  </table>
+                </CardContent>
+              </Card>
+              {reportData.slot_utilization?.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-2"><CardTitle className="text-sm">Slot Utilization</CardTitle></CardHeader>
+                  <CardContent className="p-0">
+                    <table className="w-full text-xs">
+                      <thead><tr className="border-b bg-gray-50"><th className="p-2 text-left">Modality</th><th className="p-2 text-left">Pool</th><th className="p-2 text-left">Total</th><th className="p-2 text-left">Booked</th><th className="p-2 text-left">Available</th></tr></thead>
+                      <tbody>{reportData.slot_utilization.map((s: any, i: number) => (
+                        <tr key={i} className="border-b"><td className="p-2">{s.modality}</td><td className="p-2">{s.slot_pool}</td><td className="p-2">{s.total_slots}</td><td className="p-2">{s.booked}</td><td className="p-2">{s.available}</td></tr>
+                      ))}</tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {!loading && (activeReport === "walkin-daily" || activeReport === "corporate") && reportData && (
+            <Card><CardContent className="pt-4">
+              <pre className="text-xs overflow-auto max-h-96">{JSON.stringify(reportData, null, 2)}</pre>
+            </CardContent></Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Radiology() {
   const [activeTab, setActiveTab] = useState("order-queue");
 
@@ -4764,6 +5220,8 @@ export default function Radiology() {
             <TabsTrigger value="reporting" className="text-xs"><Pen className="w-3.5 h-3.5 mr-1" />Reporting</TabsTrigger>
             <TabsTrigger value="delivery" className="text-xs"><Send className="w-3.5 h-3.5 mr-1" />Delivery</TabsTrigger>
             <TabsTrigger value="ipd-workflows" className="text-xs"><BedDouble className="w-3.5 h-3.5 mr-1" />IPD Workflows</TabsTrigger>
+            <TabsTrigger value="billing" className="text-xs"><CreditCard className="w-3.5 h-3.5 mr-1" />Billing</TabsTrigger>
+            <TabsTrigger value="analytics" className="text-xs"><BarChart3 className="w-3.5 h-3.5 mr-1" />Analytics</TabsTrigger>
             <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
             <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
             <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
@@ -4789,6 +5247,8 @@ export default function Radiology() {
         <TabsContent value="reporting"><RadiologistReporting /></TabsContent>
         <TabsContent value="delivery"><ReportDelivery /></TabsContent>
         <TabsContent value="ipd-workflows"><IPDWorkflows /></TabsContent>
+        <TabsContent value="billing"><RadiologyBilling /></TabsContent>
+        <TabsContent value="analytics"><RadiologyAnalytics /></TabsContent>
         <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
         <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
         <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>

@@ -2065,6 +2065,142 @@ router.post("/radiology/reporting/start", requireAuth, async (req: Request, res:
   }
 });
 
+// ==================== STAGE 10: REPORTS & ANALYTICS ====================
+
+router.get("/radiology/reports/walkin-daily-register", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { date, registration_type, modality } = req.query;
+    const filterDate = date || new Date().toISOString().split("T")[0];
+    let conditions = sql`DATE(wr.created_at) = ${filterDate}`;
+    if (registration_type && registration_type !== "all") conditions = sql`${conditions} AND wr.registration_type = ${registration_type}`;
+
+    let query;
+    if (modality && modality !== "all") {
+      query = sql`
+        SELECT wr.walkin_number, wr.registration_type, wr.payment_mode,
+          p.first_name, p.last_name, p.mrn, p.phone,
+          o.order_number, o.investigation_name, o.modality, o.status AS order_status,
+          rob.amount, rob.payment_status, r.status AS report_status
+        FROM walkin_registrations wr
+        JOIN patients p ON p.id = wr.patient_id
+        LEFT JOIN radiology_orders o ON o.walkin_registration_id = wr.id
+        LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id = o.id
+        LEFT JOIN radiology_reports r ON r.order_id = o.id
+        WHERE ${conditions} AND o.modality = ${modality}
+        ORDER BY wr.created_at DESC
+      `;
+    } else {
+      query = sql`
+        SELECT wr.walkin_number, wr.registration_type, wr.payment_mode,
+          p.first_name, p.last_name, p.mrn, p.phone,
+          o.order_number, o.investigation_name, o.modality, o.status AS order_status,
+          rob.amount, rob.payment_status, r.status AS report_status
+        FROM walkin_registrations wr
+        JOIN patients p ON p.id = wr.patient_id
+        LEFT JOIN radiology_orders o ON o.walkin_registration_id = wr.id
+        LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id = o.id
+        LEFT JOIN radiology_reports r ON r.order_id = o.id
+        WHERE ${conditions}
+        ORDER BY wr.created_at DESC
+      `;
+    }
+    const result = await db.execute(query);
+    res.json(result.rows);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/walkin-revenue", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { period, start_date, end_date } = req.query;
+    const endD = (end_date as string) || new Date().toISOString().split("T")[0];
+    let startD = start_date as string;
+    if (!startD) {
+      const d = new Date();
+      if (period === "weekly") d.setDate(d.getDate() - 7);
+      else if (period === "monthly") d.setMonth(d.getMonth() - 1);
+      else d.setDate(d.getDate() - 1);
+      startD = d.toISOString().split("T")[0];
+    }
+    const byType = await db.execute(sql`SELECT wr.registration_type, COUNT(*) AS count, COALESCE(SUM(rob.amount),0) AS total_revenue FROM walkin_registrations wr LEFT JOIN radiology_orders o ON o.walkin_registration_id=wr.id LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id=o.id WHERE DATE(wr.created_at) BETWEEN ${startD} AND ${endD} GROUP BY wr.registration_type ORDER BY total_revenue DESC`);
+    const byPaymentMode = await db.execute(sql`SELECT rob.payment_mode, COUNT(*) AS count, COALESCE(SUM(rob.amount),0) AS total FROM radiology_order_bills rob JOIN radiology_orders o ON o.id=rob.radiology_order_id JOIN walkin_registrations wr ON wr.id=o.walkin_registration_id WHERE DATE(rob.created_at) BETWEEN ${startD} AND ${endD} AND rob.payment_status='paid' GROUP BY rob.payment_mode ORDER BY total DESC`);
+    const dailyTrend = await db.execute(sql`SELECT DATE(wr.created_at) AS date, COUNT(*) AS registrations, COALESCE(SUM(rob.amount),0) AS revenue FROM walkin_registrations wr LEFT JOIN radiology_orders o ON o.walkin_registration_id=wr.id LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id=o.id WHERE DATE(wr.created_at) BETWEEN ${startD} AND ${endD} GROUP BY DATE(wr.created_at) ORDER BY date`);
+    res.json({ by_registration_type: byType.rows, by_payment_mode: byPaymentMode.rows, daily_trend: dailyTrend.rows, period: { start: startD, end: endD } });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/referrer-analytics", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { start_date, end_date } = req.query;
+    const endD = (end_date as string) || new Date().toISOString().split("T")[0];
+    const startD = (start_date as string) || (() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split("T")[0]; })();
+    const topReferrers = await db.execute(sql`SELECT wr.referring_doctor_name, wr.referring_clinic_name, COUNT(*) AS referral_count, COALESCE(SUM(rob.amount),0) AS total_revenue FROM walkin_registrations wr LEFT JOIN radiology_orders o ON o.walkin_registration_id=wr.id LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id=o.id WHERE wr.registration_type='external_referral' AND DATE(wr.created_at) BETWEEN ${startD} AND ${endD} AND wr.referring_doctor_name IS NOT NULL GROUP BY wr.referring_doctor_name, wr.referring_clinic_name ORDER BY referral_count DESC LIMIT 20`);
+    const newReferrers = await db.execute(sql`SELECT DISTINCT wr.referring_doctor_name, wr.referring_clinic_name, MIN(wr.created_at) AS first_referral FROM walkin_registrations wr WHERE wr.registration_type='external_referral' AND wr.referring_doctor_name IS NOT NULL AND DATE_TRUNC('month',wr.created_at)=DATE_TRUNC('month',CURRENT_DATE) GROUP BY wr.referring_doctor_name, wr.referring_clinic_name HAVING MIN(wr.created_at)>=DATE_TRUNC('month',CURRENT_DATE) ORDER BY first_referral DESC`);
+    const breakdown = await db.execute(sql`SELECT wr.referring_doctor_name, o.investigation_name, o.modality, COUNT(*) AS count FROM walkin_registrations wr JOIN radiology_orders o ON o.walkin_registration_id=wr.id WHERE wr.registration_type='external_referral' AND DATE(wr.created_at) BETWEEN ${startD} AND ${endD} AND wr.referring_doctor_name IS NOT NULL GROUP BY wr.referring_doctor_name, o.investigation_name, o.modality ORDER BY count DESC LIMIT 50`);
+    res.json({ top_referrers: topReferrers.rows, new_referrers_this_month: newReferrers.rows, investigation_breakdown: breakdown.rows, period: { start: startD, end: endD } });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/corporate-checkup", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { start_date, end_date, corporate_name } = req.query;
+    const endD = (end_date as string) || new Date().toISOString().split("T")[0];
+    const startD = (start_date as string) || (() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split("T")[0]; })();
+    let corpFilter = sql`wr.registration_type = 'corporate'`;
+    if (corporate_name && corporate_name !== "all") corpFilter = sql`${corpFilter} AND wr.corporate_name = ${corporate_name}`;
+    const companyWise = await db.execute(sql`SELECT wr.corporate_name, COUNT(DISTINCT wr.id) AS employees_examined, COUNT(DISTINCT CASE WHEN o.status IN ('completed','reported') THEN wr.id END) AS completed, COUNT(DISTINCT CASE WHEN o.status NOT IN ('completed','reported','cancelled') THEN wr.id END) AS pending, COALESCE(SUM(rob.amount),0) AS total_billed FROM walkin_registrations wr LEFT JOIN radiology_orders o ON o.walkin_registration_id=wr.id LEFT JOIN radiology_order_bills rob ON rob.radiology_order_id=o.id WHERE ${corpFilter} AND DATE(wr.created_at) BETWEEN ${startD} AND ${endD} GROUP BY wr.corporate_name ORDER BY employees_examined DESC`);
+    const pkgUtil = await db.execute(sql`SELECT wr.corporate_name, o.investigation_name, o.modality, COUNT(*) AS count FROM walkin_registrations wr JOIN radiology_orders o ON o.walkin_registration_id=wr.id WHERE ${corpFilter} AND DATE(wr.created_at) BETWEEN ${startD} AND ${endD} GROUP BY wr.corporate_name, o.investigation_name, o.modality ORDER BY count DESC`);
+    res.json({ company_wise: companyWise.rows, package_utilization: pkgUtil.rows, period: { start: startD, end: endD } });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/walkin-delivery-status", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const filterDate = (req.query.date as string) || new Date().toISOString().split("T")[0];
+    const result = await db.execute(sql`SELECT rd.id, rd.report_id, rd.order_id, p.first_name, p.last_name, p.mrn, p.phone, o.order_number, o.investigation_name, o.modality, wr.walkin_number, wr.registration_type, rd.patient_whatsapp_sent, rd.patient_sms_sent, rd.patient_email_sent, rd.patient_portal_link_sent, rd.report_printed, rd.cd_burned, rd.counter_collected, rd.portal_views, rd.portal_link_url, rd.created_at FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id JOIN patients p ON p.id=rd.patient_id LEFT JOIN walkin_registrations wr ON wr.id=o.walkin_registration_id WHERE DATE(rd.created_at)=${filterDate} ORDER BY rd.created_at DESC`);
+    const summary = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE patient_whatsapp_sent OR patient_sms_sent OR patient_email_sent OR patient_portal_link_sent OR counter_collected) AS delivered, COUNT(*) FILTER (WHERE NOT(patient_whatsapp_sent OR patient_sms_sent OR patient_email_sent OR patient_portal_link_sent OR counter_collected)) AS pending, SUM(portal_views) AS total_portal_views FROM radiology_report_deliveries WHERE DATE(created_at)=${filterDate}`);
+    res.json({ deliveries: result.rows, summary: summary.rows[0], date: filterDate });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/self-referral-audit", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const endD = (req.query.end_date as string) || new Date().toISOString().split("T")[0];
+    const startD = (req.query.start_date as string) || (() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split("T")[0]; })();
+    const result = await db.execute(sql`SELECT wr.walkin_number, wr.self_referral_reason, p.first_name, p.last_name, p.mrn, o.order_number, o.investigation_name, o.modality, o.status AS order_status, wr.radiologist_approval_status, wr.radiologist_approval_notes, wr.created_at FROM walkin_registrations wr JOIN patients p ON p.id=wr.patient_id LEFT JOIN radiology_orders o ON o.walkin_registration_id=wr.id WHERE wr.registration_type='self_referral' AND DATE(wr.created_at) BETWEEN ${startD} AND ${endD} ORDER BY wr.created_at DESC`);
+    const summary = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE radiologist_approval_status='approved') AS approved, COUNT(*) FILTER (WHERE radiologist_approval_status='declined') AS declined, COUNT(*) FILTER (WHERE radiologist_approval_status='pending' OR radiologist_approval_status IS NULL) AS pending FROM walkin_registrations WHERE registration_type='self_referral' AND DATE(created_at) BETWEEN ${startD} AND ${endD}`);
+    res.json({ records: result.rows, summary: summary.rows[0], period: { start: startD, end: endD } });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/daily-register", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const filterDate = (req.query.date as string) || new Date().toISOString().split("T")[0];
+    const result = await db.execute(sql`SELECT o.order_number, o.investigation_name, o.modality, o.source, o.status, o.urgency, p.first_name, p.last_name, p.mrn, p.gender, p.date_of_birth, a.status AS acquisition_status, r.status AS report_status, r.is_critical, rd.patient_whatsapp_sent, rd.patient_sms_sent, rd.counter_collected FROM radiology_orders o JOIN patients p ON p.id=o.patient_id LEFT JOIN radiology_acquisitions a ON a.order_id=o.id LEFT JOIN radiology_reports r ON r.order_id=o.id LEFT JOIN radiology_report_deliveries rd ON rd.order_id=o.id WHERE DATE(o.created_at)=${filterDate} ORDER BY o.created_at DESC`);
+    const summary = await db.execute(sql`SELECT COUNT(*) AS total_orders, COUNT(*) FILTER (WHERE source='opd') AS opd_count, COUNT(*) FILTER (WHERE source='ipd') AS ipd_count, COUNT(*) FILTER (WHERE source LIKE 'walkin%') AS walkin_count, COUNT(*) FILTER (WHERE urgency='stat') AS emergency_count, COUNT(*) FILTER (WHERE status='completed') AS completed_count FROM radiology_orders WHERE DATE(created_at)=${filterDate}`);
+    res.json({ orders: result.rows, summary: summary.rows[0], date: filterDate });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/reports/modality-utilization", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const endD = (req.query.end_date as string) || new Date().toISOString().split("T")[0];
+    const startD = (req.query.start_date as string) || (() => { const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString().split("T")[0]; })();
+    const bySourceAndModality = await db.execute(sql`SELECT o.modality, o.source, COUNT(*) AS order_count, COUNT(*) FILTER (WHERE o.status='completed') AS completed, COUNT(*) FILTER (WHERE o.status='cancelled') AS cancelled FROM radiology_orders o WHERE DATE(o.created_at) BETWEEN ${startD} AND ${endD} GROUP BY o.modality, o.source ORDER BY order_count DESC`);
+    const slotUtil = await db.execute(sql`SELECT rm.modality_name AS modality, rs.slot_pool, COUNT(*) AS total_slots, COUNT(*) FILTER (WHERE rs.status='booked') AS booked, COUNT(*) FILTER (WHERE rs.status='available') AS available, COUNT(*) FILTER (WHERE rs.slot_pool='walkin') AS walkin_pool, COUNT(*) FILTER (WHERE rs.slot_pool='walkin' AND rs.status='booked') AS walkin_booked FROM radiology_slots rs LEFT JOIN radiology_modalities rm ON rm.id=rs.modality_id WHERE rs.slot_date BETWEEN ${startD}::date AND ${endD}::date GROUP BY rm.modality_name, rs.slot_pool ORDER BY total_slots DESC`);
+    const dailyByModality = await db.execute(sql`SELECT DATE(o.created_at) AS date, o.modality, COUNT(*) AS count FROM radiology_orders o WHERE DATE(o.created_at) BETWEEN ${startD} AND ${endD} GROUP BY DATE(o.created_at), o.modality ORDER BY date, count DESC`);
+    res.json({ by_source_and_modality: bySourceAndModality.rows, slot_utilization: slotUtil.rows, daily_by_modality: dailyByModality.rows, period: { start: startD, end: endD } });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/radiology/dashboard/walkin-kpis", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const today = new Date().toISOString().split("T")[0];
+    const kpis = await db.execute(sql`SELECT (SELECT COUNT(*) FROM walkin_registrations WHERE DATE(created_at)=${today}) AS today_registrations, (SELECT COALESCE(SUM(rob.amount),0) FROM radiology_order_bills rob JOIN radiology_orders o ON o.id=rob.radiology_order_id JOIN walkin_registrations wr ON wr.id=o.walkin_registration_id WHERE DATE(rob.paid_at)=${today} AND rob.payment_status='paid') AS today_revenue, (SELECT COUNT(*) FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id WHERE o.walkin_registration_id IS NOT NULL AND DATE(rd.created_at)=${today} AND (rd.patient_whatsapp_sent OR rd.patient_sms_sent OR rd.patient_email_sent OR rd.counter_collected)) AS delivered_today, (SELECT COUNT(*) FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id WHERE o.walkin_registration_id IS NOT NULL AND DATE(rd.created_at)=${today} AND NOT(rd.patient_whatsapp_sent OR rd.patient_sms_sent OR rd.patient_email_sent OR rd.counter_collected)) AS pending_delivery_today`);
+    const topReferrer = await db.execute(sql`SELECT wr.referring_doctor_name, COUNT(*) AS count FROM walkin_registrations wr WHERE DATE(wr.created_at)=${today} AND wr.registration_type='external_referral' AND wr.referring_doctor_name IS NOT NULL GROUP BY wr.referring_doctor_name ORDER BY count DESC LIMIT 1`);
+    res.json({ ...kpis.rows[0], top_referrer_today: topReferrer.rows[0] || null });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
 router.get("/radiology/reports/:id", requireAuth, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -2665,6 +2801,107 @@ router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, async (re
         next_due_at = ${nextDue.toISOString()}, updated_at = NOW()
       WHERE id = ${parseInt(id)} RETURNING *
     `);
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== BILLING GATE ====================
+
+router.get("/radiology/billing/gate/check/:orderId", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { orderId } = req.params;
+    const orderRes = await db.execute(sql`
+      SELECT o.*, p.first_name, p.last_name FROM radiology_orders o
+      LEFT JOIN patients p ON p.id = o.patient_id
+      WHERE o.id = ${parseInt(orderId)}
+    `);
+    if (!orderRes.rows[0]) return res.status(404).json({ error: "Order not found" });
+    const order: any = orderRes.rows[0];
+
+    if (order.source === "ipd") {
+      return res.json({ access_granted: true, reason: "IPD - auto-cleared", source: "ipd" });
+    }
+    if (order.is_emergency) {
+      return res.json({ access_granted: true, reason: "Emergency - immediate access", source: "emergency" });
+    }
+
+    const billRes = await db.execute(sql`
+      SELECT * FROM radiology_order_bills WHERE radiology_order_id = ${parseInt(orderId)} AND (payment_status = 'paid' OR payment_status = 'confirmed') LIMIT 1
+    `);
+    if (billRes.rows[0]) {
+      return res.json({ access_granted: true, reason: "Payment confirmed", source: order.source, bill: billRes.rows[0] });
+    }
+
+    res.json({ access_granted: false, reason: order.source === "walkin_external" || order.source === "walkin_self" ? "Please pay at radiology reception counter" : "Payment pending at billing counter", source: order.source });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/billing/walkin/collect-payment", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { order_id, patient_id, amount, payment_mode } = req.body;
+    const payment_reference = req.body.payment_reference ?? null;
+    const walkin_registration_id = req.body.walkin_registration_id ?? null;
+    const notesVal = req.body.notes ?? null;
+    const cashierId = (req as any).user?.id ?? null;
+    const receiptNum = `RCT${Date.now()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_order_bills (bill_id, radiology_order_id, patient_id, walkin_registration_id, amount, payment_mode, payment_reference, payment_status, counter, receipt_number, cashier_id, notes, paid_at, investigations)
+      VALUES (NULL, ${order_id}, ${patient_id}, ${walkin_registration_id}, ${amount}, ${payment_mode}, ${payment_reference}, 'paid', 'radiology_reception', ${receiptNum}, ${cashierId}, ${notesVal}, NOW(), '[]'::jsonb)
+      RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'scheduled' WHERE id = ${order_id} AND status = 'pending'`);
+
+    res.json({ ...result.rows[0], receipt_number: receiptNum });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/billing/corporate/post-charge", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { corporate_account_id, amount, order_id, patient_id } = req.body;
+    const employee_id = req.body.employee_id ?? null;
+    const notesVal = req.body.notes ?? null;
+    const userId = (req as any).user?.id ?? null;
+    const receiptNum = `CORP${Date.now()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_order_bills (bill_id, radiology_order_id, patient_id, amount, payment_mode, payment_status, counter, receipt_number, cashier_id, corporate_account_id, employee_id, notes, paid_at, investigations)
+      VALUES (NULL, ${order_id}, ${patient_id}, ${amount}, 'corporate', 'paid', 'radiology_reception', ${receiptNum}, ${userId}, ${corporate_account_id}, ${employee_id}, ${notesVal}, NOW(), '[]'::jsonb)
+      RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'scheduled' WHERE id = ${order_id} AND status = 'pending'`);
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/tpa/walkin/claim/create", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { order_id, tpa_id, patient_id } = req.body;
+    const auth_number = req.body.auth_number ?? null;
+    const amount = req.body.amount ?? 0;
+    const notesVal = req.body.notes ?? null;
+    const userId = (req as any).user?.id ?? null;
+    const receiptNum = `TPA${Date.now()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_order_bills (bill_id, radiology_order_id, patient_id, amount, payment_mode, payment_status, counter, receipt_number, cashier_id, tpa_id, tpa_auth_number, notes, paid_at, investigations)
+      VALUES (NULL, ${order_id}, ${patient_id}, ${amount}, 'tpa', 'pending_tpa', 'radiology_reception', ${receiptNum}, ${userId}, ${tpa_id}, ${auth_number}, ${notesVal}, NOW(), '[]'::jsonb)
+      RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'scheduled' WHERE id = ${order_id} AND status = 'pending'`);
 
     res.json(result.rows[0]);
   } catch (err: any) {
