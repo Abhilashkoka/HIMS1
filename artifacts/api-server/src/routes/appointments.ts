@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { db, appointmentsTable, patientsTable, doctorsTable, activityLogTable, opdQueueTable } from "@workspace/db";
+import { updateCheckupServiceByOrder } from "./health-checkup-billing";
 import {
   ListAppointmentsQueryParams,
   ListAppointmentsResponse,
@@ -140,6 +141,10 @@ router.patch("/appointments/:id", async (req, res): Promise<void> => {
   if (!appointment) {
     res.status(404).json({ error: "Appointment not found" });
     return;
+  }
+
+  if (parsed.data.status === "completed") {
+    updateCheckupServiceByOrder(params.data.id, "OPD").catch(() => {});
   }
 
   res.json(UpdateAppointmentResponse.parse(appointment));

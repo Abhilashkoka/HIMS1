@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql } from "drizzle-orm";
 import { db, labReportsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
+import { updateCheckupServiceByOrder } from "./health-checkup-billing";
 import {
   ListLabReportsQueryParams,
   ListLabReportsResponse,
@@ -138,6 +139,10 @@ router.patch("/lab-reports/:id", async (req, res): Promise<void> => {
   if (!report) {
     res.status(404).json({ error: "Lab report not found" });
     return;
+  }
+
+  if (parsed.data.status === "completed") {
+    updateCheckupServiceByOrder(params.data.id, report.testCategory || "lab").catch(() => {});
   }
 
   res.json(UpdateLabReportResponse.parse(report));

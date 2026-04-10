@@ -147,5 +147,39 @@ export const radiologyOrderBillsTable = pgTable("radiology_order_bills", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const healthCheckupBillsTable = pgTable("health_checkup_bills", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().default(1),
+  branchId: integer("branch_id"),
+  billId: integer("bill_id").notNull().references(() => patientBillsTable.id),
+  packageId: integer("package_id").notNull(),
+  patientId: integer("patient_id").notNull().references(() => patientsTable.id),
+  servicesUnlocked: jsonb("services_unlocked").notNull().$type<Array<{
+    serviceType: string;
+    serviceId: number | null;
+    serviceName: string;
+    serviceRateId: number | null;
+    department: string;
+    rate: number;
+    status: "unlocked" | "completed";
+    completedAt: string | null;
+    linkedOrderId: number | null;
+  }>>(),
+  reportStatus: varchar("report_status", { length: 30 }).notNull().default("pending"),
+  reportGeneratedAt: timestamp("report_generated_at", { withTimezone: true }),
+  validFrom: timestamp("valid_from", { withTimezone: true }).notNull().defaultNow(),
+  validUntil: timestamp("valid_until", { withTimezone: true }).notNull(),
+  completionPercentage: integer("completion_percentage").notNull().default(0),
+  totalServices: integer("total_services").notNull().default(0),
+  completedServices: integer("completed_services").notNull().default(0),
+  packageName: varchar("package_name", { length: 300 }).notNull(),
+  packageRate: decimal("package_rate", { precision: 12, scale: 2 }).notNull().default("0"),
+  individualTotal: decimal("individual_total", { precision: 12, scale: 2 }).notNull().default("0"),
+  savings: decimal("savings", { precision: 12, scale: 2 }).notNull().default("0"),
+  createdBy: integer("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const insertPatientBillSchema = createInsertSchema(patientBillsTable).omit({ id: true, createdAt: true, lastUpdatedAt: true });
 export const insertPaymentReceiptSchema = createInsertSchema(paymentReceiptsTable).omit({ id: true, createdAt: true });

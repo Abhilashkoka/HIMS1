@@ -99,7 +99,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -115,6 +115,9 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "advance-rules", label: "Advance Deposit Rules", icon: CreditCard },
   { id: "surgery-rules", label: "Surgery Advance Rules", icon: Scissors },
   { id: "packages", label: "Health Checkup Packages", icon: PackageCheck },
+  { id: "hc-billing", label: "HC Billing", icon: PackageCheck },
+  { id: "hc-tracker", label: "HC Tracker", icon: CheckCircle },
+  { id: "hc-reports", label: "HC Reports", icon: FileText },
   { id: "tax", label: "GST / Tax Config", icon: BarChart3 },
   { id: "payment-gate", label: "Payment Gate", icon: ShieldCheck },
   { id: "rate-history", label: "Rate History", icon: History },
@@ -226,6 +229,9 @@ export default function Billing() {
       {activeTab === "advance-rules" && <AdvanceDepositRules />}
       {activeTab === "surgery-rules" && <SurgeryAdvanceRules />}
       {activeTab === "packages" && <HealthCheckupPackages />}
+      {activeTab === "hc-billing" && <HealthCheckupBilling />}
+      {activeTab === "hc-tracker" && <HealthCheckupTracker />}
+      {activeTab === "hc-reports" && <HealthCheckupReports />}
       {activeTab === "tax" && <TaxConfiguration />}
       {activeTab === "payment-gate" && <PaymentGate />}
       {activeTab === "rate-history" && <RateHistoryView />}
@@ -3476,5 +3482,780 @@ function OTAdvanceTracker() {
         </Dialog>
       )}
     </>
+  );
+}
+
+
+function HealthCheckupBilling() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [patientSearch, setPatientSearch] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [selectedPackage, setSelectedPackage] = useState<any>(null);
+  const [showPayDialog, setShowPayDialog] = useState(false);
+  const [createdBill, setCreatedBill] = useState<any>(null);
+  const [paymentMode, setPaymentMode] = useState("cash");
+
+  const { data: patients = [] } = useQuery({
+    queryKey: ["patients-search-hc", patientSearch],
+    queryFn: () => patientSearch.length >= 2 ? apiFetch(`/patients?search=${encodeURIComponent(patientSearch)}`) : Promise.resolve([]),
+    enabled: patientSearch.length >= 2,
+  });
+
+  const { data: packages = [] } = useQuery({
+    queryKey: ["health-checkup-packages"],
+    queryFn: () => apiFetch("/billing/config/packages"),
+  });
+
+  const { data: allRates = [] } = useQuery({
+    queryKey: ["billing-rates-all"],
+    queryFn: () => apiFetch("/billing/config/rates"),
+  });
+
+  const createBillMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/health-checkup", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (data) => {
+      setCreatedBill(data);
+      setShowPayDialog(true);
+      toast({ title: "Health checkup bill created" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const payMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/payments", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      toast({ title: "Payment recorded successfully" });
+      qc.invalidateQueries({ queryKey: ["hc-bills"] });
+      setShowPayDialog(false);
+      setSelectedPackage(null);
+      setSelectedPatient(null);
+      setCreatedBill(null);
+    },
+    onError: (err: Error) => toast({ title: "Payment error", description: err.message, variant: "destructive" }),
+  });
+
+  const unlockMutation = useMutation({
+    mutationFn: (checkupId: number) => apiFetch(`/billing/health-checkup/unlock-all/${checkupId}`, { method: "POST" }),
+    onSuccess: (data) => {
+      toast({ title: `${data.ordersCreated?.length || 0} service orders created` });
+      qc.invalidateQueries({ queryKey: ["hc-bills"] });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function getServiceNames(serviceIds: number[]) {
+    return serviceIds.map((id) => {
+      const rate = allRates.find((r: any) => r.id === id);
+      return rate ? { ...rate, selected: true } : null;
+    }).filter(Boolean);
+  }
+
+  function handleCreateBill() {
+    if (!selectedPatient || !selectedPackage) return;
+    createBillMutation.mutate({ patientId: selectedPatient.id, packageId: selectedPackage.id });
+  }
+
+  function handlePayAndUnlock() {
+    if (!createdBill?.bill) return;
+    payMutation.mutate({
+      billId: createdBill.bill.id,
+      payments: [{ amount: Number(createdBill.bill.net_amount), paymentMode }],
+    }, {
+      onSuccess: () => {
+        unlockMutation.mutate(createdBill.id);
+      },
+    });
+  }
+
+  const individualTotal = selectedPackage
+    ? (selectedPackage.includedServices || []).reduce((sum: number, svcId: number) => {
+        const rate = allRates.find((r: any) => r.id === svcId);
+        return sum + (rate ? Number(rate.baseRate) : 0);
+      }, 0)
+    : 0;
+
+  const packageRate = selectedPackage ? Number(selectedPackage.packageRate) : 0;
+  const savingsAmount = individualTotal - packageRate;
+  const savingsPercent = individualTotal > 0 ? Math.round((savingsAmount / individualTotal) * 100) : 0;
+
+  return (
+    <>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-1 space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-lg">Select Patient</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="relative">
+                <Search className="h-4 w-4 absolute left-3 top-3 text-muted-foreground" />
+                <Input
+                  placeholder="Search by name, MRN, phone..."
+                  className="pl-9"
+                  value={patientSearch}
+                  onChange={(e) => { setPatientSearch(e.target.value); setSelectedPatient(null); }}
+                />
+              </div>
+              {patients.length > 0 && !selectedPatient && (
+                <div className="mt-2 border rounded max-h-48 overflow-y-auto">
+                  {(Array.isArray(patients) ? patients : []).map((p: any) => (
+                    <button
+                      key={p.id}
+                      className="w-full text-left px-3 py-2 hover:bg-muted text-sm border-b last:border-b-0"
+                      onClick={() => { setSelectedPatient(p); setPatientSearch(""); }}
+                    >
+                      <span className="font-medium">{p.firstName} {p.lastName}</span>
+                      <span className="text-muted-foreground ml-2">MRN: {p.mrn}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedPatient && (
+                <div className="mt-3 p-3 bg-muted rounded-md">
+                  <div className="flex justify-between items-center">
+                    <div>
+                      <p className="font-semibold">{selectedPatient.firstName} {selectedPatient.lastName}</p>
+                      <p className="text-sm text-muted-foreground">MRN: {selectedPatient.mrn} | Phone: {selectedPatient.phone || "--"}</p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => setSelectedPatient(null)}>
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {selectedPackage && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-lg">Billing Summary</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Package</span>
+                  <span className="font-medium">{selectedPackage.packageName}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Individual Total</span>
+                  <span className="line-through text-muted-foreground">{formatCurrency(individualTotal)}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Package Price</span>
+                  <span className="font-bold text-lg">{formatCurrency(packageRate)}</span>
+                </div>
+                {savingsAmount > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-green-600">You Save</span>
+                    <span className="text-green-600 font-semibold">{formatCurrency(savingsAmount)} ({savingsPercent}%)</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Validity</span>
+                  <span>{selectedPackage.validForDays || 7} days</span>
+                </div>
+                <Button
+                  className="w-full mt-2"
+                  onClick={handleCreateBill}
+                  disabled={!selectedPatient || createBillMutation.isPending}
+                >
+                  {createBillMutation.isPending ? "Creating..." : "Generate Bill"}
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+
+        <div className="lg:col-span-2">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-lg">Available Packages</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {packages.filter((p: any) => p.isActive).map((pkg: any) => {
+                  const svcs = getServiceNames(pkg.includedServices || []);
+                  const indTotal = svcs.reduce((sum: number, s: any) => sum + Number(s.baseRate), 0);
+                  const pkgRate = Number(pkg.packageRate);
+                  const save = indTotal - pkgRate;
+                  const isSelected = selectedPackage?.id === pkg.id;
+
+                  return (
+                    <Card
+                      key={pkg.id}
+                      className={`cursor-pointer transition-all ${isSelected ? "ring-2 ring-primary" : "hover:shadow-md"}`}
+                      onClick={() => setSelectedPackage(isSelected ? null : pkg)}
+                    >
+                      <CardContent className="p-4">
+                        <div className="flex justify-between items-start mb-2">
+                          <div>
+                            <h3 className="font-semibold">{pkg.packageName}</h3>
+                            <span className="text-xs font-mono text-muted-foreground">{pkg.packageCode}</span>
+                          </div>
+                          {isSelected && <CheckCircle className="h-5 w-5 text-primary" />}
+                        </div>
+                        <p className="text-sm text-muted-foreground mb-3">{pkg.description || "Health checkup package"}</p>
+
+                        <div className="space-y-1 mb-3 max-h-32 overflow-y-auto">
+                          {svcs.map((s: any, idx: number) => (
+                            <div key={idx} className="flex justify-between text-xs">
+                              <span className="flex items-center gap-1">
+                                <CheckCircle className="h-3 w-3 text-green-500" />
+                                {s.serviceName}
+                              </span>
+                              <span className="text-muted-foreground">{formatCurrency(s.baseRate)}</span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="border-t pt-2 space-y-1">
+                          <div className="flex justify-between text-sm">
+                            <span className="text-muted-foreground">Individual Total</span>
+                            <span className="line-through text-muted-foreground">{formatCurrency(indTotal)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="font-semibold">Package Price</span>
+                            <span className="font-bold text-lg">{formatCurrency(pkgRate)}</span>
+                          </div>
+                          {save > 0 && (
+                            <Badge variant="secondary" className="bg-green-100 text-green-700">
+                              Save {formatCurrency(save)} ({Math.round((save / indTotal) * 100)}%)
+                            </Badge>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      <Dialog open={showPayDialog} onOpenChange={setShowPayDialog}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Process Payment & Unlock Services</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            {createdBill && (
+              <>
+                <div className="bg-muted p-3 rounded-md space-y-1">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Bill Number</span>
+                    <span className="font-mono">{createdBill.bill?.bill_number}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Patient</span>
+                    <span>{createdBill.patient_name}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Package</span>
+                    <span>{createdBill.packageName}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold">
+                    <span>Amount Due</span>
+                    <span>{formatCurrency(createdBill.bill?.net_amount || 0)}</span>
+                  </div>
+                </div>
+                <div>
+                  <Label>Payment Mode</Label>
+                  <Select value={paymentMode} onValueChange={setPaymentMode}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="cash">Cash</SelectItem>
+                      <SelectItem value="card">Card</SelectItem>
+                      <SelectItem value="upi">UPI</SelectItem>
+                      <SelectItem value="bank_transfer">Bank Transfer</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  className="w-full"
+                  onClick={handlePayAndUnlock}
+                  disabled={payMutation.isPending || unlockMutation.isPending}
+                >
+                  {payMutation.isPending ? "Processing Payment..." : unlockMutation.isPending ? "Unlocking Services..." : `Pay ${formatCurrency(createdBill.bill?.net_amount || 0)} & Unlock All Services`}
+                </Button>
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function HealthCheckupTracker() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedCheckup, setSelectedCheckup] = useState<any>(null);
+
+  const { data: checkupData, isLoading } = useQuery({
+    queryKey: ["hc-bills", statusFilter],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      return apiFetch(`/billing/health-checkup?${params}`);
+    },
+  });
+
+  const checkups = checkupData?.checkups || [];
+
+  const updateServiceMutation = useMutation({
+    mutationFn: ({ checkupId, serviceIndex, status }: { checkupId: number; serviceIndex: number; status: string }) =>
+      apiFetch(`/billing/health-checkup/${checkupId}/service-status`, {
+        method: "PATCH",
+        body: JSON.stringify({ serviceIndex, status }),
+      }),
+    onSuccess: () => {
+      toast({ title: "Service status updated" });
+      qc.invalidateQueries({ queryKey: ["hc-bills"] });
+      if (selectedCheckup) {
+        apiFetch(`/billing/health-checkup/${selectedCheckup.id}`).then(setSelectedCheckup);
+      }
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function getProgressColor(pct: number) {
+    if (pct === 100) return "bg-green-500";
+    if (pct >= 50) return "bg-blue-500";
+    if (pct > 0) return "bg-yellow-500";
+    return "bg-gray-300";
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Health Checkup Progress Tracker</CardTitle>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Checkups</SelectItem>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="completed">Completed</SelectItem>
+                <SelectItem value="expired">Expired</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {isLoading ? (
+            <p className="text-center text-muted-foreground py-8">Loading...</p>
+          ) : checkups.length === 0 ? (
+            <p className="text-center text-muted-foreground py-8">No health checkup bills found</p>
+          ) : (
+            <div className="space-y-3">
+              {checkups.map((c: any) => {
+                const services = (typeof c.services_unlocked === 'string' ? JSON.parse(c.services_unlocked) : c.services_unlocked) || [];
+                const pct = c.completion_percentage || 0;
+                const isExpired = new Date(c.valid_until) < new Date();
+
+                return (
+                  <Card
+                    key={c.id}
+                    className={`cursor-pointer hover:shadow-md transition-all ${isExpired ? "opacity-60" : ""}`}
+                    onClick={() => setSelectedCheckup(c)}
+                  >
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between mb-2">
+                        <div>
+                          <h3 className="font-semibold">{c.patient_name}</h3>
+                          <span className="text-xs text-muted-foreground">MRN: {c.patient_mrn} | Bill: {c.bill_number}</span>
+                        </div>
+                        <div className="text-right">
+                          <Badge variant={pct === 100 ? "default" : isExpired ? "destructive" : "secondary"}>
+                            {pct === 100 ? "Completed" : isExpired ? "Expired" : `${pct}%`}
+                          </Badge>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Valid until: {formatDate(c.valid_until)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mb-2">
+                        <div className="flex justify-between text-xs text-muted-foreground mb-1">
+                          <span>{c.package_name}</span>
+                          <span>{c.completed_services}/{c.total_services} services</span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-2">
+                          <div className={`${getProgressColor(pct)} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+
+                      <div className="flex gap-1 flex-wrap">
+                        {services.map((svc: any, idx: number) => (
+                          <Badge
+                            key={idx}
+                            variant={svc.status === "completed" ? "default" : "outline"}
+                            className={`text-xs ${svc.status === "completed" ? "bg-green-100 text-green-800" : ""}`}
+                          >
+                            {svc.status === "completed" ? <CheckCircle className="h-3 w-3 mr-1" /> : <Clock className="h-3 w-3 mr-1" />}
+                            {svc.serviceName}
+                          </Badge>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {selectedCheckup && (
+        <Dialog open={!!selectedCheckup} onOpenChange={() => setSelectedCheckup(null)}>
+          <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Checkup Details — {selectedCheckup.patient_name}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Package</p>
+                  <p className="font-semibold">{selectedCheckup.package_name}</p>
+                </div>
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Payment</p>
+                  <p className="font-semibold">{formatCurrency(selectedCheckup.package_rate)} <Badge variant={selectedCheckup.payment_status === "paid" ? "default" : "secondary"} className="ml-1">{selectedCheckup.payment_status}</Badge></p>
+                </div>
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Progress</p>
+                  <p className="font-semibold">{selectedCheckup.completed_services}/{selectedCheckup.total_services} ({selectedCheckup.completion_percentage}%)</p>
+                </div>
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Valid Until</p>
+                  <p className="font-semibold">{formatDate(selectedCheckup.valid_until)}</p>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="font-semibold mb-2">Services Checklist</h4>
+                <div className="space-y-2">
+                  {((typeof selectedCheckup.services_unlocked === 'string' ? JSON.parse(selectedCheckup.services_unlocked) : selectedCheckup.services_unlocked) || []).map((svc: any, idx: number) => (
+                    <div key={idx} className="flex items-center justify-between border rounded-md p-3">
+                      <div className="flex items-center gap-3">
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${svc.status === "completed" ? "bg-green-100 text-green-600" : "bg-gray-100 text-gray-400"}`}>
+                          {svc.status === "completed" ? <CheckCircle className="h-5 w-5" /> : <Clock className="h-5 w-5" />}
+                        </div>
+                        <div>
+                          <p className="font-medium text-sm">{svc.serviceName}</p>
+                          <p className="text-xs text-muted-foreground">
+                            <Badge variant="outline" className="text-xs mr-1">{svc.department}</Badge>
+                            {formatCurrency(svc.rate)}
+                            {svc.completedAt && ` — Completed: ${formatDate(svc.completedAt)}`}
+                          </p>
+                        </div>
+                      </div>
+                      {svc.status !== "completed" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateServiceMutation.mutate({
+                              checkupId: selectedCheckup.id,
+                              serviceIndex: idx,
+                              status: "completed",
+                            });
+                          }}
+                        >
+                          Mark Complete
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {selectedCheckup.savings && Number(selectedCheckup.savings) > 0 && (
+                <div className="bg-green-50 p-3 rounded-md">
+                  <p className="text-sm text-green-700">
+                    Patient saved <span className="font-bold">{formatCurrency(selectedCheckup.savings)}</span> with this package
+                    (Individual total: {formatCurrency(selectedCheckup.individual_total)} vs Package: {formatCurrency(selectedCheckup.package_rate)})
+                  </p>
+                </div>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+
+function HealthCheckupReports() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [selectedReport, setSelectedReport] = useState<any>(null);
+
+  const { data: checkupData, isLoading } = useQuery({
+    queryKey: ["hc-bills", "all"],
+    queryFn: () => apiFetch("/billing/health-checkup"),
+  });
+
+  const allCheckups = checkupData?.checkups || [];
+  const readyForReport = allCheckups.filter((c: any) => c.completion_percentage === 100);
+  const reportGenerated = allCheckups.filter((c: any) => c.report_status === "generated");
+  const pending = readyForReport.filter((c: any) => c.report_status !== "generated");
+
+  const generateReportMutation = useMutation({
+    mutationFn: (checkupId: number) =>
+      apiFetch(`/billing/health-checkup/${checkupId}/generate-report`, { method: "POST" }),
+    onSuccess: (data) => {
+      setSelectedReport(data);
+      toast({ title: "Report compiled successfully" });
+      qc.invalidateQueries({ queryKey: ["hc-bills"] });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-3">
+        <Card>
+          <CardContent className="p-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 text-yellow-500" />
+              <span className="text-xs text-muted-foreground">Pending Compilation</span>
+            </div>
+            <p className="text-xl font-semibold mt-1">{pending.length}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="h-4 w-4 text-green-500" />
+              <span className="text-xs text-muted-foreground">Reports Generated</span>
+            </div>
+            <p className="text-xl font-semibold mt-1">{reportGenerated.length}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-3">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-blue-500" />
+              <span className="text-xs text-muted-foreground">Total Completed</span>
+            </div>
+            <p className="text-xl font-semibold mt-1">{readyForReport.length}</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {pending.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg">Pending Report Compilation</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>MRN</TableHead>
+                  <TableHead>Package</TableHead>
+                  <TableHead>Services</TableHead>
+                  <TableHead>Completed</TableHead>
+                  <TableHead></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pending.map((c: any) => (
+                  <TableRow key={c.id}>
+                    <TableCell className="font-medium">{c.patient_name}</TableCell>
+                    <TableCell className="font-mono text-xs">{c.patient_mrn}</TableCell>
+                    <TableCell>{c.package_name}</TableCell>
+                    <TableCell>{c.total_services}</TableCell>
+                    <TableCell>{formatDate(c.updated_at)}</TableCell>
+                    <TableCell>
+                      <Button
+                        size="sm"
+                        onClick={() => generateReportMutation.mutate(c.id)}
+                        disabled={generateReportMutation.isPending}
+                      >
+                        <FileText className="h-3.5 w-3.5 mr-1" />
+                        Compile Report
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {reportGenerated.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg">Generated Reports</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>MRN</TableHead>
+                  <TableHead>Package</TableHead>
+                  <TableHead>Report Status</TableHead>
+                  <TableHead>Generated At</TableHead>
+                  <TableHead></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {reportGenerated.map((c: any) => (
+                  <TableRow key={c.id}>
+                    <TableCell className="font-medium">{c.patient_name}</TableCell>
+                    <TableCell className="font-mono text-xs">{c.patient_mrn}</TableCell>
+                    <TableCell>{c.package_name}</TableCell>
+                    <TableCell><Badge variant="default" className="bg-green-100 text-green-800">Generated</Badge></TableCell>
+                    <TableCell>{formatDate(c.report_generated_at)}</TableCell>
+                    <TableCell>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => generateReportMutation.mutate(c.id)}
+                        disabled={generateReportMutation.isPending}
+                      >
+                        <Eye className="h-3.5 w-3.5 mr-1" />
+                        View
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedReport && (
+        <Dialog open={!!selectedReport} onOpenChange={() => setSelectedReport(null)}>
+          <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Consolidated Health Checkup Report</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4" id="hc-report-content">
+              <div className="text-center border-b pb-4">
+                <h2 className="text-xl font-bold">Health Checkup Report</h2>
+                <p className="text-muted-foreground">Generated: {new Date(selectedReport.generatedAt).toLocaleString("en-IN")}</p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Patient</p>
+                  <p className="font-semibold">{selectedReport.patient?.name}</p>
+                  <p className="text-sm">MRN: {selectedReport.patient?.mrn}</p>
+                </div>
+                <div className="bg-muted p-3 rounded-md">
+                  <p className="text-xs text-muted-foreground">Package</p>
+                  <p className="font-semibold">{selectedReport.packageName}</p>
+                  <p className="text-sm">Rate: {formatCurrency(selectedReport.packageRate)}</p>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="font-semibold mb-2">Services Summary</h3>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Service</TableHead>
+                      <TableHead>Department</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Completed</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(selectedReport.services || []).map((svc: any, idx: number) => (
+                      <TableRow key={idx}>
+                        <TableCell className="font-medium">{svc.serviceName}</TableCell>
+                        <TableCell><Badge variant="outline">{svc.department}</Badge></TableCell>
+                        <TableCell>
+                          <Badge variant={svc.status === "completed" ? "default" : "secondary"}>
+                            {svc.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>{svc.completedAt ? formatDate(svc.completedAt) : "--"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {selectedReport.labReports?.length > 0 && (
+                <div>
+                  <h3 className="font-semibold mb-2">Lab Reports ({selectedReport.labReports.length})</h3>
+                  {selectedReport.labReports.map((report: any, idx: number) => (
+                    <Card key={idx} className="mb-2">
+                      <CardContent className="p-3">
+                        <div className="flex justify-between">
+                          <span className="font-medium">{report.test_name}</span>
+                          <Badge variant={report.status === "completed" ? "default" : "secondary"}>{report.status}</Badge>
+                        </div>
+                        {report.results && <p className="text-sm text-muted-foreground mt-1">Result: {typeof report.results === 'object' ? JSON.stringify(report.results) : report.results}</p>}
+                        {report.remarks && <p className="text-sm text-muted-foreground">Remarks: {report.remarks}</p>}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+
+              {selectedReport.radiologyReports?.length > 0 && (
+                <div>
+                  <h3 className="font-semibold mb-2">Radiology Reports ({selectedReport.radiologyReports.length})</h3>
+                  {selectedReport.radiologyReports.map((report: any, idx: number) => (
+                    <Card key={idx} className="mb-2">
+                      <CardContent className="p-3">
+                        <div className="flex justify-between">
+                          <span className="font-medium">{report.test_name}</span>
+                          <Badge variant={report.status === "completed" ? "default" : "secondary"}>{report.status}</Badge>
+                        </div>
+                        {report.results && <p className="text-sm text-muted-foreground mt-1">Findings: {typeof report.results === 'object' ? JSON.stringify(report.results) : report.results}</p>}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+
+              {selectedReport.consultationNotes?.length > 0 && (
+                <div>
+                  <h3 className="font-semibold mb-2">Consultation Notes ({selectedReport.consultationNotes.length})</h3>
+                  {selectedReport.consultationNotes.map((note: any, idx: number) => (
+                    <Card key={idx} className="mb-2">
+                      <CardContent className="p-3">
+                        <div className="flex justify-between">
+                          <span className="font-medium">Consultation</span>
+                          <Badge variant={note.status === "completed" ? "default" : "secondary"}>{note.status}</Badge>
+                        </div>
+                        {note.notes && <p className="text-sm text-muted-foreground mt-1">{note.notes}</p>}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t pt-4">
+                <Button variant="outline" onClick={() => setSelectedReport(null)}>Close</Button>
+                <Button onClick={() => {
+                  window.print();
+                }}>
+                  <Printer className="h-4 w-4 mr-1" /> Print Report
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
   );
 }
