@@ -15,6 +15,7 @@ import {
   Syringe, BrainCircuit, Building2, Users, AlertTriangle, FileText, Radiation,
   UserPlus, ClipboardList, CheckCircle, XCircle, Clock, Phone, Calendar,
   Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
+  LayoutList, PlusCircle, CalendarClock, CalendarCheck,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -1947,8 +1948,875 @@ function PendingApprovals() {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════
+// STAGE 3: Order Management
+// ═══════════════════════════════════════════════════════════════
+
+const SOURCE_LABELS: Record<string,string> = {
+  OPD: "OPD", IPD: "IPD", emergency: "Emergency", day_care: "Day Care",
+  walkin_external: "Walk-in External", walkin_self: "Walk-in Self",
+  walkin_corporate: "Corporate", walkin_insurance: "Insurance", walkin_camp: "Camp",
+  health_checkup: "Health Checkup"
+};
+const SOURCE_COLORS: Record<string,string> = {
+  OPD: "bg-blue-100 text-blue-800", IPD: "bg-purple-100 text-purple-800",
+  emergency: "bg-red-100 text-red-800", walkin_external: "bg-orange-100 text-orange-800",
+  walkin_self: "bg-amber-100 text-amber-800", walkin_corporate: "bg-teal-100 text-teal-800",
+  walkin_insurance: "bg-cyan-100 text-cyan-800", walkin_camp: "bg-green-100 text-green-800",
+  health_checkup: "bg-indigo-100 text-indigo-800", day_care: "bg-pink-100 text-pink-800"
+};
+const STATUS_LABELS: Record<string,string> = {
+  prescribed: "Prescribed", awaiting_radiologist_approval: "Awaiting Approval",
+  payment_pending: "Payment Pending", slot_booking: "Slot Booking", scheduled: "Scheduled",
+  checked_in: "Checked In", preparation: "Preparation", in_progress: "In Progress",
+  images_acquired: "Images Acquired", report_pending: "Report Pending", report_draft: "Draft Report",
+  report_finalized: "Finalized", report_amended: "Amended", cancelled: "Cancelled"
+};
+const STATUS_COLORS: Record<string,string> = {
+  prescribed: "bg-gray-100 text-gray-700", awaiting_radiologist_approval: "bg-amber-100 text-amber-800",
+  payment_pending: "bg-yellow-100 text-yellow-800", slot_booking: "bg-blue-100 text-blue-700",
+  scheduled: "bg-indigo-100 text-indigo-800", checked_in: "bg-green-100 text-green-700",
+  preparation: "bg-cyan-100 text-cyan-800", in_progress: "bg-teal-100 text-teal-800",
+  images_acquired: "bg-emerald-100 text-emerald-800", report_pending: "bg-orange-100 text-orange-800",
+  report_draft: "bg-violet-100 text-violet-800", report_finalized: "bg-green-200 text-green-900",
+  report_amended: "bg-lime-100 text-lime-800", cancelled: "bg-red-100 text-red-800"
+};
+const URGENCY_COLORS: Record<string,string> = {
+  routine: "bg-gray-50 text-gray-600", urgent: "bg-orange-100 text-orange-700",
+  emergency: "bg-red-100 text-red-700", STAT: "bg-red-200 text-red-900"
+};
+
+function OrderDashboard() {
+  const [stats, setStats] = useState<any>(null);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [filters, setFilters] = useState({ status: "all", source: "all", urgency: "all", date: "" });
+  const [selectedOrder, setSelectedOrder] = useState<any>(null);
+  const [paymentModal, setPaymentModal] = useState<any>(null);
+  const [payForm, setPayForm] = useState({ amount: "", payment_mode: "cash", payment_reference: "" });
+  const [loading, setLoading] = useState(false);
+
+  const loadStats = useCallback(async () => {
+    try { const s = await apiFetch("/radiology/orders/stats/summary"); setStats(s); } catch {}
+  }, []);
+
+  const loadOrders = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (filters.status !== "all") params.set("status", filters.status);
+      if (filters.source !== "all") params.set("source", filters.source);
+      if (filters.urgency !== "all") params.set("urgency", filters.urgency);
+      if (filters.date) params.set("date", filters.date);
+      const data = await apiFetch(`/radiology/orders?${params}`);
+      setOrders(data.orders || []); setTotal(data.total || 0);
+    } catch {}
+    setLoading(false);
+  }, [filters]);
+
+  useEffect(() => { loadStats(); loadOrders(); }, [loadStats, loadOrders]);
+
+  const collectPayment = async () => {
+    if (!paymentModal) return;
+    try {
+      await apiFetch(`/radiology/orders/${paymentModal.id}/collect-payment`, {
+        method: "POST", body: JSON.stringify(payForm)
+      });
+      setPaymentModal(null); setPayForm({ amount: "", payment_mode: "cash", payment_reference: "" });
+      loadOrders(); loadStats();
+    } catch {}
+  };
+
+  const updateStatus = async (id: number, status: string) => {
+    try {
+      await apiFetch(`/radiology/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      loadOrders(); loadStats();
+    } catch {}
+  };
+
+  const approveOrder = async (id: number, action: string, notes: string = "") => {
+    try {
+      await apiFetch(`/radiology/orders/${id}/approve`, { method: "POST", body: JSON.stringify({ action, notes }) });
+      loadOrders(); loadStats();
+    } catch {}
+  };
+
+  return (
+    <div className="space-y-4">
+      {stats && (
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+          {[
+            { label: "Today's Orders", val: stats.today_orders, color: "text-blue-600" },
+            { label: "Active", val: stats.active_orders, color: "text-green-600" },
+            { label: "Payment Pending", val: stats.payment_pending, color: "text-yellow-600" },
+            { label: "Awaiting Approval", val: stats.awaiting_approval, color: "text-amber-600" },
+            { label: "Slot Booking", val: stats.slot_booking, color: "text-indigo-600" },
+            { label: "Scheduled", val: stats.scheduled, color: "text-purple-600" },
+            { label: "Checked In", val: stats.checked_in, color: "text-teal-600" },
+            { label: "In Progress", val: stats.in_progress, color: "text-cyan-600" },
+            { label: "Report Pending", val: stats.report_pending, color: "text-orange-600" },
+            { label: "Emergency", val: stats.emergency, color: "text-red-600" },
+          ].map(s => (
+            <Card key={s.label} className="p-3">
+              <p className="text-xs text-gray-500">{s.label}</p>
+              <p className={`text-xl font-bold ${s.color}`}>{s.val || 0}</p>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <CardTitle className="text-lg">Order Queue</CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Input type="date" className="w-40" value={filters.date} onChange={e => setFilters(f => ({ ...f, date: e.target.value }))} />
+              <Select value={filters.status} onValueChange={v => setFilters(f => ({ ...f, status: v }))}>
+                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  {Object.entries(STATUS_LABELS).map(([k,v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={filters.source} onValueChange={v => setFilters(f => ({ ...f, source: v }))}>
+                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Sources</SelectItem>
+                  {Object.entries(SOURCE_LABELS).map(([k,v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={filters.urgency} onValueChange={v => setFilters(f => ({ ...f, urgency: v }))}>
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Urgency</SelectItem>
+                  <SelectItem value="routine">Routine</SelectItem>
+                  <SelectItem value="urgent">Urgent</SelectItem>
+                  <SelectItem value="emergency">Emergency</SelectItem>
+                  <SelectItem value="STAT">STAT</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" onClick={() => { loadOrders(); loadStats(); }}><RefreshCw className="w-4 h-4" /></Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {loading ? <p className="text-sm text-gray-500 py-4">Loading...</p> : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b bg-gray-50">
+                  <th className="text-left p-2 font-medium">Order #</th>
+                  <th className="text-left p-2 font-medium">Accession</th>
+                  <th className="text-left p-2 font-medium">Patient</th>
+                  <th className="text-left p-2 font-medium">Investigation</th>
+                  <th className="text-left p-2 font-medium">Source</th>
+                  <th className="text-left p-2 font-medium">Urgency</th>
+                  <th className="text-left p-2 font-medium">Status</th>
+                  <th className="text-left p-2 font-medium">Payment</th>
+                  <th className="text-left p-2 font-medium">Actions</th>
+                </tr></thead>
+                <tbody>
+                  {orders.map((o: any) => (
+                    <tr key={o.id} className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => setSelectedOrder(selectedOrder?.id === o.id ? null : o)}>
+                      <td className="p-2 font-mono text-xs">{o.order_number}</td>
+                      <td className="p-2 font-mono text-xs">{o.accession_number}</td>
+                      <td className="p-2">
+                        <div className="font-medium">{o.first_name} {o.last_name}</div>
+                        <div className="text-xs text-gray-500">{o.mrn} | {o.phone}</div>
+                      </td>
+                      <td className="p-2">{o.inv_name || o.investigation_name || "-"}</td>
+                      <td className="p-2"><Badge className={`text-xs ${SOURCE_COLORS[o.source] || "bg-gray-100"}`}>{SOURCE_LABELS[o.source] || o.source}</Badge></td>
+                      <td className="p-2"><Badge className={`text-xs ${URGENCY_COLORS[o.urgency] || ""}`}>{o.urgency}</Badge></td>
+                      <td className="p-2"><Badge className={`text-xs ${STATUS_COLORS[o.status] || ""}`}>{STATUS_LABELS[o.status] || o.status}</Badge></td>
+                      <td className="p-2"><Badge variant={o.payment_status === "paid" ? "default" : "outline"} className="text-xs">{o.payment_status}</Badge></td>
+                      <td className="p-2">
+                        <div className="flex gap-1">
+                          {o.status === "payment_pending" && <Button size="sm" variant="outline" className="text-xs h-7" onClick={e => { e.stopPropagation(); setPaymentModal(o); setPayForm(f => ({ ...f, amount: o.base_price || "" })); }}>Collect</Button>}
+                          {o.status === "awaiting_radiologist_approval" && (
+                            <>
+                              <Button size="sm" variant="outline" className="text-xs h-7 text-green-700" onClick={e => { e.stopPropagation(); approveOrder(o.id, "approve"); }}>Approve</Button>
+                              <Button size="sm" variant="outline" className="text-xs h-7 text-red-700" onClick={e => { e.stopPropagation(); approveOrder(o.id, "decline", "Not clinically justified"); }}>Decline</Button>
+                            </>
+                          )}
+                          {o.status === "cancelled" ? null : <Button size="sm" variant="ghost" className="text-xs h-7 text-red-600" onClick={e => { e.stopPropagation(); updateStatus(o.id, "cancelled"); }}>Cancel</Button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {orders.length === 0 && <tr><td colSpan={9} className="text-center py-8 text-gray-400">No orders found</td></tr>}
+                </tbody>
+              </table>
+              {total > 0 && <p className="text-xs text-gray-400 mt-2">Showing {orders.length} of {total} orders</p>}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {selectedOrder && (
+        <Card className="border-blue-200">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-base">Order Details: {selectedOrder.order_number}</CardTitle>
+              <Button variant="ghost" size="sm" onClick={() => setSelectedOrder(null)}><XCircle className="w-4 h-4" /></Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div><p className="text-xs text-gray-500">Accession #</p><p className="font-mono">{selectedOrder.accession_number}</p></div>
+              <div><p className="text-xs text-gray-500">Patient</p><p>{selectedOrder.first_name} {selectedOrder.last_name}</p><p className="text-xs text-gray-400">{selectedOrder.mrn}</p></div>
+              <div><p className="text-xs text-gray-500">Investigation</p><p>{selectedOrder.inv_name || selectedOrder.investigation_name}</p></div>
+              <div><p className="text-xs text-gray-500">Body Region</p><p>{selectedOrder.body_region || "-"} ({selectedOrder.laterality})</p></div>
+              <div><p className="text-xs text-gray-500">Urgency</p><Badge className={URGENCY_COLORS[selectedOrder.urgency]}>{selectedOrder.urgency}</Badge></div>
+              <div><p className="text-xs text-gray-500">Contrast</p><p>{selectedOrder.contrast_required ? "Yes" + (selectedOrder.contrast_name ? ` (${selectedOrder.contrast_name})` : "") : "No"}</p></div>
+              <div><p className="text-xs text-gray-500">Clinical Indication</p><p>{selectedOrder.clinical_indication || "-"}</p></div>
+              <div><p className="text-xs text-gray-500">Referring Doctor</p><p>{selectedOrder.external_doctor_name || selectedOrder.referring_doctor_id || "-"}</p></div>
+              <div><p className="text-xs text-gray-500">Scheduled</p><p>{selectedOrder.scheduled_datetime ? new Date(selectedOrder.scheduled_datetime).toLocaleString() : "Not scheduled"}</p></div>
+              <div><p className="text-xs text-gray-500">Special Instructions</p><p>{selectedOrder.special_instructions || "-"}</p></div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {paymentModal && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center" onClick={() => setPaymentModal(null)}>
+          <Card className="w-[400px]" onClick={e => e.stopPropagation()}>
+            <CardHeader><CardTitle className="text-base">Collect Payment - Radiology Reception</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm">Patient: <strong>{paymentModal.first_name} {paymentModal.last_name}</strong></p>
+              <p className="text-sm">Investigation: {paymentModal.inv_name || paymentModal.investigation_name}</p>
+              <div><Label className="text-xs">Amount</Label><Input type="number" value={payForm.amount} onChange={e => setPayForm(f => ({ ...f, amount: e.target.value }))} /></div>
+              <div><Label className="text-xs">Payment Mode</Label>
+                <Select value={payForm.payment_mode} onValueChange={v => setPayForm(f => ({ ...f, payment_mode: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="upi">UPI</SelectItem>
+                    <SelectItem value="card">Card</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Reference #</Label><Input value={payForm.payment_reference} onChange={e => setPayForm(f => ({ ...f, payment_reference: e.target.value }))} /></div>
+              <div className="flex gap-2 pt-2">
+                <Button className="flex-1" onClick={collectPayment}>Confirm Payment</Button>
+                <Button variant="outline" onClick={() => setPaymentModal(null)}>Cancel</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CreateOrder() {
+  const [patients, setPatients] = useState<any[]>([]);
+  const [searchQ, setSearchQ] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [investigations, setInvestigations] = useState<any[]>([]);
+  const [contrastAgents, setContrastAgents] = useState<any[]>([]);
+  const [referralSources, setReferralSources] = useState<any[]>([]);
+  const [walkins, setWalkins] = useState<any[]>([]);
+  const [form, setForm] = useState<any>({
+    source: "walkin_external", urgency: "routine", laterality: "not_applicable",
+    contrast_required: false, portable_required: false, sedation_required: false,
+    referring_doctor_type: "external"
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState<any>(null);
+
+  useEffect(() => {
+    apiFetch("/radiology/walkin/available-investigations").then(setInvestigations).catch(() => {});
+    apiFetch("/radiology/contrast-agents").then(setContrastAgents).catch(() => {});
+    apiFetch("/radiology/referral-sources").then(setReferralSources).catch(() => {});
+  }, []);
+
+  const searchPatients = async () => {
+    if (!searchQ.trim()) return;
+    try {
+      const data = await apiFetch(`/radiology/walkin/patient-search?q=${encodeURIComponent(searchQ)}`);
+      setPatients(data);
+    } catch {}
+  };
+
+  const loadWalkins = async (patientId: number) => {
+    try {
+      const data = await apiFetch(`/radiology/walkin/registrations?patient_id=${patientId}`);
+      setWalkins(data.registrations || data || []);
+    } catch { setWalkins([]); }
+  };
+
+  const submit = async () => {
+    if (!selectedPatient || !form.investigation_id) return;
+    setSubmitting(true);
+    try {
+      const inv = investigations.find((i: any) => i.id === parseInt(form.investigation_id));
+      const payload = {
+        ...form,
+        patient_id: selectedPatient.id,
+        investigation_name: inv?.investigation_name,
+        modality: inv?.modality,
+      };
+      const data = await apiFetch("/radiology/orders", { method: "POST", body: JSON.stringify(payload) });
+      setResult(data);
+    } catch {}
+    setSubmitting(false);
+  };
+
+  if (result) {
+    return (
+      <Card className="max-w-lg mx-auto">
+        <CardContent className="pt-6 text-center space-y-4">
+          <CheckCircle className="w-12 h-12 text-green-600 mx-auto" />
+          <h3 className="text-lg font-semibold">Order Created</h3>
+          <div className="text-sm space-y-1">
+            <p>Order #: <strong className="font-mono">{result.order_number}</strong></p>
+            <p>Accession #: <strong className="font-mono">{result.accession_number}</strong></p>
+            <p>Status: <Badge className={STATUS_COLORS[result.status]}>{STATUS_LABELS[result.status] || result.status}</Badge></p>
+            <p>Payment: <Badge variant="outline">{result.payment_status}</Badge></p>
+          </div>
+          <Button onClick={() => { setResult(null); setSelectedPatient(null); setForm({ source: "walkin_external", urgency: "routine", laterality: "not_applicable", contrast_required: false, portable_required: false, sedation_required: false, referring_doctor_type: "external" }); }}>
+            Create Another Order
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-4 max-w-4xl">
+      <Card>
+        <CardHeader className="pb-3"><CardTitle className="text-base">1. Select Patient</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex gap-2">
+            <Input placeholder="Search by name, phone, MRN..." value={searchQ} onChange={e => setSearchQ(e.target.value)} onKeyDown={e => e.key === "Enter" && searchPatients()} />
+            <Button variant="outline" onClick={searchPatients}><Search className="w-4 h-4" /></Button>
+          </div>
+          {patients.length > 0 && !selectedPatient && (
+            <div className="border rounded-md max-h-48 overflow-y-auto">
+              {patients.map((p: any) => (
+                <div key={p.id} className="p-2 border-b hover:bg-blue-50 cursor-pointer flex justify-between items-center" onClick={() => { setSelectedPatient(p); setPatients([]); loadWalkins(p.id); }}>
+                  <div><span className="font-medium">{p.first_name} {p.last_name}</span><span className="text-xs text-gray-400 ml-2">{p.mrn}</span></div>
+                  <span className="text-xs text-gray-500">{p.phone}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {selectedPatient && (
+            <div className="p-3 bg-blue-50 rounded-md flex justify-between items-center">
+              <div>
+                <p className="font-medium">{selectedPatient.first_name} {selectedPatient.last_name}</p>
+                <p className="text-xs text-gray-500">{selectedPatient.mrn} | {selectedPatient.phone} | {selectedPatient.gender}</p>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => { setSelectedPatient(null); setWalkins([]); }}><XCircle className="w-4 h-4" /></Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {selectedPatient && (
+        <>
+          <Card>
+            <CardHeader className="pb-3"><CardTitle className="text-base">2. Order Details</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <div>
+                  <Label className="text-xs">Source</Label>
+                  <Select value={form.source} onValueChange={v => setForm((f: any) => ({ ...f, source: v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(SOURCE_LABELS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">Investigation</Label>
+                  <Select value={form.investigation_id || "none_sel"} onValueChange={v => setForm((f: any) => ({ ...f, investigation_id: v === "none_sel" ? "" : v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none_sel">-- Select --</SelectItem>
+                      {investigations.map((inv: any) => <SelectItem key={inv.id} value={String(inv.id)}>{inv.investigation_name} ({inv.modality})</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">Urgency</Label>
+                  <Select value={form.urgency} onValueChange={v => setForm((f: any) => ({ ...f, urgency: v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="routine">Routine</SelectItem>
+                      <SelectItem value="urgent">Urgent</SelectItem>
+                      <SelectItem value="emergency">Emergency</SelectItem>
+                      <SelectItem value="STAT">STAT</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">Body Region</Label>
+                  <Input value={form.body_region || ""} onChange={e => setForm((f: any) => ({ ...f, body_region: e.target.value }))} />
+                </div>
+                <div>
+                  <Label className="text-xs">Laterality</Label>
+                  <Select value={form.laterality} onValueChange={v => setForm((f: any) => ({ ...f, laterality: v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="not_applicable">N/A</SelectItem>
+                      <SelectItem value="left">Left</SelectItem>
+                      <SelectItem value="right">Right</SelectItem>
+                      <SelectItem value="bilateral">Bilateral</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">ICD-10 Code</Label>
+                  <Input value={form.icd10_code || ""} onChange={e => setForm((f: any) => ({ ...f, icd10_code: e.target.value }))} placeholder="e.g., R51.9" />
+                </div>
+              </div>
+              <div>
+                <Label className="text-xs">Clinical Indication</Label>
+                <Textarea value={form.clinical_indication || ""} onChange={e => setForm((f: any) => ({ ...f, clinical_indication: e.target.value }))} rows={2} />
+              </div>
+              <div className="grid grid-cols-3 gap-4">
+                <div className="flex items-center gap-2"><Switch checked={form.contrast_required} onCheckedChange={v => setForm((f: any) => ({ ...f, contrast_required: v }))} /><Label className="text-xs">Contrast Required</Label></div>
+                <div className="flex items-center gap-2"><Switch checked={form.portable_required} onCheckedChange={v => setForm((f: any) => ({ ...f, portable_required: v }))} /><Label className="text-xs">Portable</Label></div>
+                <div className="flex items-center gap-2"><Switch checked={form.sedation_required} onCheckedChange={v => setForm((f: any) => ({ ...f, sedation_required: v }))} /><Label className="text-xs">Sedation</Label></div>
+              </div>
+              {form.contrast_required && (
+                <div>
+                  <Label className="text-xs">Contrast Agent</Label>
+                  <Select value={form.contrast_agent_id || "none_sel"} onValueChange={v => setForm((f: any) => ({ ...f, contrast_agent_id: v === "none_sel" ? null : v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none_sel">-- Select --</SelectItem>
+                      {contrastAgents.map((a: any) => <SelectItem key={a.id} value={String(a.id)}>{a.agent_name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <div>
+                <Label className="text-xs">Special Instructions</Label>
+                <Textarea value={form.special_instructions || ""} onChange={e => setForm((f: any) => ({ ...f, special_instructions: e.target.value }))} rows={2} />
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3"><CardTitle className="text-base">3. Referring Doctor</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <Label className="text-xs">Doctor Type</Label>
+                  <Select value={form.referring_doctor_type} onValueChange={v => setForm((f: any) => ({ ...f, referring_doctor_type: v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="external">External</SelectItem>
+                      <SelectItem value="internal">Internal</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {form.referring_doctor_type === "external" && (
+                  <>
+                    <div>
+                      <Label className="text-xs">Referral Source</Label>
+                      <Select value={form.external_referral_source_id || "none_sel"} onValueChange={v => setForm((f: any) => ({ ...f, external_referral_source_id: v === "none_sel" ? null : v }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none_sel">-- None --</SelectItem>
+                          {referralSources.map((r: any) => <SelectItem key={r.id} value={String(r.id)}>{r.source_name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label className="text-xs">Doctor Name</Label>
+                      <Input value={form.external_doctor_name || ""} onChange={e => setForm((f: any) => ({ ...f, external_doctor_name: e.target.value }))} />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Registration No.</Label>
+                      <Input value={form.external_doctor_reg_number || ""} onChange={e => setForm((f: any) => ({ ...f, external_doctor_reg_number: e.target.value }))} />
+                    </div>
+                  </>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {walkins.length > 0 && (
+            <Card>
+              <CardHeader className="pb-3"><CardTitle className="text-base">Link Walk-in Registration</CardTitle></CardHeader>
+              <CardContent>
+                <Select value={form.walkin_registration_id || "none_sel"} onValueChange={v => setForm((f: any) => ({ ...f, walkin_registration_id: v === "none_sel" ? null : parseInt(v) }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_sel">-- No Walk-in --</SelectItem>
+                    {walkins.map((w: any) => <SelectItem key={w.id} value={String(w.id)}>{w.walkin_number} - {w.registration_type}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </CardContent>
+            </Card>
+          )}
+
+          <Button className="w-full" disabled={!form.investigation_id || submitting} onClick={submit}>
+            {submitting ? "Creating..." : "Create Radiology Order"}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
+// STAGE 4: Appointment Scheduling
+// ═══════════════════════════════════════════════════════════════
+
+function SlotScheduling() {
+  const [modalities, setModalities] = useState<any[]>([]);
+  const [selectedModality, setSelectedModality] = useState<any>(null);
+  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
+  const [slots, setSlots] = useState<any[]>([]);
+  const [availability, setAvailability] = useState<any[]>([]);
+  const [poolFilter, setPoolFilter] = useState("all");
+  const [generating, setGenerating] = useState(false);
+  const [genForm, setGenForm] = useState({ start_time: "08:00", end_time: "18:00", slot_duration_mins: 15, walkin_count: 10, scheduled_count: 20, emergency_count: 2 });
+  const [ordersForBooking, setOrdersForBooking] = useState<any[]>([]);
+  const [showBooking, setShowBooking] = useState(false);
+
+  const loadModalities = useCallback(async () => {
+    try { const data = await apiFetch(`/radiology/scheduling/modalities?date=${selectedDate}`); setModalities(data); } catch {}
+  }, [selectedDate]);
+
+  const loadSlots = useCallback(async () => {
+    if (!selectedModality) return;
+    try {
+      const params = new URLSearchParams({ modality_id: selectedModality.id, date: selectedDate });
+      if (poolFilter !== "all") params.set("pool", poolFilter);
+      const data = await apiFetch(`/radiology/slots?${params}`);
+      setSlots(data);
+      const avail = await apiFetch(`/radiology/slots/availability?modality_id=${selectedModality.id}&date=${selectedDate}`);
+      setAvailability(avail);
+    } catch {}
+  }, [selectedModality, selectedDate, poolFilter]);
+
+  useEffect(() => { loadModalities(); }, [loadModalities]);
+  useEffect(() => { loadSlots(); }, [loadSlots]);
+
+  const generateSlots = async () => {
+    if (!selectedModality) return;
+    setGenerating(true);
+    try {
+      await apiFetch("/radiology/slots/generate", {
+        method: "POST", body: JSON.stringify({ ...genForm, modality_id: selectedModality.id, date: selectedDate })
+      });
+      loadSlots(); loadModalities();
+    } catch {}
+    setGenerating(false);
+  };
+
+  const loadOrdersForBooking = async () => {
+    try {
+      const data = await apiFetch("/radiology/orders?status=slot_booking");
+      setOrdersForBooking(data.orders || []);
+      setShowBooking(true);
+    } catch {}
+  };
+
+  const bookSlot = async (slotId: number, orderId: number, patientId: number) => {
+    try {
+      await apiFetch(`/radiology/slots/${slotId}/book`, {
+        method: "POST", body: JSON.stringify({ order_id: orderId, patient_id: patientId })
+      });
+      loadSlots(); loadModalities(); setShowBooking(false);
+    } catch {}
+  };
+
+  const blockSlot = async (slotId: number, block: boolean) => {
+    try {
+      await apiFetch(`/radiology/slots/${slotId}/block`, {
+        method: "PATCH", body: JSON.stringify({ block, reason: block ? "Maintenance" : null })
+      });
+      loadSlots();
+    } catch {}
+  };
+
+  const POOL_COLORS: Record<string,string> = {
+    walkin: "bg-orange-100 border-orange-300 text-orange-800",
+    scheduled: "bg-blue-100 border-blue-300 text-blue-800",
+    emergency: "bg-red-100 border-red-300 text-red-800",
+    flexible: "bg-gray-100 border-gray-300 text-gray-700"
+  };
+  const SLOT_STATUS_COLORS: Record<string,string> = {
+    available: "border-green-400 bg-green-50",
+    booked: "border-purple-400 bg-purple-50",
+    blocked: "border-gray-400 bg-gray-200",
+    completed: "border-teal-400 bg-teal-50",
+    no_show: "border-red-400 bg-red-50"
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 flex-wrap">
+        <Input type="date" className="w-44" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} />
+        <Button variant="outline" size="sm" onClick={() => { loadModalities(); loadSlots(); }}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+        <Card className="lg:col-span-1">
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Modalities</CardTitle></CardHeader>
+          <CardContent className="space-y-1 p-2">
+            {modalities.map((m: any) => (
+              <div key={m.id} className={`p-2 rounded cursor-pointer text-sm border ${selectedModality?.id === m.id ? "bg-blue-50 border-blue-300" : "hover:bg-gray-50 border-transparent"}`} onClick={() => setSelectedModality(m)}>
+                <div className="font-medium">{m.modality_name || m.name}</div>
+                <div className="text-xs text-gray-500 flex gap-2">
+                  <span className="text-green-600">{m.available_slots || 0} avail</span>
+                  <span>{m.total_slots || 0} total</span>
+                </div>
+                {parseInt(m.total_slots) > 0 && (
+                  <div className="flex gap-1 mt-1 text-xs">
+                    <Badge className="bg-orange-100 text-orange-700 text-[10px]">W:{m.walkin_available || 0}</Badge>
+                    <Badge className="bg-blue-100 text-blue-700 text-[10px]">S:{m.scheduled_available || 0}</Badge>
+                    <Badge className="bg-red-100 text-red-700 text-[10px]">E:{m.emergency_available || 0}</Badge>
+                  </div>
+                )}
+              </div>
+            ))}
+            {modalities.length === 0 && <p className="text-xs text-gray-400 p-2">No active modalities</p>}
+          </CardContent>
+        </Card>
+
+        <div className="lg:col-span-3 space-y-4">
+          {selectedModality ? (
+            <>
+              <Card>
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base">{selectedModality.modality_name || selectedModality.name} - {selectedDate}</CardTitle>
+                    <div className="flex gap-2">
+                      <Select value={poolFilter} onValueChange={setPoolFilter}>
+                        <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Pools</SelectItem>
+                          <SelectItem value="walkin">Walk-in</SelectItem>
+                          <SelectItem value="scheduled">Scheduled</SelectItem>
+                          <SelectItem value="emergency">Emergency</SelectItem>
+                          <SelectItem value="flexible">Flexible</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button size="sm" variant="outline" onClick={loadOrdersForBooking}>Book Slot</Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {availability.length > 0 && (
+                    <div className="flex gap-3 mb-3 text-xs">
+                      {availability.map((a: any) => (
+                        <div key={a.slot_pool} className={`px-2 py-1 rounded ${POOL_COLORS[a.slot_pool] || ""}`}>
+                          {a.slot_pool}: {a.available}/{a.total} available
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {slots.length > 0 ? (
+                    <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
+                      {slots.map((s: any) => (
+                        <div key={s.id} className={`p-2 rounded border text-center text-xs cursor-pointer ${SLOT_STATUS_COLORS[s.status] || ""}`}>
+                          <div className="font-mono font-medium">{s.slot_start_time?.slice(0, 5)}</div>
+                          <Badge className={`text-[9px] mt-1 ${POOL_COLORS[s.slot_pool] || ""}`}>{s.slot_pool}</Badge>
+                          {s.status === "booked" && <div className="text-[10px] mt-1 truncate">{s.patient_first} {s.patient_last}</div>}
+                          {s.status === "available" && (
+                            <Button size="sm" variant="ghost" className="text-[10px] h-5 mt-1 text-red-500" onClick={() => blockSlot(s.id, true)}>Block</Button>
+                          )}
+                          {s.status === "blocked" && (
+                            <Button size="sm" variant="ghost" className="text-[10px] h-5 mt-1 text-green-600" onClick={() => blockSlot(s.id, false)}>Unblock</Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 space-y-3">
+                      <p className="text-sm text-gray-500">No slots generated for this date</p>
+                      <Separator />
+                      <h4 className="text-sm font-medium">Generate Slots</h4>
+                      <div className="grid grid-cols-3 gap-3 max-w-md mx-auto text-left">
+                        <div><Label className="text-xs">Start Time</Label><Input type="time" value={genForm.start_time} onChange={e => setGenForm(f => ({ ...f, start_time: e.target.value }))} /></div>
+                        <div><Label className="text-xs">End Time</Label><Input type="time" value={genForm.end_time} onChange={e => setGenForm(f => ({ ...f, end_time: e.target.value }))} /></div>
+                        <div><Label className="text-xs">Duration (min)</Label><Input type="number" value={genForm.slot_duration_mins} onChange={e => setGenForm(f => ({ ...f, slot_duration_mins: parseInt(e.target.value) || 15 }))} /></div>
+                        <div><Label className="text-xs">Walk-in Slots</Label><Input type="number" value={genForm.walkin_count} onChange={e => setGenForm(f => ({ ...f, walkin_count: parseInt(e.target.value) || 0 }))} /></div>
+                        <div><Label className="text-xs">Scheduled Slots</Label><Input type="number" value={genForm.scheduled_count} onChange={e => setGenForm(f => ({ ...f, scheduled_count: parseInt(e.target.value) || 0 }))} /></div>
+                        <div><Label className="text-xs">Emergency Slots</Label><Input type="number" value={genForm.emergency_count} onChange={e => setGenForm(f => ({ ...f, emergency_count: parseInt(e.target.value) || 0 }))} /></div>
+                      </div>
+                      <Button onClick={generateSlots} disabled={generating}>{generating ? "Generating..." : "Generate Slots"}</Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          ) : (
+            <Card className="p-8 text-center text-gray-400">
+              <Calendar className="w-12 h-12 mx-auto mb-3 opacity-50" />
+              <p>Select a modality to view and manage slots</p>
+            </Card>
+          )}
+        </div>
+      </div>
+
+      {showBooking && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center" onClick={() => setShowBooking(false)}>
+          <Card className="w-[500px] max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-base">Book Slot - Orders Awaiting Scheduling</CardTitle>
+                <Button variant="ghost" size="sm" onClick={() => setShowBooking(false)}><XCircle className="w-4 h-4" /></Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {ordersForBooking.length === 0 && <p className="text-sm text-gray-400">No orders awaiting slot booking</p>}
+              {ordersForBooking.map((o: any) => (
+                <div key={o.id} className="p-3 border rounded-md flex justify-between items-center">
+                  <div>
+                    <p className="text-sm font-medium">{o.first_name} {o.last_name}</p>
+                    <p className="text-xs text-gray-500">{o.order_number} | {o.inv_name || o.investigation_name}</p>
+                    <Badge className={`text-xs mt-1 ${SOURCE_COLORS[o.source] || ""}`}>{SOURCE_LABELS[o.source] || o.source}</Badge>
+                  </div>
+                  <Select onValueChange={slotId => bookSlot(parseInt(slotId), o.id, o.patient_id)}>
+                    <SelectTrigger className="w-36"><SelectValue placeholder="Pick slot" /></SelectTrigger>
+                    <SelectContent>
+                      {slots.filter(s => s.status === "available").map(s => (
+                        <SelectItem key={s.id} value={String(s.id)}>{s.slot_start_time?.slice(0, 5)} ({s.slot_pool})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AppointmentList() {
+  const [appointments, setAppointments] = useState<any[]>([]);
+  const [filters, setFilters] = useState({ date: new Date().toISOString().split("T")[0], status: "all", modality_id: "" });
+  const [modalities, setModalities] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    apiFetch("/radiology/scheduling/modalities").then(setModalities).catch(() => {});
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (filters.date) params.set("date", filters.date);
+      if (filters.status !== "all") params.set("status", filters.status);
+      if (filters.modality_id) params.set("modality_id", filters.modality_id);
+      const data = await apiFetch(`/radiology/appointments?${params}`);
+      setAppointments(data);
+    } catch {}
+    setLoading(false);
+  }, [filters]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const checkin = async (id: number) => {
+    try { await apiFetch(`/radiology/appointments/${id}/checkin`, { method: "POST" }); load(); } catch {}
+  };
+
+  const cancel = async (id: number) => {
+    try { await apiFetch(`/radiology/appointments/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason: "Cancelled by staff" }) }); load(); } catch {}
+  };
+
+  const APPT_STATUS_COLORS: Record<string,string> = {
+    scheduled: "bg-indigo-100 text-indigo-800", checked_in: "bg-green-100 text-green-800",
+    in_progress: "bg-teal-100 text-teal-800", completed: "bg-gray-100 text-gray-700",
+    cancelled: "bg-red-100 text-red-800", no_show: "bg-orange-100 text-orange-800",
+    rescheduled: "bg-yellow-100 text-yellow-800"
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <CardTitle className="text-lg">Appointments</CardTitle>
+            <div className="flex items-center gap-2">
+              <Input type="date" className="w-40" value={filters.date} onChange={e => setFilters(f => ({ ...f, date: e.target.value }))} />
+              <Select value={filters.status} onValueChange={v => setFilters(f => ({ ...f, status: v }))}>
+                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  <SelectItem value="scheduled">Scheduled</SelectItem>
+                  <SelectItem value="checked_in">Checked In</SelectItem>
+                  <SelectItem value="in_progress">In Progress</SelectItem>
+                  <SelectItem value="completed">Completed</SelectItem>
+                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                  <SelectItem value="no_show">No Show</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={filters.modality_id || "all_mod"} onValueChange={v => setFilters(f => ({ ...f, modality_id: v === "all_mod" ? "" : v }))}>
+                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all_mod">All Modalities</SelectItem>
+                  {modalities.map((m: any) => <SelectItem key={m.id} value={String(m.id)}>{m.modality_name || m.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-4 h-4" /></Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {loading ? <p className="text-sm text-gray-400 py-4">Loading...</p> : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b bg-gray-50">
+                  <th className="text-left p-2 font-medium">Appt #</th>
+                  <th className="text-left p-2 font-medium">Time</th>
+                  <th className="text-left p-2 font-medium">Patient</th>
+                  <th className="text-left p-2 font-medium">Investigation</th>
+                  <th className="text-left p-2 font-medium">Modality</th>
+                  <th className="text-left p-2 font-medium">Source</th>
+                  <th className="text-left p-2 font-medium">Urgency</th>
+                  <th className="text-left p-2 font-medium">Status</th>
+                  <th className="text-left p-2 font-medium">Actions</th>
+                </tr></thead>
+                <tbody>
+                  {appointments.map((a: any) => (
+                    <tr key={a.id} className="border-b hover:bg-gray-50">
+                      <td className="p-2 font-mono text-xs">{a.appointment_number}</td>
+                      <td className="p-2 font-mono text-xs">{a.appointment_time?.slice(0, 5)}</td>
+                      <td className="p-2">
+                        <div className="font-medium">{a.first_name} {a.last_name}</div>
+                        <div className="text-xs text-gray-500">{a.mrn}</div>
+                      </td>
+                      <td className="p-2 text-xs">{a.investigation_name || "-"}</td>
+                      <td className="p-2 text-xs">{a.modality_name || "-"}</td>
+                      <td className="p-2"><Badge className={`text-xs ${SOURCE_COLORS[a.source] || "bg-gray-100"}`}>{SOURCE_LABELS[a.source] || a.source}</Badge></td>
+                      <td className="p-2"><Badge className={`text-xs ${URGENCY_COLORS[a.urgency] || ""}`}>{a.urgency || "-"}</Badge></td>
+                      <td className="p-2"><Badge className={`text-xs ${APPT_STATUS_COLORS[a.status] || ""}`}>{a.status}</Badge></td>
+                      <td className="p-2">
+                        <div className="flex gap-1">
+                          {a.status === "scheduled" && (
+                            <>
+                              <Button size="sm" variant="outline" className="text-xs h-7 text-green-700" onClick={() => checkin(a.id)}>Check In</Button>
+                              <Button size="sm" variant="ghost" className="text-xs h-7 text-red-600" onClick={() => cancel(a.id)}>Cancel</Button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {appointments.length === 0 && <tr><td colSpan={9} className="text-center py-8 text-gray-400">No appointments found</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export default function Radiology() {
-  const [activeTab, setActiveTab] = useState("walkin-register");
+  const [activeTab, setActiveTab] = useState("order-queue");
 
   return (
     <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
@@ -1962,6 +2830,10 @@ export default function Radiology() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <div className="overflow-x-auto">
           <TabsList className="flex w-max">
+            <TabsTrigger value="order-queue" className="text-xs"><LayoutList className="w-3.5 h-3.5 mr-1" />Order Queue</TabsTrigger>
+            <TabsTrigger value="create-order" className="text-xs"><PlusCircle className="w-3.5 h-3.5 mr-1" />Create Order</TabsTrigger>
+            <TabsTrigger value="scheduling" className="text-xs"><CalendarClock className="w-3.5 h-3.5 mr-1" />Scheduling</TabsTrigger>
+            <TabsTrigger value="appointments" className="text-xs"><CalendarCheck className="w-3.5 h-3.5 mr-1" />Appointments</TabsTrigger>
             <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
             <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
             <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
@@ -1978,6 +2850,10 @@ export default function Radiology() {
           </TabsList>
         </div>
 
+        <TabsContent value="order-queue"><OrderDashboard /></TabsContent>
+        <TabsContent value="create-order"><CreateOrder /></TabsContent>
+        <TabsContent value="scheduling"><SlotScheduling /></TabsContent>
+        <TabsContent value="appointments"><AppointmentList /></TabsContent>
         <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
         <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
         <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>

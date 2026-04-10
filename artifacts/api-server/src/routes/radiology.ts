@@ -1029,4 +1029,627 @@ router.get("/radiology/walkin/pending-approvals", requireAuth, async (req: Reque
   }
 });
 
+// ═══════════════════════════════════════════════════════════════
+// STAGE 3: Radiology Order Management
+// ═══════════════════════════════════════════════════════════════
+
+// Helper: generate order/accession numbers
+async function generateOrderNumber(): Promise<string> {
+  const year = new Date().getFullYear();
+  const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE EXTRACT(YEAR FROM created_at) = ${year}`);
+  const count = parseInt(result.rows[0]?.cnt || "0") + 1;
+  return `RAD/${year}/HQ/${String(count).padStart(6, "0")}`;
+}
+async function generateAccessionNumber(): Promise<string> {
+  const year = new Date().getFullYear();
+  const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE accession_number IS NOT NULL AND EXTRACT(YEAR FROM created_at) = ${year}`);
+  const count = parseInt(result.rows[0]?.cnt || "0") + 1;
+  return `ACC/${year}/HQ/${String(count).padStart(6, "0")}`;
+}
+
+// List orders with filters
+router.get("/radiology/orders", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status, source, date, patient_id, urgency, page = "1", limit = "50" } = req.query;
+    const conditions: string[] = ["1=1"];
+    if (status && status !== "all") conditions.push(`o.status = '${status}'`);
+    if (source && source !== "all") conditions.push(`o.source = '${source}'`);
+    if (urgency && urgency !== "all") conditions.push(`o.urgency = '${urgency}'`);
+    if (patient_id) conditions.push(`o.patient_id = ${parseInt(patient_id as string)}`);
+    if (date) conditions.push(`o.created_at::date = '${date}'`);
+    const offset = (parseInt(page as string) - 1) * parseInt(limit as string);
+    const where = conditions.join(" AND ");
+    const result = await db.execute(sql.raw(`
+      SELECT o.*, p.first_name, p.last_name, p.mrn, p.phone,
+             im.investigation_name as inv_name, im.modality as inv_modality,
+             m.modality_name as modality_name
+      FROM radiology_orders o
+      LEFT JOIN patients p ON p.id = o.patient_id
+      LEFT JOIN investigation_master im ON im.id = o.investigation_id
+      LEFT JOIN radiology_modalities m ON m.id = o.assigned_modality_id
+      WHERE ${where}
+      ORDER BY o.created_at DESC
+      LIMIT ${parseInt(limit as string)} OFFSET ${offset}
+    `));
+    const countResult = await db.execute(sql.raw(`SELECT COUNT(*) as total FROM radiology_orders o WHERE ${where}`));
+    res.json({ orders: result.rows, total: parseInt(countResult.rows[0]?.total || "0") });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Order stats (dashboard counts) - MUST be before /:id route
+router.get("/radiology/orders/stats/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE status NOT IN ('cancelled','report_finalized','report_amended')) as active_orders,
+        COUNT(*) FILTER (WHERE status = 'payment_pending') as payment_pending,
+        COUNT(*) FILTER (WHERE status = 'awaiting_radiologist_approval') as awaiting_approval,
+        COUNT(*) FILTER (WHERE status = 'slot_booking') as slot_booking,
+        COUNT(*) FILTER (WHERE status = 'scheduled') as scheduled,
+        COUNT(*) FILTER (WHERE status = 'checked_in') as checked_in,
+        COUNT(*) FILTER (WHERE status = 'in_progress') as in_progress,
+        COUNT(*) FILTER (WHERE status = 'images_acquired') as images_acquired,
+        COUNT(*) FILTER (WHERE status = 'report_pending') as report_pending,
+        COUNT(*) FILTER (WHERE urgency = 'emergency' OR urgency = 'STAT') as emergency,
+        COUNT(*) FILTER (WHERE created_at::date = CURRENT_DATE) as today_orders
+      FROM radiology_orders
+    `);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get single order
+router.get("/radiology/orders/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT o.*, p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth,
+             im.investigation_name as inv_name, im.modality as inv_modality, im.base_price,
+             m.modality_name as modality_name,
+             ca.agent_name as contrast_name
+      FROM radiology_orders o
+      LEFT JOIN patients p ON p.id = o.patient_id
+      LEFT JOIN investigation_master im ON im.id = o.investigation_id
+      LEFT JOIN radiology_modalities m ON m.id = o.assigned_modality_id
+      LEFT JOIN contrast_agents ca ON ca.id = o.contrast_agent_id
+      WHERE o.id = ${parseInt(id)}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create order (unified for all sources)
+router.post("/radiology/orders", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      patient_id, source, visit_id, admission_id, walkin_registration_id,
+      investigation_id, investigation_name, modality, body_region, laterality,
+      clinical_indication, icd10_code, urgency, contrast_required, contrast_agent_id,
+      portable_required, sedation_required, special_instructions,
+      referring_doctor_type, referring_doctor_id, external_referral_source_id,
+      external_doctor_name, external_doctor_reg_number,
+      report_delivery_modes
+    } = req.body;
+
+    if (!patient_id || !source || !investigation_id) {
+      res.status(400).json({ error: "patient_id, source, and investigation_id are required" }); return;
+    }
+
+    const orderNumber = await generateOrderNumber();
+    const accessionNumber = await generateAccessionNumber();
+
+    // Determine initial status based on source
+    let initialStatus = "prescribed";
+    let paymentStatus = "pending";
+    let approvalRequired = false;
+
+    if (source === "walkin_self") {
+      approvalRequired = true;
+      initialStatus = "awaiting_radiologist_approval";
+      paymentStatus = "pending";
+    } else if (source === "walkin_corporate") {
+      initialStatus = "slot_booking";
+      paymentStatus = "corporate_credit";
+    } else if (source === "walkin_insurance") {
+      initialStatus = "payment_pending";
+      paymentStatus = "pending";
+    } else if (source === "ipd") {
+      initialStatus = "slot_booking";
+      paymentStatus = "ipd_running_bill";
+    } else if (source === "emergency") {
+      initialStatus = "slot_booking";
+      paymentStatus = "pending";
+    } else {
+      // OPD, walkin_external, walkin_camp, health_checkup
+      initialStatus = "payment_pending";
+      paymentStatus = "pending";
+    }
+
+    const user = (req as any).user;
+    const result = await db.execute(sql`
+      INSERT INTO radiology_orders (
+        order_number, accession_number, patient_id, source,
+        visit_id, admission_id, walkin_registration_id,
+        investigation_id, investigation_name, modality, body_region, laterality,
+        clinical_indication, icd10_code, urgency,
+        contrast_required, contrast_agent_id, portable_required, sedation_required,
+        special_instructions,
+        referring_doctor_type, referring_doctor_id, external_referral_source_id,
+        external_doctor_name, external_doctor_reg_number,
+        radiologist_approval_required, payment_status, status,
+        report_delivery_modes, created_by
+      ) VALUES (
+        ${orderNumber}, ${accessionNumber}, ${patient_id}, ${source},
+        ${visit_id || null}, ${admission_id || null}, ${walkin_registration_id || null},
+        ${investigation_id}, ${investigation_name || null}, ${modality || null},
+        ${body_region || null}, ${laterality || "not_applicable"},
+        ${clinical_indication || null}, ${icd10_code || null}, ${urgency || "routine"},
+        ${contrast_required || false}, ${contrast_agent_id || null},
+        ${portable_required || false}, ${sedation_required || false},
+        ${special_instructions || null},
+        ${referring_doctor_type || "external"}, ${referring_doctor_id || null},
+        ${external_referral_source_id || null},
+        ${external_doctor_name || null}, ${external_doctor_reg_number || null},
+        ${approvalRequired}, ${paymentStatus}, ${initialStatus},
+        ${report_delivery_modes ? JSON.stringify(report_delivery_modes) : null},
+        ${user?.id || null}
+      ) RETURNING *
+    `);
+
+    // If walkin registration, update its status
+    if (walkin_registration_id) {
+      await db.execute(sql`
+        UPDATE walkin_registrations SET status = 'order_created', updated_at = NOW()
+        WHERE id = ${walkin_registration_id}
+      `);
+    }
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Update order status
+router.patch("/radiology/orders/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { status, cancelled_reason } = req.body;
+    const user = (req as any).user;
+    let extra = "";
+    if (status === "cancelled" && cancelled_reason) {
+      extra = `, cancelled_reason = '${cancelled_reason.replace(/'/g, "''")}', cancelled_by = ${user?.id || "NULL"}`;
+    }
+    const result = await db.execute(sql.raw(`
+      UPDATE radiology_orders SET status = '${status}'${extra}, updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `));
+    if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Collect payment for walk-in order
+router.post("/radiology/orders/:id/collect-payment", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { amount, payment_mode, payment_reference } = req.body;
+    const user = (req as any).user;
+    const receiptNum = `RCP/${new Date().getFullYear()}/${Date.now().toString().slice(-6)}`;
+    const result = await db.execute(sql`
+      UPDATE radiology_orders SET
+        payment_status = 'paid',
+        receipt_number = ${receiptNum},
+        gate_cleared_at = NOW(),
+        status = CASE WHEN status = 'payment_pending' THEN 'slot_booking' ELSE status END,
+        updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
+    res.json({ ...result.rows[0], receipt_number: receiptNum });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Radiologist approve order (for self-referral)
+router.post("/radiology/orders/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { action, notes } = req.body;
+    const user = (req as any).user;
+    if (action === "approve") {
+      const result = await db.execute(sql`
+        UPDATE radiology_orders SET
+          radiologist_approved_by = ${user?.id || null},
+          radiologist_approved_at = NOW(),
+          radiologist_approval_notes = ${notes || null},
+          status = 'payment_pending',
+          updated_at = NOW()
+        WHERE id = ${parseInt(id)} AND status = 'awaiting_radiologist_approval' RETURNING *
+      `);
+      if (result.rows.length === 0) { res.status(404).json({ error: "Order not found or not awaiting approval" }); return; }
+      res.json(result.rows[0]);
+    } else {
+      const result = await db.execute(sql`
+        UPDATE radiology_orders SET
+          radiologist_approved_by = ${user?.id || null},
+          radiologist_approved_at = NOW(),
+          radiologist_approval_notes = ${notes || null},
+          status = 'cancelled',
+          cancelled_reason = ${notes || "Radiologist declined"},
+          cancelled_by = ${user?.id || null},
+          updated_at = NOW()
+        WHERE id = ${parseInt(id)} AND status = 'awaiting_radiologist_approval' RETURNING *
+      `);
+      if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
+      res.json(result.rows[0]);
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════
+// STAGE 4: Appointment Scheduling
+// ═══════════════════════════════════════════════════════════════
+
+// Generate slots for a modality on a given date
+router.post("/radiology/slots/generate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { modality_id, date, start_time, end_time, slot_duration_mins, walkin_count, scheduled_count, emergency_count } = req.body;
+    if (!modality_id || !date) { res.status(400).json({ error: "modality_id and date required" }); return; }
+
+    // Check if slots already exist
+    const existing = await db.execute(sql`
+      SELECT COUNT(*) as cnt FROM radiology_slots WHERE modality_id = ${modality_id} AND slot_date = ${date}
+    `);
+    if (parseInt(existing.rows[0]?.cnt || "0") > 0) {
+      res.status(400).json({ error: "Slots already generated for this modality and date" }); return;
+    }
+
+    const duration = slot_duration_mins || 15;
+    const sTime = start_time || "08:00";
+    const eTime = end_time || "18:00";
+    const [sH, sM] = sTime.split(":").map(Number);
+    const [eH, eM] = eTime.split(":").map(Number);
+    const totalMins = (eH * 60 + eM) - (sH * 60 + sM);
+    const totalSlots = Math.floor(totalMins / duration);
+
+    const wCount = walkin_count || Math.floor(totalSlots * 0.3);
+    const eCount = emergency_count || 2;
+    const schCount = scheduled_count || (totalSlots - wCount - eCount);
+
+    const slots: any[] = [];
+    let currentMin = sH * 60 + sM;
+    let walkinUsed = 0, schedUsed = 0, emUsed = 0;
+
+    for (let i = 0; i < totalSlots; i++) {
+      const slotH = Math.floor(currentMin / 60);
+      const slotM = currentMin % 60;
+      const endMin = currentMin + duration;
+      const endH = Math.floor(endMin / 60);
+      const endM = endMin % 60;
+
+      let pool = "scheduled";
+      if (walkinUsed < wCount) { pool = "walkin"; walkinUsed++; }
+      else if (emUsed < eCount) { pool = "emergency"; emUsed++; }
+      else if (schedUsed < schCount) { pool = "scheduled"; schedUsed++; }
+      else { pool = "flexible"; }
+
+      const startStr = `${String(slotH).padStart(2, "0")}:${String(slotM).padStart(2, "0")}`;
+      const endStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
+
+      await db.execute(sql`
+        INSERT INTO radiology_slots (modality_id, slot_date, slot_start_time, slot_end_time, duration_mins, slot_pool, status)
+        VALUES (${modality_id}, ${date}, ${startStr}, ${endStr}, ${duration}, ${pool}, 'available')
+      `);
+      slots.push({ start: startStr, end: endStr, pool });
+      currentMin = endMin;
+    }
+
+    res.status(201).json({ generated: slots.length, date, modality_id, slots });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get slots for a modality on a date
+router.get("/radiology/slots", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { modality_id, date, pool, status } = req.query;
+    const conditions: string[] = ["1=1"];
+    if (modality_id) conditions.push(`s.modality_id = ${parseInt(modality_id as string)}`);
+    if (date) conditions.push(`s.slot_date = '${date}'`);
+    if (pool && pool !== "all") conditions.push(`s.slot_pool = '${pool}'`);
+    if (status && status !== "all") conditions.push(`s.status = '${status}'`);
+    const where = conditions.join(" AND ");
+    const result = await db.execute(sql.raw(`
+      SELECT s.*, m.modality_name as modality_name,
+             p.first_name as patient_first, p.last_name as patient_last, p.mrn as patient_mrn
+      FROM radiology_slots s
+      LEFT JOIN radiology_modalities m ON m.id = s.modality_id
+      LEFT JOIN patients p ON p.id = s.patient_id
+      WHERE ${where}
+      ORDER BY s.slot_start_time ASC
+    `));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Slot availability summary for a modality/date
+router.get("/radiology/slots/availability", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { modality_id, date } = req.query;
+    if (!modality_id || !date) { res.status(400).json({ error: "modality_id and date required" }); return; }
+    const result = await db.execute(sql`
+      SELECT
+        slot_pool,
+        COUNT(*) as total,
+        COUNT(*) FILTER (WHERE status = 'available') as available,
+        COUNT(*) FILTER (WHERE status = 'booked') as booked,
+        COUNT(*) FILTER (WHERE status = 'blocked') as blocked,
+        COUNT(*) FILTER (WHERE status = 'completed') as completed
+      FROM radiology_slots
+      WHERE modality_id = ${parseInt(modality_id as string)} AND slot_date = ${date}
+      GROUP BY slot_pool
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Book a slot
+router.post("/radiology/slots/:id/book", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { order_id, patient_id } = req.body;
+    const user = (req as any).user;
+
+    // Check slot is available
+    const check = await db.execute(sql`SELECT * FROM radiology_slots WHERE id = ${parseInt(id)} AND status = 'available'`);
+    if (check.rows.length === 0) { res.status(400).json({ error: "Slot not available" }); return; }
+
+    const slot = check.rows[0] as any;
+    const result = await db.execute(sql`
+      UPDATE radiology_slots SET
+        status = 'booked', order_id = ${order_id}, patient_id = ${patient_id},
+        booked_by = ${user?.id || null}, booked_at = NOW()
+      WHERE id = ${parseInt(id)} AND status = 'available' RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(400).json({ error: "Slot no longer available" }); return; }
+
+    // Create appointment
+    const apptNum = `APT/${new Date().getFullYear()}/${Date.now().toString().slice(-6)}`;
+    const apptResult = await db.execute(sql`
+      INSERT INTO radiology_appointments (
+        order_id, patient_id, modality_id, slot_id,
+        appointment_number, appointment_date, appointment_time,
+        estimated_duration_mins, status
+      ) VALUES (
+        ${order_id}, ${patient_id}, ${slot.modality_id}, ${parseInt(id)},
+        ${apptNum}, ${slot.slot_date}, ${slot.slot_start_time},
+        ${slot.duration_mins || 15}, 'scheduled'
+      ) RETURNING *
+    `);
+
+    // Update order
+    await db.execute(sql`
+      UPDATE radiology_orders SET
+        assigned_modality_id = ${slot.modality_id},
+        scheduled_datetime = ${slot.slot_date + " " + slot.slot_start_time},
+        status = 'scheduled', updated_at = NOW()
+      WHERE id = ${order_id}
+    `);
+
+    res.status(201).json({ slot: result.rows[0], appointment: apptResult.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Block/unblock slot
+router.patch("/radiology/slots/:id/block", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { block, reason } = req.body;
+    const newStatus = block ? "blocked" : "available";
+    const result = await db.execute(sql`
+      UPDATE radiology_slots SET status = ${newStatus}, block_reason = ${reason || null}
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Slot not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// List appointments
+router.get("/radiology/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { date, modality_id, status, source } = req.query;
+    const conditions: string[] = ["1=1"];
+    if (date) conditions.push(`a.appointment_date = '${date}'`);
+    if (modality_id) conditions.push(`a.modality_id = ${parseInt(modality_id as string)}`);
+    if (status && status !== "all") conditions.push(`a.status = '${status}'`);
+    const where = conditions.join(" AND ");
+    const result = await db.execute(sql.raw(`
+      SELECT a.*, p.first_name, p.last_name, p.mrn, p.phone,
+             m.modality_name as modality_name,
+             o.order_number, o.source, o.urgency, o.investigation_name,
+             o.accession_number
+      FROM radiology_appointments a
+      LEFT JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN radiology_modalities m ON m.id = a.modality_id
+      LEFT JOIN radiology_orders o ON o.id = a.order_id
+      WHERE ${where}
+      ORDER BY a.appointment_time ASC
+    `));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get single appointment
+router.get("/radiology/appointments/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT a.*, p.first_name, p.last_name, p.mrn, p.phone,
+             m.modality_name as modality_name,
+             o.order_number, o.source, o.urgency, o.investigation_name, o.accession_number,
+             o.clinical_indication, o.contrast_required, o.special_instructions
+      FROM radiology_appointments a
+      LEFT JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN radiology_modalities m ON m.id = a.modality_id
+      LEFT JOIN radiology_orders o ON o.id = a.order_id
+      WHERE a.id = ${parseInt(id)}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cancel appointment
+router.post("/radiology/appointments/:id/cancel", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(id)}`);
+    if (appt.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
+    const a = appt.rows[0] as any;
+
+    // Free the slot
+    if (a.slot_id) {
+      await db.execute(sql`UPDATE radiology_slots SET status = 'available', order_id = NULL, patient_id = NULL, booked_by = NULL, booked_at = NULL WHERE id = ${a.slot_id}`);
+    }
+    // Update appointment
+    await db.execute(sql`UPDATE radiology_appointments SET status = 'cancelled', cancellation_reason = ${reason || null}, updated_at = NOW() WHERE id = ${parseInt(id)}`);
+    // Revert order status
+    if (a.order_id) {
+      await db.execute(sql`UPDATE radiology_orders SET status = 'slot_booking', scheduled_datetime = NULL, assigned_modality_id = NULL, updated_at = NOW() WHERE id = ${a.order_id}`);
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Reschedule appointment
+router.post("/radiology/appointments/:id/reschedule", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { new_slot_id } = req.body;
+
+    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(id)}`);
+    if (appt.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
+    const a = appt.rows[0] as any;
+
+    // Check new slot
+    const newSlot = await db.execute(sql`SELECT * FROM radiology_slots WHERE id = ${new_slot_id} AND status = 'available'`);
+    if (newSlot.rows.length === 0) { res.status(400).json({ error: "New slot not available" }); return; }
+    const ns = newSlot.rows[0] as any;
+
+    // Free old slot
+    if (a.slot_id) {
+      await db.execute(sql`UPDATE radiology_slots SET status = 'available', order_id = NULL, patient_id = NULL, booked_by = NULL, booked_at = NULL WHERE id = ${a.slot_id}`);
+    }
+    // Book new slot
+    const user = (req as any).user;
+    await db.execute(sql`UPDATE radiology_slots SET status = 'booked', order_id = ${a.order_id}, patient_id = ${a.patient_id}, booked_by = ${user?.id || null}, booked_at = NOW() WHERE id = ${new_slot_id}`);
+
+    // Mark old appointment as rescheduled
+    await db.execute(sql`UPDATE radiology_appointments SET status = 'rescheduled', updated_at = NOW() WHERE id = ${parseInt(id)}`);
+
+    // Create new appointment
+    const apptNum = `APT/${new Date().getFullYear()}/${Date.now().toString().slice(-6)}`;
+    const newAppt = await db.execute(sql`
+      INSERT INTO radiology_appointments (
+        order_id, patient_id, modality_id, slot_id,
+        appointment_number, appointment_date, appointment_time,
+        estimated_duration_mins, rescheduled_from, status
+      ) VALUES (
+        ${a.order_id}, ${a.patient_id}, ${ns.modality_id}, ${new_slot_id},
+        ${apptNum}, ${ns.slot_date}, ${ns.slot_start_time},
+        ${ns.duration_mins || 15}, ${parseInt(id)}, 'scheduled'
+      ) RETURNING *
+    `);
+
+    // Update order
+    await db.execute(sql`UPDATE radiology_orders SET assigned_modality_id = ${ns.modality_id}, scheduled_datetime = ${ns.slot_date + " " + ns.slot_start_time}, updated_at = NOW() WHERE id = ${a.order_id}`);
+
+    res.json({ old_appointment_id: parseInt(id), new_appointment: newAppt.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Check-in appointment
+router.post("/radiology/appointments/:id/checkin", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      UPDATE radiology_appointments SET status = 'checked_in', check_in_time = NOW(), updated_at = NOW()
+      WHERE id = ${parseInt(id)} AND status = 'scheduled' RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Appointment not found or not in scheduled status" }); return; }
+    // Update order too
+    const a = result.rows[0] as any;
+    await db.execute(sql`UPDATE radiology_orders SET status = 'checked_in', updated_at = NOW() WHERE id = ${a.order_id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Modality list for scheduling (with slot counts for a date)
+router.get("/radiology/scheduling/modalities", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { date } = req.query;
+    const dateFilter = date || new Date().toISOString().split("T")[0];
+    const result = await db.execute(sql`
+      SELECT m.*,
+        COALESCE(s.total_slots, 0) as total_slots,
+        COALESCE(s.available_slots, 0) as available_slots,
+        COALESCE(s.walkin_available, 0) as walkin_available,
+        COALESCE(s.scheduled_available, 0) as scheduled_available,
+        COALESCE(s.emergency_available, 0) as emergency_available
+      FROM radiology_modalities m
+      LEFT JOIN (
+        SELECT modality_id,
+          COUNT(*) as total_slots,
+          COUNT(*) FILTER (WHERE status = 'available') as available_slots,
+          COUNT(*) FILTER (WHERE status = 'available' AND slot_pool = 'walkin') as walkin_available,
+          COUNT(*) FILTER (WHERE status = 'available' AND slot_pool = 'scheduled') as scheduled_available,
+          COUNT(*) FILTER (WHERE status = 'available' AND slot_pool = 'emergency') as emergency_available
+        FROM radiology_slots
+        WHERE slot_date = ${dateFilter}
+        GROUP BY modality_id
+      ) s ON s.modality_id = m.id
+      WHERE m.is_active = true
+      ORDER BY m.modality_name
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
