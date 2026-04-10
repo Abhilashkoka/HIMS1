@@ -144,9 +144,34 @@ export default function Appointments() {
         },
       },
       {
-        onSuccess: () => {
+        onSuccess: async (appointment: any) => {
           queryClient.invalidateQueries({ queryKey: getListAppointmentsQueryKey() });
-          toast({ title: "Appointment scheduled successfully" });
+          try {
+            const token = localStorage.getItem("hims_access_token") || "";
+            const billRes = await fetch("/api/billing/appointment/create-bill", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                appointmentId: appointment.id,
+                patientId: parseInt(form.patientId),
+                doctorId: parseInt(form.doctorId),
+                visitType: form.type === "follow_up" ? "review" : form.type === "virtual_consultation" ? "video" : form.priority === "very_urgent" ? "emergency" : "new",
+                patientCategory: "general",
+              }),
+            });
+            if (billRes.ok) {
+              const bill = await billRes.json();
+              if (bill.isReviewWaived) {
+                toast({ title: "Appointment scheduled", description: `Review waiver applied. ${bill.reviewWaiveReason}` });
+              } else {
+                toast({ title: "Appointment scheduled", description: `Bill ${bill.billNumber} created: ${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(bill.billAmount)}. Payment pending.` });
+              }
+            } else {
+              toast({ title: "Appointment scheduled", description: "Bill creation pending - proceed to billing counter" });
+            }
+          } catch {
+            toast({ title: "Appointment scheduled successfully" });
+          }
           setOpen(false);
           setForm({ ...initialForm });
           setErrors({});

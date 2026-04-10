@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
-import { db, patientBillsTable, paymentReceiptsTable, patientsTable } from "@workspace/db";
+import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
@@ -755,6 +755,471 @@ router.get("/billing/engine/services/search", async (req, res): Promise<void> =>
     }));
 
     res.json(services);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.use("/billing/appointment", requireAuth);
+router.use("/opd/appointment", requireAuth);
+
+router.post("/billing/appointment/create-bill", async (req, res): Promise<void> => {
+  try {
+    const { appointmentId, patientId, doctorId, visitType, patientCategory } = req.body;
+    if (!appointmentId || !patientId || !doctorId) {
+      res.status(400).json({ error: "appointmentId, patientId, and doctorId are required" });
+      return;
+    }
+
+    const vt = visitType || "new";
+    const pc = patientCategory || "general";
+
+    const existingBill = await db.execute(sql`
+      SELECT ab.id, pb.bill_number, pb.net_amount, pb.payment_status, ab.is_review_waived
+      FROM appointment_bills ab
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      WHERE ab.appointment_id = ${appointmentId} AND pb.is_cancelled = false
+    `);
+    if (existingBill.rows.length > 0) {
+      const eb = existingBill.rows[0] as any;
+      res.json({
+        billId: eb.bill_id,
+        billNumber: eb.bill_number,
+        billAmount: Number(eb.net_amount),
+        isReviewWaived: eb.is_review_waived,
+        paymentStatus: eb.payment_status,
+        alreadyExists: true,
+      });
+      return;
+    }
+
+    const rateResult = await db.execute(sql`
+      SELECT rate FROM doctor_consultation_rates
+      WHERE doctor_id = ${doctorId} AND visit_type = ${vt}
+        AND patient_category = ${pc} AND is_active = true
+        AND valid_from <= CURRENT_DATE
+        AND (valid_to IS NULL OR valid_to >= CURRENT_DATE)
+      ORDER BY valid_from DESC LIMIT 1
+    `);
+
+    let consultationRate = 0;
+    if (rateResult.rows.length > 0) {
+      consultationRate = Number((rateResult.rows[0] as any).rate);
+    } else {
+      const fallback = await db.execute(sql`
+        SELECT base_rate FROM service_rate_master
+        WHERE department = 'OPD' AND is_active = true
+          AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
+        ORDER BY base_rate DESC LIMIT 1
+      `);
+      if (fallback.rows.length > 0) {
+        consultationRate = Number((fallback.rows[0] as any).base_rate);
+      }
+    }
+
+    let isReviewWaived = false;
+    let reviewWaiveReason: string | null = null;
+    let reviewWindowDays = 7;
+
+    if (vt === "review" || vt === "follow_up") {
+      const lastVisit = await db.execute(sql`
+        SELECT ab.created_at, ab.review_window_days
+        FROM appointment_bills ab
+        JOIN appointments a ON ab.appointment_id = a.id
+        WHERE a.patient_id = ${patientId} AND a.doctor_id = ${doctorId}
+          AND ab.visit_type IN ('new', 'specialist')
+        ORDER BY ab.created_at DESC LIMIT 1
+      `);
+
+      if (lastVisit.rows.length > 0) {
+        const last = lastVisit.rows[0] as any;
+        reviewWindowDays = last.review_window_days || 7;
+        const daysSinceLastVisit = Math.floor(
+          (Date.now() - new Date(last.created_at).getTime()) / (1000 * 60 * 60 * 24)
+        );
+        if (daysSinceLastVisit <= reviewWindowDays) {
+          isReviewWaived = true;
+          reviewWaiveReason = `Review within ${reviewWindowDays}-day window (last visit: ${daysSinceLastVisit} days ago)`;
+          consultationRate = 0;
+
+          await db.insert(opdPaymentWaiversTable).values({
+            appointmentId,
+            patientId,
+            waiverType: "review_within_days",
+            waivedBy: req.user?.userId || null,
+            waiverReason: reviewWaiveReason,
+          });
+        }
+      }
+    }
+
+    const isEmergency = vt === "emergency";
+    let paymentDeadline: Date | null = null;
+    if (isEmergency) {
+      paymentDeadline = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    }
+
+    const taxResult = await db.execute(sql`
+      SELECT gst_rate FROM service_rate_master
+      WHERE department = 'OPD' AND is_gst_applicable = true AND is_active = true
+      LIMIT 1
+    `);
+    const gstRate = taxResult.rows.length > 0 ? Number((taxResult.rows[0] as any).gst_rate) : 0;
+    const gstAmount = Math.round(consultationRate * (gstRate / 100) * 100) / 100;
+    const netAmount = Math.round((consultationRate + gstAmount) * 100) / 100;
+
+    const items = [{
+      serviceId: null,
+      serviceName: `${vt.charAt(0).toUpperCase() + vt.slice(1)} Consultation`,
+      quantity: 1,
+      unitRate: consultationRate,
+      discountPercent: 0,
+      discountAmount: 0,
+      taxableAmount: consultationRate,
+      gstRate,
+      gstAmount,
+      netAmount,
+    }];
+
+    const billNumber = await generateBillNumber(req.user?.branchId || undefined);
+    const paymentStatus = isReviewWaived ? "waived" : "pending";
+
+    const billResult = await db.execute(sql`
+      INSERT INTO patient_bills (
+        bill_number, patient_id, bill_type, patient_category,
+        items, subtotal, discount_amount, taxable_amount, gst_amount,
+        net_amount, amount_paid, balance_due, payment_status, created_by
+      ) VALUES (
+        ${billNumber}, ${patientId}, ${"OPD_consultation"}, ${pc},
+        ${JSON.stringify(items)}::jsonb,
+        ${String(consultationRate)}, ${"0"}, ${String(consultationRate)},
+        ${String(gstAmount)}, ${String(netAmount)},
+        ${isReviewWaived ? String(netAmount) : "0"},
+        ${isReviewWaived ? "0" : String(netAmount)},
+        ${paymentStatus}, ${req.user?.userId || null}
+      ) RETURNING *
+    `);
+
+    const bill = billResult.rows[0] as any;
+
+    await db.insert(appointmentBillsTable).values({
+      billId: bill.id,
+      appointmentId,
+      doctorId,
+      visitType: vt,
+      consultationRate: String(consultationRate),
+      isReviewWaived,
+      reviewWaiveReason,
+      paymentDeadline,
+      reviewWindowDays,
+    });
+
+    const appointmentStatus = isEmergency
+      ? "scheduled"
+      : isReviewWaived ? "scheduled" : "scheduled";
+
+    await db.execute(sql`
+      UPDATE appointments SET
+        payment_status = ${isReviewWaived ? "waived" : isEmergency ? "emergency_pending" : "payment_pending"},
+        bill_id = ${bill.id},
+        payment_deadline = ${paymentDeadline}
+      WHERE id = ${appointmentId}
+    `);
+
+    res.status(201).json({
+      billId: bill.id,
+      billNumber: bill.bill_number,
+      billAmount: netAmount,
+      consultationRate,
+      isReviewWaived,
+      reviewWaiveReason,
+      paymentDeadline,
+      paymentStatus,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/appointment/pending", async (_req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT ab.*, pb.bill_number, pb.net_amount, pb.amount_paid, pb.balance_due,
+        pb.payment_status, pb.bill_date,
+        a.appointment_date, a.status as appointment_status, a.type as appointment_type,
+        a.payment_status as appt_payment_status,
+        concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn as patient_mrn,
+        concat(d.first_name, ' ', d.last_name) as doctor_name, d.specialization
+      FROM appointment_bills ab
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      JOIN appointments a ON ab.appointment_id = a.id
+      JOIN patients p ON a.patient_id = p.id
+      LEFT JOIN doctors d ON ab.doctor_id = d.id
+      WHERE pb.payment_status IN ('pending', 'partial')
+        AND pb.is_cancelled = false
+      ORDER BY
+        CASE WHEN ab.payment_deadline IS NOT NULL AND ab.payment_deadline < NOW() THEN 0
+             WHEN ab.payment_deadline IS NOT NULL THEN 1
+             ELSE 2
+        END,
+        ab.payment_deadline ASC NULLS LAST,
+        a.appointment_date ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/opd/appointment/payment-confirm", async (req, res): Promise<void> => {
+  try {
+    const { appointmentId, receiptNumber, paidAmount } = req.body;
+    if (!appointmentId) { res.status(400).json({ error: "appointmentId required" }); return; }
+
+    const abResult = await db.execute(sql`
+      SELECT ab.*, pb.payment_status, pb.balance_due
+      FROM appointment_bills ab
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      WHERE ab.appointment_id = ${appointmentId}
+    `);
+
+    if (abResult.rows.length === 0) {
+      res.status(404).json({ error: "No bill found for this appointment" });
+      return;
+    }
+
+    const ab = abResult.rows[0] as any;
+    const isPaid = ab.payment_status === "paid" || ab.payment_status === "waived" || Number(ab.balance_due) <= 0;
+
+    if (isPaid) {
+      await db.execute(sql`
+        UPDATE appointments SET
+          payment_status = 'paid',
+          status = CASE WHEN status = 'scheduled' THEN 'scheduled' ELSE status END
+        WHERE id = ${appointmentId}
+      `);
+
+      await db.execute(sql`
+        UPDATE opd_queue SET
+          status = CASE WHEN status = 'waiting' THEN 'waiting' ELSE status END
+        WHERE patient_id = (SELECT patient_id FROM appointments WHERE id = ${appointmentId})
+          AND DATE(check_in_time) = CURRENT_DATE
+      `);
+
+      res.json({ confirmed: true, appointmentId, receiptNumber, paidAmount });
+    } else {
+      res.json({ confirmed: false, message: "Bill not fully paid", balanceDue: ab.balance_due });
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/appointment/check-review", async (req, res): Promise<void> => {
+  try {
+    const patientId = parseInt(req.query.patientId as string);
+    const doctorId = parseInt(req.query.doctorId as string);
+    if (!patientId || !doctorId) {
+      res.status(400).json({ error: "patientId and doctorId required" });
+      return;
+    }
+
+    const lastVisit = await db.execute(sql`
+      SELECT ab.created_at, ab.review_window_days, ab.visit_type,
+        pb.bill_number, a.appointment_date
+      FROM appointment_bills ab
+      JOIN appointments a ON ab.appointment_id = a.id
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      WHERE a.patient_id = ${patientId} AND a.doctor_id = ${doctorId}
+        AND ab.visit_type IN ('new', 'specialist')
+      ORDER BY ab.created_at DESC LIMIT 1
+    `);
+
+    if (lastVisit.rows.length === 0) {
+      res.json({ isReviewEligible: false, reason: "No previous visit found" });
+      return;
+    }
+
+    const last = lastVisit.rows[0] as any;
+    const daysSince = Math.floor(
+      (Date.now() - new Date(last.created_at).getTime()) / (1000 * 60 * 60 * 24)
+    );
+    const window = last.review_window_days || 7;
+
+    res.json({
+      isReviewEligible: daysSince <= window,
+      daysSinceLastVisit: daysSince,
+      reviewWindowDays: window,
+      lastVisitDate: last.appointment_date,
+      lastBillNumber: last.bill_number,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/appointment/cancel-refund", async (req, res): Promise<void> => {
+  try {
+    const { appointmentId, reason } = req.body;
+    if (!appointmentId) { res.status(400).json({ error: "appointmentId required" }); return; }
+
+    const abResult = await db.execute(sql`
+      SELECT ab.*, pb.payment_status, pb.amount_paid, pb.net_amount, pb.id as pb_id,
+        a.appointment_date, a.patient_id
+      FROM appointment_bills ab
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      JOIN appointments a ON ab.appointment_id = a.id
+      WHERE ab.appointment_id = ${appointmentId}
+    `);
+
+    if (abResult.rows.length === 0) {
+      res.status(404).json({ error: "No appointment bill found" });
+      return;
+    }
+
+    const ab = abResult.rows[0] as any;
+
+    if (ab.payment_status !== "paid" && ab.payment_status !== "partial") {
+      await db.execute(sql`
+        UPDATE patient_bills SET is_cancelled = true, cancellation_reason = ${reason || 'Appointment cancelled'} WHERE id = ${ab.pb_id}
+      `);
+      await db.execute(sql`
+        UPDATE appointments SET status = 'cancelled', payment_status = 'not_applicable' WHERE id = ${appointmentId}
+      `);
+      res.json({ refundAmount: 0, message: "Bill cancelled (no payment was made)" });
+      return;
+    }
+
+    const paid = Number(ab.amount_paid) || 0;
+    if (paid <= 0) {
+      res.json({ refundAmount: 0, message: "No payment to refund" });
+      return;
+    }
+
+    const hoursUntilAppointment = (new Date(ab.appointment_date).getTime() - Date.now()) / (1000 * 60 * 60);
+    let refundPercent = 100;
+    if (hoursUntilAppointment < 24) {
+      refundPercent = 50;
+    }
+
+    const refundAmount = Math.round(paid * (refundPercent / 100) * 100) / 100;
+
+    if (refundAmount > 0) {
+      const receiptNumber = await generateReceiptNumber(req.user?.branchId || undefined);
+      const refundResult = await db.execute(sql`
+        INSERT INTO payment_receipts (
+          receipt_number, bill_id, patient_id, payment_mode, amount,
+          cashier_id, notes
+        ) VALUES (
+          ${receiptNumber}, ${ab.pb_id}, ${ab.patient_id},
+          ${"refund"}, ${String(-refundAmount)},
+          ${req.user?.userId || null},
+          ${`Cancellation refund (${refundPercent}%). ${reason || ''}`}
+        ) RETURNING *
+      `);
+
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          payment_status = 'refunded',
+          amount_paid = ${String(Math.max(0, paid - refundAmount))},
+          balance_due = '0',
+          is_cancelled = true,
+          cancellation_reason = ${reason || 'Appointment cancelled'}
+        WHERE id = ${ab.pb_id}
+      `);
+
+      await db.execute(sql`
+        UPDATE appointment_bills SET
+          cancellation_refund_percent = ${refundPercent},
+          refund_receipt_id = ${(refundResult.rows[0] as any).id}
+        WHERE id = ${ab.id}
+      `);
+    }
+
+    await db.execute(sql`
+      UPDATE appointments SET status = 'cancelled', payment_status = 'refunded' WHERE id = ${appointmentId}
+    `);
+
+    res.json({
+      refundAmount,
+      refundPercent,
+      hoursUntilAppointment: Math.round(hoursUntilAppointment),
+      message: refundPercent < 100
+        ? `${refundPercent}% refund applied (less than 24 hours before appointment)`
+        : "Full refund processed",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/appointment/overdue", async (_req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT a.id as appointment_id, a.appointment_date, a.payment_status,
+        ab.payment_deadline, ab.visit_type, ab.consultation_rate,
+        pb.bill_number, pb.net_amount, pb.balance_due,
+        concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn,
+        concat(d.first_name, ' ', d.last_name) as doctor_name,
+        EXTRACT(EPOCH FROM (NOW() - a.created_at)) / 60 as minutes_since_booking,
+        CASE WHEN ab.payment_deadline IS NOT NULL AND ab.payment_deadline < NOW() THEN true ELSE false END as is_deadline_passed
+      FROM appointments a
+      JOIN appointment_bills ab ON ab.appointment_id = a.id
+      JOIN patient_bills pb ON ab.bill_id = pb.id
+      JOIN patients p ON a.patient_id = p.id
+      LEFT JOIN doctors d ON a.doctor_id = d.id
+      WHERE a.payment_status IN ('payment_pending', 'emergency_pending')
+        AND pb.payment_status = 'pending'
+        AND pb.is_cancelled = false
+        AND (
+          (ab.payment_deadline IS NOT NULL AND ab.payment_deadline < NOW())
+          OR (ab.payment_deadline IS NULL AND a.created_at < NOW() - INTERVAL '30 minutes')
+        )
+      ORDER BY ab.payment_deadline ASC NULLS LAST
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/appointment/gate/:appointmentId", async (req, res): Promise<void> => {
+  try {
+    const appointmentId = parseInt(req.params.appointmentId);
+
+    const result = await db.execute(sql`
+      SELECT a.payment_status as appt_payment_status,
+        pb.payment_status as bill_payment_status,
+        pb.balance_due, ab.is_review_waived
+      FROM appointments a
+      LEFT JOIN appointment_bills ab ON ab.appointment_id = a.id
+      LEFT JOIN patient_bills pb ON ab.bill_id = pb.id
+      WHERE a.id = ${appointmentId}
+    `);
+
+    if (result.rows.length === 0) {
+      res.json({ accessGranted: false, reason: "Appointment not found" });
+      return;
+    }
+
+    const row = result.rows[0] as any;
+
+    if (row.is_review_waived) {
+      res.json({ accessGranted: true, reason: "Review waiver applied" });
+      return;
+    }
+
+    const billPaid = row.bill_payment_status === "paid" || row.bill_payment_status === "waived";
+    const isEmergency = row.appt_payment_status === "emergency_pending";
+
+    res.json({
+      accessGranted: billPaid || isEmergency,
+      reason: billPaid ? "Payment confirmed"
+        : isEmergency ? "Emergency access granted (payment pending)"
+        : "Payment pending",
+      paymentStatus: row.bill_payment_status,
+      balanceDue: row.balance_due,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

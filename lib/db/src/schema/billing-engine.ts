@@ -1,6 +1,7 @@
 import { pgTable, serial, integer, varchar, text, boolean, timestamp, jsonb, decimal, time } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { patientsTable } from "./patients";
+import { appointmentsTable } from "./appointments";
 
 export const patientBillsTable = pgTable("patient_bills", {
   id: serial("id").primaryKey(),
@@ -99,6 +100,33 @@ export const cashDenominationsTable = pgTable("cash_denominations", {
   denomination: integer("denomination").notNull(),
   count: integer("count").notNull(),
   amount: decimal("amount", { precision: 12, scale: 2 }).notNull(),
+});
+
+export const appointmentBillsTable = pgTable("appointment_bills", {
+  id: serial("id").primaryKey(),
+  billId: integer("bill_id").notNull().references(() => patientBillsTable.id),
+  appointmentId: integer("appointment_id").notNull().references(() => appointmentsTable.id),
+  doctorId: integer("doctor_id").notNull(),
+  visitType: varchar("visit_type", { length: 30 }).notNull().default("new"),
+  consultationRate: decimal("consultation_rate", { precision: 12, scale: 2 }).notNull().default("0"),
+  isReviewWaived: boolean("is_review_waived").notNull().default(false),
+  reviewWaiveReason: text("review_waive_reason"),
+  paymentDeadline: timestamp("payment_deadline", { withTimezone: true }),
+  reviewWindowDays: integer("review_window_days").default(7),
+  cancellationRefundPercent: integer("cancellation_refund_percent"),
+  refundReceiptId: integer("refund_receipt_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const opdPaymentWaiversTable = pgTable("opd_payment_waivers", {
+  id: serial("id").primaryKey(),
+  appointmentId: integer("appointment_id").notNull().references(() => appointmentsTable.id),
+  patientId: integer("patient_id").notNull().references(() => patientsTable.id),
+  waiverType: varchar("waiver_type", { length: 40 }).notNull(),
+  waivedBy: integer("waived_by"),
+  waiverReason: text("waiver_reason"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const insertPatientBillSchema = createInsertSchema(patientBillsTable).omit({ id: true, createdAt: true, lastUpdatedAt: true });

@@ -1,0 +1,82 @@
+OPD Consultation Billing Gate
+
+DATABASE TABLES:
+- appointment_bills (id, bill_id FK → patient_bills,
+  appointment_id FK → appointments,
+  doctor_id FK, visit_type: new | review | specialist | emergency | video,
+  consultation_rate: decimal,
+  is_review_waived: bool, review_waive_reason nullable,
+  payment_deadline nullable (for emergency: 2hrs after appointment))
+
+- opd_payment_waivers (id, appointment_id FK, patient_id FK,
+  waiver_type: review_within_days | staff | bpl | doctor_discretion,
+  waived_by FK → users, waiver_reason text,
+  created_at)
+
+WORKFLOW INTEGRATION:
+When a new appointment is being created in the OPD module:
+
+STEP 1 — APPOINTMENT CREATION (in OPD module):
+  Patient selects doctor + date + slot
+  Appointment record created with status: PAYMENT_PENDING
+  System calls: POST /api/billing/appointment/create-bill
+  {
+    appointment_id, patient_id, doctor_id, visit_type, patient_category
+  }
+  Billing module creates bill with consultation rate
+  Returns: bill_id, bill_amount, bill_number
+
+STEP 2 — PAYMENT AT BILLING COUNTER:
+  Patient proceeds to billing counter (or pays online)
+  Cashier opens bill → collects payment → receipt generated
+  Bill status → PAID
+  Payment gate API returns access_granted: true for this appointment_id
+
+STEP 3 — APPOINTMENT CONFIRMATION:
+  OPD module polls or receives webhook: POST /api/opd/appointment/payment-confirm
+  {appointment_id, receipt_number, paid_amount}
+  Appointment status changes: PAYMENT_PENDING → CONFIRMED
+  Doctor's queue shows patient as CONFIRMED (green)
+  SMS/WhatsApp sent to patient: "Appointment confirmed. Receipt: RCP/XXX"
+
+STEP 4 — UNPAID APPOINTMENTS:
+  If payment not received within 30 minutes of booking (configurable):
+  Appointment status → PAYMENT_OVERDUE
+  SMS reminder sent to patient with payment link
+  If still unpaid before doctor's queue opens → appointment shown as 
+  PAYMENT_PENDING in queue (doctor/nurse can see but not call patient)
+
+SPECIAL CASES:
+- Review appointment (return visit within N days — configurable per doctor):
+  System checks: last visit date vs today → if within review window →
+  auto-apply review discount or full waiver per doctor's rate card
+  Waiver logged in opd_payment_waivers
+
+- Emergency OPD:
+  Appointment created with status: EMERGENCY_PENDING_PAYMENT
+  Patient gets immediate access to doctor
+  Bill created with payment_deadline = NOW + 2 hours
+  Alert to billing counter to collect within deadline
+  If not paid within deadline → billing_manager alert
+
+- Online appointment (future-ready):
+  Payment link sent via SMS/WhatsApp before confirmation
+  POST /api/billing/payment/online-link → generate payment link
+  On payment → webhook → appointment confirmed
+
+FEATURES:
+- Consultation rate auto-fetched per doctor per visit type per patient category
+- Review window check: auto-calculate if review discount applies
+- Cancellation refund: if appointment cancelled before payment → no action
+  If cancelled after payment:
+  >24 hours before: 100% refund
+  <24 hours: 50% refund (per cancellation policy)
+  Refund processed and linked to original receipt
+- Doctor queue: shows CONFIRMED (green) | PAYMENT_PENDING (yellow) | 
+  EMERGENCY (orange) | CANCELLED (grey) status per appointment
+
+UI:
+- At booking desk: bill amount prominently shown before confirming appointment
+- Billing counter: appointment bills queue showing all pending payments
+- Doctor queue screen: payment status badge on each appointment card
+- Payment overdue alert: banner on OPD dashboard with count of overdue payments

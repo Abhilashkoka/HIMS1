@@ -91,13 +91,14 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
   { id: "bill-list", label: "Bills & Payments", icon: Banknote },
   { id: "receipts", label: "Receipts", icon: Receipt },
   { id: "concessions", label: "Concessions", icon: Percent },
+  { id: "appt-billing", label: "OPD Billing Queue", icon: Stethoscope },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
   { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
   { id: "category-matrix", label: "Patient Category Matrix", icon: DollarSign },
@@ -206,6 +207,7 @@ export default function Billing() {
       {activeTab === "bill-list" && <BillList />}
       {activeTab === "receipts" && <ReceiptList />}
       {activeTab === "concessions" && <ConcessionManager />}
+      {activeTab === "appt-billing" && <AppointmentBillingQueue />}
       {activeTab === "rates" && <ServiceRateMaster />}
       {activeTab === "doctor-rates" && <DoctorRateCard />}
       {activeTab === "category-matrix" && <PatientCategoryMatrix />}
@@ -2505,5 +2507,166 @@ function ConcessionManager() {
         </Table>
       </CardContent>
     </Card>
+  );
+}
+
+
+function AppointmentBillingQueue() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showPayment, setShowPayment] = useState(false);
+  const [selectedBill, setSelectedBill] = useState<any>(null);
+
+  const { data: pendingAppts = [], isLoading } = useQuery({
+    queryKey: ["appointment-billing-pending"],
+    queryFn: () => apiFetch("/billing/appointment/pending"),
+    refetchInterval: 30000,
+  });
+
+  const { data: overdueAppts = [] } = useQuery({
+    queryKey: ["appointment-billing-overdue"],
+    queryFn: () => apiFetch("/billing/appointment/overdue"),
+    refetchInterval: 30000,
+  });
+
+  function handlePayClick(appt: any) {
+    setSelectedBill({
+      id: appt.bill_id,
+      bill_number: appt.bill_number,
+      net_amount: appt.net_amount,
+      amount_paid: appt.amount_paid,
+      balance_due: appt.balance_due,
+      appointmentId: appt.appointment_id,
+    });
+    setShowPayment(true);
+  }
+
+  function formatTime(d: string | null) {
+    if (!d) return "--";
+    return new Date(d).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function getDeadlineStatus(deadline: string | null) {
+    if (!deadline) return null;
+    const diff = new Date(deadline).getTime() - Date.now();
+    if (diff <= 0) return { label: "OVERDUE", color: "destructive" as const };
+    const mins = Math.round(diff / 60000);
+    if (mins <= 30) return { label: `${mins}m left`, color: "destructive" as const };
+    return { label: `${Math.round(mins / 60)}h ${mins % 60}m`, color: "secondary" as const };
+  }
+
+  return (
+    <>
+      {overdueAppts.length > 0 && (
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="py-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-5 w-5 text-red-600" />
+              <span className="font-semibold text-red-800">
+                {overdueAppts.length} overdue payment{overdueAppts.length > 1 ? "s" : ""}
+              </span>
+              <span className="text-sm text-red-600">
+                Appointments with unpaid bills past deadline or 30-minute window
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">OPD Appointment Billing Queue</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Pending consultation payments. Collect payment to confirm appointments.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Bill #</TableHead>
+                <TableHead>Patient</TableHead>
+                <TableHead>Doctor</TableHead>
+                <TableHead>Visit Type</TableHead>
+                <TableHead>Appointment</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Deadline</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : pendingAppts.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No pending appointment payments</TableCell></TableRow>
+              ) : pendingAppts.map((a: any) => {
+                const deadline = getDeadlineStatus(a.payment_deadline);
+                return (
+                  <TableRow key={a.id} className={deadline?.label === "OVERDUE" ? "bg-red-50" : ""}>
+                    <TableCell className="font-mono text-xs">{a.bill_number}</TableCell>
+                    <TableCell>
+                      <div className="text-sm font-medium">{a.patient_name}</div>
+                      <div className="text-xs text-muted-foreground">{a.patient_mrn}</div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="text-sm">{a.doctor_name}</div>
+                      <div className="text-xs text-muted-foreground">{a.specialization}</div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="capitalize text-xs">{a.visit_type}</Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {formatDate(a.appointment_date)} {formatTime(a.appointment_date)}
+                    </TableCell>
+                    <TableCell className="text-right font-medium">{formatCurrency(a.balance_due)}</TableCell>
+                    <TableCell>
+                      {deadline ? (
+                        <Badge variant={deadline.color}>{deadline.label}</Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">--</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={
+                        a.appt_payment_status === "emergency_pending" ? "destructive" :
+                        a.payment_status === "partial" ? "secondary" : "outline"
+                      }>
+                        {a.appt_payment_status === "emergency_pending" ? "Emergency" : a.payment_status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Button size="sm" onClick={() => handlePayClick(a)}>
+                        <Banknote className="h-3.5 w-3.5 mr-1" /> Collect
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      {showPayment && selectedBill && (
+        <PaymentCollectionDialog
+          bill={selectedBill}
+          onClose={() => {
+            const apptId = selectedBill?.appointmentId;
+            setShowPayment(false);
+            setSelectedBill(null);
+            qc.invalidateQueries({ queryKey: ["appointment-billing-pending"] });
+            qc.invalidateQueries({ queryKey: ["appointment-billing-overdue"] });
+            qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
+            if (apptId) {
+              apiFetch("/opd/appointment/payment-confirm", {
+                method: "POST",
+                body: JSON.stringify({ appointmentId: apptId }),
+              }).catch(() => {});
+            }
+          }}
+        />
+      )}
+    </>
   );
 }

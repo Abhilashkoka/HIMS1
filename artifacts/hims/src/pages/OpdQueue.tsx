@@ -12,7 +12,7 @@ import {
   getListAppointmentsQueryKey,
   getGetPatientVitalsQueryKey,
 } from "@workspace/api-client-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   UserPlus,
@@ -55,6 +55,24 @@ const priorityOptions = [
   { value: "low", label: "Low", color: "bg-gray-100 text-gray-600 border-gray-200" },
 ];
 
+function getAuthHeaders() {
+  const token = localStorage.getItem("hims_access_token") || "";
+  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+}
+
+function getPaymentStatusBadge(status: string | null) {
+  if (!status || status === "not_applicable") return null;
+  const map: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+    paid: { label: "Paid", variant: "default" },
+    waived: { label: "Waived", variant: "secondary" },
+    payment_pending: { label: "Payment Pending", variant: "destructive" },
+    emergency_pending: { label: "Emergency", variant: "destructive" },
+    refunded: { label: "Refunded", variant: "outline" },
+  };
+  const m = map[status] || { label: status, variant: "outline" as const };
+  return <Badge variant={m.variant} className="text-[10px] px-1.5 py-0">{m.label}</Badge>;
+}
+
 export default function OpdQueue() {
   const { data: queueEntries, isLoading: queueLoading } = useListOpdQueue();
   const { data: stats, isLoading: statsLoading } = useGetQueueStats();
@@ -66,6 +84,32 @@ export default function OpdQueue() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
+
+  const { data: apptPaymentStatuses = {} } = useQuery({
+    queryKey: ["opd-appt-payment-status"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/appointments", { headers: getAuthHeaders() });
+        if (!res.ok) return {};
+        const rows = await res.json();
+        const map: Record<number, string> = {};
+        for (const r of rows) {
+          if (r.paymentStatus && r.paymentStatus !== "not_applicable") {
+            map[r.id] = r.paymentStatus;
+          }
+        }
+        const pendingRes = await fetch("/api/billing/appointment/pending", { headers: getAuthHeaders() });
+        if (pendingRes.ok) {
+          const pending = await pendingRes.json();
+          for (const p of pending) {
+            map[p.appointment_id] = p.appt_payment_status || "payment_pending";
+          }
+        }
+        return map;
+      } catch { return {}; }
+    },
+    refetchInterval: 15000,
+  });
 
   const [consultForm, setConsultForm] = useState({
     symptomsType: "" as string,
@@ -351,7 +395,10 @@ export default function OpdQueue() {
                             {getTypeIcon(appt.type)}
                             <span className="font-medium text-sm">{appt.patientName}</span>
                           </div>
-                          {getAppointmentStatusBadge(appt.status)}
+                          <div className="flex items-center gap-1">
+                            {getPaymentStatusBadge((apptPaymentStatuses as Record<number,string>)[appt.id] || null)}
+                            {getAppointmentStatusBadge(appt.status)}
+                          </div>
                         </div>
                         <div className="flex justify-between items-center text-xs text-muted-foreground mt-1">
                           <div className="flex items-center gap-1">
