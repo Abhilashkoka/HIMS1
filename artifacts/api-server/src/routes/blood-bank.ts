@@ -1089,4 +1089,480 @@ router.get("/blood-bank/donors/:id/eligibility", requireAuth, async (req: Reques
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 3: COLLECTION & DONATION RECORDING
+// ═══════════════════════════════════════════════════════════════════════
+
+// ─── DONATIONS LISTING ────────────────────────────────────────────────
+
+router.get("/blood-bank/donations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status, date_from, date_to, donor_id, camp_id, page, limit: lim } = req.query;
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
+    const offset = (pageNum - 1) * pageSize;
+
+    let conditions = "WHERE 1=1";
+    if (status && status !== "all") conditions += " AND dn.status = '" + String(status).replace(/'/g, "''") + "'";
+    if (date_from) conditions += " AND dn.donation_date >= '" + String(date_from).replace(/'/g, "''") + "'";
+    if (date_to) conditions += " AND dn.donation_date <= '" + String(date_to).replace(/'/g, "''") + "T23:59:59'";
+    if (donor_id) conditions += " AND dn.donor_id = " + parseInt(donor_id as string);
+    if (camp_id) conditions += " AND dn.camp_id = " + parseInt(camp_id as string);
+
+    const countResult = await db.execute(sql.raw(
+      "SELECT COUNT(*) AS total FROM bb_donations dn " + conditions
+    ));
+    const total = parseInt((countResult.rows[0] as any).total);
+
+    const result = await db.execute(sql.raw(
+      "SELECT dn.*, d.donor_id AS donor_code, d.first_name, d.last_name, " +
+      "bg.full_label AS blood_group_label, c.camp_name " +
+      "FROM bb_donations dn " +
+      "JOIN bb_donors d ON d.id = dn.donor_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " +
+      "LEFT JOIN bb_donation_camps c ON c.id = dn.camp_id " +
+      conditions + " ORDER BY dn.donation_date DESC LIMIT " + pageSize + " OFFSET " + offset
+    ));
+
+    res.json({ donations: result.rows, total, page: pageNum, pageSize });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donations/stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const today = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE donation_date::date = CURRENT_DATE`);
+    const thisMonth = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE donation_date >= date_trunc('month', CURRENT_DATE)`);
+    const completed = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE status = 'completed'`);
+    const aborted = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE status = 'aborted'`);
+    const reactions = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE adverse_reaction = true`);
+    const avgVolume = await db.execute(sql`SELECT COALESCE(AVG(volume_collected_ml), 0) AS avg FROM bb_donations WHERE status = 'completed'`);
+
+    res.json({
+      today: parseInt((today.rows[0] as any).cnt),
+      this_month: parseInt((thisMonth.rows[0] as any).cnt),
+      completed: parseInt((completed.rows[0] as any).cnt),
+      aborted: parseInt((aborted.rows[0] as any).cnt),
+      adverse_reactions: parseInt((reactions.rows[0] as any).cnt),
+      avg_volume_ml: Math.round(parseFloat((avgVolume.rows[0] as any).avg)),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donations/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT dn.*, d.donor_id AS donor_code, d.first_name, d.last_name,
+        bg.full_label AS blood_group_label, c.camp_name
+      FROM bb_donations dn
+      JOIN bb_donors d ON d.id = dn.donor_id
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      LEFT JOIN bb_donation_camps c ON c.id = dn.camp_id
+      WHERE dn.id = ${id}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Donation not found" }); return; }
+
+    const bags = await db.execute(sql`
+      SELECT b.*, bc.component_name, bg.full_label AS blood_group_label
+      FROM bb_blood_bags b
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      WHERE b.donation_id = ${id}
+      ORDER BY b.bag_type
+    `);
+
+    const reactions = await db.execute(sql`
+      SELECT * FROM bb_adverse_reactions WHERE donation_id = ${id} ORDER BY reaction_time
+    `);
+
+    const postTracking = await db.execute(sql`
+      SELECT * FROM bb_post_donation_tracking WHERE donation_id = ${id} LIMIT 1
+    `);
+
+    res.json({
+      ...(result.rows[0] as any),
+      bags: bags.rows,
+      reactions: reactions.rows,
+      post_donation: postTracking.rows[0] || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── START DONATION ───────────────────────────────────────────────────
+
+router.post("/blood-bank/donations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      donor_id, screening_id, camp_id, donation_type,
+      bag_type, bag_manufacturer, bag_lot_number, bag_expiry_date, primary_bag_id,
+      arm_used, needle_gauge, volume_collected_ml,
+      pre_donation_bp_systolic, pre_donation_bp_diastolic,
+      pre_donation_pulse, pre_donation_temp, pre_donation_hb,
+      collection_site
+    } = req.body;
+
+    if (!donor_id) { res.status(400).json({ error: "donor_id is required" }); return; }
+    if (!primary_bag_id) { res.status(400).json({ error: "primary_bag_id is required" }); return; }
+
+    const donorCheck = await db.execute(sql`SELECT id, is_active, blood_group_id FROM bb_donors WHERE id = ${donor_id}`);
+    if (donorCheck.rows.length === 0) { res.status(404).json({ error: "Donor not found" }); return; }
+    if (!(donorCheck.rows[0] as any).is_active) { res.status(409).json({ error: "Donor is inactive" }); return; }
+
+    const activeDef = await db.execute(sql`
+      SELECT id FROM bb_donor_deferrals
+      WHERE donor_id = ${donor_id} AND is_active = true AND (end_date IS NULL OR end_date > CURRENT_DATE)
+      LIMIT 1
+    `);
+    if (activeDef.rows.length > 0) { res.status(409).json({ error: "Donor has active deferral" }); return; }
+
+    const countResult = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations`);
+    const nextNum = parseInt((countResult.rows[0] as any).cnt) + 1;
+    const donationNumber = "BLD-" + String(nextNum).padStart(6, "0");
+
+    const validTypes = ["whole_blood", "single_donor_platelet", "single_donor_plasma", "double_red_cell", "granulocyte_apheresis"];
+    const finalType = validTypes.includes(donation_type) ? donation_type : "whole_blood";
+    const validBagTypes = ["single", "double", "triple", "quadruple", "penta", "apheresis_kit"];
+    const finalBagType = validBagTypes.includes(bag_type) ? bag_type : "triple";
+    const validSites = ["blood_bank", "camp", "mobile_unit"];
+    const finalSite = validSites.includes(collection_site) ? collection_site : "blood_bank";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_donations (
+        donation_number, donor_id, screening_id, camp_id, donation_type,
+        bag_type, bag_manufacturer, bag_lot_number, bag_expiry_date, primary_bag_id,
+        arm_used, needle_gauge, volume_collected_ml,
+        pre_donation_bp_systolic, pre_donation_bp_diastolic,
+        pre_donation_pulse, pre_donation_temp, pre_donation_hb,
+        collection_site, collection_start_time, status, created_by
+      ) VALUES (
+        ${donationNumber}, ${donor_id}, ${screening_id || null}, ${camp_id || null}, ${finalType},
+        ${finalBagType}, ${bag_manufacturer || null}, ${bag_lot_number || null}, ${bag_expiry_date || null}, ${primary_bag_id},
+        ${arm_used || null}, ${needle_gauge || 16}, ${volume_collected_ml || 450},
+        ${pre_donation_bp_systolic || null}, ${pre_donation_bp_diastolic || null},
+        ${pre_donation_pulse || null}, ${pre_donation_temp || null}, ${pre_donation_hb || null},
+        ${finalSite}, NOW(), 'in_progress', ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    const donation = result.rows[0] as any;
+    const donorBgId = (donorCheck.rows[0] as any).blood_group_id;
+
+    await db.execute(sql`
+      INSERT INTO bb_blood_bags (
+        bag_number, donation_id, component_id, blood_group_id,
+        bag_type, volume_ml, collection_date, processing_status
+      ) VALUES (
+        ${primary_bag_id}, ${donation.id}, NULL, ${donorBgId || null},
+        'primary', ${volume_collected_ml || 450}, NOW(), 'unprocessed'
+      )
+    `);
+
+    res.status(201).json(donation);
+  } catch (err: any) {
+    if (err.message && err.message.includes("duplicate")) {
+      res.status(409).json({ error: "Duplicate bag ID or donation number" });
+    } else {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
+// ─── COMPLETE / ABORT DONATION ────────────────────────────────────────
+
+router.put("/blood-bank/donations/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
+
+    const {
+      volume_collected_ml, collection_duration_min,
+      post_donation_bp_systolic, post_donation_bp_diastolic, post_donation_pulse,
+      adverse_reaction, reaction_type, reaction_details
+    } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_donations SET
+        status = 'completed',
+        collection_end_time = NOW(),
+        volume_collected_ml = COALESCE(${volume_collected_ml || null}, volume_collected_ml),
+        collection_duration_min = ${collection_duration_min || null},
+        post_donation_bp_systolic = ${post_donation_bp_systolic || null},
+        post_donation_bp_diastolic = ${post_donation_bp_diastolic || null},
+        post_donation_pulse = ${post_donation_pulse || null},
+        adverse_reaction = ${adverse_reaction || false},
+        reaction_type = ${reaction_type || null},
+        reaction_details = ${reaction_details || null},
+        verified_by = ${(req as any).user?.id || null},
+        updated_at = NOW()
+      WHERE id = ${id} AND status = 'in_progress'
+      RETURNING *
+    `);
+
+    if (result.rows.length === 0) { res.status(404).json({ error: "Donation not found or not in progress" }); return; }
+
+    const donation = result.rows[0] as any;
+
+    await db.execute(sql`
+      UPDATE bb_donors SET
+        total_donations = total_donations + 1,
+        last_donation_date = CURRENT_DATE,
+        next_eligible_date = CURRENT_DATE + INTERVAL '90 days',
+        donor_category = CASE
+          WHEN total_donations >= 5 THEN 'regular'
+          WHEN total_donations >= 1 THEN 'repeat'
+          ELSE 'new'
+        END,
+        updated_at = NOW()
+      WHERE id = ${donation.donor_id}
+    `);
+
+    if (adverse_reaction && reaction_type) {
+      await db.execute(sql`
+        INSERT INTO bb_adverse_reactions (
+          donation_id, donor_id, reaction_category, reaction_severity, reaction_type,
+          symptoms, managed_by, reported_by
+        ) VALUES (
+          ${id}, ${donation.donor_id}, 'immediate',
+          ${reaction_type.includes("severe") ? "severe" : "mild"},
+          ${reaction_type}, ${reaction_details || null},
+          ${(req as any).user?.id || null}, ${(req as any).user?.id || null}
+        )
+      `);
+    }
+
+    if (donation.camp_id) {
+      await db.execute(sql`
+        UPDATE bb_donation_camps SET
+          collected_units = collected_units + 1,
+          updated_at = NOW()
+        WHERE id = ${donation.camp_id}
+      `);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/donations/:id/abort", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
+
+    const { discard_reason, volume_collected_ml } = req.body;
+    if (!discard_reason) { res.status(400).json({ error: "discard_reason is required" }); return; }
+
+    const result = await db.execute(sql`
+      UPDATE bb_donations SET
+        status = 'aborted',
+        collection_end_time = NOW(),
+        discard_reason = ${discard_reason},
+        volume_collected_ml = COALESCE(${volume_collected_ml || null}, volume_collected_ml),
+        updated_at = NOW()
+      WHERE id = ${id} AND status = 'in_progress'
+      RETURNING *
+    `);
+
+    if (result.rows.length === 0) { res.status(404).json({ error: "Donation not found or not in progress" }); return; }
+
+    const donation = result.rows[0] as any;
+    await db.execute(sql`
+      UPDATE bb_blood_bags SET
+        processing_status = 'discarded',
+        discard_reason = ${discard_reason},
+        discarded_date = NOW(),
+        discarded_by = ${(req as any).user?.id || null}
+      WHERE donation_id = ${id}
+    `);
+
+    res.json(donation);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── BLOOD BAGS ───────────────────────────────────────────────────────
+
+router.get("/blood-bank/bags", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status, blood_group_id, component_id, tti_status, page, limit: lim } = req.query;
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
+    const offset = (pageNum - 1) * pageSize;
+
+    let conditions = "WHERE 1=1";
+    if (status && status !== "all") conditions += " AND b.processing_status = '" + String(status).replace(/'/g, "''") + "'";
+    if (blood_group_id && blood_group_id !== "all") conditions += " AND b.blood_group_id = " + parseInt(blood_group_id as string);
+    if (component_id && component_id !== "all") conditions += " AND b.component_id = " + parseInt(component_id as string);
+    if (tti_status && tti_status !== "all") conditions += " AND b.tti_status = '" + String(tti_status).replace(/'/g, "''") + "'";
+
+    const countResult = await db.execute(sql.raw(
+      "SELECT COUNT(*) AS total FROM bb_blood_bags b " + conditions
+    ));
+    const total = parseInt((countResult.rows[0] as any).total);
+
+    const result = await db.execute(sql.raw(
+      "SELECT b.*, bc.component_name, bc.component_code AS component_code, " +
+      "bg.full_label AS blood_group_label, dn.donation_number, " +
+      "d.first_name AS donor_first_name, d.last_name AS donor_last_name " +
+      "FROM bb_blood_bags b " +
+      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
+      "LEFT JOIN bb_donations dn ON dn.id = b.donation_id " +
+      "LEFT JOIN bb_donors d ON d.id = dn.donor_id " +
+      conditions + " ORDER BY b.created_at DESC LIMIT " + pageSize + " OFFSET " + offset
+    ));
+
+    res.json({ bags: result.rows, total, page: pageNum, pageSize });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/bags/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
+
+    const { processing_status, discard_reason } = req.body;
+    const validStatuses = ["unprocessed", "processing", "processed", "quarantine", "released", "discarded", "expired"];
+    if (!validStatuses.includes(processing_status)) {
+      res.status(400).json({ error: "Invalid status" });
+      return;
+    }
+
+    if (processing_status === "discarded" && !discard_reason) {
+      res.status(400).json({ error: "discard_reason required for discarded status" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      UPDATE bb_blood_bags SET
+        processing_status = ${processing_status},
+        discard_reason = ${discard_reason || null},
+        discarded_date = ${processing_status === "discarded" ? new Date().toISOString() : null},
+        discarded_by = ${processing_status === "discarded" ? ((req as any).user?.id || null) : null},
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+
+    if (result.rows.length === 0) { res.status(404).json({ error: "Bag not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── POST-DONATION TRACKING ──────────────────────────────────────────
+
+router.post("/blood-bank/donations/:id/post-tracking", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const donationId = parseInt(req.params.id);
+    if (isNaN(donationId)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
+
+    const donation = await db.execute(sql`SELECT id, donor_id FROM bb_donations WHERE id = ${donationId}`);
+    if (donation.rows.length === 0) { res.status(404).json({ error: "Donation not found" }); return; }
+
+    const {
+      refreshment_given, refreshment_type, post_vitals_ok,
+      post_bp_systolic, post_bp_diastolic, post_pulse,
+      any_complaint, discharge_instructions_given, donor_card_issued
+    } = req.body;
+
+    const donorId = (donation.rows[0] as any).donor_id;
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_post_donation_tracking (
+        donation_id, donor_id, rest_start_time,
+        refreshment_given, refreshment_type, post_vitals_ok,
+        post_bp_systolic, post_bp_diastolic, post_pulse,
+        any_complaint, discharge_instructions_given, donor_card_issued,
+        discharged_by, discharge_time, next_eligible_date
+      ) VALUES (
+        ${donationId}, ${donorId}, NOW(),
+        ${refreshment_given || false}, ${refreshment_type || null}, ${post_vitals_ok !== false},
+        ${post_bp_systolic || null}, ${post_bp_diastolic || null}, ${post_pulse || null},
+        ${any_complaint || null}, ${discharge_instructions_given || false}, ${donor_card_issued || false},
+        ${(req as any).user?.id || null}, NOW(), CURRENT_DATE + INTERVAL '90 days'
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── ADVERSE REACTIONS ────────────────────────────────────────────────
+
+router.get("/blood-bank/adverse-reactions", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT ar.*, d.donor_id AS donor_code, d.first_name, d.last_name,
+        dn.donation_number
+      FROM bb_adverse_reactions ar
+      JOIN bb_donors d ON d.id = ar.donor_id
+      JOIN bb_donations dn ON dn.id = ar.donation_id
+      ORDER BY ar.reaction_time DESC
+      LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/adverse-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      donation_id, donor_id, reaction_category, reaction_severity,
+      reaction_type, symptoms, vitals_at_reaction, intervention, outcome,
+      follow_up_date, follow_up_notes
+    } = req.body;
+
+    if (!donation_id || !donor_id || !reaction_type) {
+      res.status(400).json({ error: "donation_id, donor_id, and reaction_type are required" });
+      return;
+    }
+
+    const validCategories = ["immediate", "delayed"];
+    const validSeverities = ["mild", "moderate", "severe", "life_threatening"];
+    const finalCategory = validCategories.includes(reaction_category) ? reaction_category : "immediate";
+    const finalSeverity = validSeverities.includes(reaction_severity) ? reaction_severity : "mild";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_adverse_reactions (
+        donation_id, donor_id, reaction_category, reaction_severity,
+        reaction_type, symptoms, vitals_at_reaction, intervention, outcome,
+        follow_up_date, follow_up_notes, managed_by, reported_by
+      ) VALUES (
+        ${donation_id}, ${donor_id}, ${finalCategory}, ${finalSeverity},
+        ${reaction_type}, ${symptoms || null}, ${vitals_at_reaction || null},
+        ${intervention || null}, ${outcome || null},
+        ${follow_up_date || null}, ${follow_up_notes || null},
+        ${(req as any).user?.id || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    await db.execute(sql`
+      UPDATE bb_donations SET adverse_reaction = true, updated_at = NOW()
+      WHERE id = ${donation_id}
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
