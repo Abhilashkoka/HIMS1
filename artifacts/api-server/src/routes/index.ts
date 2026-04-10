@@ -60,6 +60,7 @@ import ipdAdvanceDepositsRouter from "./ipd-advance-deposits";
 import healthCheckupBillingRouter from "./health-checkup-billing";
 import financialReportsRouter from "./financial-reports";
 import bloodBankRouter from "./blood-bank";
+import fleetRouter from "./fleet";
 
 const router: IRouter = Router();
 
@@ -124,5 +125,6 @@ router.use(ipdAdvanceDepositsRouter);
 router.use(healthCheckupBillingRouter);
 router.use(financialReportsRouter);
 router.use(bloodBankRouter);
+router.use(fleetRouter);
 
 export default router;

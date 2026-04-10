@@ -33,6 +33,7 @@ import IpdAdvanceDeposits from "@/pages/IpdAdvanceDeposits";
 import Mobile from "@/pages/Mobile";
 import FinancialReports from "@/pages/FinancialReports";
 import BloodBank from "@/pages/BloodBank";
+import Fleet from "@/pages/Fleet";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -88,6 +89,7 @@ function ProtectedRoutes() {
             <Route path="/billing" component={Billing} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />
+            <Route path="/fleet" component={Fleet} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />
