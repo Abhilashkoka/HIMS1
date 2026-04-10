@@ -54,6 +54,7 @@ import tpaReportsRouter from "./tpa-reports";
 import fraudAuditRouter from "./fraud-audit";
 import notificationsRouter from "./notifications";
 import tpaIntegrationRouter from "./tpa-integration";
+import billingConfigRouter from "./billing-config";
 
 const router: IRouter = Router();
 
@@ -112,5 +113,6 @@ router.use(tpaReportsRouter);
 router.use(fraudAuditRouter);
 router.use(notificationsRouter);
 router.use(tpaIntegrationRouter);
+router.use(billingConfigRouter);
 
 export default router;

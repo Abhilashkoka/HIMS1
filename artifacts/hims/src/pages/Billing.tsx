@@ -1,0 +1,1576 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/hooks/use-toast";
+import {
+  LayoutList,
+  Stethoscope,
+  CreditCard,
+  Percent,
+  ShieldCheck,
+  Scissors,
+  PackageCheck,
+  Receipt,
+  History,
+  Plus,
+  Pencil,
+  Save,
+  X,
+  Trash2,
+  DollarSign,
+  TrendingUp,
+  FileText,
+  BarChart3,
+} from "lucide-react";
+
+const API = "/api";
+
+function getToken() {
+  return localStorage.getItem("hims_access_token") || "";
+}
+
+function authHeaders() {
+  return { Authorization: `Bearer ${getToken()}`, "Content-Type": "application/json" };
+}
+
+async function apiFetch(path: string, opts?: RequestInit) {
+  const res = await fetch(`${API}${path}`, { ...opts, headers: { ...authHeaders(), ...opts?.headers } });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || res.statusText);
+  }
+  return res.json();
+}
+
+function formatCurrency(n: number | string) {
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(Number(n || 0));
+}
+
+function formatDate(d: string | null) {
+  if (!d) return "--";
+  return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+type Tab = "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+
+const TABS: { id: Tab; label: string; icon: any }[] = [
+  { id: "rates", label: "Service Rate Master", icon: LayoutList },
+  { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
+  { id: "category-matrix", label: "Patient Category Matrix", icon: Percent },
+  { id: "advance-rules", label: "Advance Deposit Rules", icon: CreditCard },
+  { id: "surgery-rules", label: "Surgery Advance Rules", icon: Scissors },
+  { id: "packages", label: "Health Checkup Packages", icon: PackageCheck },
+  { id: "tax", label: "GST / Tax Configuration", icon: Receipt },
+  { id: "payment-gate", label: "Payment Gate", icon: ShieldCheck },
+  { id: "rate-history", label: "Rate History", icon: History },
+];
+
+const DEPARTMENTS = [
+  { value: "OPD", label: "OPD" },
+  { value: "lab", label: "Laboratory" },
+  { value: "radiology", label: "Radiology" },
+  { value: "IPD", label: "IPD" },
+  { value: "OT", label: "Operation Theater" },
+  { value: "pharmacy", label: "Pharmacy" },
+  { value: "health_checkup", label: "Health Checkup" },
+  { value: "ambulance", label: "Ambulance" },
+  { value: "other", label: "Other" },
+];
+
+const SERVICE_TYPES = [
+  { value: "consultation", label: "Consultation" },
+  { value: "investigation", label: "Investigation" },
+  { value: "procedure", label: "Procedure" },
+  { value: "room_rent", label: "Room Rent" },
+  { value: "package", label: "Package" },
+  { value: "consumable", label: "Consumable" },
+  { value: "other", label: "Other" },
+];
+
+const PATIENT_CATEGORIES = [
+  { value: "general", label: "General" },
+  { value: "staff", label: "Staff" },
+  { value: "vip", label: "VIP" },
+  { value: "senior_citizen", label: "Senior Citizen" },
+  { value: "bpl", label: "BPL" },
+  { value: "government", label: "Government" },
+  { value: "corporate", label: "Corporate" },
+];
+
+const VISIT_TYPES = [
+  { value: "new", label: "New Visit" },
+  { value: "review", label: "Review" },
+  { value: "specialist", label: "Specialist" },
+  { value: "emergency", label: "Emergency" },
+  { value: "video", label: "Video Consultation" },
+  { value: "procedure", label: "Procedure" },
+];
+
+const ADMISSION_TYPES = [
+  { value: "general", label: "General" },
+  { value: "surgical", label: "Surgical" },
+  { value: "ICU", label: "ICU" },
+  { value: "maternity", label: "Maternity" },
+  { value: "day_care", label: "Day Care" },
+  { value: "emergency", label: "Emergency" },
+];
+
+export default function Billing() {
+  const [activeTab, setActiveTab] = useState<Tab>("rates");
+
+  const { data: stats } = useQuery({
+    queryKey: ["billing-config-stats"],
+    queryFn: () => apiFetch("/billing/config/stats"),
+  });
+
+  return (
+    <div className="p-6 space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Billing Module</h1>
+        <p className="text-sm text-muted-foreground">Service Rate Master and Configuration</p>
+      </div>
+
+      <div className="grid grid-cols-3 md:grid-cols-5 gap-3">
+        <StatCard label="Active Services" value={stats?.active_services || 0} icon={LayoutList} />
+        <StatCard label="Categories" value={stats?.active_categories || 0} icon={FileText} />
+        <StatCard label="Doctor Rates" value={stats?.doctor_rates || 0} icon={Stethoscope} />
+        <StatCard label="Packages" value={stats?.active_packages || 0} icon={PackageCheck} />
+        <StatCard label="Rate Changes" value={stats?.rate_changes || 0} icon={TrendingUp} />
+      </div>
+
+      <div className="flex gap-1 overflow-x-auto border-b pb-px">
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${
+                activeTab === tab.id
+                  ? "border-primary text-primary font-medium"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === "rates" && <ServiceRateMaster />}
+      {activeTab === "doctor-rates" && <DoctorRateCard />}
+      {activeTab === "category-matrix" && <PatientCategoryMatrix />}
+      {activeTab === "advance-rules" && <AdvanceDepositRules />}
+      {activeTab === "surgery-rules" && <SurgeryAdvanceRules />}
+      {activeTab === "packages" && <HealthCheckupPackages />}
+      {activeTab === "tax" && <TaxConfiguration />}
+      {activeTab === "payment-gate" && <PaymentGate />}
+      {activeTab === "rate-history" && <RateHistoryView />}
+    </div>
+  );
+}
+
+function StatCard({ label, value, icon: Icon }: { label: string; value: number | string; icon: any }) {
+  return (
+    <Card>
+      <CardContent className="p-3">
+        <div className="flex items-center gap-2">
+          <Icon className="h-4 w-4 text-muted-foreground" />
+          <span className="text-xs text-muted-foreground">{label}</span>
+        </div>
+        <p className="text-xl font-semibold mt-1">{value}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+
+function ServiceRateMaster() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [deptFilter, setDeptFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    serviceName: "", department: "OPD", serviceType: "consultation",
+    baseRate: "", isGstApplicable: false, gstRate: "", gstHsnCode: "",
+    effectiveFrom: new Date().toISOString().split("T")[0], effectiveTo: "",
+    serviceCategoryId: "",
+  });
+
+  const { data: rates = [], isLoading } = useQuery({
+    queryKey: ["billing-rates", deptFilter, typeFilter],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (deptFilter !== "all") params.set("department", deptFilter);
+      if (typeFilter !== "all") params.set("serviceType", typeFilter);
+      return apiFetch(`/billing/config/rates?${params}`);
+    },
+  });
+
+  const { data: categories = [] } = useQuery({
+    queryKey: ["billing-categories"],
+    queryFn: () => apiFetch("/billing/config/categories"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/rates/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/rates", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["billing-rates"] });
+      qc.invalidateQueries({ queryKey: ["billing-config-stats"] });
+      toast({ title: editItem ? "Rate updated" : "Rate created" });
+      setShowDialog(false);
+      setEditItem(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({
+      serviceName: "", department: "OPD", serviceType: "consultation",
+      baseRate: "", isGstApplicable: false, gstRate: "", gstHsnCode: "",
+      effectiveFrom: new Date().toISOString().split("T")[0], effectiveTo: "",
+      serviceCategoryId: "",
+    });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      serviceName: item.serviceName,
+      department: item.department,
+      serviceType: item.serviceType,
+      baseRate: String(item.baseRate),
+      isGstApplicable: item.isGstApplicable,
+      gstRate: String(item.gstRate || ""),
+      gstHsnCode: item.gstHsnCode || "",
+      effectiveFrom: item.effectiveFrom || "",
+      effectiveTo: item.effectiveTo || "",
+      serviceCategoryId: String(item.serviceCategoryId || ""),
+    });
+    setShowDialog(true);
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Service Rate Master</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Service Rate</Button>
+          </div>
+          <div className="flex gap-2 mt-2">
+            <Select value={deptFilter} onValueChange={setDeptFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue placeholder="Department" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Departments</SelectItem>
+                {DEPARTMENTS.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={typeFilter} onValueChange={setTypeFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue placeholder="Type" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Types</SelectItem>
+                {SERVICE_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Code</TableHead>
+                <TableHead>Service Name</TableHead>
+                <TableHead>Department</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead className="text-right">Base Rate</TableHead>
+                <TableHead>GST</TableHead>
+                <TableHead>Effective</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : rates.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No service rates found</TableCell></TableRow>
+              ) : rates.map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-mono text-xs">{r.serviceCode}</TableCell>
+                  <TableCell className="font-medium">{r.serviceName}</TableCell>
+                  <TableCell><Badge variant="outline">{r.department}</Badge></TableCell>
+                  <TableCell className="text-sm capitalize">{r.serviceType?.replace("_", " ")}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(r.baseRate)}</TableCell>
+                  <TableCell>{r.isGstApplicable ? `${r.gstRate}%` : "Exempt"}</TableCell>
+                  <TableCell className="text-xs">{formatDate(r.effectiveFrom)}</TableCell>
+                  <TableCell><Badge variant={r.isActive ? "default" : "secondary"}>{r.isActive ? "Active" : "Inactive"}</Badge></TableCell>
+                  <TableCell>
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>{editItem ? "Edit Service Rate" : "Add Service Rate"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Service Name</Label>
+              <Input value={form.serviceName} onChange={(e) => setForm({ ...form, serviceName: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Department</Label>
+                <Select value={form.department} onValueChange={(v) => setForm({ ...form, department: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {DEPARTMENTS.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Service Type</Label>
+                <Select value={form.serviceType} onValueChange={(v) => setForm({ ...form, serviceType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {SERVICE_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label>Category</Label>
+              <Select value={form.serviceCategoryId || "none"} onValueChange={(v) => setForm({ ...form, serviceCategoryId: v === "none" ? "" : v })}>
+                <SelectTrigger><SelectValue placeholder="Select category" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">-- None --</SelectItem>
+                  {categories.map((c: any) => <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Base Rate (INR)</Label>
+                <Input type="number" value={form.baseRate} onChange={(e) => setForm({ ...form, baseRate: e.target.value })} />
+              </div>
+              <div className="flex items-center gap-2 mt-6">
+                <Switch checked={form.isGstApplicable} onCheckedChange={(v) => setForm({ ...form, isGstApplicable: v })} />
+                <Label>GST Applicable</Label>
+              </div>
+            </div>
+            {form.isGstApplicable && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label>GST Rate (%)</Label>
+                  <Input type="number" value={form.gstRate} onChange={(e) => setForm({ ...form, gstRate: e.target.value })} />
+                </div>
+                <div>
+                  <Label>HSN/SAC Code</Label>
+                  <Input value={form.gstHsnCode} onChange={(e) => setForm({ ...form, gstHsnCode: e.target.value })} />
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Effective From</Label>
+                <Input type="date" value={form.effectiveFrom} onChange={(e) => setForm({ ...form, effectiveFrom: e.target.value })} />
+              </div>
+              <div>
+                <Label>Effective To (optional)</Label>
+                <Input type="date" value={form.effectiveTo} onChange={(e) => setForm({ ...form, effectiveTo: e.target.value })} />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button
+                onClick={() => saveMutation.mutate({
+                  ...form,
+                  serviceCategoryId: form.serviceCategoryId || null,
+                  effectiveTo: form.effectiveTo || null,
+                })}
+                disabled={!form.serviceName || !form.baseRate}
+              >
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function DoctorRateCard() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    doctorId: "", visitType: "new", patientCategory: "general",
+    rate: "", validFrom: new Date().toISOString().split("T")[0], validTo: "",
+  });
+
+  const { data: rates = [] } = useQuery({
+    queryKey: ["doctor-consultation-rates"],
+    queryFn: () => apiFetch("/billing/config/doctor-rates"),
+  });
+
+  const { data: doctors = [] } = useQuery({
+    queryKey: ["doctors-list"],
+    queryFn: () => apiFetch("/doctors"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/doctor-rates/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/doctor-rates", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["doctor-consultation-rates"] });
+      qc.invalidateQueries({ queryKey: ["billing-config-stats"] });
+      toast({ title: editItem ? "Rate updated" : "Rate added" });
+      setShowDialog(false);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/config/doctor-rates/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["doctor-consultation-rates"] });
+      toast({ title: "Rate deleted" });
+    },
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({
+      doctorId: "", visitType: "new", patientCategory: "general",
+      rate: "", validFrom: new Date().toISOString().split("T")[0], validTo: "",
+    });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      doctorId: String(item.doctor_id),
+      visitType: item.visit_type,
+      patientCategory: item.patient_category,
+      rate: String(item.rate),
+      validFrom: item.valid_from || "",
+      validTo: item.valid_to || "",
+    });
+    setShowDialog(true);
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Doctor Consultation Rates</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Rate</Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Doctor</TableHead>
+                <TableHead>Visit Type</TableHead>
+                <TableHead>Patient Category</TableHead>
+                <TableHead className="text-right">Rate</TableHead>
+                <TableHead>Valid From</TableHead>
+                <TableHead>Valid To</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rates.length === 0 ? (
+                <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground">No doctor rates configured</TableCell></TableRow>
+              ) : rates.map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-medium">{r.doctor_name || `Doctor #${r.doctor_id}`}</TableCell>
+                  <TableCell className="capitalize">{r.visit_type?.replace("_", " ")}</TableCell>
+                  <TableCell className="capitalize">{r.patient_category?.replace("_", " ")}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(r.rate)}</TableCell>
+                  <TableCell className="text-xs">{formatDate(r.valid_from)}</TableCell>
+                  <TableCell className="text-xs">{formatDate(r.valid_to)}</TableCell>
+                  <TableCell><Badge variant={r.is_active ? "default" : "secondary"}>{r.is_active ? "Active" : "Inactive"}</Badge></TableCell>
+                  <TableCell>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => openEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+                      <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editItem ? "Edit Doctor Rate" : "Add Doctor Rate"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Doctor</Label>
+              <Select value={form.doctorId || "none"} onValueChange={(v) => setForm({ ...form, doctorId: v === "none" ? "" : v })}>
+                <SelectTrigger><SelectValue placeholder="Select doctor" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">-- Select --</SelectItem>
+                  {doctors.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Visit Type</Label>
+                <Select value={form.visitType} onValueChange={(v) => setForm({ ...form, visitType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {VISIT_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Patient Category</Label>
+                <Select value={form.patientCategory} onValueChange={(v) => setForm({ ...form, patientCategory: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {PATIENT_CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label>Rate (INR)</Label>
+              <Input type="number" value={form.rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Valid From</Label>
+                <Input type="date" value={form.validFrom} onChange={(e) => setForm({ ...form, validFrom: e.target.value })} />
+              </div>
+              <div>
+                <Label>Valid To (optional)</Label>
+                <Input type="date" value={form.validTo} onChange={(e) => setForm({ ...form, validTo: e.target.value })} />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate({ ...form, validTo: form.validTo || null })} disabled={!form.doctorId || !form.rate}>
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function PatientCategoryMatrix() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data: allRates = [] } = useQuery({
+    queryKey: ["billing-rates-all"],
+    queryFn: () => apiFetch("/billing/config/rates"),
+  });
+
+  const { data: categoryRates = [] } = useQuery({
+    queryKey: ["patient-category-rates"],
+    queryFn: () => apiFetch("/billing/config/patient-category-rates"),
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: (rates: any[]) => apiFetch("/billing/config/patient-category-rates/bulk", { method: "POST", body: JSON.stringify({ rates }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["patient-category-rates"] });
+      toast({ title: "Rates saved" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const grouped: Record<number, Record<string, any>> = {};
+  for (const cr of categoryRates) {
+    if (!grouped[cr.service_rate_id]) grouped[cr.service_rate_id] = {};
+    grouped[cr.service_rate_id][cr.patient_category] = cr;
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-lg">Patient Category Rate Matrix</CardTitle>
+        <p className="text-sm text-muted-foreground">View service rates across patient categories. Edit individual rates in the Service Rate Master tab.</p>
+      </CardHeader>
+      <CardContent>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="sticky left-0 bg-background z-10">Service</TableHead>
+                <TableHead className="text-right">Base Rate</TableHead>
+                {PATIENT_CATEGORIES.map((c) => (
+                  <TableHead key={c.value} className="text-right">{c.label}</TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {allRates.slice(0, 20).map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="sticky left-0 bg-background z-10 font-medium text-sm">{r.serviceName}</TableCell>
+                  <TableCell className="text-right">{formatCurrency(r.baseRate)}</TableCell>
+                  {PATIENT_CATEGORIES.map((c) => {
+                    const cr = grouped[r.id]?.[c.value];
+                    return (
+                      <TableCell key={c.value} className="text-right text-sm">
+                        {cr ? (
+                          <div>
+                            <span className="font-medium">{formatCurrency(cr.rate)}</span>
+                            {Number(cr.discount_percent) > 0 && (
+                              <span className="text-xs text-muted-foreground ml-1">({cr.discount_percent}%)</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">--</span>
+                        )}
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+        {allRates.length > 20 && (
+          <p className="text-xs text-muted-foreground mt-2">Showing 20 of {allRates.length} services</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+
+function AdvanceDepositRules() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    admissionType: "general", depositType: "fixed_amount",
+    fixedAmount: "", percentage: "", minimumDeposit: "", topUpTriggerPercent: "80",
+  });
+
+  const { data: rules = [] } = useQuery({
+    queryKey: ["advance-deposit-rules"],
+    queryFn: () => apiFetch("/billing/config/advance-rules"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/advance-rules/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/advance-rules", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["advance-deposit-rules"] });
+      toast({ title: editItem ? "Rule updated" : "Rule added" });
+      setShowDialog(false);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({ admissionType: "general", depositType: "fixed_amount", fixedAmount: "", percentage: "", minimumDeposit: "", topUpTriggerPercent: "80" });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      admissionType: item.admissionType,
+      depositType: item.depositType,
+      fixedAmount: item.fixedAmount || "",
+      percentage: item.percentage || "",
+      minimumDeposit: String(item.minimumDeposit || ""),
+      topUpTriggerPercent: String(item.topUpTriggerPercent || "80"),
+    });
+    setShowDialog(true);
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Advance Deposit Rules</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Rule</Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {rules.map((r: any) => (
+              <Card key={r.id} className={!r.isActive ? "opacity-50" : ""}>
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="font-semibold capitalize">{r.admissionType} Admission</h3>
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+                  </div>
+                  <div className="space-y-1 text-sm">
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Deposit Type</span>
+                      <span className="capitalize">{r.depositType?.replace("_", " ")}</span>
+                    </div>
+                    {r.depositType === "fixed_amount" && (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Fixed Amount</span>
+                        <span className="font-medium">{formatCurrency(r.fixedAmount || 0)}</span>
+                      </div>
+                    )}
+                    {r.depositType === "percentage_of_estimate" && (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Percentage</span>
+                        <span className="font-medium">{r.percentage}%</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Minimum Deposit</span>
+                      <span>{formatCurrency(r.minimumDeposit || 0)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Top-up Trigger</span>
+                      <span>{r.topUpTriggerPercent}% utilized</span>
+                    </div>
+                  </div>
+                  <Badge variant={r.isActive ? "default" : "secondary"} className="mt-2">
+                    {r.isActive ? "Active" : "Inactive"}
+                  </Badge>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editItem ? "Edit Deposit Rule" : "Add Deposit Rule"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Admission Type</Label>
+              <Select value={form.admissionType} onValueChange={(v) => setForm({ ...form, admissionType: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {ADMISSION_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Deposit Type</Label>
+              <Select value={form.depositType} onValueChange={(v) => setForm({ ...form, depositType: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="fixed_amount">Fixed Amount</SelectItem>
+                  <SelectItem value="percentage_of_estimate">Percentage of Estimate</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {form.depositType === "fixed_amount" && (
+              <div>
+                <Label>Fixed Amount (INR)</Label>
+                <Input type="number" value={form.fixedAmount} onChange={(e) => setForm({ ...form, fixedAmount: e.target.value })} />
+              </div>
+            )}
+            {form.depositType === "percentage_of_estimate" && (
+              <div>
+                <Label>Percentage (%)</Label>
+                <Input type="number" value={form.percentage} onChange={(e) => setForm({ ...form, percentage: e.target.value })} />
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Minimum Deposit (INR)</Label>
+                <Input type="number" value={form.minimumDeposit} onChange={(e) => setForm({ ...form, minimumDeposit: e.target.value })} />
+              </div>
+              <div>
+                <Label>Top-up Trigger (%)</Label>
+                <Input type="number" value={form.topUpTriggerPercent} onChange={(e) => setForm({ ...form, topUpTriggerPercent: e.target.value })} />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate(form)}>
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function SurgeryAdvanceRules() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    procedureName: "", icd10Code: "", cptCode: "",
+    advancePercent: "50", minimumAdvance: "",
+    cancellationPolicy: [{ hours_before: 48, refund_percent: 100 }, { hours_before: 24, refund_percent: 75 }, { hours_before: 0, refund_percent: 50 }] as Array<{ hours_before: number; refund_percent: number }>,
+  });
+
+  const { data: rules = [] } = useQuery({
+    queryKey: ["surgery-advance-rules"],
+    queryFn: () => apiFetch("/billing/config/surgery-rules"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/surgery-rules/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/surgery-rules", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["surgery-advance-rules"] });
+      toast({ title: editItem ? "Rule updated" : "Rule added" });
+      setShowDialog(false);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({
+      procedureName: "", icd10Code: "", cptCode: "",
+      advancePercent: "50", minimumAdvance: "",
+      cancellationPolicy: [{ hours_before: 48, refund_percent: 100 }, { hours_before: 24, refund_percent: 75 }, { hours_before: 0, refund_percent: 50 }],
+    });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      procedureName: item.procedureName,
+      icd10Code: item.icd10Code || "",
+      cptCode: item.cptCode || "",
+      advancePercent: String(item.advancePercent),
+      minimumAdvance: String(item.minimumAdvance || ""),
+      cancellationPolicy: item.cancellationPolicy || [],
+    });
+    setShowDialog(true);
+  }
+
+  function addCancellationTier() {
+    setForm({ ...form, cancellationPolicy: [...form.cancellationPolicy, { hours_before: 0, refund_percent: 0 }] });
+  }
+
+  function removeCancellationTier(index: number) {
+    const updated = form.cancellationPolicy.filter((_, i) => i !== index);
+    setForm({ ...form, cancellationPolicy: updated });
+  }
+
+  function updateCancellationTier(index: number, field: string, value: number) {
+    const updated = [...form.cancellationPolicy];
+    (updated[index] as any)[field] = value;
+    setForm({ ...form, cancellationPolicy: updated });
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Surgery Advance Rules</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Rule</Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Procedure</TableHead>
+                <TableHead>ICD-10</TableHead>
+                <TableHead>CPT</TableHead>
+                <TableHead className="text-right">Advance %</TableHead>
+                <TableHead className="text-right">Min Advance</TableHead>
+                <TableHead>Cancellation Tiers</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rules.length === 0 ? (
+                <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground">No surgery rules configured</TableCell></TableRow>
+              ) : rules.map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-medium">{r.procedureName}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.icd10Code || "--"}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.cptCode || "--"}</TableCell>
+                  <TableCell className="text-right">{r.advancePercent}%</TableCell>
+                  <TableCell className="text-right">{formatCurrency(r.minimumAdvance)}</TableCell>
+                  <TableCell>
+                    <div className="flex gap-1 flex-wrap">
+                      {(r.cancellationPolicy || []).map((t: any, i: number) => (
+                        <Badge key={i} variant="outline" className="text-xs">
+                          {t.hours_before > 0 ? `${t.hours_before}h` : "Same day"}: {t.refund_percent}%
+                        </Badge>
+                      ))}
+                    </div>
+                  </TableCell>
+                  <TableCell><Badge variant={r.isActive ? "default" : "secondary"}>{r.isActive ? "Active" : "Inactive"}</Badge></TableCell>
+                  <TableCell>
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>{editItem ? "Edit Surgery Rule" : "Add Surgery Rule"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Procedure Name</Label>
+              <Input value={form.procedureName} onChange={(e) => setForm({ ...form, procedureName: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>ICD-10 Code</Label>
+                <Input value={form.icd10Code} onChange={(e) => setForm({ ...form, icd10Code: e.target.value })} />
+              </div>
+              <div>
+                <Label>CPT Code</Label>
+                <Input value={form.cptCode} onChange={(e) => setForm({ ...form, cptCode: e.target.value })} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Advance Percentage (%)</Label>
+                <Input type="number" value={form.advancePercent} onChange={(e) => setForm({ ...form, advancePercent: e.target.value })} />
+              </div>
+              <div>
+                <Label>Minimum Advance (INR)</Label>
+                <Input type="number" value={form.minimumAdvance} onChange={(e) => setForm({ ...form, minimumAdvance: e.target.value })} />
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <Label>Cancellation Policy Tiers</Label>
+                <Button variant="outline" size="sm" onClick={addCancellationTier}><Plus className="h-3 w-3 mr-1" /> Add Tier</Button>
+              </div>
+              <div className="space-y-2">
+                {form.cancellationPolicy.map((tier, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <Input
+                        type="number"
+                        placeholder="Hours before"
+                        value={tier.hours_before}
+                        onChange={(e) => updateCancellationTier(i, "hours_before", parseInt(e.target.value) || 0)}
+                      />
+                    </div>
+                    <span className="text-sm text-muted-foreground">hrs =</span>
+                    <div className="flex-1">
+                      <Input
+                        type="number"
+                        placeholder="Refund %"
+                        value={tier.refund_percent}
+                        onChange={(e) => updateCancellationTier(i, "refund_percent", parseInt(e.target.value) || 0)}
+                      />
+                    </div>
+                    <span className="text-sm text-muted-foreground">% refund</span>
+                    <Button variant="ghost" size="sm" onClick={() => removeCancellationTier(i)}><X className="h-3.5 w-3.5" /></Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate(form)} disabled={!form.procedureName}>
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function HealthCheckupPackages() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    packageName: "", description: "", packageRate: "",
+    validForDays: "365", includedServices: [] as number[],
+  });
+
+  const { data: packages = [] } = useQuery({
+    queryKey: ["health-checkup-packages"],
+    queryFn: () => apiFetch("/billing/config/packages"),
+  });
+
+  const { data: allRates = [] } = useQuery({
+    queryKey: ["billing-rates-all"],
+    queryFn: () => apiFetch("/billing/config/rates"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/packages/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/packages", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["health-checkup-packages"] });
+      qc.invalidateQueries({ queryKey: ["billing-config-stats"] });
+      toast({ title: editItem ? "Package updated" : "Package created" });
+      setShowDialog(false);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({ packageName: "", description: "", packageRate: "", validForDays: "365", includedServices: [] });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      packageName: item.packageName,
+      description: item.description || "",
+      packageRate: String(item.packageRate),
+      validForDays: String(item.validForDays || 365),
+      includedServices: item.includedServices || [],
+    });
+    setShowDialog(true);
+  }
+
+  function toggleService(serviceId: number) {
+    const current = form.includedServices;
+    const updated = current.includes(serviceId) ? current.filter((id) => id !== serviceId) : [...current, serviceId];
+    setForm({ ...form, includedServices: updated });
+  }
+
+  const individualTotal = form.includedServices.reduce((sum, svcId) => {
+    const rate = allRates.find((r: any) => r.id === svcId);
+    return sum + (rate ? Number(rate.baseRate) : 0);
+  }, 0);
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">Health Checkup Packages</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> New Package</Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {packages.map((p: any) => (
+              <Card key={p.id} className={!p.isActive ? "opacity-50" : ""}>
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <div>
+                      <h3 className="font-semibold">{p.packageName}</h3>
+                      <span className="text-xs font-mono text-muted-foreground">{p.packageCode}</span>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(p)}><Pencil className="h-3.5 w-3.5" /></Button>
+                  </div>
+                  <p className="text-sm text-muted-foreground mb-2">{p.description || "No description"}</p>
+                  <div className="flex justify-between items-end">
+                    <div>
+                      <span className="text-xs text-muted-foreground">Package Rate</span>
+                      <p className="text-lg font-bold">{formatCurrency(p.packageRate)}</p>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-xs text-muted-foreground">{(p.includedServices || []).length} services</span>
+                      <br />
+                      <span className="text-xs">Valid: {p.validForDays} days</span>
+                    </div>
+                  </div>
+                  <Badge variant={p.isActive ? "default" : "secondary"} className="mt-2">
+                    {p.isActive ? "Active" : "Inactive"}
+                  </Badge>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{editItem ? "Edit Package" : "Create Package"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Package Name</Label>
+              <Input value={form.packageName} onChange={(e) => setForm({ ...form, packageName: e.target.value })} />
+            </div>
+            <div>
+              <Label>Description</Label>
+              <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Package Rate (INR)</Label>
+                <Input type="number" value={form.packageRate} onChange={(e) => setForm({ ...form, packageRate: e.target.value })} />
+              </div>
+              <div>
+                <Label>Valid For (days)</Label>
+                <Input type="number" value={form.validForDays} onChange={(e) => setForm({ ...form, validForDays: e.target.value })} />
+              </div>
+            </div>
+
+            <div>
+              <Label className="mb-2 block">Included Services ({form.includedServices.length} selected)</Label>
+              {individualTotal > 0 && (
+                <div className="flex gap-2 mb-2 text-sm">
+                  <span>Individual total: {formatCurrency(individualTotal)}</span>
+                  {Number(form.packageRate) > 0 && (
+                    <span className="text-green-600">
+                      Savings: {formatCurrency(individualTotal - Number(form.packageRate))} ({Math.round((1 - Number(form.packageRate) / individualTotal) * 100)}%)
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="max-h-48 overflow-y-auto border rounded p-2 space-y-1">
+                {allRates.map((r: any) => (
+                  <label key={r.id} className="flex items-center gap-2 py-0.5 cursor-pointer hover:bg-muted px-1 rounded text-sm">
+                    <input
+                      type="checkbox"
+                      checked={form.includedServices.includes(r.id)}
+                      onChange={() => toggleService(r.id)}
+                    />
+                    <span className="flex-1">{r.serviceName}</span>
+                    <span className="text-muted-foreground">{formatCurrency(r.baseRate)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate(form)} disabled={!form.packageName || !form.packageRate}>
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function TaxConfiguration() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [showDialog, setShowDialog] = useState(false);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [form, setForm] = useState({
+    serviceCategory: "", isExempt: true, gstRate: "0", hsnSacCode: "",
+    effectiveFrom: new Date().toISOString().split("T")[0],
+  });
+
+  const { data: configs = [] } = useQuery({
+    queryKey: ["tax-configuration"],
+    queryFn: () => apiFetch("/billing/config/tax"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      editItem
+        ? apiFetch(`/billing/config/tax/${editItem.id}`, { method: "PUT", body: JSON.stringify(data) })
+        : apiFetch("/billing/config/tax", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["tax-configuration"] });
+      toast({ title: editItem ? "Config updated" : "Config added" });
+      setShowDialog(false);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  function openCreate() {
+    setEditItem(null);
+    setForm({ serviceCategory: "", isExempt: true, gstRate: "0", hsnSacCode: "", effectiveFrom: new Date().toISOString().split("T")[0] });
+    setShowDialog(true);
+  }
+
+  function openEdit(item: any) {
+    setEditItem(item);
+    setForm({
+      serviceCategory: item.serviceCategory,
+      isExempt: item.isExempt,
+      gstRate: String(item.gstRate || "0"),
+      hsnSacCode: item.hsnSacCode || "",
+      effectiveFrom: item.effectiveFrom || "",
+    });
+    setShowDialog(true);
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg">GST / Tax Configuration</CardTitle>
+            <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add Config</Button>
+          </div>
+          <p className="text-sm text-muted-foreground">Most hospital services are GST-exempt. Configure taxable services (cosmetic, non-medical) separately.</p>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Service Category</TableHead>
+                <TableHead>Tax Status</TableHead>
+                <TableHead>GST Rate</TableHead>
+                <TableHead>HSN/SAC Code</TableHead>
+                <TableHead>Effective From</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {configs.length === 0 ? (
+                <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground">No tax configs</TableCell></TableRow>
+              ) : configs.map((c: any) => (
+                <TableRow key={c.id}>
+                  <TableCell className="font-medium">{c.serviceCategory}</TableCell>
+                  <TableCell>
+                    <Badge variant={c.isExempt ? "default" : "destructive"}>
+                      {c.isExempt ? "Exempt" : "Taxable"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>{c.isExempt ? "--" : `${c.gstRate}%`}</TableCell>
+                  <TableCell className="font-mono text-xs">{c.hsnSacCode || "--"}</TableCell>
+                  <TableCell className="text-xs">{formatDate(c.effectiveFrom)}</TableCell>
+                  <TableCell>
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(c)}><Pencil className="h-3.5 w-3.5" /></Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editItem ? "Edit Tax Config" : "Add Tax Config"}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Service Category</Label>
+              <Input value={form.serviceCategory} onChange={(e) => setForm({ ...form, serviceCategory: e.target.value })} />
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={form.isExempt} onCheckedChange={(v) => setForm({ ...form, isExempt: v, gstRate: v ? "0" : form.gstRate })} />
+              <Label>GST Exempt</Label>
+            </div>
+            {!form.isExempt && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label>GST Rate (%)</Label>
+                  <Input type="number" value={form.gstRate} onChange={(e) => setForm({ ...form, gstRate: e.target.value })} />
+                </div>
+                <div>
+                  <Label>HSN/SAC Code</Label>
+                  <Input value={form.hsnSacCode} onChange={(e) => setForm({ ...form, hsnSacCode: e.target.value })} />
+                </div>
+              </div>
+            )}
+            <div>
+              <Label>Effective From</Label>
+              <Input type="date" value={form.effectiveFrom} onChange={(e) => setForm({ ...form, effectiveFrom: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowDialog(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate(form)} disabled={!form.serviceCategory}>
+                <Save className="h-4 w-4 mr-1" /> {editItem ? "Update" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function PaymentGate() {
+  const { toast } = useToast();
+  const [serviceType, setServiceType] = useState("");
+  const [serviceId, setServiceId] = useState("");
+  const [gateResult, setGateResult] = useState<any>(null);
+  const [checking, setChecking] = useState(false);
+  const [showOverride, setShowOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+
+  async function checkGate() {
+    if (!serviceType || !serviceId) return;
+    setChecking(true);
+    try {
+      const result = await apiFetch(`/billing/gate/check/${serviceType}/${serviceId}`);
+      setGateResult(result);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function submitOverride() {
+    if (!overrideReason.trim()) return;
+    try {
+      await apiFetch("/billing/gate/override", {
+        method: "POST",
+        body: JSON.stringify({ serviceType, serviceId, reason: overrideReason }),
+      });
+      toast({ title: "Override granted" });
+      setShowOverride(false);
+      setOverrideReason("");
+      checkGate();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">Central Payment Gate Check</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Every department must call this gate before allowing service access.
+            Enter a service type and ID to check payment status.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <div className="flex gap-3 items-end mb-4">
+            <div className="flex-1">
+              <Label>Service Type</Label>
+              <Select value={serviceType || "none"} onValueChange={(v) => setServiceType(v === "none" ? "" : v)}>
+                <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">-- Select --</SelectItem>
+                  <SelectItem value="opd">OPD</SelectItem>
+                  <SelectItem value="ipd">IPD</SelectItem>
+                  <SelectItem value="lab">Laboratory</SelectItem>
+                  <SelectItem value="radiology">Radiology</SelectItem>
+                  <SelectItem value="pharmacy">Pharmacy</SelectItem>
+                  <SelectItem value="ot">Operation Theater</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex-1">
+              <Label>Service / Bill ID</Label>
+              <Input type="number" value={serviceId} onChange={(e) => setServiceId(e.target.value)} />
+            </div>
+            <Button onClick={checkGate} disabled={!serviceType || !serviceId || checking}>
+              <ShieldCheck className="h-4 w-4 mr-1" /> Check Gate
+            </Button>
+          </div>
+
+          {gateResult && (
+            <Card className={gateResult.access_granted ? "border-green-500" : "border-red-500"}>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-3 mb-3">
+                  <div className={`h-10 w-10 rounded-full flex items-center justify-center ${gateResult.access_granted ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                    <ShieldCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold">{gateResult.access_granted ? "ACCESS GRANTED" : "PAYMENT REQUIRED"}</h3>
+                    <p className="text-sm text-muted-foreground">{gateResult.gate_message}</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div>
+                    <span className="text-xs text-muted-foreground">Payment Status</span>
+                    <Badge variant={gateResult.payment_status === "PAID" ? "default" : "destructive"} className="block mt-0.5">
+                      {gateResult.payment_status}
+                    </Badge>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Paid Amount</span>
+                    <p className="font-medium">{formatCurrency(gateResult.paid_amount)}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Balance Due</span>
+                    <p className="font-medium">{formatCurrency(gateResult.balance_due)}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Receipt</span>
+                    <p className="font-mono text-sm">{gateResult.receipt_number || "--"}</p>
+                  </div>
+                </div>
+                {!gateResult.access_granted && (
+                  <Button variant="outline" size="sm" className="mt-3" onClick={() => setShowOverride(true)}>
+                    Emergency Override (Manager Only)
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={showOverride} onOpenChange={setShowOverride}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Emergency Override</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Only billing managers can grant emergency overrides. Override reason is mandatory and will be logged.
+          </p>
+          <div className="space-y-3">
+            <div>
+              <Label>Override Reason</Label>
+              <Textarea value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="Explain why payment gate is being overridden..." />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowOverride(false)}>Cancel</Button>
+              <Button variant="destructive" onClick={submitOverride} disabled={!overrideReason.trim()}>
+                Grant Override
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+
+function RateHistoryView() {
+  const { data: rates = [] } = useQuery({
+    queryKey: ["billing-rates-all"],
+    queryFn: () => apiFetch("/billing/config/rates"),
+  });
+
+  const [selectedService, setSelectedService] = useState<number | null>(null);
+
+  const { data: history = [] } = useQuery({
+    queryKey: ["rate-history", selectedService],
+    queryFn: () => selectedService ? apiFetch(`/billing/config/rates/${selectedService}/history`) : Promise.resolve([]),
+    enabled: !!selectedService,
+  });
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-lg">Rate Change History</CardTitle>
+        <p className="text-sm text-muted-foreground">Select a service to view its rate change timeline.</p>
+      </CardHeader>
+      <CardContent>
+        <div className="mb-4">
+          <Label>Service</Label>
+          <Select value={String(selectedService || "none")} onValueChange={(v) => setSelectedService(v === "none" ? null : parseInt(v))}>
+            <SelectTrigger className="w-[400px]"><SelectValue placeholder="Select a service" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">-- Select Service --</SelectItem>
+              {rates.map((r: any) => (
+                <SelectItem key={r.id} value={String(r.id)}>{r.serviceCode} - {r.serviceName}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        {selectedService && (
+          <div>
+            {history.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No rate changes recorded for this service.</p>
+            ) : (
+              <div className="space-y-3">
+                {history.map((h: any, i: number) => (
+                  <div key={h.id} className="flex items-start gap-3">
+                    <div className="flex flex-col items-center">
+                      <div className="h-3 w-3 rounded-full bg-primary" />
+                      {i < history.length - 1 && <div className="w-px h-8 bg-border" />}
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm line-through text-muted-foreground">{formatCurrency(h.old_rate)}</span>
+                        <span className="text-sm">{"-->"}</span>
+                        <span className="text-sm font-semibold">{formatCurrency(h.new_rate)}</span>
+                        {Number(h.new_rate) > Number(h.old_rate) ? (
+                          <Badge variant="destructive" className="text-xs">+{((Number(h.new_rate) - Number(h.old_rate)) / Number(h.old_rate) * 100).toFixed(1)}%</Badge>
+                        ) : (
+                          <Badge variant="default" className="text-xs">{((Number(h.new_rate) - Number(h.old_rate)) / Number(h.old_rate) * 100).toFixed(1)}%</Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {h.changed_by_name || "System"} | {formatDate(h.changed_at)}
+                        {h.change_reason && ` | ${h.change_reason}`}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

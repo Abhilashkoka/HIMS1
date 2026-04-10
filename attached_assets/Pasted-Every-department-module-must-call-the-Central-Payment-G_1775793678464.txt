@@ -1,0 +1,120 @@
+Every department module must call the Central Payment Gate API before 
+allowing service access:
+
+GET /api/billing/gate/check/{service_type}/{service_id}
+
+Response:
+{
+  access_granted: boolean,
+  payment_status: "PAID" | "PARTIAL" | "PENDING" | "WAIVED" | "INSURANCE_CLEARED",
+  paid_amount: decimal,
+  balance_due: decimal,
+  receipt_number: string | null,
+  gate_message: string (shown to staff if access denied)
+}
+
+Each department module must:
+1. Call this endpoint before unlocking its service
+2. Show a PAYMENT REQUIRED screen if access_granted = false
+3. Show receipt details and green CLEARED badge if access_granted = true
+4. Never allow bypassing the gate without billing_manager role override
+
+Override flow:
+- billing_manager can grant emergency override
+- Override reason mandatory
+- Override logged in audit trail with user + timestamp + reason
+
+---
+
+## STAGE 1: Service Rate Master & Configuration
+
+DATABASE TABLES:
+- service_categories (id, org_id, name,
+  department: OPD | lab | radiology | IPD | OT | pharmacy | 
+              health_checkup | ambulance | other,
+  is_active: bool)
+
+- service_rate_master (id, org_id, branch_id,
+  service_code AUTO (format: SVC/DEPT/NNNN),
+  service_name, service_category_id FK,
+  department: OPD | lab | radiology | IPD | OT | pharmacy | 
+              health_checkup | ambulance | other,
+  service_type: consultation | investigation | procedure | 
+                room_rent | package | consumable | other,
+  base_rate: decimal,
+  is_gst_applicable: bool, gst_rate: decimal, gst_hsn_code varchar,
+  is_active: bool,
+  effective_from, effective_to nullable,
+  created_by, created_at)
+
+- patient_category_rates (id, service_rate_id FK,
+  patient_category: general | staff | vip | senior_citizen | 
+                    bpl | government | corporate,
+  rate: decimal,
+  discount_percent: decimal)
+
+- doctor_consultation_rates (id, org_id, doctor_id FK → users,
+  visit_type: new | review | specialist | emergency | video | procedure,
+  patient_category: general | staff | vip | senior_citizen | bpl,
+  rate: decimal,
+  valid_from, valid_to nullable,
+  is_active: bool)
+
+- advance_deposit_rules (id, org_id,
+  admission_type: general | surgical | ICU | maternity | day_care | emergency,
+  deposit_type: fixed_amount | percentage_of_estimate,
+  fixed_amount: decimal nullable,
+  percentage: decimal nullable,
+  minimum_deposit: decimal,
+  top_up_trigger_percent: decimal (default 80),
+  is_active: bool)
+
+- surgery_advance_rules (id, org_id, procedure_name,
+  icd10_code nullable, cpt_code nullable,
+  advance_percent: decimal (e.g., 50),
+  minimum_advance: decimal,
+  cancellation_policy JSON:
+  {
+    hours_before: int,
+    refund_percent: decimal
+  }[],
+  is_active: bool)
+
+- health_checkup_packages (id, org_id, branch_id,
+  package_name, package_code AUTO,
+  description text,
+  included_services JSON (array of service_rate_ids),
+  package_rate: decimal,
+  valid_for_days: int,
+  is_active: bool)
+
+- tax_configuration (id, org_id,
+  service_category varchar,
+  is_exempt: bool,
+  gst_rate: decimal,
+  hsn_sac_code varchar,
+  effective_from)
+
+FEATURES:
+- Full CRUD for all service rates with effective date versioning
+  (when rate changes, old bills retain old rates — rate locked at bill creation)
+- Doctor-wise consultation rate management (different doctors can have different rates)
+- Patient category matrix: one screen showing all services × all patient categories 
+  with editable rates
+- Advance deposit rules per admission type (general vs surgical vs ICU)
+- Surgery-specific advance rules with cancellation policy builder
+- Health checkup package builder: select services → set package rate → activate
+- Bulk rate import/update via Excel template
+- Rate comparison: show old rate vs new rate when updating
+- GST configuration: most hospital services exempt under GST; 
+  configure taxable services separately (cosmetic, non-medical services)
+- Rate card version history: all past rates with effective dates
+
+UI:
+- Rate master grid: rows = services, columns = patient categories, 
+  editable cells, inline save
+- Doctor rate card: per-doctor table with visit types and rates
+- Advance deposit rules: visual form per admission type with % and min amount
+- Cancellation policy builder: add tiers (48hrs → 100% refund, 24hrs → 75%, etc.)
+- Package builder: drag-and-drop service selection with running total
+- Rate history: timeline view of all rate changes per service
