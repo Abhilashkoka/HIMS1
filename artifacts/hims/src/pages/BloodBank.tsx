@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,6 +21,17 @@ import {
   Plus,
   Search,
   RefreshCw,
+  Users,
+  UserPlus,
+  Calendar,
+  MapPin,
+  Eye,
+  ArrowLeft,
+  ClipboardCheck,
+  Ban,
+  Heart,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -913,6 +925,888 @@ function AlertsPanel() {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 2: DONOR MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════
+
+function DonorDashboard() {
+  const [stats, setStats] = useState<any>(null);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/donors/stats").then(setStats).catch(() => {});
+  }, []);
+
+  if (!stats) return <div className="text-sm text-gray-500 py-8 text-center">Loading stats...</div>;
+
+  const statCards = [
+    { label: "Total Active Donors", value: stats.total_active, color: "text-blue-700", bg: "bg-blue-50" },
+    { label: "Eligible Now", value: stats.eligible_now, color: "text-green-700", bg: "bg-green-50" },
+    { label: "Currently Deferred", value: stats.total_deferred, color: "text-red-700", bg: "bg-red-50" },
+    { label: "Registered This Month", value: stats.registered_this_month, color: "text-violet-700", bg: "bg-violet-50" },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {statCards.map((s) => (
+          <Card key={s.label} className={s.bg + " border-0"}>
+            <CardContent className="py-4 text-center">
+              <div className={"text-3xl font-bold " + s.color}>{s.value}</div>
+              <div className="text-xs text-gray-600 mt-1">{s.label}</div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">By Type</CardTitle></CardHeader>
+          <CardContent>
+            {stats.by_type.length === 0 ? (
+              <p className="text-xs text-gray-400">No donors registered yet</p>
+            ) : (
+              <div className="space-y-2">
+                {stats.by_type.map((t: any) => (
+                  <div key={t.donor_type} className="flex justify-between items-center">
+                    <span className="text-sm capitalize">{t.donor_type}</span>
+                    <Badge variant="outline">{t.cnt}</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">By Category</CardTitle></CardHeader>
+          <CardContent>
+            {stats.by_category.length === 0 ? (
+              <p className="text-xs text-gray-400">No donors registered yet</p>
+            ) : (
+              <div className="space-y-2">
+                {stats.by_category.map((c: any) => (
+                  <div key={c.donor_category} className="flex justify-between items-center">
+                    <span className="text-sm capitalize">{c.donor_category}</span>
+                    <Badge variant="outline">{c.cnt}</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function DonorRegistration({ onDone }: { onDone: () => void }) {
+  const [form, setForm] = useState<any>({
+    gender: "male",
+    donor_type: "voluntary",
+  });
+  const [bloodGroups, setBloodGroups] = useState<any[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    apiFetch("/blood-bank/blood-groups").then(setBloodGroups).catch(() => {});
+  }, []);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/donors", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Donor registered successfully");
+      setTimeout(() => onDone(), 1000);
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const set = (key: string, val: any) => setForm((p: any) => ({ ...p, [key]: val }));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-2 mb-2">
+        <Button variant="ghost" size="sm" onClick={onDone}><ArrowLeft className="w-4 h-4 mr-1" /> Back</Button>
+        <h3 className="text-lg font-semibold">New Donor Registration</h3>
+      </div>
+
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Personal Information</CardTitle></CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div><Label className="text-xs">First Name *</Label><Input value={form.first_name || ""} onChange={(e) => set("first_name", e.target.value)} /></div>
+          <div><Label className="text-xs">Last Name *</Label><Input value={form.last_name || ""} onChange={(e) => set("last_name", e.target.value)} /></div>
+          <div><Label className="text-xs">Date of Birth *</Label><Input type="date" value={form.date_of_birth || ""} onChange={(e) => set("date_of_birth", e.target.value)} /></div>
+          <div>
+            <Label className="text-xs">Gender *</Label>
+            <Select value={form.gender} onValueChange={(v) => set("gender", v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="male">Male</SelectItem>
+                <SelectItem value="female">Female</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Blood Group</Label>
+            <Select value={form.blood_group_id ? String(form.blood_group_id) : "unknown"} onValueChange={(v) => set("blood_group_id", v === "unknown" ? null : parseInt(v))}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="unknown">Unknown</SelectItem>
+                {bloodGroups.map((bg: any) => (
+                  <SelectItem key={bg.id} value={String(bg.id)}>{bg.full_label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Donor Type</Label>
+            <Select value={form.donor_type} onValueChange={(v) => set("donor_type", v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="voluntary">Voluntary</SelectItem>
+                <SelectItem value="replacement">Replacement</SelectItem>
+                <SelectItem value="autologous">Autologous</SelectItem>
+                <SelectItem value="directed">Directed</SelectItem>
+                <SelectItem value="apheresis">Apheresis</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Contact Information</CardTitle></CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div><Label className="text-xs">Phone *</Label><Input value={form.phone || ""} onChange={(e) => set("phone", e.target.value)} /></div>
+          <div><Label className="text-xs">Alt Phone</Label><Input value={form.alt_phone || ""} onChange={(e) => set("alt_phone", e.target.value)} /></div>
+          <div><Label className="text-xs">Email</Label><Input type="email" value={form.email || ""} onChange={(e) => set("email", e.target.value)} /></div>
+          <div className="md:col-span-2"><Label className="text-xs">Address Line 1</Label><Input value={form.address_line1 || ""} onChange={(e) => set("address_line1", e.target.value)} /></div>
+          <div><Label className="text-xs">Address Line 2</Label><Input value={form.address_line2 || ""} onChange={(e) => set("address_line2", e.target.value)} /></div>
+          <div><Label className="text-xs">City</Label><Input value={form.city || ""} onChange={(e) => set("city", e.target.value)} /></div>
+          <div><Label className="text-xs">State</Label><Input value={form.state || ""} onChange={(e) => set("state", e.target.value)} /></div>
+          <div><Label className="text-xs">Pincode</Label><Input value={form.pincode || ""} onChange={(e) => set("pincode", e.target.value)} /></div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Identity & Physical</CardTitle></CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs">ID Type</Label>
+            <Select value={form.id_type || "none_selected"} onValueChange={(v) => set("id_type", v === "none_selected" ? null : v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none_selected">Select</SelectItem>
+                <SelectItem value="aadhaar">Aadhaar</SelectItem>
+                <SelectItem value="pan">PAN</SelectItem>
+                <SelectItem value="passport">Passport</SelectItem>
+                <SelectItem value="driving_license">Driving License</SelectItem>
+                <SelectItem value="voter_id">Voter ID</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div><Label className="text-xs">ID Number</Label><Input value={form.id_number || ""} onChange={(e) => set("id_number", e.target.value)} /></div>
+          <div><Label className="text-xs">Weight (kg)</Label><Input type="number" value={form.weight_kg || ""} onChange={(e) => set("weight_kg", e.target.value ? parseFloat(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">Height (cm)</Label><Input type="number" value={form.height_cm || ""} onChange={(e) => set("height_cm", e.target.value ? parseFloat(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">Linked Patient MRN</Label><Input value={form.linked_patient_mrn || ""} onChange={(e) => set("linked_patient_mrn", e.target.value)} /></div>
+        </CardContent>
+      </Card>
+
+      {msg && (
+        <div className={"p-3 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>
+      )}
+
+      <div className="flex justify-end">
+        <Button onClick={handleSave} disabled={saving}>
+          <Save className="w-4 h-4 mr-2" /> {saving ? "Saving..." : "Register Donor"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function DonorDetail({ donorId, onBack }: { donorId: number; onBack: () => void }) {
+  const [donor, setDonor] = useState<any>(null);
+  const [screeningOpen, setScreeningOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const loadDonor = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/donors/" + donorId)
+      .then(setDonor)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [donorId]);
+
+  useEffect(() => { loadDonor(); }, [loadDonor]);
+
+  if (loading) return <div className="text-sm text-gray-500 py-8 text-center">Loading...</div>;
+  if (!donor) return <div className="text-sm text-red-500 py-8 text-center">Donor not found</div>;
+
+  const age = donor.date_of_birth
+    ? Math.floor((Date.now() - new Date(donor.date_of_birth).getTime()) / (365.25 * 24 * 60 * 60 * 1000))
+    : null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="w-4 h-4 mr-1" /> Back</Button>
+        <h3 className="text-lg font-semibold">Donor: {donor.first_name} {donor.last_name}</h3>
+        <Badge variant="outline" className="ml-2">{donor.donor_id}</Badge>
+        {donor.blood_group_label && <Badge className="bg-red-100 text-red-800 border-0">{donor.blood_group_label}</Badge>}
+        <Badge variant={donor.is_active ? "default" : "secondary"}>{donor.is_active ? "Active" : "Inactive"}</Badge>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Demographics</CardTitle></CardHeader>
+          <CardContent className="text-sm space-y-1">
+            <div><span className="text-gray-500">Age:</span> {age ? age + " years" : "N/A"}</div>
+            <div><span className="text-gray-500">Gender:</span> <span className="capitalize">{donor.gender}</span></div>
+            <div><span className="text-gray-500">Phone:</span> {donor.phone}</div>
+            {donor.email && <div><span className="text-gray-500">Email:</span> {donor.email}</div>}
+            <div><span className="text-gray-500">Type:</span> <span className="capitalize">{donor.donor_type}</span></div>
+            <div><span className="text-gray-500">Category:</span> <span className="capitalize">{donor.donor_category}</span></div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Physical</CardTitle></CardHeader>
+          <CardContent className="text-sm space-y-1">
+            <div><span className="text-gray-500">Weight:</span> {donor.weight_kg ? donor.weight_kg + " kg" : "N/A"}</div>
+            <div><span className="text-gray-500">Height:</span> {donor.height_cm ? donor.height_cm + " cm" : "N/A"}</div>
+            <div><span className="text-gray-500">Hemoglobin:</span> {donor.hemoglobin_gm_dl ? donor.hemoglobin_gm_dl + " g/dL" : "N/A"}</div>
+            <div><span className="text-gray-500">BP:</span> {donor.blood_pressure_systolic ? donor.blood_pressure_systolic + "/" + donor.blood_pressure_diastolic + " mmHg" : "N/A"}</div>
+            <div><span className="text-gray-500">Pulse:</span> {donor.pulse_rate ? donor.pulse_rate + " bpm" : "N/A"}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Donation History</CardTitle></CardHeader>
+          <CardContent className="text-sm space-y-1">
+            <div><span className="text-gray-500">Total Donations:</span> {donor.total_donations}</div>
+            <div><span className="text-gray-500">Last Donation:</span> {donor.last_donation_date ? new Date(donor.last_donation_date).toLocaleDateString() : "Never"}</div>
+            <div><span className="text-gray-500">Next Eligible:</span> {donor.next_eligible_date ? new Date(donor.next_eligible_date).toLocaleDateString() : "Now"}</div>
+            {donor.id_type && <div><span className="text-gray-500">ID:</span> <span className="capitalize">{donor.id_type.replace(/_/g, " ")}</span> - {donor.id_number}</div>}
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="flex gap-2">
+        <Button size="sm" onClick={() => setScreeningOpen(true)}>
+          <ClipboardCheck className="w-4 h-4 mr-1" /> New Screening
+        </Button>
+      </div>
+
+      {screeningOpen && (
+        <DonorScreeningForm donorId={donorId} onDone={() => { setScreeningOpen(false); loadDonor(); }} onCancel={() => setScreeningOpen(false)} />
+      )}
+
+      {donor.deferrals && donor.deferrals.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Deferral History</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500">
+                <th className="py-2 pr-3">Type</th><th className="pr-3">Reason</th><th className="pr-3">Start</th><th className="pr-3">End</th><th>Status</th>
+              </tr></thead>
+              <tbody>
+                {donor.deferrals.map((dd: any) => (
+                  <tr key={dd.id} className="border-b last:border-0">
+                    <td className="py-2 pr-3 capitalize">{dd.deferral_type}</td>
+                    <td className="pr-3">{dd.deferral_reason_text || dd.custom_reason || "-"}</td>
+                    <td className="pr-3">{new Date(dd.start_date).toLocaleDateString()}</td>
+                    <td className="pr-3">{dd.end_date ? new Date(dd.end_date).toLocaleDateString() : "Permanent"}</td>
+                    <td>
+                      {dd.is_active
+                        ? <Badge variant="destructive" className="text-xs">Active</Badge>
+                        : <Badge variant="secondary" className="text-xs">Reinstated</Badge>
+                      }
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {donor.screenings && donor.screenings.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Screening History</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500">
+                <th className="py-2 pr-3">Date</th><th className="pr-3">Hb</th><th className="pr-3">BP</th><th className="pr-3">Weight</th><th className="pr-3">Vein</th><th>Result</th>
+              </tr></thead>
+              <tbody>
+                {donor.screenings.map((s: any) => (
+                  <tr key={s.id} className="border-b last:border-0">
+                    <td className="py-2 pr-3">{new Date(s.screening_date).toLocaleDateString()}</td>
+                    <td className="pr-3">{s.hemoglobin_gm_dl ? s.hemoglobin_gm_dl + " g/dL" : "-"}</td>
+                    <td className="pr-3">{s.bp_systolic ? s.bp_systolic + "/" + s.bp_diastolic : "-"}</td>
+                    <td className="pr-3">{s.weight_kg ? s.weight_kg + " kg" : "-"}</td>
+                    <td className="pr-3 capitalize">{s.vein_assessment || "-"}</td>
+                    <td>
+                      <Badge variant={s.screening_result === "fit" ? "default" : s.screening_result === "pending" ? "secondary" : "destructive"} className="text-xs capitalize">
+                        {s.screening_result.replace(/_/g, " ")}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function DonorScreeningForm({ donorId, onDone, onCancel }: { donorId: number; onDone: () => void; onCancel: () => void }) {
+  const [form, setForm] = useState<any>({ screening_result: "pending", consent_given: false });
+  const [deferrals, setDeferrals] = useState<any[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    apiFetch("/blood-bank/deferrals").then(setDeferrals).catch(() => {});
+  }, []);
+
+  const set = (key: string, val: any) => setForm((p: any) => ({ ...p, [key]: val }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/donors/" + donorId + "/screening", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Screening saved");
+      setTimeout(onDone, 800);
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const isDeferred = form.screening_result === "temporarily_deferred" || form.screening_result === "permanently_deferred";
+
+  return (
+    <Card className="border-blue-200">
+      <CardHeader><CardTitle className="text-sm">Donor Screening</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div><Label className="text-xs">Weight (kg)</Label><Input type="number" step="0.1" value={form.weight_kg || ""} onChange={(e) => set("weight_kg", e.target.value ? parseFloat(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">Hemoglobin (g/dL)</Label><Input type="number" step="0.1" value={form.hemoglobin_gm_dl || ""} onChange={(e) => set("hemoglobin_gm_dl", e.target.value ? parseFloat(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">BP Systolic</Label><Input type="number" value={form.bp_systolic || ""} onChange={(e) => set("bp_systolic", e.target.value ? parseInt(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">BP Diastolic</Label><Input type="number" value={form.bp_diastolic || ""} onChange={(e) => set("bp_diastolic", e.target.value ? parseInt(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">Pulse Rate</Label><Input type="number" value={form.pulse_rate || ""} onChange={(e) => set("pulse_rate", e.target.value ? parseInt(e.target.value) : null)} /></div>
+          <div><Label className="text-xs">Temperature (C)</Label><Input type="number" step="0.1" value={form.temperature_celsius || ""} onChange={(e) => set("temperature_celsius", e.target.value ? parseFloat(e.target.value) : null)} /></div>
+          <div>
+            <Label className="text-xs">Vein Assessment</Label>
+            <Select value={form.vein_assessment || "none_selected"} onValueChange={(v) => set("vein_assessment", v === "none_selected" ? null : v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none_selected">Select</SelectItem>
+                <SelectItem value="good">Good</SelectItem>
+                <SelectItem value="fair">Fair</SelectItem>
+                <SelectItem value="poor">Poor</SelectItem>
+                <SelectItem value="rejected">Rejected</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Result</Label>
+            <Select value={form.screening_result} onValueChange={(v) => set("screening_result", v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="fit">Fit to Donate</SelectItem>
+                <SelectItem value="temporarily_deferred">Temporarily Deferred</SelectItem>
+                <SelectItem value="permanently_deferred">Permanently Deferred</SelectItem>
+                <SelectItem value="medically_unfit">Medically Unfit</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        {isDeferred && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-red-50 rounded">
+            <div>
+              <Label className="text-xs">Deferral Reason</Label>
+              <Select value={form.deferral_reason_id ? String(form.deferral_reason_id) : "none_selected"} onValueChange={(v) => set("deferral_reason_id", v === "none_selected" ? null : parseInt(v))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none_selected">Select reason</SelectItem>
+                  {deferrals.map((d: any) => (
+                    <SelectItem key={d.id} value={String(d.id)}>{d.deferral_reason}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div><Label className="text-xs">Custom Reason</Label><Input value={form.deferral_custom_reason || ""} onChange={(e) => set("deferral_custom_reason", e.target.value)} /></div>
+            {form.screening_result === "temporarily_deferred" && (
+              <div><Label className="text-xs">Deferral End Date</Label><Input type="date" value={form.deferral_end_date || ""} onChange={(e) => set("deferral_end_date", e.target.value)} /></div>
+            )}
+          </div>
+        )}
+
+        <div>
+          <Label className="text-xs">Physical Exam Notes</Label>
+          <Textarea value={form.physical_exam_notes || ""} onChange={(e) => set("physical_exam_notes", e.target.value)} rows={2} />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Switch checked={form.consent_given} onCheckedChange={(v) => set("consent_given", v)} />
+          <Label className="text-sm">Donor consent obtained</Label>
+        </div>
+
+        {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+
+        <div className="flex gap-2 justify-end">
+          <Button variant="outline" size="sm" onClick={onCancel}>Cancel</Button>
+          <Button size="sm" onClick={handleSave} disabled={saving}><Save className="w-4 h-4 mr-1" /> {saving ? "Saving..." : "Save Screening"}</Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function DonorList() {
+  const [donors, setDonors] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedDonor, setSelectedDonor] = useState<number | null>(null);
+  const [showRegister, setShowRegister] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const loadDonors = useCallback(() => {
+    setLoading(true);
+    const params = new URLSearchParams();
+    if (search) params.set("search", search);
+    if (typeFilter !== "all") params.set("donor_type", typeFilter);
+    if (categoryFilter !== "all") params.set("donor_category", categoryFilter);
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    params.set("page", String(page));
+    apiFetch("/blood-bank/donors?" + params.toString())
+      .then((data) => { setDonors(data.donors); setTotal(data.total); })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [search, typeFilter, categoryFilter, statusFilter, page]);
+
+  useEffect(() => { loadDonors(); }, [loadDonors]);
+
+  if (selectedDonor !== null) {
+    return <DonorDetail donorId={selectedDonor} onBack={() => { setSelectedDonor(null); loadDonors(); }} />;
+  }
+
+  if (showRegister) {
+    return <DonorRegistration onDone={() => { setShowRegister(false); loadDonors(); }} />;
+  }
+
+  const totalPages = Math.ceil(total / 20);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <Input className="pl-9" placeholder="Search donors..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        </div>
+        <Select value={typeFilter} onValueChange={(v) => { setTypeFilter(v); setPage(1); }}>
+          <SelectTrigger className="w-[140px]"><SelectValue placeholder="Type" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Types</SelectItem>
+            <SelectItem value="voluntary">Voluntary</SelectItem>
+            <SelectItem value="replacement">Replacement</SelectItem>
+            <SelectItem value="autologous">Autologous</SelectItem>
+            <SelectItem value="directed">Directed</SelectItem>
+            <SelectItem value="apheresis">Apheresis</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={categoryFilter} onValueChange={(v) => { setCategoryFilter(v); setPage(1); }}>
+          <SelectTrigger className="w-[140px]"><SelectValue placeholder="Category" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Categories</SelectItem>
+            <SelectItem value="new">New</SelectItem>
+            <SelectItem value="repeat">Repeat</SelectItem>
+            <SelectItem value="regular">Regular</SelectItem>
+            <SelectItem value="lapsed">Lapsed</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
+          <SelectTrigger className="w-[130px]"><SelectValue placeholder="Status" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Status</SelectItem>
+            <SelectItem value="active">Active</SelectItem>
+            <SelectItem value="inactive">Inactive</SelectItem>
+            <SelectItem value="deferred">Deferred</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button onClick={() => setShowRegister(true)}><UserPlus className="w-4 h-4 mr-2" /> Register Donor</Button>
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+          ) : donors.length === 0 ? (
+            <div className="py-8 text-center text-sm text-gray-400">No donors found</div>
+          ) : (
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Donor ID</th>
+                <th className="px-3">Name</th>
+                <th className="px-3">Blood Group</th>
+                <th className="px-3">Phone</th>
+                <th className="px-3">Type</th>
+                <th className="px-3">Category</th>
+                <th className="px-3">Donations</th>
+                <th className="px-3">Actions</th>
+              </tr></thead>
+              <tbody>
+                {donors.map((d: any) => (
+                  <tr key={d.id} className="border-b last:border-0 hover:bg-gray-50 cursor-pointer" onClick={() => setSelectedDonor(d.id)}>
+                    <td className="py-3 px-4 font-mono text-xs">{d.donor_id}</td>
+                    <td className="px-3">{d.first_name} {d.last_name}</td>
+                    <td className="px-3">{d.blood_group_label ? <Badge className="bg-red-100 text-red-800 border-0 text-xs">{d.blood_group_label}</Badge> : <span className="text-gray-400">-</span>}</td>
+                    <td className="px-3">{d.phone}</td>
+                    <td className="px-3 capitalize">{d.donor_type}</td>
+                    <td className="px-3"><Badge variant="outline" className="text-xs capitalize">{d.donor_category}</Badge></td>
+                    <td className="px-3">{d.total_donations}</td>
+                    <td className="px-3">
+                      <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setSelectedDonor(d.id); }}>
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-gray-500">{total} donors total</span>
+          <div className="flex items-center gap-1">
+            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft className="w-4 h-4" /></Button>
+            <span className="text-xs px-2">Page {page} of {totalPages}</span>
+            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(page + 1)}><ChevronRight className="w-4 h-4" /></Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActiveDeferrals() {
+  const [deferrals, setDeferrals] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/donor-deferrals/active")
+      .then(setDeferrals)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const reinstate = async (id: number) => {
+    try {
+      await apiFetch("/blood-bank/donor-deferrals/" + id + "/reinstate", {
+        method: "POST",
+        body: JSON.stringify({ notes: "Reinstated by officer" }),
+      });
+      load();
+    } catch (err: any) {
+      alert("Error: " + err.message);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Active Donor Deferrals</h3>
+        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh</Button>
+      </div>
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : deferrals.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No active deferrals</CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Donor</th><th className="px-3">Type</th><th className="px-3">Reason</th><th className="px-3">Start</th><th className="px-3">End</th><th className="px-3">Actions</th>
+              </tr></thead>
+              <tbody>
+                {deferrals.map((dd: any) => (
+                  <tr key={dd.id} className="border-b last:border-0">
+                    <td className="py-3 px-4">
+                      <div className="font-medium">{dd.first_name} {dd.last_name}</div>
+                      <div className="text-xs text-gray-500">{dd.donor_code}</div>
+                    </td>
+                    <td className="px-3">
+                      <Badge variant={dd.deferral_type === "permanent" ? "destructive" : "secondary"} className="text-xs capitalize">{dd.deferral_type}</Badge>
+                    </td>
+                    <td className="px-3">{dd.deferral_reason_text || dd.custom_reason || "-"}</td>
+                    <td className="px-3">{new Date(dd.start_date).toLocaleDateString()}</td>
+                    <td className="px-3">{dd.end_date ? new Date(dd.end_date).toLocaleDateString() : "Permanent"}</td>
+                    <td className="px-3">
+                      <Button variant="outline" size="sm" onClick={() => reinstate(dd.id)} className="text-xs">Reinstate</Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function DonationCamps() {
+  const [camps, setCamps] = useState<any[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({});
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    apiFetch("/blood-bank/camps")
+      .then(setCamps)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const set = (key: string, val: any) => setForm((p: any) => ({ ...p, [key]: val }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      await apiFetch("/blood-bank/camps", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Camp created");
+      setShowForm(false);
+      setForm({});
+      load();
+    } catch (err: any) {
+      setMsg("Error: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateStatus = async (id: number, status: string) => {
+    try {
+      await apiFetch("/blood-bank/camps/" + id, { method: "PUT", body: JSON.stringify({ status }) });
+      load();
+    } catch (err: any) {
+      alert("Error: " + err.message);
+    }
+  };
+
+  const statusColor = (s: string) => {
+    if (s === "active") return "bg-green-100 text-green-800";
+    if (s === "completed") return "bg-blue-100 text-blue-800";
+    if (s === "cancelled") return "bg-red-100 text-red-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Blood Donation Camps</h3>
+        <Button size="sm" onClick={() => setShowForm(!showForm)}>
+          <Plus className="w-4 h-4 mr-1" /> New Camp
+        </Button>
+      </div>
+
+      {showForm && (
+        <Card className="border-blue-200">
+          <CardContent className="pt-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div><Label className="text-xs">Camp Name *</Label><Input value={form.camp_name || ""} onChange={(e) => set("camp_name", e.target.value)} /></div>
+              <div><Label className="text-xs">Organizer</Label><Input value={form.organizer || ""} onChange={(e) => set("organizer", e.target.value)} /></div>
+              <div><Label className="text-xs">Date *</Label><Input type="date" value={form.camp_date || ""} onChange={(e) => set("camp_date", e.target.value)} /></div>
+              <div><Label className="text-xs">Venue</Label><Input value={form.venue || ""} onChange={(e) => set("venue", e.target.value)} /></div>
+              <div><Label className="text-xs">City</Label><Input value={form.city || ""} onChange={(e) => set("city", e.target.value)} /></div>
+              <div><Label className="text-xs">Target Units</Label><Input type="number" value={form.target_units || ""} onChange={(e) => set("target_units", parseInt(e.target.value) || 0)} /></div>
+              <div><Label className="text-xs">Start Time</Label><Input type="time" value={form.start_time || ""} onChange={(e) => set("start_time", e.target.value)} /></div>
+              <div><Label className="text-xs">End Time</Label><Input type="time" value={form.end_time || ""} onChange={(e) => set("end_time", e.target.value)} /></div>
+              <div><Label className="text-xs">Coordinator</Label><Input value={form.coordinator_name || ""} onChange={(e) => set("coordinator_name", e.target.value)} /></div>
+              <div><Label className="text-xs">Coordinator Phone</Label><Input value={form.coordinator_phone || ""} onChange={(e) => set("coordinator_phone", e.target.value)} /></div>
+            </div>
+            {msg && <div className={"p-2 rounded text-sm " + (msg.startsWith("Error") ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700")}>{msg}</div>}
+            <div className="flex gap-2 justify-end">
+              <Button variant="outline" size="sm" onClick={() => { setShowForm(false); setForm({}); }}>Cancel</Button>
+              <Button size="sm" onClick={handleSave} disabled={saving}><Save className="w-4 h-4 mr-1" /> {saving ? "Saving..." : "Create Camp"}</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : camps.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No camps registered</CardContent></Card>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {camps.map((c: any) => (
+            <Card key={c.id}>
+              <CardContent className="pt-4">
+                <div className="flex items-start justify-between mb-2">
+                  <div>
+                    <div className="font-medium">{c.camp_name}</div>
+                    <div className="text-xs text-gray-500">{c.camp_code}</div>
+                  </div>
+                  <Badge className={"text-xs border-0 " + statusColor(c.status)}>{c.status}</Badge>
+                </div>
+                <div className="text-sm space-y-1 mb-3">
+                  {c.organizer && <div className="text-gray-600">{c.organizer}</div>}
+                  <div className="flex items-center gap-1 text-gray-500"><Calendar className="w-3.5 h-3.5" /> {new Date(c.camp_date).toLocaleDateString()}{c.start_time ? " " + c.start_time + (c.end_time ? " - " + c.end_time : "") : ""}</div>
+                  {c.venue && <div className="flex items-center gap-1 text-gray-500"><MapPin className="w-3.5 h-3.5" /> {c.venue}{c.city ? ", " + c.city : ""}</div>}
+                  <div className="flex gap-4 text-xs mt-2">
+                    <span>Target: {c.target_units}</span>
+                    <span>Collected: {c.collected_units}</span>
+                    <span>Registered: {c.registered_donors}</span>
+                  </div>
+                </div>
+                <div className="flex gap-1">
+                  {c.status === "planned" && (
+                    <Button variant="outline" size="sm" className="text-xs" onClick={() => updateStatus(c.id, "active")}>Start Camp</Button>
+                  )}
+                  {c.status === "active" && (
+                    <Button variant="outline" size="sm" className="text-xs" onClick={() => updateStatus(c.id, "completed")}>Complete</Button>
+                  )}
+                  {(c.status === "planned" || c.status === "active") && (
+                    <Button variant="outline" size="sm" className="text-xs text-red-600" onClick={() => updateStatus(c.id, "cancelled")}>Cancel</Button>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DonorAppointments() {
+  const [appointments, setAppointments] = useState<any[]>([]);
+  const [dateFilter, setDateFilter] = useState(new Date().toISOString().split("T")[0]);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    const params = new URLSearchParams();
+    if (dateFilter) params.set("date", dateFilter);
+    apiFetch("/blood-bank/appointments?" + params.toString())
+      .then(setAppointments)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [dateFilter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const updateStatus = async (id: number, status: string) => {
+    try {
+      await apiFetch("/blood-bank/appointments/" + id + "/status", {
+        method: "PUT",
+        body: JSON.stringify({ status }),
+      });
+      load();
+    } catch (err: any) {
+      alert("Error: " + err.message);
+    }
+  };
+
+  const statusColor = (s: string) => {
+    if (s === "completed") return "bg-green-100 text-green-800";
+    if (s === "screening" || s === "donating") return "bg-blue-100 text-blue-800";
+    if (s === "checked_in") return "bg-amber-100 text-amber-800";
+    if (s === "no_show" || s === "cancelled") return "bg-red-100 text-red-800";
+    return "bg-gray-100 text-gray-800";
+  };
+
+  const nextStatus: Record<string, string> = {
+    scheduled: "checked_in",
+    checked_in: "screening",
+    screening: "donating",
+    donating: "completed",
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Donor Appointments</h3>
+        <div className="flex items-center gap-2">
+          <Input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="w-[180px]" />
+          <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-3.5 h-3.5" /></Button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="py-8 text-center text-sm text-gray-500">Loading...</div>
+      ) : appointments.length === 0 ? (
+        <Card><CardContent className="py-8 text-center text-sm text-gray-400">No appointments for this date</CardContent></Card>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-gray-500 bg-gray-50">
+                <th className="py-3 px-4">Time</th><th className="px-3">Donor</th><th className="px-3">Blood Group</th><th className="px-3">Type</th><th className="px-3">Status</th><th className="px-3">Actions</th>
+              </tr></thead>
+              <tbody>
+                {appointments.map((a: any) => (
+                  <tr key={a.id} className="border-b last:border-0">
+                    <td className="py-3 px-4">{a.appointment_time || "-"}</td>
+                    <td className="px-3">
+                      {a.donor_code ? (
+                        <div><span className="font-medium">{a.first_name} {a.last_name}</span><div className="text-xs text-gray-500">{a.donor_code}</div></div>
+                      ) : (
+                        <div><span className="font-medium">{a.walk_in_name}</span><div className="text-xs text-gray-500">Walk-in</div></div>
+                      )}
+                    </td>
+                    <td className="px-3">{a.blood_group_label || "-"}</td>
+                    <td className="px-3 capitalize">{a.appointment_type.replace(/_/g, " ")}</td>
+                    <td className="px-3"><Badge className={"text-xs border-0 " + statusColor(a.status)}>{a.status.replace(/_/g, " ")}</Badge></td>
+                    <td className="px-3">
+                      {nextStatus[a.status] && (
+                        <Button variant="outline" size="sm" className="text-xs capitalize" onClick={() => updateStatus(a.id, nextStatus[a.status])}>
+                          {nextStatus[a.status].replace(/_/g, " ")}
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
 export default function BloodBank() {
   const [tab, setTab] = useState("config");
 
@@ -921,7 +1815,7 @@ export default function BloodBank() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Blood Bank Management</h1>
-          <p className="text-sm text-gray-500 mt-1">Stage 1: Master Setup & Configuration</p>
+          <p className="text-sm text-gray-500 mt-1">Master Setup & Donor Management</p>
         </div>
         <div className="flex items-center gap-2">
           <AlertsPanel />
@@ -951,6 +1845,22 @@ export default function BloodBank() {
           <TabsTrigger value="compatibility" className="text-xs gap-1">
             <CheckCircle2 className="w-3.5 h-3.5" /> Compatibility
           </TabsTrigger>
+          <Separator orientation="vertical" className="h-6 mx-1" />
+          <TabsTrigger value="donor-dashboard" className="text-xs gap-1">
+            <Heart className="w-3.5 h-3.5" /> Donor Dashboard
+          </TabsTrigger>
+          <TabsTrigger value="donor-list" className="text-xs gap-1">
+            <Users className="w-3.5 h-3.5" /> Donors
+          </TabsTrigger>
+          <TabsTrigger value="donor-deferrals" className="text-xs gap-1">
+            <Ban className="w-3.5 h-3.5" /> Active Deferrals
+          </TabsTrigger>
+          <TabsTrigger value="camps" className="text-xs gap-1">
+            <MapPin className="w-3.5 h-3.5" /> Camps
+          </TabsTrigger>
+          <TabsTrigger value="appointments" className="text-xs gap-1">
+            <Calendar className="w-3.5 h-3.5" /> Appointments
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="config"><BloodBankConfig /></TabsContent>
@@ -960,6 +1870,11 @@ export default function BloodBank() {
         <TabsContent value="equipment"><StorageEquipment /></TabsContent>
         <TabsContent value="deferrals"><DeferralMaster /></TabsContent>
         <TabsContent value="compatibility"><CompatibilityMatrix /></TabsContent>
+        <TabsContent value="donor-dashboard"><DonorDashboard /></TabsContent>
+        <TabsContent value="donor-list"><DonorList /></TabsContent>
+        <TabsContent value="donor-deferrals"><ActiveDeferrals /></TabsContent>
+        <TabsContent value="camps"><DonationCamps /></TabsContent>
+        <TabsContent value="appointments"><DonorAppointments /></TabsContent>
       </Tabs>
     </div>
   );

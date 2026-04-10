@@ -445,4 +445,648 @@ router.get("/blood-bank/stock-summary", requireAuth, async (_req: Request, res: 
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 2: DONOR MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════
+
+// ─── DONOR REGISTRATION & LISTING ────────────────────────────────────
+
+router.get("/blood-bank/donors", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { search, donor_type, donor_category, blood_group_id, status, page, limit: lim } = req.query;
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
+    const offset = (pageNum - 1) * pageSize;
+
+    let conditions = "WHERE 1=1";
+    if (search) {
+      conditions += " AND (d.first_name ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.last_name ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.donor_id ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.phone ILIKE '%" + String(search).replace(/'/g, "''") + "%')";
+    }
+    if (donor_type && donor_type !== "all") {
+      conditions += " AND d.donor_type = '" + String(donor_type).replace(/'/g, "''") + "'";
+    }
+    if (donor_category && donor_category !== "all") {
+      conditions += " AND d.donor_category = '" + String(donor_category).replace(/'/g, "''") + "'";
+    }
+    if (blood_group_id && blood_group_id !== "all") {
+      conditions += " AND d.blood_group_id = " + parseInt(blood_group_id as string);
+    }
+    if (status === "active") conditions += " AND d.is_active = true";
+    if (status === "inactive") conditions += " AND d.is_active = false";
+    if (status === "deferred") {
+      conditions += " AND EXISTS (SELECT 1 FROM bb_donor_deferrals dd WHERE dd.donor_id = d.id AND dd.is_active = true)";
+    }
+
+    const countResult = await db.execute(sql.raw(
+      "SELECT COUNT(*) AS total FROM bb_donors d " + conditions
+    ));
+    const total = parseInt((countResult.rows[0] as any).total);
+
+    const result = await db.execute(sql.raw(
+      "SELECT d.*, bg.full_label AS blood_group_label FROM bb_donors d LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " + conditions + " ORDER BY d.created_at DESC LIMIT " + pageSize + " OFFSET " + offset
+    ));
+
+    res.json({ donors: result.rows, total, page: pageNum, pageSize });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donors/next-id", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors`);
+    const count = parseInt((result.rows[0] as any).cnt) + 1;
+    const nextId = "DON-" + String(count).padStart(6, "0");
+    res.json({ donor_id: nextId });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donors/stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE is_active = true`);
+    const deferred = await db.execute(sql`SELECT COUNT(DISTINCT donor_id) AS cnt FROM bb_donor_deferrals WHERE is_active = true`);
+    const thisMonth = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE created_at >= date_trunc('month', CURRENT_DATE)`);
+    const byType = await db.execute(sql`SELECT donor_type, COUNT(*) AS cnt FROM bb_donors WHERE is_active = true GROUP BY donor_type`);
+    const byCategory = await db.execute(sql`SELECT donor_category, COUNT(*) AS cnt FROM bb_donors WHERE is_active = true GROUP BY donor_category`);
+    const eligible = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE is_active = true AND (next_eligible_date IS NULL OR next_eligible_date <= CURRENT_DATE)`);
+
+    res.json({
+      total_active: parseInt((total.rows[0] as any).cnt),
+      total_deferred: parseInt((deferred.rows[0] as any).cnt),
+      registered_this_month: parseInt((thisMonth.rows[0] as any).cnt),
+      eligible_now: parseInt((eligible.rows[0] as any).cnt),
+      by_type: byType.rows,
+      by_category: byCategory.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT d.*, bg.full_label AS blood_group_label
+      FROM bb_donors d
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      WHERE d.id = ${id}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Donor not found" }); return; }
+
+    const screenings = await db.execute(sql`
+      SELECT s.*, dm.deferral_reason AS deferral_reason_text
+      FROM bb_donor_screenings s
+      LEFT JOIN deferral_master dm ON dm.id = s.deferral_reason_id
+      WHERE s.donor_id = ${id}
+      ORDER BY s.screening_date DESC
+      LIMIT 10
+    `);
+
+    const deferrals = await db.execute(sql`
+      SELECT dd.*, dm.deferral_reason AS deferral_reason_text
+      FROM bb_donor_deferrals dd
+      LEFT JOIN deferral_master dm ON dm.id = dd.deferral_reason_id
+      WHERE dd.donor_id = ${id}
+      ORDER BY dd.created_at DESC
+    `);
+
+    const appointments = await db.execute(sql`
+      SELECT * FROM bb_donor_appointments
+      WHERE donor_id = ${id}
+      ORDER BY appointment_date DESC
+      LIMIT 10
+    `);
+
+    res.json({
+      ...(result.rows[0] as any),
+      screenings: screenings.rows,
+      deferrals: deferrals.rows,
+      appointments: appointments.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/donors", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      first_name, last_name, date_of_birth, gender, blood_group_id,
+      phone, alt_phone, email, address_line1, address_line2, city, state, pincode,
+      id_type, id_number, donor_type, weight_kg, height_cm,
+      linked_patient_mrn
+    } = req.body;
+
+    if (!first_name || !last_name || !date_of_birth || !gender || !phone) {
+      res.status(400).json({ error: "first_name, last_name, date_of_birth, gender, and phone are required" });
+      return;
+    }
+
+    const validGenders = ["male", "female", "other"];
+    if (!validGenders.includes(gender)) {
+      res.status(400).json({ error: "gender must be male, female, or other" });
+      return;
+    }
+
+    const dob = new Date(date_of_birth);
+    const age = (Date.now() - dob.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
+    if (age < 18 || age > 65) {
+      res.status(400).json({ error: "Donor must be between 18 and 65 years old" });
+      return;
+    }
+
+    const countResult = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors`);
+    const nextNum = parseInt((countResult.rows[0] as any).cnt) + 1;
+    const donorId = "DON-" + String(nextNum).padStart(6, "0");
+
+    const validDonorTypes = ["voluntary", "replacement", "autologous", "directed", "apheresis"];
+    const finalDonorType = validDonorTypes.includes(donor_type) ? donor_type : "voluntary";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_donors (
+        donor_id, first_name, last_name, date_of_birth, gender, blood_group_id,
+        phone, alt_phone, email, address_line1, address_line2, city, state, pincode,
+        id_type, id_number, donor_type, weight_kg, height_cm,
+        linked_patient_mrn, registered_by
+      ) VALUES (
+        ${donorId}, ${first_name}, ${last_name}, ${date_of_birth}, ${gender}, ${blood_group_id || null},
+        ${phone}, ${alt_phone || null}, ${email || null}, ${address_line1 || null}, ${address_line2 || null},
+        ${city || null}, ${state || null}, ${pincode || null},
+        ${id_type || null}, ${id_number || null}, ${finalDonorType},
+        ${weight_kg || null}, ${height_cm || null},
+        ${linked_patient_mrn || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    if (err.message && err.message.includes("duplicate")) {
+      res.status(409).json({ error: "Donor with this information already exists" });
+    } else {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
+router.put("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
+
+    const {
+      first_name, last_name, date_of_birth, gender, blood_group_id,
+      phone, alt_phone, email, address_line1, address_line2, city, state, pincode,
+      id_type, id_number, donor_type, donor_category, weight_kg, height_cm,
+      linked_patient_mrn, is_active
+    } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_donors SET
+        first_name = COALESCE(${first_name || null}, first_name),
+        last_name = COALESCE(${last_name || null}, last_name),
+        date_of_birth = COALESCE(${date_of_birth || null}, date_of_birth),
+        gender = COALESCE(${gender || null}, gender),
+        blood_group_id = COALESCE(${blood_group_id || null}, blood_group_id),
+        phone = COALESCE(${phone || null}, phone),
+        alt_phone = ${alt_phone !== undefined ? alt_phone : null},
+        email = ${email !== undefined ? email : null},
+        address_line1 = ${address_line1 !== undefined ? address_line1 : null},
+        address_line2 = ${address_line2 !== undefined ? address_line2 : null},
+        city = ${city !== undefined ? city : null},
+        state = ${state !== undefined ? state : null},
+        pincode = ${pincode !== undefined ? pincode : null},
+        id_type = ${id_type !== undefined ? id_type : null},
+        id_number = ${id_number !== undefined ? id_number : null},
+        donor_type = COALESCE(${donor_type || null}, donor_type),
+        donor_category = COALESCE(${donor_category || null}, donor_category),
+        weight_kg = ${weight_kg !== undefined ? weight_kg : null},
+        height_cm = ${height_cm !== undefined ? height_cm : null},
+        linked_patient_mrn = ${linked_patient_mrn !== undefined ? linked_patient_mrn : null},
+        is_active = COALESCE(${is_active !== undefined ? is_active : null}, is_active),
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+
+    if (result.rows.length === 0) { res.status(404).json({ error: "Donor not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── DONOR SCREENING ─────────────────────────────────────────────────
+
+router.post("/blood-bank/donors/:id/screening", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const donorId = parseInt(req.params.id);
+    if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
+
+    const donor = await db.execute(sql`SELECT id, is_active FROM bb_donors WHERE id = ${donorId}`);
+    if (donor.rows.length === 0) { res.status(404).json({ error: "Donor not found" }); return; }
+    if (!(donor.rows[0] as any).is_active) { res.status(409).json({ error: "Donor is inactive and cannot be screened" }); return; }
+
+    const activeDeferral = await db.execute(sql`
+      SELECT dd.*, dm.deferral_reason AS deferral_reason_text
+      FROM bb_donor_deferrals dd
+      LEFT JOIN deferral_master dm ON dm.id = dd.deferral_reason_id
+      WHERE dd.donor_id = ${donorId} AND dd.is_active = true
+        AND (dd.end_date IS NULL OR dd.end_date > CURRENT_DATE)
+      LIMIT 1
+    `);
+    if (activeDeferral.rows.length > 0) {
+      const def = activeDeferral.rows[0] as any;
+      res.status(409).json({
+        error: "Donor has active deferral: " + (def.deferral_reason_text || def.custom_reason || "Unknown reason"),
+        deferral: def,
+      });
+      return;
+    }
+
+    const {
+      weight_kg, hemoglobin_gm_dl, bp_systolic, bp_diastolic, pulse_rate,
+      temperature_celsius, questionnaire_responses, physical_exam_notes,
+      vein_assessment, screening_result, deferral_reason_id, deferral_custom_reason,
+      deferral_end_date, consent_given
+    } = req.body;
+
+    const validResults = ["pending", "fit", "temporarily_deferred", "permanently_deferred", "medically_unfit"];
+    const finalResult = validResults.includes(screening_result) ? screening_result : "pending";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_donor_screenings (
+        donor_id, weight_kg, hemoglobin_gm_dl, bp_systolic, bp_diastolic,
+        pulse_rate, temperature_celsius, questionnaire_responses, physical_exam_notes,
+        vein_assessment, screening_result, deferral_reason_id, deferral_custom_reason,
+        deferral_end_date, consent_given, consent_timestamp,
+        screened_by, medical_officer_id
+      ) VALUES (
+        ${donorId}, ${weight_kg || null}, ${hemoglobin_gm_dl || null},
+        ${bp_systolic || null}, ${bp_diastolic || null}, ${pulse_rate || null},
+        ${temperature_celsius || null}, ${JSON.stringify(questionnaire_responses || {})}::jsonb,
+        ${physical_exam_notes || null}, ${vein_assessment || null},
+        ${finalResult}, ${deferral_reason_id || null}, ${deferral_custom_reason || null},
+        ${deferral_end_date || null}, ${consent_given || false},
+        ${consent_given ? new Date().toISOString() : null},
+        ${(req as any).user?.id || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+
+    const screeningId = (result.rows[0] as any).id;
+
+    if (finalResult === "temporarily_deferred" || finalResult === "permanently_deferred") {
+      const defType = finalResult === "permanently_deferred" ? "permanent" : "temporary";
+      await db.execute(sql`
+        INSERT INTO bb_donor_deferrals (
+          donor_id, screening_id, deferral_type, deferral_reason_id,
+          custom_reason, end_date, created_by
+        ) VALUES (
+          ${donorId}, ${screeningId}, ${defType}, ${deferral_reason_id || null},
+          ${deferral_custom_reason || null}, ${deferral_end_date || null},
+          ${(req as any).user?.id || null}
+        )
+      `);
+
+      if (defType === "temporary" && deferral_end_date) {
+        await db.execute(sql`
+          UPDATE bb_donors SET next_eligible_date = ${deferral_end_date}, updated_at = NOW()
+          WHERE id = ${donorId}
+        `);
+      }
+    }
+
+    if (weight_kg || hemoglobin_gm_dl || bp_systolic) {
+      await db.execute(sql`
+        UPDATE bb_donors SET
+          weight_kg = COALESCE(${weight_kg || null}, weight_kg),
+          hemoglobin_gm_dl = COALESCE(${hemoglobin_gm_dl || null}, hemoglobin_gm_dl),
+          blood_pressure_systolic = COALESCE(${bp_systolic || null}, blood_pressure_systolic),
+          blood_pressure_diastolic = COALESCE(${bp_diastolic || null}, blood_pressure_diastolic),
+          pulse_rate = COALESCE(${pulse_rate || null}, pulse_rate),
+          temperature_celsius = COALESCE(${temperature_celsius || null}, temperature_celsius),
+          updated_at = NOW()
+        WHERE id = ${donorId}
+      `);
+    }
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/donors/:id/screenings", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const donorId = parseInt(req.params.id);
+    if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
+
+    const result = await db.execute(sql`
+      SELECT s.*, dm.deferral_reason AS deferral_reason_text
+      FROM bb_donor_screenings s
+      LEFT JOIN deferral_master dm ON dm.id = s.deferral_reason_id
+      WHERE s.donor_id = ${donorId}
+      ORDER BY s.screening_date DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── DONOR DEFERRALS ──────────────────────────────────────────────────
+
+router.get("/blood-bank/donor-deferrals/active", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT dd.*, d.donor_id AS donor_code, d.first_name, d.last_name,
+        dm.deferral_reason AS deferral_reason_text, dm.deferral_type AS master_deferral_type
+      FROM bb_donor_deferrals dd
+      JOIN bb_donors d ON d.id = dd.donor_id
+      LEFT JOIN deferral_master dm ON dm.id = dd.deferral_reason_id
+      WHERE dd.is_active = true
+      ORDER BY dd.created_at DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid deferral ID" }); return; }
+
+    const result = await db.execute(sql`
+      UPDATE bb_donor_deferrals SET
+        is_active = false,
+        reinstated_date = CURRENT_DATE,
+        reinstated_by = ${(req as any).user?.id || null},
+        notes = COALESCE(notes || E'\n', '') || ${req.body.notes || "Reinstated"}
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Deferral not found" }); return; }
+
+    const deferral = result.rows[0] as any;
+    const remaining = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_donor_deferrals
+      WHERE donor_id = ${deferral.donor_id} AND is_active = true AND id != ${id}
+    `);
+    if (parseInt((remaining.rows[0] as any).cnt) === 0) {
+      await db.execute(sql`
+        UPDATE bb_donors SET next_eligible_date = CURRENT_DATE, updated_at = NOW()
+        WHERE id = ${deferral.donor_id}
+      `);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── DONATION CAMPS ───────────────────────────────────────────────────
+
+router.get("/blood-bank/camps", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status } = req.query;
+    let query = "SELECT * FROM bb_donation_camps";
+    if (status && status !== "all") {
+      query += " WHERE status = '" + String(status).replace(/'/g, "''") + "'";
+    }
+    query += " ORDER BY camp_date DESC";
+
+    const result = await db.execute(sql.raw(query));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/camps", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      camp_name, organizer, venue, city, camp_date,
+      start_time, end_time, target_units,
+      coordinator_name, coordinator_phone, notes
+    } = req.body;
+
+    if (!camp_name || !camp_date) {
+      res.status(400).json({ error: "camp_name and camp_date are required" });
+      return;
+    }
+
+    const countResult = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donation_camps`);
+    const nextNum = parseInt((countResult.rows[0] as any).cnt) + 1;
+    const campCode = "CAMP-" + String(nextNum).padStart(4, "0");
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_donation_camps (
+        camp_code, camp_name, organizer, venue, city, camp_date,
+        start_time, end_time, target_units,
+        coordinator_name, coordinator_phone, notes, created_by
+      ) VALUES (
+        ${campCode}, ${camp_name}, ${organizer || null}, ${venue || null},
+        ${city || null}, ${camp_date}, ${start_time || null}, ${end_time || null},
+        ${target_units || 0}, ${coordinator_name || null}, ${coordinator_phone || null},
+        ${notes || null}, ${(req as any).user?.id || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/camps/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid camp ID" }); return; }
+
+    const {
+      camp_name, organizer, venue, city, camp_date,
+      start_time, end_time, target_units, collected_units,
+      registered_donors, status, coordinator_name, coordinator_phone, notes
+    } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_donation_camps SET
+        camp_name = COALESCE(${camp_name || null}, camp_name),
+        organizer = ${organizer !== undefined ? organizer : null},
+        venue = ${venue !== undefined ? venue : null},
+        city = ${city !== undefined ? city : null},
+        camp_date = COALESCE(${camp_date || null}, camp_date),
+        start_time = ${start_time !== undefined ? start_time : null},
+        end_time = ${end_time !== undefined ? end_time : null},
+        target_units = COALESCE(${target_units !== undefined ? target_units : null}, target_units),
+        collected_units = COALESCE(${collected_units !== undefined ? collected_units : null}, collected_units),
+        registered_donors = COALESCE(${registered_donors !== undefined ? registered_donors : null}, registered_donors),
+        status = COALESCE(${status || null}, status),
+        coordinator_name = ${coordinator_name !== undefined ? coordinator_name : null},
+        coordinator_phone = ${coordinator_phone !== undefined ? coordinator_phone : null},
+        notes = ${notes !== undefined ? notes : null},
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+
+    if (result.rows.length === 0) { res.status(404).json({ error: "Camp not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── DONOR APPOINTMENTS ───────────────────────────────────────────────
+
+router.get("/blood-bank/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { date, status } = req.query;
+    let conditions = "WHERE 1=1";
+    if (date) conditions += " AND a.appointment_date = '" + String(date).replace(/'/g, "''") + "'";
+    if (status && status !== "all") conditions += " AND a.status = '" + String(status).replace(/'/g, "''") + "'";
+
+    const result = await db.execute(sql.raw(
+      "SELECT a.*, d.donor_id AS donor_code, d.first_name, d.last_name, bg.full_label AS blood_group_label " +
+      "FROM bb_donor_appointments a " +
+      "LEFT JOIN bb_donors d ON d.id = a.donor_id " +
+      "LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " +
+      conditions + " ORDER BY a.appointment_date DESC, a.appointment_time"
+    ));
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      donor_id, walk_in_name, walk_in_phone,
+      appointment_date, appointment_time, appointment_type, camp_id, notes
+    } = req.body;
+
+    if (!appointment_date) {
+      res.status(400).json({ error: "appointment_date is required" });
+      return;
+    }
+    if (!donor_id && !walk_in_name) {
+      res.status(400).json({ error: "Either donor_id or walk_in_name is required" });
+      return;
+    }
+
+    const validTypes = ["walk_in", "scheduled", "camp", "recall"];
+    const finalType = validTypes.includes(appointment_type) ? appointment_type : "walk_in";
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_donor_appointments (
+        donor_id, walk_in_name, walk_in_phone,
+        appointment_date, appointment_time, appointment_type, camp_id, notes
+      ) VALUES (
+        ${donor_id || null}, ${walk_in_name || null}, ${walk_in_phone || null},
+        ${appointment_date}, ${appointment_time || null}, ${finalType},
+        ${camp_id || null}, ${notes || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/appointments/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid appointment ID" }); return; }
+
+    const { status } = req.body;
+    const validStatuses = ["scheduled", "checked_in", "screening", "donating", "completed", "no_show", "cancelled"];
+    if (!validStatuses.includes(status)) {
+      res.status(400).json({ error: "Invalid status. Must be one of: " + validStatuses.join(", ") });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      UPDATE bb_donor_appointments SET status = ${status}, updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── DONOR ELIGIBILITY CHECK ──────────────────────────────────────────
+
+router.get("/blood-bank/donors/:id/eligibility", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const donorId = parseInt(req.params.id);
+    if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
+
+    const donor = await db.execute(sql`SELECT * FROM bb_donors WHERE id = ${donorId}`);
+    if (donor.rows.length === 0) { res.status(404).json({ error: "Donor not found" }); return; }
+
+    const d = donor.rows[0] as any;
+    const issues: string[] = [];
+    let eligible = true;
+
+    if (!d.is_active) { issues.push("Donor is inactive"); eligible = false; }
+
+    const dob = new Date(d.date_of_birth);
+    const age = (Date.now() - dob.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
+    if (age < 18) { issues.push("Under 18 years old"); eligible = false; }
+    if (age > 65) { issues.push("Over 65 years old"); eligible = false; }
+
+    if (d.weight_kg && d.weight_kg < 45) { issues.push("Weight below 45 kg"); eligible = false; }
+    if (d.hemoglobin_gm_dl && d.hemoglobin_gm_dl < 12.5) { issues.push("Hemoglobin below 12.5 g/dL"); eligible = false; }
+
+    if (d.next_eligible_date && new Date(d.next_eligible_date) > new Date()) {
+      issues.push("Not eligible until " + d.next_eligible_date);
+      eligible = false;
+    }
+
+    const activeDeferral = await db.execute(sql`
+      SELECT dd.*, dm.deferral_reason AS deferral_reason_text
+      FROM bb_donor_deferrals dd
+      LEFT JOIN deferral_master dm ON dm.id = dd.deferral_reason_id
+      WHERE dd.donor_id = ${donorId} AND dd.is_active = true
+        AND (dd.end_date IS NULL OR dd.end_date > CURRENT_DATE)
+      LIMIT 1
+    `);
+    if (activeDeferral.rows.length > 0) {
+      const def = activeDeferral.rows[0] as any;
+      issues.push("Active deferral: " + (def.deferral_reason_text || def.custom_reason || "Unknown"));
+      eligible = false;
+    }
+
+    if (d.last_donation_date) {
+      const daysSince = Math.floor((Date.now() - new Date(d.last_donation_date).getTime()) / (1000 * 60 * 60 * 24));
+      if (daysSince < 90) {
+        issues.push("Last donation was " + daysSince + " days ago (minimum 90 days)");
+        eligible = false;
+      }
+    }
+
+    res.json({
+      eligible,
+      issues,
+      donor_id: d.donor_id,
+      name: d.first_name + " " + d.last_name,
+      last_donation_date: d.last_donation_date,
+      next_eligible_date: d.next_eligible_date,
+      total_donations: d.total_donations,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
