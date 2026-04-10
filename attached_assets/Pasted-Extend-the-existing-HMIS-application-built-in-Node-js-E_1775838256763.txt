@@ -1,0 +1,1678 @@
+Extend the existing HMIS application built in Node.js + Express + React + 
+PostgreSQL + Sequelize. Do NOT rebuild any existing modules. Add a complete 
+Ambulance & Fleet Management Module covering both MEDICAL FLEET (ambulances, 
+patient transport, dead body vehicles) and ADMINISTRATIVE FLEET (staff 
+transport, supply vehicles, executive cars). 
+
+This module is MULTI-BRANCH — vehicles can be owned by a specific branch 
+OR shared across branches in the same organization. The central control room 
+can dispatch any vehicle from any branch. Branch-level managers see only 
+their branch vehicles unless given cross-branch access.
+
+CORE RULES:
+1. Emergency ambulance dispatch: response time target < 3 minutes 
+   from call receipt to dispatch confirmation — track and alert if breached
+2. Inter-branch vehicle sharing: org_admin can mark any vehicle as 
+   shared_across_branches: true — such vehicles appear in ALL branch 
+   dispatch consoles
+3. Pre-hospital notification to hospital MANDATORY when ambulance 
+   status changes to PATIENT_LOADED — auto-alert ED + OT + Cath Lab
+4. Dead body vehicle: clearance documentation mandatory before dispatch 
+   — hard block
+5. Transfer ambulance: complete transfer checklist mandatory before 
+   departure — hard block
+6. Document expiry (insurance, FC, PUC, permit): vehicle automatically 
+   marked GROUNDED if any mandatory document expires — cannot be dispatched
+7. Driver medical fitness expired: driver marked INACTIVE — cannot be 
+   assigned to any trip
+8. Admin vehicle booking: requires approval as per department config 
+   before driver is assigned
+9. Fuel log: mandatory entry after every fuel fill — flag unusual 
+   consumption patterns
+10. All timestamps in IST (Asia/Kolkata). All amounts in INR.
+
+Build stage by stage. Confirm each stage complete before proceeding.
+
+---
+
+## STAGE 1: Master Configuration & Vehicle Setup
+
+DATABASE TABLES:
+
+- fleet_config (id, org_id, branch_id,
+  fleet_manager_id FK → users,
+  control_room_phone varchar,
+  emergency_dispatch_target_mins: int (default 3),
+  pre_alert_trigger_status: PATIENT_LOADED,
+  gps_offline_alert_mins: int (default 10),
+  fuel_low_threshold_percent: int (default 25),
+  maintenance_due_km_alert: int (default 500),
+  maintenance_due_days_alert: int (default 30),
+  document_expiry_alert_days JSON (default [60,30,15,7]),
+  driver_license_alert_days JSON (default [60,30,15]),
+  inter_branch_sharing_enabled: bool,
+  admin_booking_requires_approval: bool,
+  admin_booking_auto_approve_same_campus: bool,
+  staff_transport_enabled: bool,
+  driver_app_gps_interval_seconds: int (default 30),
+  is_active: bool)
+
+- vehicles (id, org_id, branch_id,
+  vehicle_number AUTO (format: VEH/BRANCH/NNNN),
+  registration_number varchar (actual RTO number e.g., AP09AB1234),
+  vehicle_name varchar,
+  
+  fleet_type: medical | administrative,
+  
+  vehicle_type: 
+    -- Medical types
+    ALS_ambulance | BLS_ambulance | patient_transport_ambulance |
+    neonatal_transport | dead_body_van | bike_ambulance |
+    mobile_medical_unit | air_ambulance_coordinator |
+    -- Administrative types
+    executive_car | staff_bus | staff_van | staff_car |
+    supply_van | pharmacy_delivery | linen_van |
+    biomedical_waste_vehicle | maintenance_van |
+    canteen_van | administrative_errand | water_tanker,
+    
+  make varchar, model varchar, year: int,
+  color varchar, chassis_number varchar, engine_number varchar,
+  fuel_type: petrol | diesel | CNG | electric | hybrid,
+  seating_capacity: int,
+  stretcher_capacity: int nullable,
+  
+  -- Multi-branch sharing
+  owning_branch_id FK → branches,
+  shared_across_branches: bool (default false),
+  shared_with_branch_ids JSON nullable (specific branches if not all),
+  
+  -- Equipment (medical vehicles)
+  equipment_list JSON nullable:
+  {
+    has_defibrillator: bool, defibrillator_model nullable,
+    has_ventilator: bool, ventilator_model nullable,
+    has_suction: bool,
+    has_oxygen: bool, oxygen_cylinder_count: int,
+    has_monitor: bool, monitor_model nullable,
+    has_stretcher: bool, has_wheelchair: bool,
+    has_incubator: bool (neonatal),
+    has_drug_kit: bool,
+    has_splints: bool, has_spine_board: bool,
+    has_infusion_pump: bool,
+    gps_device_id varchar nullable,
+    gps_device_imei nullable,
+    has_intercom: bool, has_ac: bool
+  },
+  
+  -- Documents
+  insurance_policy_number varchar,
+  insurance_provider varchar,
+  insurance_valid_upto date,
+  insurance_document_url varchar,
+  
+  fitness_certificate_number varchar,
+  fitness_valid_upto date,
+  fitness_document_url varchar,
+  
+  puc_number varchar,
+  puc_valid_upto date,
+  puc_document_url varchar,
+  
+  permit_type varchar (contract carriage / tourist / goods etc.),
+  permit_number varchar,
+  permit_valid_upto date nullable,
+  permit_document_url varchar nullable,
+  
+  -- Medical specific compliance
+  drug_license_number varchar nullable,
+  drug_license_valid_upto date nullable,
+  aerb_clearance varchar nullable (air ambulance),
+  ais125_compliant: bool (for ambulances),
+  ais125_certificate_url varchar nullable,
+  state_ems_empanelment: bool,
+  empanelment_108_102: bool,
+  
+  -- Operational
+  current_odometer_km: decimal,
+  last_service_date date,
+  next_service_due_date date,
+  next_service_due_km: decimal,
+  service_interval_km: int (default 5000),
+  service_interval_days: int (default 90),
+  
+  -- Status
+  status: available | dispatched | on_trip | maintenance | 
+          grounded | decommissioned,
+  grounded_reason nullable,
+  grounded_since nullable,
+  current_driver_id FK → drivers nullable,
+  current_location_lat: decimal nullable,
+  current_location_lng: decimal nullable,
+  last_gps_update nullable,
+  
+  is_active: bool, created_by, created_at)
+
+- drivers (id, org_id, branch_id,
+  driver_number AUTO (format: DRV/BRANCH/NNNN),
+  employee_id FK → users nullable (if hospital employee),
+  first_name, last_name,
+  date_of_birth, gender,
+  phone, alternate_phone, email nullable,
+  address, city, state, pincode,
+  
+  -- License details
+  license_number varchar,
+  license_type: LMV | HMV | HPMV | LMV_transport | HMV_transport,
+  license_valid_upto date,
+  license_document_url varchar,
+  
+  -- Medical fitness
+  medical_fitness_certificate_url varchar nullable,
+  medical_fitness_valid_upto date nullable,
+  blood_group varchar,
+  
+  -- Qualifications (for ambulance crew drivers)
+  emt_certified: bool,
+  emt_certificate_number varchar nullable,
+  emt_valid_upto date nullable,
+  defensive_driving_trained: bool,
+  emergency_driving_trained: bool,
+  
+  -- Assignment
+  assigned_branch_id FK → branches,
+  can_drive_vehicle_types JSON (array of vehicle_type values),
+  can_cross_branch: bool (can be assigned to other branches),
+  
+  -- Status
+  status: available | on_duty | off_duty | on_leave | inactive,
+  inactive_reason nullable,
+  current_vehicle_id FK → vehicles nullable,
+  
+  -- Performance
+  total_trips: int, total_km_driven: decimal,
+  total_emergency_trips: int,
+  
+  is_active: bool, created_by, created_at)
+
+- crew_members (id, org_id, branch_id,
+  user_id FK → users,
+  crew_type: paramedic | EMT | nurse | doctor | 
+             attendant | neonatal_nurse | driver_cum_emt,
+  qualification varchar,
+  emt_level: basic | intermediate | advanced | paramedic nullable,
+  certification_number varchar nullable,
+  certification_valid_upto date nullable,
+  assigned_branch_id FK,
+  can_cross_branch: bool,
+  status: available | on_duty | off_duty | on_leave,
+  current_trip_id FK nullable,
+  is_active: bool)
+
+- vehicle_equipment_checks (id, vehicle_id FK,
+  check_date, check_time,
+  checked_by FK → users,
+  check_type: daily | pre_dispatch | post_trip | weekly,
+  items JSON: [
+    {item_name, status: ok | not_ok | missing | needs_replacement,
+     notes nullable}
+  ],
+  overall_status: ready | not_ready,
+  defects_noted text nullable,
+  action_taken text nullable)
+
+- drug_kit_inventory (id, vehicle_id FK,
+  drug_name, generic_name,
+  schedule: H | X | OTC,
+  quantity_current: int,
+  quantity_minimum: int,
+  unit varchar,
+  expiry_date date,
+  last_restocked_date date,
+  restocked_by FK → users nullable,
+  batch_number varchar nullable)
+
+FEATURES:
+- Multi-branch vehicle register:
+  Vehicles owned by a branch
+  shared_across_branches: true → visible to all branch control rooms
+  shared_with_branch_ids → visible only to specific branches
+- Vehicle document expiry auto-grounding:
+  Daily batch job checks: insurance, FC, PUC, permit expiry
+  If ANY mandatory document expired → vehicle.status = GROUNDED
+  Alert to fleet_manager + branch_admin
+  Vehicle removed from dispatch console automatically
+- Driver license + medical fitness expiry:
+  Expired license OR medical fitness → driver.status = INACTIVE
+  Alert to fleet_manager + HR
+  Cannot be assigned to any trip
+- AIS-125 compliance flag for ambulances
+- 108/102 empanelment tracking
+- Equipment checklist per vehicle with daily check requirement
+- Drug kit inventory per ambulance with expiry tracking
+- GPS device pairing: vehicle → GPS IMEI → live tracking
+
+UI:
+- Vehicle register: filterable grid
+  Filters: branch | fleet_type | vehicle_type | status
+  Status badges: AVAILABLE (green) | DISPATCHED (red) | 
+  MAINTENANCE (yellow) | GROUNDED (dark red)
+  Document expiry indicators: green/amber/red per document type
+  Shared vehicle badge: "SHARED — All Branches"
+
+- Vehicle detail page: tabs for
+  Overview | Documents | Equipment | Drug Kit | 
+  Maintenance | Trip History | GPS History
+
+- Fleet config per branch: separate settings per branch
+  Cross-branch sharing settings managed by org_admin only
+
+---
+
+## STAGE 2: Emergency Ambulance Dispatch
+(Control Room Module)
+
+DATABASE TABLES:
+
+- emergency_calls (id, org_id, branch_id,
+  call_number AUTO (format: CALL/YYYY/BRANCH/NNNNNN),
+  call_received_at,
+  call_received_by FK → users (control room operator),
+  caller_name varchar,
+  caller_phone varchar,
+  call_source: inbound_phone | walk_in | 108_referral | 
+               hospital_request | app_request | whatsapp,
+  
+  -- Patient details
+  patient_name varchar nullable,
+  patient_age int nullable,
+  patient_gender varchar nullable,
+  patient_count: int (default 1),
+  
+  -- Location
+  pickup_address text,
+  pickup_landmark varchar nullable,
+  pickup_city varchar,
+  pickup_lat: decimal nullable,
+  pickup_lng: decimal nullable,
+  
+  -- Emergency details
+  emergency_type: cardiac | trauma | stroke | obstetric | 
+    paediatric | RTA | burns | poisoning | respiratory | 
+    drowning | fall | seizure | diabetic | psychiatric |
+    dead_body_collection | inter_hospital_transfer | 
+    non_emergency_transport | other,
+  emergency_description text,
+  patient_condition: conscious | unconscious | 
+                     semi_conscious | unknown,
+  breathing: yes | no | laboured | unknown,
+  bleeding: none | minor | major | unknown,
+  
+  -- Triage
+  severity: P1_critical | P2_urgent | P3_non_urgent,
+  
+  -- Dispatch
+  dispatched_vehicle_id FK → vehicles nullable,
+  dispatched_driver_id FK → drivers nullable,
+  dispatched_crew JSON nullable (array of crew_member_ids),
+  dispatched_at nullable,
+  dispatch_delay_mins: decimal nullable,
+  dispatch_target_met: bool nullable,
+  
+  -- Destination
+  destination_hospital_id FK → branches nullable (own hospital branch),
+  destination_hospital_name varchar nullable (external hospital),
+  destination_address text nullable,
+  destination_lat: decimal nullable,
+  destination_lng: decimal nullable,
+  
+  -- Times (critical for response time KPIs)
+  vehicle_en_route_at nullable,
+  vehicle_arrived_scene_at nullable,
+  patient_loaded_at nullable,
+  vehicle_en_route_hospital_at nullable,
+  vehicle_arrived_hospital_at nullable,
+  patient_handover_at nullable,
+  vehicle_available_at nullable,
+  
+  -- Outcome
+  patient_id FK nullable (if linked to HMIS patient),
+  admission_id FK nullable (if admitted),
+  handover_notes text nullable,
+  outcome: admitted | treated_and_released | 
+           transferred | doa | refused_transport | cancelled,
+  
+  -- Pre-hospital notification
+  pre_alert_sent: bool,
+  pre_alert_sent_at nullable,
+  pre_alert_acknowledged: bool,
+  pre_alert_acknowledged_by FK nullable,
+  
+  status: call_received | triaged | dispatched | en_route_scene |
+          arrived_scene | patient_loaded | en_route_hospital |
+          arrived_hospital | completed | cancelled,
+  
+  cancellation_reason nullable, cancelled_by nullable,
+  created_at)
+
+- call_status_timeline (id, call_id FK,
+  status varchar,
+  status_time,
+  location_lat: decimal nullable,
+  location_lng: decimal nullable,
+  updated_by FK → users nullable,
+  source: driver_app | control_room | auto_gps,
+  notes text nullable)
+
+- pre_hospital_vitals (id, call_id FK, patient_id FK nullable,
+  recorded_at, recorded_by FK → users (crew member),
+  sequence_number: int (1st set, 2nd set, etc.),
+  bp_systolic: int nullable, bp_diastolic: int nullable,
+  pulse_rate: int nullable, pulse_rhythm: regular | irregular | absent,
+  spo2: int nullable, respiratory_rate: int nullable,
+  gcs_eye: int nullable, gcs_verbal: int nullable, 
+  gcs_motor: int nullable, gcs_total: int nullable,
+  blood_glucose: decimal nullable,
+  temperature: decimal nullable,
+  pain_score: int nullable,
+  pupil_right: normal | dilated | constricted | fixed,
+  pupil_left: normal | dilated | constricted | fixed,
+  skin: normal | pale | cyanotic | mottled | flushed,
+  notes text nullable)
+
+- pre_hospital_interventions (id, call_id FK,
+  intervention_type: IV_access | CPR | defibrillation | 
+    intubation | oxygen | fluid | medication | 
+    splinting | wound_dressing | spinal_precaution |
+    tourniquet | needle_decompression | other,
+  details text,
+  performed_at,
+  performed_by FK → users,
+  response: improved | unchanged | deteriorated | not_applicable)
+
+WORKFLOW:
+
+--- EMERGENCY CALL INTAKE ---
+Operator opens control room console (real-time dashboard)
+
+STEP 1 — NEW CALL:
+  Click "NEW EMERGENCY CALL"
+  call_number AUTO generated
+  call_received_at: NOW
+  
+  Enter caller details:
+    Caller name + phone (auto-filled if calling from known number)
+  
+  Enter patient + location details:
+    Address with map pin (Google Maps integration)
+    Patient details as available
+    Emergency type selection
+    Condition assessment
+
+STEP 2 — TRIAGE:
+  System suggests severity based on emergency_type + condition:
+  cardiac + unconscious → P1_critical (auto-suggestion)
+  Operator confirms or overrides severity
+  
+  P1 → red alert: dispatch immediately
+  P2 → urgent: dispatch within 5 minutes
+  P3 → routine: schedule or queue
+
+STEP 3 — AMBULANCE SELECTION:
+  Control room map shows all vehicles in real-time:
+  
+  MULTI-BRANCH VEHICLE VISIBILITY:
+  Operator's branch: all own vehicles shown
+  Shared vehicles from other branches: shown with branch label
+  
+  Filter panel:
+    Vehicle type needed (ALS/BLS/PTA etc.)
+    Available only toggle
+    Branch filter (own + shared)
+  
+  Auto-suggest: nearest available appropriate vehicle
+  (nearest by GPS distance to pickup location)
+  
+  If own branch has no available vehicle:
+  System automatically checks shared vehicles from other branches
+  Shows: "No ALS available at Branch A. 
+          ALS-002 from Branch B is 4km away. Dispatch?"
+  
+  Cross-branch dispatch requires:
+    fleet_manager approval (for P2/P3)
+    Auto-approved for P1_critical (no delay)
+  
+  Operator selects:
+    Vehicle
+    Crew members (driver + paramedic/nurse/doctor as per protocol)
+
+STEP 4 — DISPATCH:
+  Confirm dispatch button
+  dispatched_at: NOW
+  dispatch_delay_mins = dispatched_at - call_received_at
+  
+  Simultaneous notifications:
+  → Driver app: 
+    EMERGENCY DISPATCH ALERT (audio alarm)
+    Patient location + map navigation
+    Emergency type + patient condition
+    Hospital destination
+    Crew members joining
+    
+  → Crew app:
+    Emergency type + patient details
+    Vehicle number + driver name
+    Rendezvous point (if crew is not with vehicle)
+  
+  → Control room:
+    Call card moves to DISPATCHED column
+    Live ETA to scene shown
+  
+  If dispatch_delay_mins > dispatch_target_mins:
+    BREACH ALERT to fleet_manager
+    Reason for delay: mandatory entry
+
+STEP 5 — STATUS TRACKING:
+  Driver app updates status at each stage:
+  
+  EN_ROUTE_TO_SCENE → location tracking active
+  ARRIVED_SCENE → timestamp recorded
+    Scene time target: arrive within X mins of dispatch
+    
+  PATIENT_LOADED → 
+    PRE-HOSPITAL ALERT AUTO-TRIGGERED:
+    POST /api/emergency/pre-alert
+    {
+      branch_id: destination_hospital_branch,
+      emergency_type, patient_age, patient_gender,
+      condition, latest_vitals (from crew app),
+      eta_mins (calculated from GPS),
+      crew_working_diagnosis,
+      interventions_done
+    }
+    
+    Alert sent to:
+    → ED in-charge: in-app + loud audio alert
+    → Triage nurse: in-app notification
+    → OT team: if trauma/surgical (based on emergency_type)
+    → Cath Lab: if cardiac (based on emergency_type)
+    → NICU: if neonatal (based on emergency_type)
+    → Blood bank: if major trauma/bleeding
+    
+    ED doctor sees:
+    "Incoming: [Cardiac arrest] | M/45yrs | ETA: 8 mins
+     Last vitals: BP 80/50 | SpO2 78% | GCS 6
+     IV access done | Defib x2 | Adrenaline 1mg given
+     Crew note: STEMI suspected"
+    
+  EN_ROUTE_HOSPITAL → ETA countdown on ED screen
+  
+  ARRIVED_HOSPITAL → 
+    Auto-alert to ED: "Ambulance arrived at entrance"
+    
+  PATIENT_HANDOVER → 
+    Crew logs handover to receiving doctor name
+    Patient linked to HMIS (create emergency registration or 
+    link to existing patient)
+    call.patient_id linked
+    
+  VEHICLE_AVAILABLE → vehicle status returns to AVAILABLE
+    Next call can be dispatched
+
+STEP 6 — PRE-HOSPITAL DOCUMENTATION:
+  Crew uses mobile app to enter (en route):
+  
+  Vitals: series entry (every 5 minutes)
+    All vitals with timestamp
+    GCS score (E/V/M components)
+    Trend automatically calculated (improving/deteriorating)
+  
+  Interventions:
+    Each intervention: type + details + time + performed by
+    Medications: drug name + dose + route + time + response
+  
+  Scene assessment:
+    Mechanism of injury (trauma)
+    Time of onset (cardiac/stroke — CRITICAL for treatment)
+    Bystander CPR: yes/no, duration
+    Witnesses: yes/no
+  
+  All data synced to HMIS in real-time via API:
+  POST /api/ambulance/prehospital/vitals (every entry)
+  POST /api/ambulance/prehospital/interventions (every intervention)
+  
+  Data visible to ED doctor on pre-alert screen
+  Pre-hospital data auto-imports to patient's emergency record
+
+FEATURES:
+- Real-time dispatch console with live vehicle map
+- P1 auto-suggests nearest ALS + one-click dispatch
+- Cross-branch vehicle dispatch with approval workflow
+- Pre-hospital notification auto-trigger on PATIENT_LOADED
+- Crew mobile app: vitals + interventions real-time sync
+- Call timeline: all status changes with timestamps + GPS
+- Response time KPI tracking per call (target vs actual)
+- Missed call handling: if call dropped → callback reminder
+- 108/102 integration hook:
+  POST /api/ambulance/108/receive-call
+  Accept calls forwarded from 108 system
+
+UI — CONTROL ROOM DASHBOARD:
+  Full-screen layout:
+  
+  LEFT PANEL (30%):
+    Active calls list:
+    Color coded: P1 (red) | P2 (orange) | P3 (green)
+    Each call: patient | location | status | elapsed time
+    "NEW CALL" button (large, prominent)
+    
+  CENTER (50%):
+    LIVE MAP:
+    All vehicles plotted with real-time GPS
+    Vehicle icons color: green (available) | red (dispatched) | 
+    yellow (maintenance) | grey (grounded)
+    Each vehicle: vehicle number + driver name on hover
+    Ambulance routes shown as lines on map
+    Patient pickup locations shown as pins
+    
+    MULTI-BRANCH MAP:
+    Toggle: "Show all branches" → shows vehicles from all branches
+    Branch color coding on map
+    
+  RIGHT PANEL (20%):
+    Fleet status summary:
+    Available: X | Dispatched: Y | Maintenance: Z | Grounded: W
+    Per branch (if multi-branch view)
+    
+    Active calls by status:
+    Dispatched | En Route | At Scene | En Route Hospital
+    
+    Response time KPI (today):
+    Avg response time | Target | Breaches
+
+---
+
+## STAGE 3: Inter-Hospital Transfer Management
+
+DATABASE TABLES:
+
+- transfer_requests (id, org_id, branch_id,
+  transfer_number AUTO (format: TRF/YYYY/BRANCH/NNNN),
+  transfer_direction: outgoing | incoming,
+  
+  -- Patient
+  patient_id FK → patients nullable,
+  patient_name varchar,
+  patient_age int, patient_gender varchar,
+  admission_id FK nullable (if current inpatient),
+  
+  -- Referring
+  referring_hospital_name varchar,
+  referring_doctor_name varchar,
+  referring_doctor_phone varchar,
+  referring_branch_id FK nullable (own network),
+  
+  -- Receiving
+  receiving_hospital_name varchar,
+  receiving_hospital_address text,
+  receiving_doctor_name varchar,
+  receiving_doctor_phone varchar,
+  receiving_branch_id FK nullable (own network),
+  bed_confirmed: bool, bed_number varchar nullable,
+  
+  -- Clinical
+  diagnosis varchar, clinical_summary text,
+  reason_for_transfer text,
+  current_condition: stable | guarded | critical,
+  ventilator_dependent: bool,
+  iv_lines: bool, foley_catheter: bool,
+  blood_required: bool, blood_units: int nullable,
+  special_equipment JSON (ventilator | IABP | infusion_pump | 
+    incubator | defibrillator | oxygen | monitor),
+  
+  -- Crew required
+  crew_requirement: driver_only | driver_plus_attendant | 
+    driver_plus_nurse | driver_plus_doctor | 
+    driver_plus_paramedic | neonatal_team,
+  
+  -- Documents
+  consent_signed: bool, consent_document_url nullable,
+  transfer_summary_prepared: bool, transfer_summary_url nullable,
+  reports_included: bool, reports_list JSON nullable,
+  medications_packed: bool,
+  
+  -- Checklist
+  transfer_checklist_completed: bool,
+  checklist_completed_by FK → users nullable,
+  checklist_completed_at nullable,
+  
+  -- Ambulance
+  call_id FK → emergency_calls nullable,
+  vehicle_id FK nullable,
+  driver_id FK nullable,
+  crew_ids JSON nullable,
+  departure_time nullable,
+  estimated_arrival_time nullable,
+  actual_arrival_time nullable,
+  
+  -- Outcome
+  transfer_completed: bool,
+  completion_notes text nullable,
+  handover_document_url nullable,
+  
+  status: requested | checklist_pending | crew_assigned |
+          departed | in_transit | arrived | completed | cancelled,
+  
+  requested_by FK → users, created_at)
+
+- transfer_checklist_items (id, transfer_id FK,
+  item_category: clinical | documentation | equipment | medications,
+  item_name, is_mandatory: bool,
+  status: pending | done | not_applicable,
+  done_by FK → users nullable, done_at nullable,
+  notes text nullable)
+
+WORKFLOW:
+
+TRANSFER CHECKLIST (hard block — cannot depart without completion):
+
+DOCUMENTATION:
+  ✓ Informed consent signed (patient/guardian)
+  ✓ Transfer summary prepared and signed by doctor
+  ✓ All investigation reports/images (copies)
+  ✓ Current medication list
+  ✓ Vaccination records (paediatric)
+  ✓ Blood group card
+  ✓ Police/MLC documents (if MLC case)
+
+CLINICAL:
+  ✓ Receiving hospital bed confirmed (doctor name)
+  ✓ Patient condition documented at departure
+  ✓ IV access patent and secured
+  ✓ Foley catheter secured (if present)
+  ✓ Ventilator settings documented and stable
+  ✓ Blood arranged (if required, in validated transport)
+
+EQUIPMENT:
+  ✓ Oxygen cylinder: full (quantity per journey duration)
+  ✓ Defibrillator: charged and working
+  ✓ Suction: working
+  ✓ Monitor: connected, alarms active
+  ✓ Ventilator: settings confirmed, battery backup
+  ✓ Drug kit: complete and checked
+
+MEDICATIONS:
+  ✓ All current IV infusions: sufficient quantity for journey + buffer
+  ✓ Emergency drugs: adrenaline, atropine, amiodarone present
+  ✓ Patient-specific medications packed
+
+All items signed off → transfer_checklist_completed: true
+→ DEPARTURE AUTHORIZED
+
+INTER-BRANCH TRANSFER (own hospital network):
+  Transfer between Branch A → Branch B
+  Both branches in same org_id
+  Transfer request created at Branch A
+  
+  Vehicle from EITHER branch can be used:
+  Branch A vehicle available → use Branch A vehicle
+  Branch A no vehicle → request shared vehicle from Branch B or C
+  
+  Patient record automatically linked at receiving branch:
+  New admission created at Branch B
+  Clinical history from Branch A visible at Branch B
+  All reports and documents accessible across branches
+
+UI:
+- Transfer request form: step-by-step wizard
+  Step 1: Patient details + clinical summary
+  Step 2: Receiving hospital details + bed confirmation
+  Step 3: Equipment + crew requirements
+  Step 4: Checklist (all items with checkboxes)
+  Step 5: Vehicle + crew assignment → Dispatch
+  
+- Checklist screen: 
+  Items grouped by category
+  Mandatory items: cannot proceed without marking done
+  Progress bar: X of Y items completed
+  Hard block: DISPATCH button disabled until 100% mandatory complete
+
+---
+
+## STAGE 4: Patient Transport Ambulance
+(Scheduled / Non-Emergency)
+
+DATABASE TABLES:
+
+- transport_bookings (id, org_id, branch_id,
+  booking_number AUTO (format: PTA/YYYY/BRANCH/NNNN),
+  booking_type: single | recurring,
+  patient_id FK,
+  
+  -- Trip details
+  pickup_address text, pickup_lat decimal nullable, 
+  pickup_lng decimal nullable,
+  destination_address text, destination_lat decimal nullable,
+  destination_lng decimal nullable,
+  trip_type: one_way | round_trip,
+  
+  -- Schedule
+  trip_date date, pickup_time time,
+  return_time time nullable (for round_trip),
+  
+  -- Patient requirements
+  patient_condition: ambulatory | wheelchair | stretcher | bedridden,
+  oxygen_required: bool,
+  attendant_required: bool,
+  special_equipment text nullable,
+  notes text,
+  
+  -- Recurring config
+  is_recurring: bool,
+  recurrence_pattern: daily | specific_days | weekly | custom,
+  recurrence_days JSON nullable (e.g., [1,3,5] for Mon/Wed/Fri),
+  recurrence_end_date date nullable,
+  parent_booking_id FK nullable (recurring series parent),
+  
+  -- Billing
+  billing_type: OPD | IPD | walkin | corporate | TPA,
+  visit_id FK nullable, admission_id FK nullable,
+  bill_id FK nullable,
+  rate_per_km: decimal nullable,
+  flat_rate: decimal nullable,
+  estimated_distance_km: decimal nullable,
+  estimated_amount: decimal nullable,
+  actual_distance_km: decimal nullable,
+  actual_amount: decimal nullable,
+  
+  -- Assignment
+  vehicle_id FK nullable,
+  driver_id FK nullable,
+  crew_ids JSON nullable,
+  call_id FK → emergency_calls nullable,
+  
+  -- Reminders
+  reminder_sent_1day: bool,
+  reminder_sent_1hour: bool,
+  
+  -- Status
+  status: booked | confirmed | driver_assigned | 
+          en_route_pickup | arrived_pickup | 
+          patient_boarded | en_route_destination |
+          arrived_destination | completed | cancelled | no_show,
+  
+  cancellation_reason nullable,
+  requested_by FK → users, created_at)
+
+- recurring_booking_series (id, parent_booking_id FK,
+  total_trips_planned: int,
+  trips_completed: int,
+  trips_cancelled: int,
+  series_start_date, series_end_date nullable,
+  status: active | paused | completed | cancelled)
+
+FEATURES:
+
+RECURRING BOOKING (dialysis / chemotherapy patients):
+  Create parent booking with recurrence settings
+  System auto-generates child bookings per schedule
+  Daily batch job: generate bookings for next 7 days rolling
+  
+  Each generated booking:
+  booking auto-created, driver auto-assigned (if recurring driver set)
+  
+  Reminders auto-sent:
+  Day before (6 PM): 
+  "Your ambulance is booked tomorrow [date] at [time].
+   Driver: [name] | Vehicle: [number] | Phone: [number]"
+  
+  1 hour before:
+  "Your ambulance pickup is in 1 hour. 
+   Driver [name] is on the way. Track: [GPS link]"
+  
+  Patient/guardian can:
+  Cancel specific trip (single occurrence)
+  Cancel entire series (future bookings)
+  
+RATE CALCULATION:
+  POST /api/fleet/transport/calculate-rate
+  {vehicle_type, distance_km, patient_category, 
+   trip_type, special_equipment}
+  → Returns: rate breakdown + total amount
+  
+  Rate types:
+  Per km: base_rate + rate_per_km × distance
+  Flat rate: fixed amount per trip type/zone
+  Package: for recurring (weekly/monthly packages at discounted rate)
+  
+  IPD patient: auto-post to running bill
+  OPD patient: bill generated → pay before dispatch
+  Corporate: credit account
+
+UI:
+- Transport booking screen:
+  Map-based pickup/destination selection
+  Patient condition toggles (ambulatory/wheelchair/stretcher/bedridden)
+  Recurring booking setup: 
+    Toggle: "Make this recurring"
+    Day selector (Mon/Wed/Fri etc.)
+    End date or number of trips
+  Rate calculator: shows estimated fare before confirming
+  
+- Recurring series management:
+  List of active series: patient | schedule | next trip date | status
+  Pause/resume series
+  Upcoming trips calendar view per series
+
+---
+
+## STAGE 5: Dead Body Vehicle Management
+
+DATABASE TABLES:
+
+- mortuary_transport_requests (id, org_id, branch_id,
+  request_number AUTO (format: DBV/YYYY/BRANCH/NNNN),
+  request_type: hospital_to_destination | external_collection,
+  
+  -- Deceased details
+  patient_id FK nullable (if in-hospital death),
+  deceased_name varchar,
+  deceased_age int nullable, deceased_gender varchar,
+  death_time nullable, death_date date,
+  death_certificate_number varchar nullable,
+  
+  -- MLC check
+  is_mlc: bool,
+  mlc_number varchar nullable,
+  police_noc_obtained: bool,
+  police_noc_document_url varchar nullable,
+  
+  -- Clearance documentation
+  death_certificate_url varchar nullable,
+  hospital_clearance_obtained: bool,
+  hospital_clearance_by FK → users nullable,
+  no_dues_cleared: bool,
+  embalming_required: bool,
+  embalming_done: bool, embalming_done_at nullable,
+  
+  -- Family details
+  next_of_kin_name varchar,
+  next_of_kin_relation varchar,
+  next_of_kin_phone varchar,
+  next_of_kin_id_proof_type varchar,
+  next_of_kin_id_number varchar,
+  
+  -- Destination
+  destination_type: home | crematorium | burial_ground | 
+                    mortuary_other | inter_city | inter_state,
+  destination_address text,
+  destination_city, destination_state,
+  estimated_distance_km: decimal nullable,
+  
+  -- Inter-state (special requirements)
+  is_inter_state: bool,
+  inter_state_permit_obtained: bool nullable,
+  inter_state_permit_document_url nullable,
+  
+  -- Clearance gate (HARD BLOCK)
+  all_clearances_obtained: bool,
+  clearance_approved_by FK → users nullable,
+  clearance_approved_at nullable,
+  
+  -- Dispatch
+  vehicle_id FK nullable,
+  driver_id FK nullable,
+  attendant_ids JSON nullable,
+  dispatch_time nullable,
+  estimated_arrival nullable,
+  actual_arrival nullable,
+  
+  -- Billing
+  transport_charges: decimal nullable,
+  embalming_charges: decimal nullable,
+  coffin_charges: decimal nullable,
+  total_charges: decimal nullable,
+  bill_id FK nullable,
+  
+  status: requested | documentation_pending | 
+          clearance_approved | dispatched | 
+          in_transit | delivered | completed,
+  
+  requested_by FK → users, created_at)
+
+WORKFLOW:
+
+CLEARANCE GATE (HARD BLOCK — dispatch impossible without):
+  
+  FOR IN-HOSPITAL DEATH:
+  ✓ Death certificate issued by doctor (in HMIS)
+  ✓ Hospital clearance: billing department cleared
+    (no dues OR dues acknowledged with family commitment)
+  ✓ MLC: if yes → Police NOC obtained
+  ✓ Family member ID proof verified
+  ✓ Inter-state permit (if body travelling to another state)
+  
+  hospital_clearance_obtained: only billing_manager can mark
+  police_noc_obtained: only medical_records / admin can verify
+  
+  all_clearances_obtained: true → dispatch enabled
+  (System verifies all mandatory booleans before enabling dispatch)
+
+BILLING:
+  Charges auto-calculated from rate master:
+  transport_charges: per km or zone-based
+  embalming_charges: if embalming_required = true
+  coffin/body bag: if requested
+  
+  Bill generated → family pays before dispatch
+  OR deduct from deposit if IPD patient
+
+UI:
+- DBV request form: step-by-step
+  Step 1: Deceased details
+  Step 2: Clearance checklist (mandatory items)
+  Step 3: Family verification + destination
+  Step 4: Billing
+  Step 5: Vehicle dispatch (enabled only after all clearances)
+  
+- Clearance status: traffic-light per item
+  RED = pending | GREEN = obtained
+  DISPATCH button: grey (disabled) until all RED → GREEN
+
+---
+
+## STAGE 6: Administrative Fleet Management
+
+DATABASE TABLES:
+
+- admin_vehicle_bookings (id, org_id, branch_id,
+  booking_number AUTO (format: AVB/YYYY/BRANCH/NNNN),
+  
+  -- Requester
+  requested_by FK → users,
+  requester_department varchar,
+  requester_designation varchar,
+  
+  -- Trip details
+  purpose_type: staff_pickup_drop | supply_collection | 
+    pharmacy_delivery | linen_pickup_drop | biomedical_waste |
+    administrative_errand | vendor_meeting | government_office |
+    bank_post | executive_travel | airport_station | 
+    medical_stores | other,
+  purpose_description text,
+  
+  trip_date date, departure_time time,
+  estimated_return_time time nullable,
+  
+  stops JSON: [{stop_number, address, purpose, estimated_time}],
+  
+  -- Passengers
+  passenger_count: int,
+  passenger_list JSON nullable (names + departments),
+  
+  -- Vehicle preference
+  preferred_vehicle_type nullable,
+  
+  -- Cross-branch
+  is_cross_branch: bool,
+  destination_branch_id FK nullable,
+  
+  -- Approval workflow
+  requires_approval: bool,
+  approval_level: department_head | admin_manager | org_admin,
+  approved_by FK → users nullable,
+  approved_at nullable,
+  approval_notes nullable,
+  rejected_by FK → users nullable,
+  rejection_reason nullable,
+  
+  -- Assignment
+  vehicle_id FK nullable,
+  driver_id FK nullable,
+  assigned_by FK → users nullable,
+  assigned_at nullable,
+  
+  -- Trip execution
+  trip_start_odometer: decimal nullable,
+  trip_end_odometer: decimal nullable,
+  actual_km: decimal nullable,
+  actual_departure_time nullable,
+  actual_return_time nullable,
+  
+  -- Expenses
+  fuel_filled: bool, fuel_litres: decimal nullable,
+  fuel_amount: decimal nullable, fuel_bill_url nullable,
+  toll_charges: decimal nullable, toll_receipt_url nullable,
+  parking_charges: decimal nullable,
+  other_expenses: decimal nullable,
+  total_expenses: decimal nullable,
+  expense_approved_by FK → users nullable,
+  
+  -- Cost center
+  cost_center_department varchar,
+  cost_center_code varchar nullable,
+  
+  -- Status
+  status: requested | pending_approval | approved | rejected |
+          driver_assigned | in_trip | completed | cancelled,
+  
+  cancellation_reason nullable, created_at)
+
+- staff_transport_routes (id, org_id, branch_id,
+  route_name, route_code AUTO,
+  shift_type: morning | afternoon | evening | night,
+  departure_time time,
+  
+  stops JSON: [
+    {stop_number, stop_name, address, lat, lng, 
+     scheduled_time, staff_ids JSON}
+  ],
+  
+  total_distance_km: decimal,
+  estimated_duration_mins: int,
+  vehicle_id FK nullable,
+  driver_id FK nullable,
+  
+  is_active: bool,
+  created_by, created_at)
+
+- staff_transport_trips (id, route_id FK,
+  trip_date date, shift_type varchar,
+  vehicle_id FK, driver_id FK,
+  departure_time nullable,
+  return_time nullable,
+  
+  staff_boarding_log JSON: [
+    {staff_id, stop_number, boarded: bool, no_show: bool, 
+     boarding_time nullable}
+  ],
+  
+  total_staff_expected: int,
+  total_staff_boarded: int,
+  total_no_shows: int,
+  
+  actual_km: decimal nullable,
+  fuel_filled: decimal nullable,
+  
+  status: scheduled | in_progress | completed | cancelled,
+  notes text nullable,
+  created_by)
+
+WORKFLOW:
+
+--- ADMIN VEHICLE BOOKING APPROVAL FLOW ---
+
+STEP 1 — REQUEST SUBMITTED:
+  Staff submits booking request
+  System checks: requires_approval per dept config
+  
+  NO APPROVAL REQUIRED (same campus, routine errand):
+    → Status: APPROVED automatically
+    → Fleet manager assigns vehicle + driver
+  
+  APPROVAL REQUIRED:
+    → Status: PENDING_APPROVAL
+    → Alert sent to approver (dept head / admin manager)
+    → Approver gets: purpose + trip details + requester info
+    → APPROVE or REJECT with notes
+
+STEP 2 — VEHICLE ASSIGNMENT:
+  Fleet manager sees approved bookings queue
+  Assigns: vehicle (from available fleet) + driver
+  
+  MULTI-BRANCH SCENARIOS:
+  Trip to another branch:
+  Vehicle from current branch OR destination branch
+  Cross-branch assignment: fleet manager of origin branch assigns
+  Vehicle appears as ON_TRIP in both branch dashboards
+  
+  Trip involving shared vehicle:
+  Shows as reserved for that time slot
+  Not available for other assignments during trip
+
+STEP 3 — DRIVER NOTIFICATION:
+  Driver app: new trip assignment notification
+  Trip details: purpose + pickup + stops + estimated return
+  Passenger list shown (if staff transport)
+
+STEP 4 — TRIP EXECUTION:
+  Driver starts trip on app:
+    Odometer at start (mandatory)
+    GPS tracking begins
+    Each stop: mark ARRIVED + DEPARTED with time
+    
+  Expenses during trip:
+    Fuel filled: litres + amount + photo of bill
+    Toll: amount + receipt photo
+    Parking: amount
+    
+  Trip end:
+    Odometer at end (mandatory)
+    Actual km auto-calculated: end - start
+    All expenses submitted
+    Trip completed
+
+STEP 5 — EXPENSE APPROVAL:
+  Fleet manager reviews trip report + expenses
+  Verifies: km reasonable for trip | expenses have receipts
+  Flags unusual consumption (fuel per km ratio)
+  Approves → costs posted to department cost center
+
+--- STAFF TRANSPORT ---
+
+ROUTE MANAGEMENT:
+  Fleet manager creates routes per shift
+  Each stop: address + scheduled time + staff assigned to that stop
+  
+  Route-to-staff assignment:
+  Linked to HR duty roster
+  Staff on duty for tomorrow → included in route
+  Staff on leave → removed (auto or manual)
+  
+  TRIP AUTO-GENERATION:
+  Daily batch job (night before):
+  Creates staff_transport_trips for next day
+  Based on: active routes + duty roster
+  
+  Driver assigned to trip
+  Driver app: shows route with all stops + staff names
+
+STAFF NOTIFICATIONS (day of trip):
+  30 minutes before pickup time at their stop:
+  "Your vehicle (Route [name]) will reach [Stop Name] 
+   at [time] — approximately [X] mins from now.
+   Driver: [name] | Vehicle: [number]"
+  
+  Real-time (when 2 stops away):
+  "Your pickup vehicle is 2 stops away (~[X] mins)"
+  
+NO-SHOW HANDLING:
+  Driver marks no_show at stop
+  Alert to HR + department head:
+  "[Staff Name] did not board vehicle at [Stop Name] on [date]"
+  HR can investigate: late, alternate transport, absent without notice
+
+UI:
+- Admin booking screen:
+  Purpose type cards (icons per category)
+  Multi-stop trip builder: add/remove stops dynamically
+  Passenger list: search staff by name + add
+  Approval status tracker: PENDING → APPROVED → ASSIGNED → IN_TRIP
+
+- Fleet manager dashboard:
+  Pending approvals (if fleet manager is approver)
+  Unassigned approved bookings queue
+  All active trips on map (medical + admin combined)
+  Vehicle availability grid: vehicle × time slot matrix
+
+- Route management:
+  Route map with stops plotted
+  Stop timing editor
+  Staff assignment per stop (searchable from HR roster)
+  
+- Staff transport trip screen (day view):
+  All trips per shift
+  Each trip: route | vehicle | driver | staff count | status
+  No-show report
+
+---
+
+## STAGE 7: Fuel Management
+
+DATABASE TABLES:
+
+- fuel_logs (id, org_id, branch_id,
+  vehicle_id FK,
+  driver_id FK,
+  log_date, log_time,
+  
+  fill_type: full_tank | partial | top_up,
+  fuel_type: petrol | diesel | CNG | electric_charge,
+  quantity_litres: decimal nullable (null for electric),
+  kwh_charged: decimal nullable (electric),
+  rate_per_litre: decimal nullable,
+  amount: decimal,
+  
+  odometer_at_fill: decimal,
+  km_since_last_fill: decimal nullable (auto-calculated),
+  mileage_kmpl: decimal nullable (auto-calculated),
+  expected_mileage_kmpl: decimal (from vehicle master),
+  mileage_variance_percent: decimal nullable,
+  
+  fill_station_name varchar nullable,
+  fill_station_city varchar nullable,
+  payment_mode: cash | fuel_card | UPI | petty_cash,
+  bill_number varchar nullable,
+  bill_photo_url varchar nullable,
+  
+  fuel_card_number varchar nullable,
+  approved_by FK → users nullable,
+  
+  -- Anomaly flags
+  is_anomalous: bool,
+  anomaly_type: unusually_high_consumption | 
+                fill_without_trip | 
+                fill_far_from_route | 
+                multiple_fills_same_day | 
+                mileage_drop_sudden nullable,
+  anomaly_reviewed: bool,
+  anomaly_notes text nullable,
+  reviewed_by FK → users nullable)
+
+- fuel_cards (id, org_id, branch_id,
+  card_number varchar, card_provider varchar,
+  assigned_vehicle_id FK nullable,
+  credit_limit: decimal,
+  current_balance: decimal,
+  valid_upto date,
+  is_active: bool)
+
+WORKFLOW:
+
+FUEL LOG MANDATORY AFTER EVERY FILL:
+  Driver submits from app after every fuel fill:
+    Quantity + amount + bill photo
+    Odometer reading (mandatory)
+    Fill station
+    Payment mode
+  
+  System auto-calculates:
+    km_since_last_fill = current_odometer - previous_odometer
+    mileage_kmpl = km_since_last_fill / quantity_litres
+    mileage_variance = (actual - expected) / expected × 100
+  
+ANOMALY DETECTION (auto-flags):
+  Mileage > 30% below expected → flag: HIGH_CONSUMPTION
+  Fill without any trip logged → flag: FILL_WITHOUT_TRIP
+  Two fills in same day → flag: MULTIPLE_FILLS_SAME_DAY
+  Fill location far from vehicle's GPS route → flag: FILL_FAR_FROM_ROUTE
+  Sudden mileage drop (>40% vs last 5 fills) → flag: MILEAGE_DROP_SUDDEN
+  
+  Flagged log → alert to fleet_manager for review
+  Fleet manager: mark reviewed + notes (genuine or suspicious)
+
+FUEL BUDGET:
+  Monthly fuel budget per vehicle
+  Alert at 80% budget consumed
+  Report: actual vs budget per vehicle per month
+
+UI:
+- Fuel log entry (driver app + web):
+  Odometer field (mandatory)
+  Quantity + amount
+  Bill photo capture
+  One-tap payment mode selection
+  Mileage auto-shown after submission: "X km/litre"
+
+- Fuel dashboard:
+  Per vehicle: consumption trend (chart)
+  Fleet summary: total fuel cost this month
+  Anomaly list: flagged entries pending review
+
+---
+
+## STAGE 8: Vehicle Maintenance & Compliance
+
+DATABASE TABLES:
+
+- maintenance_records (id, org_id, branch_id,
+  vehicle_id FK,
+  record_type: preventive | breakdown | accident_repair | 
+               tyre | battery | equipment_calibration | other,
+  
+  -- Schedule (preventive)
+  scheduled_date date nullable,
+  scheduled_km decimal nullable,
+  
+  -- Actual
+  actual_date date,
+  vendor_garage_name varchar,
+  vendor_address varchar nullable,
+  
+  -- Work done
+  work_description text,
+  parts_replaced JSON nullable:
+  [{part_name, part_number, quantity, unit_cost, total_cost}],
+  labour_cost: decimal,
+  total_cost: decimal,
+  
+  invoice_number varchar nullable,
+  invoice_url varchar nullable,
+  
+  -- Post-maintenance
+  odometer_at_service: decimal,
+  next_service_km: decimal nullable,
+  next_service_date date nullable,
+  
+  -- Down time
+  vehicle_down_from date nullable,
+  vehicle_available_from date nullable,
+  downtime_days: int nullable,
+  
+  approved_by FK → users nullable,
+  recorded_by FK → users, created_at)
+
+- breakdown_reports (id, org_id, vehicle_id FK,
+  call_id FK nullable, trip_id FK nullable,
+  breakdown_date, breakdown_time,
+  breakdown_location text,
+  breakdown_lat decimal nullable, breakdown_lng decimal nullable,
+  reported_by FK → users,
+  breakdown_type: engine | tyre | electrical | fuel | 
+                  accident | other,
+  description text,
+  
+  -- Response
+  roadside_assistance_called: bool,
+  relief_vehicle_dispatched: bool,
+  relief_vehicle_id FK → vehicles nullable,
+  
+  resolution: repaired_on_spot | towed_to_garage | 
+              towed_to_hospital,
+  resolved_at nullable,
+  maintenance_record_id FK nullable,
+  
+  status: reported | in_progress | resolved)
+
+PREVENTIVE MAINTENANCE SCHEDULER:
+  Each vehicle: next_service_due_date + next_service_due_km
+  
+  Daily check:
+  If today >= next_service_due_date - maintenance_due_days_alert:
+    Alert to fleet_manager:
+    "Vehicle [reg_number] service due on [date] / at [km]"
+  
+  If service overdue (date passed or km exceeded):
+    vehicle.status → MAINTENANCE (if not done)
+    Cannot be dispatched until maintenance logged
+
+DOCUMENT RENEWAL TRACKING:
+  Daily check on all vehicles:
+  insurance_valid_upto, fitness_valid_upto, 
+  puc_valid_upto, permit_valid_upto
+  
+  Alert intervals: [60, 30, 15, 7] days before expiry
+  If expired:
+    vehicle.status = GROUNDED
+    vehicle.grounded_reason = "Insurance expired" (or relevant doc)
+    Fleet manager + branch_admin alerted
+    Vehicle removed from dispatch console
+    
+  When renewed:
+    Fleet manager updates document + new expiry
+    Document URL uploaded
+    vehicle.status → AVAILABLE (if no other issues)
+
+UI:
+- Maintenance calendar: 
+  All vehicles with upcoming service dates
+  Color coding: GREEN (>30 days) | AMBER (15–30 days) | RED (<15 days)
+  
+- Document compliance matrix:
+  Vehicle × Document type grid
+  Each cell: expiry date + status color
+  GROUNDED vehicles: highlighted row
+  
+- Breakdown map:
+  Historical breakdowns plotted on map
+  Identify routes/areas with frequent breakdowns
+
+---
+
+## STAGE 9: Billing & Charges
+
+DATABASE TABLES:
+
+- ambulance_rate_master (id, org_id, branch_id,
+  service_type: emergency_dispatch | inter_hospital_transfer |
+    patient_transport_oneway | patient_transport_roundtrip |
+    dead_body_transport | air_ambulance_coordination |
+    admin_trip,
+  vehicle_type varchar,
+  patient_category: general | staff | vip | corporate | 
+                    TPA | BPL | emergency,
+  
+  billing_model: flat_rate | per_km | base_plus_per_km | package,
+  base_charge: decimal,
+  per_km_rate: decimal nullable,
+  minimum_km: int nullable,
+  free_km: int nullable,
+  
+  after_hours_surcharge_percent: decimal,
+  after_hours_from: time, after_hours_to: time,
+  
+  is_gst_applicable: bool, gst_rate: decimal,
+  is_active: bool)
+
+- fleet_invoices (id, org_id, branch_id,
+  invoice_number AUTO,
+  invoice_type: patient | corporate | TPA | inter_branch,
+  
+  patient_id FK nullable,
+  corporate_account_id FK nullable,
+  tpa_id FK nullable,
+  
+  call_id FK nullable,
+  booking_id FK nullable,
+  transfer_id FK nullable,
+  
+  service_description text,
+  distance_km: decimal nullable,
+  base_charge: decimal,
+  km_charges: decimal nullable,
+  surcharges: decimal nullable,
+  gst_amount: decimal nullable,
+  total_amount: decimal,
+  
+  billing_posted_to: direct_payment | OPD_bill | 
+                     IPD_running_bill | corporate_credit |
+                     TPA_claim,
+  bill_id FK nullable,
+  admission_id FK nullable,
+  payment_status: pending | paid | posted | waived,
+  receipt_number nullable,
+  
+  created_at)
+
+BILLING INTEGRATION:
+  OPD patient (emergency/transport):
+    POST /api/billing/OPD/ambulance-charge
+    Creates bill → patient pays → receipt → service authorized
+    
+  IPD patient (transport during admission):
+    POST /api/billing/ipd/charge/add
+    {admission_id, charge_type: "ambulance", 
+     service_name, amount, source_reference_id: call_id}
+    Auto-posted to running bill
+    
+  Corporate:
+    POST /api/billing/corporate/post-charge
+    {corporate_account_id, amount, reference}
+    
+  TPA:
+    POST /api/tpa/claim/add-line
+    {claim_id, service: "ambulance", amount, auth_number}
+
+INTER-BRANCH BILLING:
+  When Branch A ambulance serves Branch B patient:
+  Inter-branch cost transfer:
+  Branch B charged for the service
+  Branch A credited
+  Monthly inter-branch settlement report
+
+---
+
+## STAGE 10: Multi-Branch Control & Analytics
+
+MULTI-BRANCH ARCHITECTURE:
+
+VEHICLE VISIBILITY RULES:
+  Branch fleet manager:
+    Sees: own branch vehicles + shared vehicles from other branches
+    Dispatches: own vehicles freely
+    Dispatches shared cross-branch vehicle: 
+      → request to owning branch fleet manager
+      → OR auto-approve for P1 emergencies
+
+  Org admin / Central fleet manager:
+    Sees ALL vehicles across ALL branches
+    Full dispatch authority for any vehicle
+    Cross-branch vehicle reassignment
+    
+  Central control room (if configured):
+    Single control room managing all branches
+    All calls from all branches in one console
+    Dispatches nearest vehicle regardless of branch
+    
+    CONFIGURE IN fleet_config:
+    central_control_room_enabled: bool
+    central_control_room_branch_id: int (which branch hosts it)
+
+CROSS-BRANCH SCENARIOS:
+
+Scenario 1: Emergency near Branch B, Branch B has no ambulance
+  Central control room sees Branch A ambulance closer
+  Dispatches Branch A ambulance to serve Branch B
+  Call logged under Branch B (where patient is)
+  Vehicle logged under Branch A (owner)
+  Billing: charged to Branch B cost center
+
+Scenario 2: Inter-branch patient transfer (Branch A → Branch B)
+  Transfer request created at Branch A
+  Vehicle from either branch assigned
+  Patient admission created at Branch B on arrival
+  Clinical records accessible at Branch B
+
+Scenario 3: Shared admin vehicle (one van serves multiple branches)
+  Van marked: shared_across_branches: true
+  Any branch can book the van
+  Fleet manager of owning branch approves cross-branch bookings
+  Monthly inter-branch usage report
+
+DASHBOARD — MULTI-BRANCH VIEW:
+
+ORG ADMIN DASHBOARD:
+  Fleet summary ALL branches:
+  Branch | Total Vehicles | Available | Dispatched | 
+  Maintenance | Grounded
+  
+  Emergency response KPIs ALL branches:
+  Branch | Avg Response Time | Target | Breach Count (this month)
+  
+  Fleet utilization ALL branches:
+  Branch | Total Trips | Total KM | Fuel Cost | Maintenance Cost
+  
+  Document compliance ALL branches:
+  Branch | Vehicles Expiring (7 days) | Grounded count
+
+BRANCH MANAGER DASHBOARD:
+  Own branch summary + shared vehicle status
+  Today's calls and trips
+  Drivers on duty / off duty
+  Document alerts (next 7 days)
+
+ANALYTICS & REPORTS:
+
+1. Emergency Response Report:
+   Per branch: calls received | dispatched | 
+   avg response time | P1/P2/P3 breakdown
+   Response time breach analysis
+
+2. Fleet Utilization Report:
+   Per vehicle: total trips | total km | idle days |
+   utilization % | cost per km
+
+3. Driver Performance Report:
+   Per driver: trips completed | on-time % | 
+   incidents | fuel efficiency
+
+4. Fuel Analysis Report:
+   Per vehicle: consumption trend | budget vs actual |
+   anomaly count | mileage trend
+
+5. Maintenance Cost Report:
+   Per vehicle: service history | total maintenance cost |
+   cost per km | downtime days
+
+6. Document Compliance Report:
+   All vehicles: document status matrix
+   Expiring / expired summary
+
+7. Inter-Branch Trip Report:
+   Cross-branch trips: vehicle | from branch | 
+   to branch | purpose | cost allocation
+
+8. Corporate Transport Report:
+   Per company: trips | km | amount | monthly trend
+
+---
+
+## DRIVER MOBILE APP FEATURES
+
+Build a separate mobile-optimized web interface at /fleet/driver-app
+(PWA — installable on Android/iOS)
+
+Authentication:
+  Driver logs in with employee ID + PIN (simple 4-digit PIN)
+  
+HOME SCREEN:
+  Current status toggle: AVAILABLE / OFF DUTY
+  Active trip card (if on trip)
+  Today's upcoming trips list
+
+EMERGENCY DISPATCH ALERT:
+  Full-screen takeover with alarm sound
+  Patient details + location shown prominently
+  ACCEPT / DECLINE buttons (reason required for decline)
+  On ACCEPT → navigation opens (Google Maps integration)
+  Status update buttons: EN ROUTE | ARRIVED | PATIENT LOADED |
+  EN ROUTE HOSPITAL | ARRIVED HOSPITAL | COMPLETED
+
+VITALS ENTRY (crew app):
+  Quick vitals form per patient
+  Series recording (add new set every 5 mins)
+  GCS calculator (click E/V/M scores → total auto-calculated)
+  Interventions checklist with timing
+
+TRIP EXECUTION (admin/transport trips):
+  Trip details: purpose + stops + passenger list
+  Start trip: enter odometer (mandatory)
+  Stop-by-stop navigation
+  Mark arrived/departed per stop
+  End trip: enter odometer + expenses
+  Bill photos: camera capture for fuel/toll receipts
+
+VEHICLE CHECK:
+  Daily equipment checklist
+  Pre-dispatch checklist
+  Flag issue: item not_ok or missing → alert fleet manager
+
+FUEL LOG:
+  Quick fuel entry form
+  Odometer mandatory
+  Bill photo capture
+  Mileage auto-calculated and shown
+
+COMMUNICATION:
+  Call control room (one-tap)
+  Chat with dispatcher
+  SOS button (for breakdowns/emergencies)
+
+GPS:
+  Background location tracking (every 30 seconds)
+  Active only when driver.status = on_duty OR on active trip
+
+---
+
+## GENERAL TECHNICAL REQUIREMENTS
+
+GPS TRACKING:
+  Driver app sends GPS coordinates every 30 seconds when on duty
+  POST /api/fleet/gps/update
+  {driver_id, vehicle_id, lat, lng, speed, timestamp}
+  
+  Server stores in:
+  vehicle_location_log (id, vehicle_id, lat, lng, speed, 
+                         heading, timestamp, trip_id FK nullable)
+  
+  Live map: WebSocket connection from control room
+  Server
