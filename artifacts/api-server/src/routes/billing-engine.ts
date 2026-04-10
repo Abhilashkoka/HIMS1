@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
-import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable } from "@workspace/db";
+import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
@@ -413,7 +413,13 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
       return;
     }
 
+    const activeShiftResult = await db.execute(sql`
+      SELECT id, counter_id FROM cash_shifts WHERE cashier_id = ${req.user?.userId} AND status = 'open' LIMIT 1
+    `);
+    const activeShift = activeShiftResult.rows[0] as any | undefined;
+
     const receipts = [];
+    let shiftCashDelta = 0, shiftUpiDelta = 0, shiftCardDelta = 0, shiftOtherDelta = 0;
 
     for (const p of payments) {
       const amount = Number(p.amount) || 0;
@@ -421,25 +427,33 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
 
       totalCollected += amount;
       const receiptNumber = await generateReceiptNumber(req.user?.branchId || undefined);
+      const mode = p.paymentMode || "cash";
+
+      if (mode === "cash") shiftCashDelta += amount;
+      else if (mode === "upi") shiftUpiDelta += amount;
+      else if (mode === "card") shiftCardDelta += amount;
+      else shiftOtherDelta += amount;
 
       const receiptResult = await db.execute(sql`
         INSERT INTO payment_receipts (
           receipt_number, bill_id, patient_id, payment_mode, amount,
           payment_reference, bank_name, upi_id, card_last_4,
-          pos_terminal_id, cashier_id, is_advance_payment, notes
+          pos_terminal_id, cashier_id, counter_id, shift_id, is_advance_payment, notes
         ) VALUES (
           ${receiptNumber}, ${billId}, ${bill.patient_id},
-          ${p.paymentMode || "cash"}, ${String(amount)},
+          ${mode}, ${String(amount)},
           ${p.paymentReference || null}, ${p.bankName || null},
           ${p.upiId || null}, ${p.cardLast4 || null},
           ${p.posTerminalId || null}, ${req.user?.userId || null},
+          ${activeShift ? activeShift.counter_id : null},
+          ${activeShift ? activeShift.id : null},
           ${p.isAdvancePayment || false}, ${p.notes || null}
         ) RETURNING *
       `);
 
       receipts.push(receiptResult.rows[0]);
 
-      if (p.paymentMode === "cash" && p.denominations && Array.isArray(p.denominations)) {
+      if (mode === "cash" && p.denominations && Array.isArray(p.denominations)) {
         const receiptId = (receiptResult.rows[0] as any).id;
         for (const d of p.denominations) {
           if (d.count > 0) {
@@ -450,6 +464,19 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
           }
         }
       }
+    }
+
+    if (activeShift) {
+      await db.execute(sql`
+        UPDATE cash_shifts SET
+          total_cash = total_cash + ${String(shiftCashDelta)},
+          total_upi = total_upi + ${String(shiftUpiDelta)},
+          total_card = total_card + ${String(shiftCardDelta)},
+          total_other = total_other + ${String(shiftOtherDelta)},
+          total_collection = total_collection + ${String(totalCollected)},
+          receipt_count = receipt_count + ${receipts.length}
+        WHERE id = ${activeShift.id} AND status = 'open'
+      `);
     }
 
     const previousPaid = Number(bill.amount_paid) || 0;
@@ -1889,6 +1916,351 @@ router.get("/billing/ot/surgeon-dashboard/:surgeonId", requireAuth, async (req: 
       ORDER BY oar.scheduled_date ASC, oar.scheduled_time ASC
     `);
     res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/counters", async (req, res): Promise<void> => {
+  try {
+    const branchId = req.user?.branchId || null;
+    const result = await db.execute(sql`
+      SELECT bc.*,
+        (SELECT COUNT(*) FROM cash_shifts cs WHERE cs.counter_id = bc.id AND cs.status = 'open') as active_shifts
+      FROM billing_counters bc
+      WHERE (${branchId}::int IS NULL OR bc.branch_id = ${branchId} OR bc.branch_id IS NULL)
+      ORDER BY bc.counter_name ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/counters", async (req, res): Promise<void> => {
+  try {
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const { counterName, counterType, location } = req.body;
+    if (!counterName || !counterType) {
+      res.status(400).json({ error: "counterName and counterType are required" });
+      return;
+    }
+    const validTypes = ["OPD", "IPD", "discharge", "insurance", "general", "pharmacy_OPD"];
+    if (!validTypes.includes(counterType)) {
+      res.status(400).json({ error: `counterType must be one of: ${validTypes.join(", ")}` });
+      return;
+    }
+    const result = await db.execute(sql`
+      INSERT INTO billing_counters (counter_name, counter_type, location, branch_id)
+      VALUES (${counterName}, ${counterType}, ${location || null}, ${req.user.branchId || null})
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/billing/engine/counters/:id", async (req, res): Promise<void> => {
+  try {
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const id = parseInt(req.params.id);
+    const { counterName, counterType, location } = req.body;
+    const result = await db.execute(sql`
+      UPDATE billing_counters SET
+        counter_name = COALESCE(${counterName || null}, counter_name),
+        counter_type = COALESCE(${counterType || null}, counter_type),
+        location = COALESCE(${location || null}, location),
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Counter not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/counters/:id/toggle", async (req, res): Promise<void> => {
+  try {
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const id = parseInt(req.params.id);
+    const result = await db.execute(sql`
+      UPDATE billing_counters SET is_active = NOT is_active, updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Counter not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/shifts/open", async (req, res): Promise<void> => {
+  try {
+    const { counterId, openingCash, openingDenominations } = req.body;
+    if (!counterId) { res.status(400).json({ error: "counterId is required" }); return; }
+
+    const counterResult = await db.execute(sql`SELECT * FROM billing_counters WHERE id = ${counterId} AND is_active = true`);
+    if (!counterResult.rows.length) { res.status(404).json({ error: "Counter not found or inactive" }); return; }
+
+    const existingShift = await db.execute(sql`
+      SELECT id FROM cash_shifts WHERE cashier_id = ${req.user?.userId} AND status = 'open'
+    `);
+    if (existingShift.rows.length) {
+      res.status(400).json({ error: "You already have an open shift. Close it before opening a new one." });
+      return;
+    }
+
+    const counterBusy = await db.execute(sql`
+      SELECT id FROM cash_shifts WHERE counter_id = ${counterId} AND status = 'open'
+    `);
+    if (counterBusy.rows.length) {
+      res.status(400).json({ error: "This counter already has an active shift" });
+      return;
+    }
+
+    const today = new Date().toISOString().split("T")[0];
+    const result = await db.execute(sql`
+      INSERT INTO cash_shifts (counter_id, cashier_id, shift_date, opening_cash, opening_denominations, branch_id)
+      VALUES (${counterId}, ${req.user?.userId}, ${today}, ${String(Number(openingCash) || 0)},
+        ${openingDenominations ? JSON.stringify(openingDenominations) : null}::jsonb,
+        ${req.user?.branchId || null})
+      RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/shifts/current", async (req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT cs.*, bc.counter_name, bc.counter_type, u.full_name as cashier_name
+      FROM cash_shifts cs
+      JOIN billing_counters bc ON cs.counter_id = bc.id
+      LEFT JOIN auth_users u ON cs.cashier_id = u.id
+      WHERE cs.cashier_id = ${req.user?.userId} AND cs.status = 'open'
+      LIMIT 1
+    `);
+    if (!result.rows.length) { res.json(null); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/shifts/:id", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const result = await db.execute(sql`
+      SELECT cs.*, bc.counter_name, bc.counter_type,
+        u.full_name as cashier_name,
+        su.full_name as supervisor_name
+      FROM cash_shifts cs
+      JOIN billing_counters bc ON cs.counter_id = bc.id
+      LEFT JOIN auth_users u ON cs.cashier_id = u.id
+      LEFT JOIN auth_users su ON cs.supervisor_id = su.id
+      WHERE cs.id = ${id}
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
+
+    const receipts = await db.execute(sql`
+      SELECT pr.*, concat(p.first_name, ' ', p.last_name) as patient_name
+      FROM payment_receipts pr
+      LEFT JOIN patients p ON pr.patient_id = p.id
+      WHERE pr.shift_id = ${id}
+      ORDER BY pr.created_at DESC
+    `);
+
+    res.json({ ...result.rows[0], receipts: receipts.rows });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/shifts", async (req, res): Promise<void> => {
+  try {
+    const status = req.query.status as string | undefined;
+    const counterId = req.query.counterId ? parseInt(req.query.counterId as string) : undefined;
+    const dateStr = req.query.date as string | undefined;
+
+    let conditions = [sql`1=1`];
+    if (status && status !== "all") conditions.push(sql`cs.status = ${status}`);
+    if (counterId) conditions.push(sql`cs.counter_id = ${counterId}`);
+    if (dateStr) conditions.push(sql`cs.shift_date = ${dateStr}`);
+
+    const whereClause = sql.join(conditions, sql` AND `);
+
+    const result = await db.execute(sql`
+      SELECT cs.*, bc.counter_name, bc.counter_type,
+        u.full_name as cashier_name,
+        su.full_name as supervisor_name
+      FROM cash_shifts cs
+      JOIN billing_counters bc ON cs.counter_id = bc.id
+      LEFT JOIN auth_users u ON cs.cashier_id = u.id
+      LEFT JOIN auth_users su ON cs.supervisor_id = su.id
+      WHERE ${whereClause}
+      ORDER BY cs.opened_at DESC
+      LIMIT 100
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/shifts/:id/close", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { closingDenominations, closingNotes } = req.body;
+
+    const shiftResult = await db.execute(sql`SELECT * FROM cash_shifts WHERE id = ${id}`);
+    if (!shiftResult.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
+    const shift = shiftResult.rows[0] as any;
+
+    if (shift.status !== "open") {
+      res.status(400).json({ error: "Shift is not open" }); return;
+    }
+    if (shift.cashier_id !== req.user?.userId) {
+      const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+      if (!req.user || !allowedRoles.includes(req.user.role)) {
+        res.status(403).json({ error: "Only the shift cashier or a manager can close this shift" }); return;
+      }
+    }
+
+    let actualCash = 0;
+    if (closingDenominations && Array.isArray(closingDenominations)) {
+      for (const d of closingDenominations) {
+        actualCash += (Number(d.denomination) || 0) * (Number(d.count) || 0);
+      }
+    }
+
+    const expectedCash = Number(shift.opening_cash) + Number(shift.total_cash) - Number(shift.total_refunds);
+    const variance = actualCash - expectedCash;
+    const threshold = Number(shift.variance_threshold) || 50;
+    const requiresApproval = Math.abs(variance) > threshold;
+
+    const newStatus = requiresApproval ? "pending_approval" : "closed";
+
+    const result = await db.execute(sql`
+      UPDATE cash_shifts SET
+        status = ${newStatus},
+        closed_at = NOW(),
+        actual_cash = ${String(actualCash)},
+        expected_cash = ${String(expectedCash)},
+        closing_denominations = ${closingDenominations ? JSON.stringify(closingDenominations) : null}::jsonb,
+        variance = ${String(variance)},
+        requires_supervisor_approval = ${requiresApproval},
+        closing_notes = ${closingNotes || null}
+      WHERE id = ${id}
+      RETURNING *
+    `);
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/shifts/:id/reconcile", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { supervisorNotes } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only supervisors/managers can reconcile shifts" });
+      return;
+    }
+
+    const shiftResult = await db.execute(sql`SELECT * FROM cash_shifts WHERE id = ${id}`);
+    if (!shiftResult.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
+    const shift = shiftResult.rows[0] as any;
+
+    if (!["closed", "pending_approval"].includes(shift.status)) {
+      res.status(400).json({ error: "Shift must be closed or pending approval to reconcile" }); return;
+    }
+
+    const result = await db.execute(sql`
+      UPDATE cash_shifts SET
+        status = 'reconciled',
+        reconciled_at = NOW(),
+        supervisor_id = ${req.user.userId},
+        supervisor_notes = ${supervisorNotes || null}
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/counter-dashboard", async (req, res): Promise<void> => {
+  try {
+    const today = new Date().toISOString().split("T")[0];
+    const branchId = req.user?.branchId || null;
+
+    const counters = await db.execute(sql`
+      SELECT bc.*,
+        cs.id as shift_id, cs.status as shift_status, cs.cashier_id,
+        u.full_name as cashier_name,
+        cs.total_cash, cs.total_upi, cs.total_card, cs.total_other,
+        cs.total_collection, cs.total_refunds, cs.receipt_count,
+        cs.opened_at, cs.closed_at
+      FROM billing_counters bc
+      LEFT JOIN cash_shifts cs ON cs.counter_id = bc.id AND cs.shift_date = ${today} AND cs.status IN ('open', 'closed', 'pending_approval')
+      LEFT JOIN auth_users u ON cs.cashier_id = u.id
+      WHERE bc.is_active = true
+        AND (${branchId}::int IS NULL OR bc.branch_id = ${branchId} OR bc.branch_id IS NULL)
+      ORDER BY bc.counter_name ASC
+    `);
+
+    const branchSummary = await db.execute(sql`
+      SELECT
+        COUNT(DISTINCT cs.id) as total_shifts,
+        COALESCE(SUM(cs.total_collection), 0) as total_collection,
+        COALESCE(SUM(cs.total_cash), 0) as total_cash,
+        COALESCE(SUM(cs.total_upi), 0) as total_upi,
+        COALESCE(SUM(cs.total_card), 0) as total_card,
+        COALESCE(SUM(cs.total_other), 0) as total_other,
+        COALESCE(SUM(cs.receipt_count), 0) as total_receipts
+      FROM cash_shifts cs
+      WHERE cs.shift_date = ${today}
+        AND (${branchId}::int IS NULL OR cs.branch_id = ${branchId} OR cs.branch_id IS NULL)
+    `);
+
+    const pendingApprovals = await db.execute(sql`
+      SELECT cs.*, bc.counter_name, u.full_name as cashier_name
+      FROM cash_shifts cs
+      JOIN billing_counters bc ON cs.counter_id = bc.id
+      LEFT JOIN auth_users u ON cs.cashier_id = u.id
+      WHERE cs.status = 'pending_approval'
+        AND (${branchId}::int IS NULL OR cs.branch_id = ${branchId} OR cs.branch_id IS NULL)
+      ORDER BY cs.closed_at DESC
+    `);
+
+    res.json({
+      counters: counters.rows,
+      branchSummary: branchSummary.rows[0] || {},
+      pendingApprovals: pendingApprovals.rows,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

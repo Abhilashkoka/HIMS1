@@ -1,7 +1,51 @@
-import { pgTable, serial, integer, varchar, text, boolean, timestamp, jsonb, decimal, time } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, varchar, text, boolean, timestamp, jsonb, decimal, time, date } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { patientsTable } from "./patients";
 import { appointmentsTable } from "./appointments";
+
+export const billingCountersTable = pgTable("billing_counters", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().default(1),
+  branchId: integer("branch_id"),
+  counterName: varchar("counter_name", { length: 100 }).notNull(),
+  counterType: varchar("counter_type", { length: 30 }).notNull(),
+  location: varchar("location", { length: 200 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const cashShiftsTable = pgTable("cash_shifts", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().default(1),
+  branchId: integer("branch_id"),
+  counterId: integer("counter_id").notNull().references(() => billingCountersTable.id),
+  cashierId: integer("cashier_id").notNull(),
+  shiftDate: date("shift_date").notNull(),
+  status: varchar("status", { length: 30 }).notNull().default("open"),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+  openingCash: decimal("opening_cash", { precision: 12, scale: 2 }).notNull().default("0"),
+  openingDenominations: jsonb("opening_denominations").$type<Array<{ denomination: number; count: number; amount: number }>>(),
+  totalCash: decimal("total_cash", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalUpi: decimal("total_upi", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalCard: decimal("total_card", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalOther: decimal("total_other", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalRefunds: decimal("total_refunds", { precision: 12, scale: 2 }).notNull().default("0"),
+  totalCollection: decimal("total_collection", { precision: 12, scale: 2 }).notNull().default("0"),
+  receiptCount: integer("receipt_count").notNull().default(0),
+  expectedCash: decimal("expected_cash", { precision: 12, scale: 2 }).default("0"),
+  actualCash: decimal("actual_cash", { precision: 12, scale: 2 }).default("0"),
+  closingDenominations: jsonb("closing_denominations").$type<Array<{ denomination: number; count: number; amount: number }>>(),
+  variance: decimal("variance", { precision: 12, scale: 2 }).default("0"),
+  varianceThreshold: decimal("variance_threshold", { precision: 12, scale: 2 }).notNull().default("50"),
+  requiresSupervisorApproval: boolean("requires_supervisor_approval").notNull().default(false),
+  supervisorId: integer("supervisor_id"),
+  supervisorNotes: text("supervisor_notes"),
+  closingNotes: text("closing_notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const patientBillsTable = pgTable("patient_bills", {
   id: serial("id").primaryKey(),

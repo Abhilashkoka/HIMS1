@@ -62,7 +62,13 @@ import {
   AlertCircle,
   Eye,
   Zap,
+  Monitor,
+  Timer,
+  LayoutDashboard,
 } from "lucide-react";
+import { CounterManagement } from "./billing/CounterManagement";
+import { ShiftManagement } from "./billing/ShiftManagement";
+import { CounterDashboard } from "./billing/CounterDashboard";
 
 const API = "/api";
 
@@ -99,7 +105,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -121,6 +127,9 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "tax", label: "GST / Tax Config", icon: BarChart3 },
   { id: "payment-gate", label: "Payment Gate", icon: ShieldCheck },
   { id: "rate-history", label: "Rate History", icon: History },
+  { id: "counter-mgmt", label: "Counter Management", icon: Monitor },
+  { id: "shift-mgmt", label: "Shift Management", icon: Timer },
+  { id: "counter-dashboard", label: "Counter Dashboard", icon: LayoutDashboard },
 ];
 
 const DEPARTMENTS = [
@@ -181,11 +190,31 @@ export default function Billing() {
     queryFn: () => apiFetch("/billing/engine/stats"),
   });
 
+  const { data: currentShift } = useQuery({
+    queryKey: ["current-shift"],
+    queryFn: () => apiFetch("/billing/engine/shifts/current"),
+    refetchInterval: 15000,
+  });
+
   return (
     <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Billing Module</h1>
-        <p className="text-sm text-muted-foreground">Central Payment Engine and Rate Configuration</p>
+      <div className="flex items-start justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Billing Module</h1>
+          <p className="text-sm text-muted-foreground">Central Payment Engine and Rate Configuration</p>
+        </div>
+        {currentShift && (
+          <div className="flex items-center gap-3 bg-green-50 border border-green-200 rounded-lg px-4 py-2 text-sm">
+            <div className="h-2 w-2 rounded-full bg-green-500 animate-pulse" />
+            <span className="font-medium text-green-800">{currentShift.counter_name}</span>
+            <div className="flex gap-3 text-xs">
+              <span>Cash: <strong>{formatCurrency(currentShift.total_cash)}</strong></span>
+              <span>UPI: <strong>{formatCurrency(currentShift.total_upi)}</strong></span>
+              <span>Card: <strong>{formatCurrency(currentShift.total_card)}</strong></span>
+              <span className="font-bold text-green-800">Total: {formatCurrency(currentShift.total_collection)}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-3 md:grid-cols-5 gap-3">
@@ -235,6 +264,9 @@ export default function Billing() {
       {activeTab === "tax" && <TaxConfiguration />}
       {activeTab === "payment-gate" && <PaymentGate />}
       {activeTab === "rate-history" && <RateHistoryView />}
+      {activeTab === "counter-mgmt" && <CounterManagement />}
+      {activeTab === "shift-mgmt" && <ShiftManagement />}
+      {activeTab === "counter-dashboard" && <CounterDashboard />}
     </div>
   );
 }
