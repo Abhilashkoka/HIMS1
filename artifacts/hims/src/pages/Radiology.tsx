@@ -16,7 +16,8 @@ import {
   UserPlus, ClipboardList, CheckCircle, XCircle, Clock, Phone, Calendar,
   Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
   LayoutList, PlusCircle, CalendarClock, CalendarCheck, ClipboardCheck,
-  Camera, Pen, Lock, PhoneCall, Edit,
+  Camera, Pen, Lock, PhoneCall, Edit, Send, Printer, Disc, Package,
+  Truck, BedDouble, Repeat, PlayCircle,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -4042,6 +4043,703 @@ function RadiologistReporting() {
   );
 }
 
+// ==================== STAGE 8: REPORT DELIVERY ====================
+function ReportDelivery() {
+  const [deliveries, setDeliveries] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selectedDel, setSelectedDel] = useState<any>(null);
+  const [counterForm, setCounterForm] = useState<any>({ collected_by_name: "", collected_by_relation: "", collector_id_verified: false });
+  const [finalizedReports, setFinalizedReports] = useState<any[]>([]);
+  const [showFinalized, setShowFinalized] = useState(false);
+
+  const loadDeliveries = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiFetch("/radiology/deliveries");
+      setDeliveries(data);
+    } catch (e) { console.error(e); }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { loadDeliveries(); }, [loadDeliveries]);
+
+  const loadFinalizedReports = async () => {
+    try {
+      const data = await apiFetch("/radiology/reporting/worklist?status=final");
+      const amended = await apiFetch("/radiology/reporting/worklist?status=amended");
+      setFinalizedReports([...data, ...amended]);
+      setShowFinalized(true);
+    } catch { setFinalizedReports([]); setShowFinalized(true); }
+  };
+
+  const initializeDelivery = async (reportId: number) => {
+    try {
+      const del = await apiFetch("/radiology/deliveries/initialize", { method: "POST", body: JSON.stringify({ report_id: reportId }) });
+      await loadDeliveries();
+      openDelivery(del.id);
+      setShowFinalized(false);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const openDelivery = async (id: number) => {
+    try {
+      const del = await apiFetch(`/radiology/deliveries/${id}`);
+      setSelectedDel(del);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const sendChannel = async (channel: string) => {
+    if (!selectedDel) return;
+    try {
+      const result = await apiFetch(`/radiology/deliveries/${selectedDel.id}/send`, { method: "POST", body: JSON.stringify({ channel }) });
+      setSelectedDel({ ...selectedDel, ...result });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const printReport = async (isDuplicate: boolean) => {
+    if (!selectedDel) return;
+    try {
+      const result = await apiFetch(`/radiology/deliveries/${selectedDel.id}/print`, { method: "POST", body: JSON.stringify({ is_duplicate: isDuplicate }) });
+      setSelectedDel({ ...selectedDel, ...result });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const burnCD = async () => {
+    if (!selectedDel) return;
+    try {
+      const result = await apiFetch(`/radiology/deliveries/${selectedDel.id}/burn-cd`, { method: "POST" });
+      setSelectedDel({ ...selectedDel, ...result });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const counterCollect = async () => {
+    if (!selectedDel) return;
+    try {
+      const result = await apiFetch(`/radiology/deliveries/${selectedDel.id}/counter-collect`, { method: "POST", body: JSON.stringify(counterForm) });
+      setSelectedDel({ ...selectedDel, ...result });
+      setCounterForm({ collected_by_name: "", collected_by_relation: "", collector_id_verified: false });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  if (selectedDel) {
+    const d = selectedDel;
+    const channels = [
+      { key: "whatsapp", label: "WhatsApp", sent: d.patient_whatsapp_sent, sentAt: d.patient_whatsapp_sent_at, icon: Send, req: d.phone },
+      { key: "sms", label: "SMS", sent: d.patient_sms_sent, sentAt: d.patient_sms_sent_at, icon: Send, req: d.phone },
+      { key: "email", label: "Email", sent: d.patient_email_sent, sentAt: d.patient_email_sent_at, icon: Send, req: d.email },
+      { key: "portal", label: "Portal Link", sent: d.patient_portal_link_sent, sentAt: null, icon: Send, req: true },
+    ];
+    const doctorChannels = [
+      { key: "doctor_email", label: "Doctor Email", sent: d.doctor_email_sent, sentAt: d.doctor_email_sent_at, icon: Send },
+      { key: "doctor_whatsapp", label: "Doctor WhatsApp", sent: d.doctor_whatsapp_sent, sentAt: d.doctor_whatsapp_sent_at, icon: Send },
+    ];
+
+    return (
+      <div className="space-y-4">
+        <Button variant="ghost" size="sm" onClick={() => { setSelectedDel(null); loadDeliveries(); }}><ArrowLeft className="w-4 h-4 mr-1" />Back to Deliveries</Button>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Patient & Report</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-2">
+              <p className="font-semibold text-base">{d.first_name} {d.last_name}</p>
+              <div className="flex justify-between"><span className="text-gray-500">MRN</span><span>{d.mrn}</span></div>
+              {d.walkin_number && <div className="flex justify-between"><span className="text-gray-500">Walk-in #</span><Badge className="bg-purple-100 text-purple-800">{d.walkin_number}</Badge></div>}
+              <div className="flex justify-between"><span className="text-gray-500">Phone</span><span>{d.phone || "N/A"}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Email</span><span className="text-xs">{d.email || "N/A"}</span></div>
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Order</span><span className="font-mono text-xs">{d.order_number}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Investigation</span><span>{d.investigation_name}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Report Status</span><Badge className="bg-green-100 text-green-800">{d.report_status}</Badge></div>
+              {d.is_critical && <Badge className="bg-red-600 text-white">CRITICAL FINDING</Badge>}
+              {d.external_doctor_name && <div className="flex justify-between"><span className="text-gray-500">Ext. Doctor</span><span className="text-xs">{d.external_doctor_name}</span></div>}
+              <Separator />
+              {d.portal_link_url && <div><p className="text-gray-500 text-xs">Portal Link</p><p className="text-xs font-mono break-all mt-1">{d.portal_link_url}</p><p className="text-xs text-gray-400">Views: {d.portal_views} | Expires: {d.portal_link_expires_at ? new Date(d.portal_link_expires_at).toLocaleDateString() : "N/A"}</p></div>}
+            </CardContent>
+          </Card>
+
+          <div className="lg:col-span-2 space-y-4">
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Patient Delivery Channels</CardTitle></CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 gap-3">
+                  {channels.map(ch => (
+                    <div key={ch.key} className={`p-3 border rounded ${ch.sent ? "bg-green-50 border-green-200" : "bg-gray-50"}`}>
+                      <div className="flex justify-between items-center mb-2">
+                        <span className="text-sm font-medium">{ch.label}</span>
+                        {ch.sent ? <CheckCircle className="w-4 h-4 text-green-600" /> : <Clock className="w-4 h-4 text-gray-400" />}
+                      </div>
+                      {ch.sent && ch.sentAt && <p className="text-xs text-gray-500">Sent: {new Date(ch.sentAt).toLocaleString()}</p>}
+                      {!ch.sent && <Button size="sm" variant="outline" onClick={() => sendChannel(ch.key)} disabled={!ch.req}><Send className="w-3.5 h-3.5 mr-1" />Send</Button>}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
+            {d.external_doctor_name && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Doctor Delivery</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 gap-3">
+                    {doctorChannels.map(ch => (
+                      <div key={ch.key} className={`p-3 border rounded ${ch.sent ? "bg-green-50 border-green-200" : "bg-gray-50"}`}>
+                        <div className="flex justify-between items-center mb-2">
+                          <span className="text-sm font-medium">{ch.label}</span>
+                          {ch.sent ? <CheckCircle className="w-4 h-4 text-green-600" /> : <Clock className="w-4 h-4 text-gray-400" />}
+                        </div>
+                        {ch.sent && ch.sentAt && <p className="text-xs text-gray-500">Sent: {new Date(ch.sentAt).toLocaleString()}</p>}
+                        {!ch.sent && <Button size="sm" variant="outline" onClick={() => sendChannel(ch.key)}><Send className="w-3.5 h-3.5 mr-1" />Send</Button>}
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Print Report</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  <p className="text-xs text-gray-500">Printed: {d.print_count || 0} times</p>
+                  {d.report_printed && d.printed_at && <p className="text-xs text-gray-500">Last: {new Date(d.printed_at).toLocaleString()}</p>}
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => printReport(false)}><Printer className="w-3.5 h-3.5 mr-1" />{d.print_count > 0 ? "Reprint" : "Print"}</Button>
+                    {d.print_count > 0 && <Button size="sm" variant="outline" onClick={() => printReport(true)}>Duplicate</Button>}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">CD/DVD</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  {d.cd_burned ? (
+                    <div className="flex items-center gap-2 text-green-600"><CheckCircle className="w-4 h-4" /><span className="text-sm">Burned at {new Date(d.cd_burned_at).toLocaleString()}</span></div>
+                  ) : (
+                    <Button size="sm" onClick={burnCD}><Disc className="w-3.5 h-3.5 mr-1" />Burn CD</Button>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Counter Collection</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  {d.counter_collected ? (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-green-600"><CheckCircle className="w-4 h-4" /><span className="text-sm">Collected</span></div>
+                      <p className="text-xs text-gray-500">At: {new Date(d.counter_collected_at).toLocaleString()}</p>
+                      {d.collected_by_name && <p className="text-xs">By: {d.collected_by_name} ({d.collected_by_relation || "self"})</p>}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div><Label className="text-xs">Collector Name</Label><Input value={counterForm.collected_by_name} onChange={e => setCounterForm({...counterForm, collected_by_name: e.target.value})} placeholder="Leave empty for self" className="h-8" /></div>
+                      {counterForm.collected_by_name && (
+                        <>
+                          <div><Label className="text-xs">Relation</Label><Input value={counterForm.collected_by_relation} onChange={e => setCounterForm({...counterForm, collected_by_relation: e.target.value})} className="h-8" /></div>
+                          <div className="flex items-center gap-2"><Switch checked={counterForm.collector_id_verified} onCheckedChange={v => setCounterForm({...counterForm, collector_id_verified: v})} /><Label className="text-xs">ID Verified</Label></div>
+                        </>
+                      )}
+                      <Button size="sm" onClick={counterCollect}><Package className="w-3.5 h-3.5 mr-1" />Hand Over</Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+
+            {d.access_logs && d.access_logs.length > 0 && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Access Log</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="space-y-1">
+                    {d.access_logs.map((log: any) => (
+                      <div key={log.id} className="flex items-center justify-between text-xs p-2 border-b">
+                        <Badge variant="outline">{log.access_type}</Badge>
+                        <span className="text-gray-500">{new Date(log.accessed_at).toLocaleString()}</span>
+                        <span>{log.notes}</span>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {d.findings && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Report Preview</CardTitle></CardHeader>
+                <CardContent className="text-sm space-y-2">
+                  <div><p className="text-xs font-medium text-gray-500">Findings</p><p className="text-xs mt-1">{d.findings}</p></div>
+                  <div><p className="text-xs font-medium text-gray-500">Impression</p><p className="text-xs mt-1 font-medium">{d.impression}</p></div>
+                  {d.recommendations && <div><p className="text-xs font-medium text-gray-500">Recommendations</p><p className="text-xs mt-1">{d.recommendations}</p></div>}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Report Delivery</h2>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={loadFinalizedReports}><Plus className="w-4 h-4 mr-1" />Initialize Delivery</Button>
+          <Button variant="outline" size="sm" onClick={loadDeliveries}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+        </div>
+      </div>
+
+      {showFinalized && finalizedReports.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Finalized Reports Ready for Delivery</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {finalizedReports.map((r: any) => (
+                <div key={r.id} className="flex items-center justify-between p-2 border rounded text-sm">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-xs">{r.order_number}</span>
+                    <span>{r.first_name} {r.last_name}</span>
+                    <Badge variant="outline">{r.investigation_name}</Badge>
+                    <Badge className={r.status === "final" ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}>{r.status}</Badge>
+                  </div>
+                  <Button size="sm" onClick={() => initializeDelivery(r.id)}><Send className="w-3.5 h-3.5 mr-1" />Setup Delivery</Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+      {showFinalized && finalizedReports.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-500">No finalized reports pending delivery setup.</CardContent></Card>
+      )}
+
+      <Card>
+        <CardContent className="p-0">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b bg-gray-50">
+              <th className="p-3 text-left font-medium">Created</th>
+              <th className="p-3 text-left font-medium">Patient</th>
+              <th className="p-3 text-left font-medium">Order</th>
+              <th className="p-3 text-left font-medium">Investigation</th>
+              <th className="p-3 text-left font-medium">Source</th>
+              <th className="p-3 text-left font-medium">Channels</th>
+              <th className="p-3 text-left font-medium">Collection</th>
+              <th className="p-3 text-left font-medium">Actions</th>
+            </tr></thead>
+            <tbody>
+              {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">Loading...</td></tr>}
+              {!loading && deliveries.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-gray-500">No deliveries found.</td></tr>}
+              {deliveries.map((d: any) => {
+                const channelCount = [d.patient_whatsapp_sent, d.patient_sms_sent, d.patient_email_sent, d.patient_portal_link_sent].filter(Boolean).length;
+                return (
+                  <tr key={d.id} className="border-b hover:bg-gray-50">
+                    <td className="p-3 text-xs">{new Date(d.created_at).toLocaleString()}</td>
+                    <td className="p-3 font-medium">{d.first_name} {d.last_name}<br/><span className="text-xs text-gray-500">{d.mrn}</span></td>
+                    <td className="p-3 font-mono text-xs">{d.order_number}</td>
+                    <td className="p-3">{d.investigation_name}</td>
+                    <td className="p-3"><Badge variant="outline">{d.source}</Badge></td>
+                    <td className="p-3"><Badge className={channelCount > 0 ? "bg-green-100 text-green-800" : "bg-gray-100"}>{channelCount}/4 sent</Badge></td>
+                    <td className="p-3">
+                      {d.counter_collected ? <Badge className="bg-green-100 text-green-800">Collected</Badge> :
+                       d.report_printed ? <Badge className="bg-blue-100 text-blue-800">Printed</Badge> :
+                       <Badge className="bg-gray-100">Pending</Badge>}
+                    </td>
+                    <td className="p-3"><Button size="sm" variant="outline" onClick={() => openDelivery(d.id)}><Eye className="w-3.5 h-3.5 mr-1" />Manage</Button></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ==================== STAGE 9: IPD WORKFLOWS ====================
+function IPDWorkflows() {
+  const [activeSubTab, setActiveSubTab] = useState("portable");
+  const [portableRequests, setPortableRequests] = useState<any[]>([]);
+  const [standingOrders, setStandingOrders] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [showCreatePortable, setShowCreatePortable] = useState(false);
+  const [showCreateStanding, setShowCreateStanding] = useState(false);
+  const [portableForm, setPortableForm] = useState<any>({ ward: "", bed_number: "", room_number: "", request_priority: "routine", special_instructions: "" });
+  const [standingForm, setStandingForm] = useState<any>({ patient_id: "", ward: "", bed_number: "", investigation_name: "", modality: "none_sel", frequency: "none_sel", clinical_indication: "", start_date: new Date().toISOString().split("T")[0], end_date: "" });
+  const [selectedRequest, setSelectedRequest] = useState<any>(null);
+  const [patientSearch, setPatientSearch] = useState("");
+  const [patientResults, setPatientResults] = useState<any[]>([]);
+  const [orderSearch, setOrderSearch] = useState<any[]>([]);
+
+  const loadPortable = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiFetch("/radiology/portable/requests");
+      setPortableRequests(data);
+    } catch (e) { console.error(e); }
+    setLoading(false);
+  }, []);
+
+  const loadStanding = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiFetch("/radiology/icu/standing-orders?active_only=true");
+      setStandingOrders(data);
+    } catch (e) { console.error(e); }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (activeSubTab === "portable") loadPortable();
+    else loadStanding();
+  }, [activeSubTab, loadPortable, loadStanding]);
+
+  const searchPatients = async (q: string) => {
+    setPatientSearch(q);
+    if (q.length < 2) { setPatientResults([]); return; }
+    try {
+      const data = await apiFetch(`/patients?search=${encodeURIComponent(q)}`);
+      setPatientResults(Array.isArray(data) ? data : data.patients || []);
+    } catch { setPatientResults([]); }
+  };
+
+  const searchIPDOrders = async (patientId: number) => {
+    try {
+      const data = await apiFetch(`/radiology/orders?patient_id=${patientId}&source=ipd`);
+      setOrderSearch(data.orders || data || []);
+    } catch { setOrderSearch([]); }
+  };
+
+  const createPortableRequest = async (orderId: number) => {
+    try {
+      await apiFetch("/radiology/portable/requests", { method: "POST", body: JSON.stringify({ order_id: orderId, ...portableForm }) });
+      setShowCreatePortable(false);
+      setPortableForm({ ward: "", bed_number: "", room_number: "", request_priority: "routine", special_instructions: "" });
+      await loadPortable();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const updatePortableStatus = async (id: number, status: string, extra?: any) => {
+    try {
+      await apiFetch(`/radiology/portable/requests/${id}`, { method: "PATCH", body: JSON.stringify({ status, ...extra }) });
+      await loadPortable();
+      if (selectedRequest?.id === id) {
+        const updated = await apiFetch(`/radiology/portable/requests`);
+        const found = updated.find((r: any) => r.id === id);
+        if (found) setSelectedRequest(found);
+      }
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const createStandingOrder = async () => {
+    if (!standingForm.patient_id || !standingForm.investigation_name || standingForm.frequency === "none_sel") {
+      alert("Patient, investigation, and frequency are required."); return;
+    }
+    try {
+      await apiFetch("/radiology/icu/standing-orders", { method: "POST", body: JSON.stringify({ ...standingForm, frequency: standingForm.frequency === "none_sel" ? undefined : standingForm.frequency, modality: standingForm.modality === "none_sel" ? undefined : standingForm.modality }) });
+      setShowCreateStanding(false);
+      setStandingForm({ patient_id: "", ward: "", bed_number: "", investigation_name: "", modality: "none_sel", frequency: "none_sel", clinical_indication: "", start_date: new Date().toISOString().split("T")[0], end_date: "" });
+      await loadStanding();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const executeStandingOrder = async (id: number) => {
+    try {
+      await apiFetch(`/radiology/icu/standing-orders/${id}/execute`, { method: "POST" });
+      await loadStanding();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const deactivateStandingOrder = async (id: number) => {
+    try {
+      await apiFetch(`/radiology/icu/standing-orders/${id}`, { method: "PATCH", body: JSON.stringify({ is_active: false }) });
+      await loadStanding();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const statusSteps = ["requested", "assigned", "in_transit", "at_bedside", "imaging", "completed"];
+  const statusColors: Record<string, string> = { requested: "bg-gray-100", assigned: "bg-blue-100 text-blue-800", in_transit: "bg-amber-100 text-amber-800", at_bedside: "bg-purple-100 text-purple-800", imaging: "bg-cyan-100 text-cyan-800", completed: "bg-green-100 text-green-800", cancelled: "bg-red-100 text-red-800" };
+
+  if (selectedRequest) {
+    const r = selectedRequest;
+    const currentIdx = statusSteps.indexOf(r.status);
+    const nextStatus = currentIdx < statusSteps.length - 1 ? statusSteps[currentIdx + 1] : null;
+
+    return (
+      <div className="space-y-4">
+        <Button variant="ghost" size="sm" onClick={() => { setSelectedRequest(null); loadPortable(); }}><ArrowLeft className="w-4 h-4 mr-1" />Back</Button>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Request Details</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-2">
+              <p className="font-semibold text-base">{r.first_name} {r.last_name}</p>
+              <div className="flex justify-between"><span className="text-gray-500">MRN</span><span>{r.mrn}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Ward</span><span>{r.ward}</span></div>
+              {r.bed_number && <div className="flex justify-between"><span className="text-gray-500">Bed</span><span>{r.bed_number}</span></div>}
+              {r.room_number && <div className="flex justify-between"><span className="text-gray-500">Room</span><span>{r.room_number}</span></div>}
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Order</span><span className="font-mono text-xs">{r.order_number}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Investigation</span><span>{r.investigation_name || r.order_investigation}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Modality</span><Badge variant="outline">{r.modality || r.order_modality}</Badge></div>
+              <div className="flex justify-between"><span className="text-gray-500">Priority</span><Badge className={r.request_priority === "stat" ? "bg-red-100 text-red-800" : r.request_priority === "urgent" ? "bg-amber-100 text-amber-800" : "bg-gray-100"}>{r.request_priority}</Badge></div>
+              {r.clinical_indication && <div><p className="text-gray-500 text-xs">Indication</p><p className="text-xs mt-1">{r.clinical_indication}</p></div>}
+              {r.special_instructions && <div><p className="text-gray-500 text-xs">Instructions</p><p className="text-xs mt-1 text-amber-700">{r.special_instructions}</p></div>}
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Requested By</span><span className="text-xs">{r.requested_by_name}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Requested At</span><span className="text-xs">{new Date(r.requested_at).toLocaleString()}</span></div>
+              {r.assigned_technologist_name && <div className="flex justify-between"><span className="text-gray-500">Technologist</span><span className="text-xs">{r.assigned_technologist_name}</span></div>}
+              {r.portable_equipment && <div className="flex justify-between"><span className="text-gray-500">Equipment</span><span className="text-xs">{r.portable_equipment}</span></div>}
+            </CardContent>
+          </Card>
+
+          <div className="lg:col-span-2 space-y-4">
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Transport Tracking</CardTitle></CardHeader>
+              <CardContent>
+                <div className="flex items-center gap-1 mb-4">
+                  {statusSteps.map((s, i) => (
+                    <div key={s} className="flex items-center">
+                      <div className={`px-2 py-1 rounded text-xs ${i <= currentIdx ? "bg-green-100 text-green-800 font-medium" : "bg-gray-100 text-gray-500"}`}>{s.replace("_", " ")}</div>
+                      {i < statusSteps.length - 1 && <ChevronRight className="w-3 h-3 text-gray-300 mx-1" />}
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-xs">
+                  {r.requested_at && <div><span className="text-gray-500">Requested</span><br/>{new Date(r.requested_at).toLocaleString()}</div>}
+                  {r.assigned_at && <div><span className="text-gray-500">Assigned</span><br/>{new Date(r.assigned_at).toLocaleString()}</div>}
+                  {r.departed_at && <div><span className="text-gray-500">Departed</span><br/>{new Date(r.departed_at).toLocaleString()}</div>}
+                  {r.arrived_at && <div><span className="text-gray-500">Arrived</span><br/>{new Date(r.arrived_at).toLocaleString()}</div>}
+                  {r.imaging_started_at && <div><span className="text-gray-500">Imaging</span><br/>{new Date(r.imaging_started_at).toLocaleString()}</div>}
+                  {r.completed_at && <div><span className="text-gray-500">Completed</span><br/>{new Date(r.completed_at).toLocaleString()}</div>}
+                </div>
+              </CardContent>
+            </Card>
+
+            {nextStatus && r.status !== "completed" && r.status !== "cancelled" && (
+              <div className="flex gap-2">
+                <Button onClick={() => updatePortableStatus(r.id, nextStatus)} className="bg-blue-600 hover:bg-blue-700">
+                  <Truck className="w-4 h-4 mr-1" />Move to: {nextStatus.replace("_", " ")}
+                </Button>
+                {r.status !== "imaging" && (
+                  <Button variant="outline" className="text-red-600" onClick={() => updatePortableStatus(r.id, "cancelled")}>
+                    <XCircle className="w-4 h-4 mr-1" />Cancel
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">IPD Workflows</h2>
+      </div>
+
+      <Tabs value={activeSubTab} onValueChange={setActiveSubTab}>
+        <TabsList>
+          <TabsTrigger value="portable" className="text-xs"><Truck className="w-3.5 h-3.5 mr-1" />Portable Studies</TabsTrigger>
+          <TabsTrigger value="standing" className="text-xs"><Repeat className="w-3.5 h-3.5 mr-1" />ICU Standing Orders</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="portable" className="space-y-4">
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setShowCreatePortable(!showCreatePortable)}><Plus className="w-4 h-4 mr-1" />New Request</Button>
+            <Button variant="outline" size="sm" onClick={loadPortable}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+          </div>
+
+          {showCreatePortable && (
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">New Portable Study Request</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div><Label className="text-xs">Ward *</Label><Input value={portableForm.ward} onChange={e => setPortableForm({...portableForm, ward: e.target.value})} placeholder="e.g. ICU-1, MICU" /></div>
+                  <div><Label className="text-xs">Bed #</Label><Input value={portableForm.bed_number} onChange={e => setPortableForm({...portableForm, bed_number: e.target.value})} /></div>
+                  <div><Label className="text-xs">Room #</Label><Input value={portableForm.room_number} onChange={e => setPortableForm({...portableForm, room_number: e.target.value})} /></div>
+                  <div><Label className="text-xs">Priority</Label>
+                    <Select value={portableForm.request_priority} onValueChange={v => setPortableForm({...portableForm, request_priority: v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="routine">Routine</SelectItem>
+                        <SelectItem value="urgent">Urgent</SelectItem>
+                        <SelectItem value="stat">STAT</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div><Label className="text-xs">Special Instructions</Label><Textarea value={portableForm.special_instructions} onChange={e => setPortableForm({...portableForm, special_instructions: e.target.value})} rows={2} /></div>
+                <div>
+                  <Label className="text-xs">Search IPD Orders</Label>
+                  <Input value={patientSearch} onChange={e => searchPatients(e.target.value)} placeholder="Search patient by name or MRN..." />
+                  {patientResults.length > 0 && (
+                    <div className="border rounded mt-1 max-h-32 overflow-y-auto">
+                      {patientResults.map((p: any) => (
+                        <div key={p.id} className="p-2 hover:bg-gray-50 cursor-pointer text-sm" onClick={() => { searchIPDOrders(p.id); setPatientSearch(`${p.first_name || p.firstName} ${p.last_name || p.lastName}`); setPatientResults([]); }}>
+                          {p.first_name || p.firstName} {p.last_name || p.lastName} ({p.mrn})
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {orderSearch.length > 0 && (
+                    <div className="border rounded mt-2 space-y-1 p-2">
+                      <p className="text-xs font-medium text-gray-500">Select Order:</p>
+                      {orderSearch.map((o: any) => (
+                        <div key={o.id} className="flex items-center justify-between p-2 border rounded text-xs">
+                          <span>{o.order_number} - {o.investigation_name} ({o.modality})</span>
+                          <Button size="sm" onClick={() => { createPortableRequest(o.id); setOrderSearch([]); }}>Request</Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardContent className="p-0">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b bg-gray-50">
+                  <th className="p-3 text-left font-medium">Requested</th>
+                  <th className="p-3 text-left font-medium">Patient</th>
+                  <th className="p-3 text-left font-medium">Ward/Bed</th>
+                  <th className="p-3 text-left font-medium">Investigation</th>
+                  <th className="p-3 text-left font-medium">Priority</th>
+                  <th className="p-3 text-left font-medium">Technologist</th>
+                  <th className="p-3 text-left font-medium">Status</th>
+                  <th className="p-3 text-left font-medium">Actions</th>
+                </tr></thead>
+                <tbody>
+                  {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">Loading...</td></tr>}
+                  {!loading && portableRequests.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-gray-500">No portable study requests.</td></tr>}
+                  {portableRequests.map((r: any) => (
+                    <tr key={r.id} className={`border-b hover:bg-gray-50 ${r.request_priority === "stat" ? "bg-red-50" : ""}`}>
+                      <td className="p-3 text-xs">{new Date(r.requested_at).toLocaleString()}</td>
+                      <td className="p-3 font-medium">{r.first_name} {r.last_name}<br/><span className="text-xs text-gray-500">{r.mrn}</span></td>
+                      <td className="p-3 text-xs">{r.ward}{r.bed_number ? ` / Bed ${r.bed_number}` : ""}</td>
+                      <td className="p-3">{r.investigation_name || r.order_investigation}</td>
+                      <td className="p-3"><Badge className={r.request_priority === "stat" ? "bg-red-100 text-red-800" : r.request_priority === "urgent" ? "bg-amber-100 text-amber-800" : "bg-gray-100"}>{r.request_priority}</Badge></td>
+                      <td className="p-3 text-xs">{r.assigned_technologist_name || "-"}</td>
+                      <td className="p-3"><Badge className={statusColors[r.status] || "bg-gray-100"}>{r.status.replace("_", " ")}</Badge></td>
+                      <td className="p-3">
+                        <Button size="sm" variant="outline" onClick={() => setSelectedRequest(r)}>
+                          {r.status === "completed" || r.status === "cancelled" ? <><Eye className="w-3.5 h-3.5 mr-1" />View</> : <><Truck className="w-3.5 h-3.5 mr-1" />Track</>}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="standing" className="space-y-4">
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setShowCreateStanding(!showCreateStanding)}><Plus className="w-4 h-4 mr-1" />New Standing Order</Button>
+            <Button variant="outline" size="sm" onClick={loadStanding}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+          </div>
+
+          {showCreateStanding && (
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">New ICU Standing Order</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <div>
+                  <Label className="text-xs">Search Patient *</Label>
+                  <Input value={patientSearch} onChange={e => searchPatients(e.target.value)} placeholder="Search by name or MRN..." />
+                  {patientResults.length > 0 && (
+                    <div className="border rounded mt-1 max-h-32 overflow-y-auto">
+                      {patientResults.map((p: any) => (
+                        <div key={p.id} className="p-2 hover:bg-gray-50 cursor-pointer text-sm" onClick={() => { setStandingForm({...standingForm, patient_id: p.id}); setPatientSearch(`${p.first_name || p.firstName} ${p.last_name || p.lastName}`); setPatientResults([]); }}>
+                          {p.first_name || p.firstName} {p.last_name || p.lastName} ({p.mrn})
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div><Label className="text-xs">Ward</Label><Input value={standingForm.ward} onChange={e => setStandingForm({...standingForm, ward: e.target.value})} placeholder="e.g. ICU-1" /></div>
+                  <div><Label className="text-xs">Bed #</Label><Input value={standingForm.bed_number} onChange={e => setStandingForm({...standingForm, bed_number: e.target.value})} /></div>
+                  <div><Label className="text-xs">Investigation *</Label><Input value={standingForm.investigation_name} onChange={e => setStandingForm({...standingForm, investigation_name: e.target.value})} placeholder="e.g. Chest X-ray" /></div>
+                  <div><Label className="text-xs">Modality</Label>
+                    <Select value={standingForm.modality} onValueChange={v => setStandingForm({...standingForm, modality: v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none_sel">Select</SelectItem>
+                        {MODALITY_TYPES.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div><Label className="text-xs">Frequency *</Label>
+                    <Select value={standingForm.frequency} onValueChange={v => setStandingForm({...standingForm, frequency: v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none_sel">Select frequency</SelectItem>
+                        <SelectItem value="daily">Daily</SelectItem>
+                        <SelectItem value="alternate_day">Alternate Day</SelectItem>
+                        <SelectItem value="weekly">Weekly</SelectItem>
+                        <SelectItem value="twice_daily">Twice Daily</SelectItem>
+                        <SelectItem value="custom">Custom</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div><Label className="text-xs">Start Date *</Label><Input type="date" value={standingForm.start_date} onChange={e => setStandingForm({...standingForm, start_date: e.target.value})} /></div>
+                  <div><Label className="text-xs">End Date</Label><Input type="date" value={standingForm.end_date} onChange={e => setStandingForm({...standingForm, end_date: e.target.value})} /></div>
+                </div>
+                <div><Label className="text-xs">Clinical Indication</Label><Textarea value={standingForm.clinical_indication} onChange={e => setStandingForm({...standingForm, clinical_indication: e.target.value})} rows={2} /></div>
+                <Button onClick={createStandingOrder}><Save className="w-4 h-4 mr-1" />Create Standing Order</Button>
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardContent className="p-0">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b bg-gray-50">
+                  <th className="p-3 text-left font-medium">Patient</th>
+                  <th className="p-3 text-left font-medium">Ward/Bed</th>
+                  <th className="p-3 text-left font-medium">Investigation</th>
+                  <th className="p-3 text-left font-medium">Frequency</th>
+                  <th className="p-3 text-left font-medium">Executed</th>
+                  <th className="p-3 text-left font-medium">Next Due</th>
+                  <th className="p-3 text-left font-medium">Status</th>
+                  <th className="p-3 text-left font-medium">Actions</th>
+                </tr></thead>
+                <tbody>
+                  {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">Loading...</td></tr>}
+                  {!loading && standingOrders.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-gray-500">No active standing orders.</td></tr>}
+                  {standingOrders.map((so: any) => {
+                    const isDue = so.next_due_at && new Date(so.next_due_at) <= new Date();
+                    return (
+                      <tr key={so.id} className={`border-b hover:bg-gray-50 ${isDue ? "bg-amber-50" : ""}`}>
+                        <td className="p-3 font-medium">{so.first_name} {so.last_name}<br/><span className="text-xs text-gray-500">{so.mrn}</span></td>
+                        <td className="p-3 text-xs">{so.ward}{so.bed_number ? ` / ${so.bed_number}` : ""}</td>
+                        <td className="p-3">{so.investigation_name}</td>
+                        <td className="p-3"><Badge variant="outline">{so.frequency.replace("_", " ")}</Badge></td>
+                        <td className="p-3 text-center">{so.total_executed}<br/>{so.last_executed_at && <span className="text-xs text-gray-500">{new Date(so.last_executed_at).toLocaleDateString()}</span>}</td>
+                        <td className="p-3 text-xs">{so.next_due_at ? new Date(so.next_due_at).toLocaleString() : "N/A"}{isDue && <Badge className="bg-amber-100 text-amber-800 ml-1">DUE</Badge>}</td>
+                        <td className="p-3"><Badge className={so.is_active ? "bg-green-100 text-green-800" : "bg-gray-100"}>{so.is_active ? "Active" : "Inactive"}</Badge></td>
+                        <td className="p-3">
+                          <div className="flex gap-1">
+                            {so.is_active && <Button size="sm" variant="outline" onClick={() => executeStandingOrder(so.id)} title="Execute now"><PlayCircle className="w-3.5 h-3.5" /></Button>}
+                            {so.is_active && <Button size="sm" variant="outline" className="text-red-600" onClick={() => deactivateStandingOrder(so.id)} title="Deactivate"><XCircle className="w-3.5 h-3.5" /></Button>}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
 export default function Radiology() {
   const [activeTab, setActiveTab] = useState("order-queue");
 
@@ -4064,6 +4762,8 @@ export default function Radiology() {
             <TabsTrigger value="checkin" className="text-xs"><ClipboardCheck className="w-3.5 h-3.5 mr-1" />Check-in</TabsTrigger>
             <TabsTrigger value="acquisition" className="text-xs"><Camera className="w-3.5 h-3.5 mr-1" />Acquisition</TabsTrigger>
             <TabsTrigger value="reporting" className="text-xs"><Pen className="w-3.5 h-3.5 mr-1" />Reporting</TabsTrigger>
+            <TabsTrigger value="delivery" className="text-xs"><Send className="w-3.5 h-3.5 mr-1" />Delivery</TabsTrigger>
+            <TabsTrigger value="ipd-workflows" className="text-xs"><BedDouble className="w-3.5 h-3.5 mr-1" />IPD Workflows</TabsTrigger>
             <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
             <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
             <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
@@ -4087,6 +4787,8 @@ export default function Radiology() {
         <TabsContent value="checkin"><CheckinSafety /></TabsContent>
         <TabsContent value="acquisition"><ImageAcquisition /></TabsContent>
         <TabsContent value="reporting"><RadiologistReporting /></TabsContent>
+        <TabsContent value="delivery"><ReportDelivery /></TabsContent>
+        <TabsContent value="ipd-workflows"><IPDWorkflows /></TabsContent>
         <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
         <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
         <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>
