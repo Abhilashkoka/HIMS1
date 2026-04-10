@@ -1,0 +1,1049 @@
+Extend the existing HMIS application built in Node.js + Express + React + 
+PostgreSQL + Sequelize. Do NOT rebuild any existing modules. Add a complete 
+Radiology Module (RIS) integrated with OPD, IPD, Billing, TPA, Lab, OT, 
+and Notification modules. This module also supports WALK-IN patients 
+(external referrals, self-referred, corporate, insurance direct) who come 
+directly to the radiology department without going through hospital OPD.
+
+CORE RULES:
+1. OPD patients: order LOCKED until billing payment confirmed
+   GET /api/billing/gate/check/radiology_order/{order_id} = access_granted: true
+2. IPD patients: order IMMEDIATELY UNLOCKED — charges auto-post to running IPD bill
+3. WALK-IN patients: order LOCKED until payment confirmed at radiology counter
+   Walk-in patients get a quick registration (separate from full OPD registration)
+4. Emergency patients: immediate access — bill created with 1-hour payment deadline
+5. CRITICAL results for walk-in: radiologist MUST call patient directly + 
+   external referring doctor — both logged before report finalization
+6. Self-referred walk-in for CT/MRI: radiologist on-duty approval mandatory
+7. MRI Safety Screening: mandatory before every MRI — hard block
+8. Pregnancy check: mandatory for female patients 12–55 before ionising radiation
+9. Report IMMUTABLE after finalization — amendments create new version
+10. DICOM Accession Number = HMIS Order ID — never reused or edited
+11. Radiation dose recorded for all CT and X-ray studies
+12. Equipment marked DOWN → all future slots auto-cancelled, patients notified
+
+Build stage by stage. Confirm each stage complete before proceeding.
+
+---
+
+## STAGE 1: Master Setup & Configuration
+
+DATABASE TABLES:
+- radiology_config (id, org_id, branch_id,
+  department_head_id FK → users,
+  aerb_registration_number, aerb_valid_upto,
+  radiation_safety_officer_id FK → users,
+  rso_aerb_license_number,
+  pacs_server_url, pacs_ae_title, pacs_port,
+  mwl_server_url, mwl_ae_title, mwl_port,
+  dicom_store_ae_title,
+  hl7_enabled: bool, hl7_endpoint nullable,
+  report_letterhead_url,
+  digital_signature_enabled: bool,
+  peer_review_percentage: int (default 10),
+  critical_result_timeout_mins: int (default 15),
+  walkin_self_referral_requires_approval: bool (default true),
+  walkin_portal_enabled: bool,
+  walkin_report_delivery_modes JSON (whatsapp | email | sms | print | portal),
+  walkin_report_validity_days: int (how long portal access available),
+  is_active: bool)
+
+- investigation_master (id, org_id,
+  investigation_code AUTO (format: RAD/DEPT/NNNN),
+  investigation_name,
+  modality: X-ray | CT | MRI | USG | Echo | Mammography |
+            fluoroscopy | nuclear_medicine | PET_CT | DEXA |
+            OPG | interventional | C_arm | portable_X-ray | portable_USG,
+  body_region, laterality_applicable: bool,
+  category: plain | contrast | special_procedure | interventional | screening,
+  standard_duration_mins: int,
+  radiation_type: ionising | non_ionising,
+  contrast_required: bool,
+  contrast_type: iodinated | gadolinium | microbubble | none,
+  contrast_default_volume_ml: int nullable,
+  preparation_instructions text,
+  fasting_required: bool, fasting_hours: int nullable,
+  full_bladder_required: bool,
+  sedation_possible: bool,
+  portable_possible: bool,
+  walkin_allowed: bool (can walk-in patients request this?),
+  self_referral_allowed: bool (CT/MRI: false by default — needs doctor prescription),
+  self_referral_requires_radiologist_approval: bool,
+  report_template_id FK nullable,
+  cpt_code varchar,
+  aerb_dose_category: low | medium | high | non_ionising,
+  is_active: bool)
+
+- radiology_modalities (id, org_id, branch_id,
+  modality_name, modality_type,
+  equipment_name, manufacturer, model_number, serial_number,
+  aerb_registration_number, aerb_valid_upto,
+  dicom_ae_title, dicom_ip, dicom_port,
+  location_room, floor,
+  slot_duration_mins: int,
+  operational_hours_start: time,
+  operational_hours_end: time,
+  walkin_slots_per_day: int (slots reserved for walk-in patients),
+  scheduled_slots_per_day: int (slots for OPD/IPD appointments),
+  emergency_slots_per_day: int (reserved for STAT/emergency),
+  status: active | down | maintenance | decommissioned,
+  downtime_reason nullable,
+  next_preventive_maintenance,
+  amc_vendor, amc_valid_upto,
+  is_active: bool)
+
+- external_referral_sources (id, org_id,
+  source_type: doctor | clinic | hospital | corporate | tpa | camp,
+  doctor_name nullable, qualification nullable,
+  registration_number nullable,
+  clinic_hospital_name,
+  address, city, state, pincode,
+  phone, email nullable,
+  is_frequent_referrer: bool,
+  total_referrals: int,
+  is_active: bool)
+
+- corporate_accounts (id, org_id,
+  company_name, industry,
+  hr_contact_name, hr_phone, hr_email,
+  empanelment_document_url,
+  credit_limit: decimal,
+  current_outstanding: decimal,
+  payment_cycle_days: int,
+  health_checkup_package_id FK nullable,
+  is_active: bool)
+
+- corporate_employees (id, corporate_account_id FK,
+  employee_name, employee_id,
+  date_of_birth, gender,
+  designation, department,
+  phone, email,
+  package_authorized: varchar,
+  is_active: bool)
+
+- report_templates (id, org_id, modality varchar,
+  investigation_id FK nullable,
+  template_name,
+  sections JSON: [{section_key, section_label, is_mandatory,
+    input_type: free_text | structured | dropdown | checkbox,
+    options JSON nullable, default_text nullable}],
+  critical_findings_list JSON,
+  walkin_template: bool (simplified template for walk-in?),
+  is_default: bool, is_active: bool)
+
+- dose_reference_levels (id, investigation_id FK,
+  modality varchar, body_region varchar,
+  adult_ctdi_vol_mgy: decimal nullable,
+  adult_dlp_mgy_cm: decimal nullable,
+  adult_dap_mgy_cm2: decimal nullable,
+  paediatric_ctdi_vol_mgy: decimal nullable,
+  reference_source: AERB | IAEA | ICRP | local)
+
+- contrast_agents (id, org_id, agent_name, manufacturer,
+  agent_type: iodinated | gadolinium | microbubble,
+  concentration varchar, osmolality: iso | low | high,
+  standard_adult_dose_ml: int,
+  standard_paediatric_dose_ml_per_kg: decimal,
+  is_active: bool)
+
+- mri_implant_database (id, implant_name, manufacturer, model,
+  implant_category varchar,
+  mri_safety_status: mri_safe | mri_conditional | mri_unsafe,
+  conditions text nullable, field_strength_limit_tesla decimal nullable)
+
+- critical_findings_master (id, org_id, finding_name,
+  modality varchar, severity: critical | significant,
+  notification_required: bool,
+  notification_timeout_mins: int,
+  walkin_escalation_protocol: text,
+  is_active: bool)
+
+FEATURES:
+- Full master setup with AERB configuration
+- Walk-in specific config: portal enabled, report delivery modes,
+  self-referral approval rules, walk-in slot allocation per modality
+- Investigation master: walkin_allowed flag per investigation
+  self_referral_allowed: false by default for CT/MRI/PET
+- Modality slot configuration: separate slot pools for:
+  walk-in | scheduled OPD/IPD | emergency/STAT
+- External referral source master (doctor/clinic directory)
+  Auto-populated as walk-in patients are registered
+- Corporate account master with employee roster
+- Critical findings: walk-in specific escalation protocol
+  (direct patient + external doctor notification)
+
+UI:
+- Configuration wizard: tabs for General | DICOM/PACS | 
+  Walk-in Settings | Staff | Equipment | Templates | Safety
+- Walk-in settings panel:
+  Toggle: self-referral requires radiologist approval
+  Toggle: walk-in patient portal enabled
+  Report delivery mode checkboxes
+  Report portal validity days
+- Investigation master: walkin_allowed toggle per investigation
+- Modality setup: slot pool distribution (walk-in / scheduled / emergency sliders)
+
+---
+
+## STAGE 2: Walk-in Registration & Patient Management
+
+DATABASE TABLES:
+- walkin_registrations (id, org_id, branch_id,
+  walkin_number AUTO (format: WLK/YYYY/BRANCH/NNNN),
+  patient_id FK → patients (new or existing),
+  is_new_patient: bool,
+  registration_date, registration_time,
+  registration_type: external_referral | self_referred | 
+                     corporate_checkup | insurance_direct | camp_referral,
+  
+  -- External referral fields
+  referral_source_id FK → external_referral_sources nullable,
+  referring_doctor_name nullable,
+  referring_doctor_qualification nullable,
+  referring_doctor_reg_number nullable,
+  referring_clinic_hospital nullable,
+  referring_doctor_phone nullable,
+  referring_doctor_email nullable,
+  prescription_document_url nullable,
+  prescription_date nullable,
+  
+  -- Corporate fields
+  corporate_account_id FK nullable,
+  corporate_employee_id FK nullable,
+  corporate_voucher_number nullable,
+  corporate_package_authorized varchar nullable,
+  
+  -- Insurance direct fields
+  tpa_id FK nullable,
+  insurance_policy_number nullable,
+  tpa_auth_number nullable,
+  tpa_auth_valid_upto nullable,
+  tpa_authorized_investigations JSON nullable,
+  
+  -- Self-referral fields
+  self_referral_reason text nullable,
+  radiologist_approval_required: bool,
+  radiologist_approved_by FK → users nullable,
+  radiologist_approval_notes text nullable,
+  radiologist_approved_at nullable,
+  
+  registered_by FK → users, created_at)
+
+- walkin_patients (id, patient_id FK,
+  walkin_number_first FK → walkin_registrations,
+  total_walkin_visits: int,
+  last_walkin_date,
+  preferred_report_delivery: whatsapp | email | print | portal,
+  portal_access_enabled: bool,
+  portal_username varchar nullable,
+  portal_password_hash nullable,
+  portal_otp nullable, portal_otp_expires_at nullable,
+  external_doctor_id FK → external_referral_sources nullable,
+  notes text)
+
+- walkin_portal_sessions (id, patient_id FK,
+  session_token varchar,
+  created_at, expires_at,
+  ip_address varchar,
+  is_active: bool)
+
+WORKFLOW:
+
+--- STEP 1: PATIENT IDENTIFICATION ---
+Receptionist opens: "NEW WALK-IN" screen
+
+Search first:
+  Search by: phone number | name + DOB | 
+  HMIS patient ID | Aadhaar last 4 digits
+
+If EXISTING patient found:
+  Load profile
+  Show: previous visits, previous investigations, last report
+  Create new walkin_registration linked to existing patient_id
+
+If NEW patient:
+  Quick registration form (faster than full OPD registration):
+  
+  MANDATORY FIELDS:
+    First name, Last name
+    Date of birth (or approximate age)
+    Gender
+    Mobile number (CRITICAL — for report delivery)
+    
+  OPTIONAL FIELDS (receptionist fills what's available):
+    Email ID
+    Address (city + pincode)
+    ID proof type + number (scan optional)
+    Known allergies (important for contrast)
+    Known medical conditions (diabetes, renal disease — for contrast screening)
+    Emergency contact name + phone
+    
+  Patient record created in patients table (same as OPD/IPD patients)
+  walkin_patients record created
+  walkin_number AUTO generated
+  
+  PATIENT CATEGORY SELECTION:
+    General public → standard walk-in rate
+    Senior citizen (age > 60 → auto-detected from DOB) → senior rate
+    Hospital staff → staff rate (verify employee ID)
+    Corporate → corporate rate (verify company + employee ID)
+    TPA/Insurance → TPA rate (verify authorization)
+    BPL/EWS → concessional (document required + manager approval)
+
+--- STEP 2: REGISTRATION TYPE SELECTION ---
+
+[A] EXTERNAL DOCTOR PRESCRIPTION:
+  Patient hands prescription to receptionist
+  Receptionist:
+    Photographs/scans prescription → uploads
+    Searches external_referral_sources for doctor:
+      Found → link to existing record
+      Not found → create new: name, qualification, reg no, 
+                  clinic/hospital, phone, email
+    Enters prescription date
+    Reads investigations from prescription → selects from master
+    Enters clinical indication from prescription
+    If diagnosis on prescription → maps to ICD-10 code
+    If indication unclear → enters as free text
+    
+  REFERRAL TRACKING:
+    Referring doctor's referral count incremented
+    is_frequent_referrer: true if >10 referrals/month
+    Monthly referrer report generated for business development
+
+[B] SELF-REFERRED:
+  Patient requests investigation without prescription
+  
+  Receptionist selects investigations requested
+  
+  CHECK: Is self_referral_allowed = true for this investigation?
+    X-ray / USG / ECG / Echo → self_referral_allowed: true
+    → Proceed normally
+    
+    CT / MRI / PET / Nuclear → self_referral_allowed: false
+    → Radiologist approval workflow:
+    
+    RADIOLOGIST APPROVAL FLOW:
+    Order created with status: AWAITING_RADIOLOGIST_APPROVAL
+    On-duty radiologist gets alert:
+    "Self-referral request: [Patient] wants [CT Brain]
+     Reason given: [patient's stated reason]
+     Approve or Decline?"
+    
+    Radiologist reviews:
+      Is this clinically appropriate without a prescription?
+      Any contraindications?
+    
+    APPROVED → radiologist adds brief clinical justification
+               order proceeds to billing
+    DECLINED → receptionist informs patient:
+               "We recommend you consult a doctor first.
+                Here is a referral to our OPD."
+               Option to book OPD appointment shown
+    
+    Radiologist approval logged with reasons
+    
+  Clinical indication:
+    Receptionist asks: "What symptoms are you experiencing?"
+    Patient's response entered as clinical indication
+    (Important for radiologist context during reporting)
+
+[C] CORPORATE HEALTH CHECKUP:
+  Patient presents company letter / health checkup voucher
+  Receptionist:
+    Searches corporate_accounts by company name
+    Finds employee in corporate_employees:
+      Search by employee name + company + employee ID
+    Verifies: employee active, package authorized
+    Corporate package linked → all package investigations auto-selected
+    
+  BILLING: Corporate credit account
+    Charge posted to corporate_accounts.current_outstanding
+    No patient payment collected
+    Corporate monthly invoice generated later
+
+[D] INSURANCE / TPA DIRECT:
+  Patient presents TPA authorization letter
+  Receptionist:
+    Selects TPA from tpa_master
+    Enters: policy number, pre-auth number, validity date
+    Enters authorized investigations from letter
+    Verifies against master: TPA rate card applicable
+    
+  BILLING: TPA cashless
+    Patient pays only co-pay (if applicable)
+    TPA claim created automatically
+    Claim linked to pre-auth reference
+
+[E] CAMP REFERRAL:
+  Patient referred from blood donation camp / health camp / 
+  community screening program
+  Camp reference number entered
+  Concessional rate applied (configurable per camp)
+
+FEATURES:
+- Smart search: search patients across all visit types 
+  (not just walk-in — unified patient database)
+- Prescription OCR hook (future): 
+  POST /api/radiology/walkin/prescription/ocr
+  Upload prescription image → extract text → suggest investigations
+- Referrer analytics: 
+  Top referring doctors report, referral growth trends
+- Corporate verification: real-time check against employee roster
+- Insurance authorization validity check: alert if auth expired
+- Duplicate registration prevention:
+  If same phone number already registered → show existing record
+- Walk-in patient merge: if same patient registered as new twice →
+  merge records workflow
+
+UI:
+- Walk-in registration screen (dedicated, separate from OPD registration):
+  Step 1: Patient search (large search bar — primary action)
+  Step 2: Registration type selector (4 cards with icons)
+  Step 3: Dynamic form per registration type
+  Step 4: Investigation selection + clinical indication
+  Step 5: Review + proceed to billing
+  
+  Progress bar across top: 
+  [Patient] → [Prescription] → [Investigations] → [Billing] → [Done]
+
+- Self-referral approval widget:
+  Real-time status: PENDING APPROVAL | APPROVED | DECLINED
+  Radiologist name + approval time shown after decision
+  
+- Corporate verification badge: 
+  Green checkmark when employee verified in roster
+
+---
+
+## STAGE 3: Radiology Order Management
+(OPD + IPD + Walk-in Unified)
+
+DATABASE TABLES:
+- radiology_orders (id, org_id, branch_id,
+  order_number AUTO (format: RAD/YYYY/BRANCH/NNNNNN),
+  accession_number AUTO (format: ACC/YYYY/BRANCH/NNNNNN — immutable),
+  patient_id FK,
+  
+  -- Source identification
+  source: OPD | IPD | emergency | day_care | 
+          walkin_external | walkin_self | walkin_corporate | 
+          walkin_insurance | walkin_camp | health_checkup,
+  visit_id FK nullable (OPD visit),
+  admission_id FK nullable (IPD admission),
+  walkin_registration_id FK nullable (walk-in),
+  
+  -- Investigation details
+  investigation_id FK,
+  body_region, laterality: left | right | bilateral | not_applicable,
+  clinical_indication text,
+  icd10_code nullable,
+  urgency: routine | urgent | emergency | STAT,
+  contrast_required: bool,
+  contrast_agent_id FK nullable,
+  portable_required: bool,
+  sedation_required: bool,
+  special_instructions text,
+  
+  -- Referring doctor (OPD/IPD = internal doctor; walk-in = external)
+  referring_doctor_type: internal | external,
+  referring_doctor_id FK → users nullable (internal),
+  external_referral_source_id FK nullable (walk-in),
+  external_doctor_name nullable,
+  external_doctor_reg_number nullable,
+  
+  -- Radiologist approval (self-referral)
+  radiologist_approval_required: bool,
+  radiologist_approved_by FK nullable,
+  radiologist_approved_at nullable,
+  radiologist_approval_notes nullable,
+  
+  -- Payment & billing
+  payment_status: pending | paid | waived | insurance_cleared |
+                  ipd_running_bill | corporate_credit | not_required,
+  bill_id FK nullable,
+  receipt_number nullable,
+  gate_cleared_at nullable,
+  
+  -- Scheduling & workflow
+  assigned_modality_id FK nullable,
+  scheduled_datetime nullable,
+  assigned_radiologist_id FK nullable,
+  assigned_technologist_id FK nullable,
+  
+  -- Status pipeline
+  status: prescribed | awaiting_radiologist_approval |
+          payment_pending | slot_booking | scheduled |
+          checked_in | preparation | in_progress |
+          images_acquired | report_pending | report_draft |
+          report_finalized | report_amended | cancelled,
+          
+  -- Report delivery (walk-in specific)
+  report_delivery_modes JSON (channels for this specific order),
+  report_delivered_to_patient: bool,
+  report_delivered_to_external_doctor: bool,
+  
+  cancelled_reason nullable, cancelled_by FK nullable,
+  created_by, created_at)
+
+WORKFLOW ROUTING LOGIC:
+When POST /api/radiology/order/create is called:
+
+System reads source field and routes accordingly:
+
+IF source = OPD:
+  → Create bill via billing module
+  → Status: PAYMENT_PENDING
+  → Gate check required before proceeding
+  → Slot booking after payment
+
+IF source = IPD:
+  → Post charge to IPD running bill immediately
+  → Status: SLOT_BOOKING or CHECKED_IN_QUEUE (no payment gate)
+  → Route to portable queue OR department queue based on portable_required
+
+IF source = walkin_external OR walkin_self OR walkin_corporate 
+   OR walkin_insurance OR walkin_camp:
+  
+  IF source = walkin_self AND radiologist_approval_required = true:
+    → Status: AWAITING_RADIOLOGIST_APPROVAL
+    → Alert on-duty radiologist
+    → Proceed to billing only after approval
+    
+  IF source = walkin_corporate:
+    → Post charge to corporate account
+    → Status: SLOT_BOOKING (no patient payment)
+    
+  IF source = walkin_insurance:
+    → Process TPA cashless
+    → Collect co-pay only if applicable
+    → Status: SLOT_BOOKING after clearance
+    
+  ALL OTHER WALK-IN:
+    → Create bill at radiology counter
+    → Status: PAYMENT_PENDING
+    → Gate check at radiology reception (not main billing counter)
+    → Slot booking after payment
+
+IF source = emergency:
+  → Status: CHECKED_IN_QUEUE immediately
+  → Bill created with 1-hour payment deadline alert
+
+PAYMENT GATE FOR WALK-IN:
+Walk-in patients pay at RADIOLOGY RECEPTION COUNTER directly
+(NOT at the main hospital billing counter)
+
+POST /api/billing/walkin/collect-payment
+{
+  order_id, patient_id, amount,
+  payment_mode: cash | upi | card,
+  payment_reference,
+  cashier_id, counter: "radiology_reception"
+}
+→ Receipt generated
+→ Order status: PAYMENT_PENDING → SLOT_BOOKING
+
+FEATURES:
+- Unified order creation API handles all source types
+- Source-based routing: each source follows its own workflow
+- Walk-in payment collected at radiology reception 
+  (no need to go to main hospital billing counter)
+- Self-referral: radiologist approval tracked within order lifecycle
+- Corporate orders: zero patient friction (just verify employee)
+- Multi-investigation order: walk-in patient can request multiple
+  investigations in one visit (one bill, separate orders per investigation)
+- Order bundle: link multiple orders from same walk-in visit
+  for combined report delivery
+
+UI:
+- Order creation: source badge prominently shown
+  (WALK-IN EXTERNAL | WALK-IN SELF | CORPORATE | IPD etc.)
+- Walk-in order has extra panel: "Prescription / Authorization" 
+  showing uploaded document thumbnail
+- Self-referral: approval status widget in order header
+  PENDING APPROVAL (amber) | APPROVED ✓ (green) | DECLINED ✗ (red)
+- Payment collection at radiology reception:
+  Inline payment form within order screen
+  (No redirect to billing module for walk-in)
+- Order queue: SOURCE column with color-coded badges
+  OPD (blue) | IPD (purple) | WALK-IN (orange) | EMERGENCY (red)
+
+---
+
+## STAGE 4: Appointment Scheduling
+(Unified — OPD + IPD + Walk-in)
+
+DATABASE TABLES:
+- radiology_slots (id, modality_id FK,
+  slot_date, slot_start_time, slot_end_time,
+  duration_mins: int,
+  slot_pool: walkin | scheduled | emergency | flexible,
+  status: available | booked | blocked | completed | no_show,
+  order_id FK nullable, patient_id FK nullable,
+  booked_by FK → users nullable, booked_at nullable,
+  block_reason nullable)
+
+- radiology_appointments (id, order_id FK, patient_id FK,
+  modality_id FK, slot_id FK,
+  appointment_number AUTO,
+  appointment_date, appointment_time,
+  source: OPD | IPD | walkin | emergency,
+  estimated_duration_mins: int,
+  preparation_instructions_sent: bool,
+  confirmation_sent: bool,
+  reminder_sent: bool,
+  check_in_time nullable,
+  status: scheduled | checked_in | in_progress |
+          completed | cancelled | no_show | rescheduled,
+  cancellation_reason nullable,
+  rescheduled_from FK nullable,
+  notes text)
+
+SLOT POOL MANAGEMENT:
+Each modality has three slot pools:
+  walkin_slots_per_day (from modality config)
+  scheduled_slots_per_day (for OPD/IPD appointments)
+  emergency_slots_per_day (reserved for STAT)
+
+WALK-IN SLOT BOOKING:
+  Walk-in patient → books from WALKIN pool
+  If walkin pool full for today:
+    System shows next available walk-in slot (today/tomorrow)
+    OR: offer to wait for cancellation (join waitlist)
+    OR: for simple investigations (X-ray/ECG): 
+        offer next available in any pool (flexible)
+
+  SAME-DAY WALK-IN PRIORITY:
+    Walk-in patients who are present and ready → 
+    immediate slot from walk-in pool
+    No advance booking required (unlike OPD scheduled appointments)
+    Slot duration: standard per modality
+    Buffer slots: 2 flexible slots per modality per day for overflow
+
+WAITLIST:
+  If all slots full → add to modality waitlist
+  Position in queue shown to patient
+  When cancellation occurs → first on waitlist gets SMS:
+  "A slot is now available for your [MRI Brain] today at [time].
+   Please reply YES to confirm within 15 minutes."
+
+WALK-IN APPOINTMENT CONFIRMATION:
+  SMS/WhatsApp immediately after slot booking:
+  "Your [CT Chest] is scheduled today at [time].
+   Radiology Dept, [Floor].
+   [Preparation instructions]
+   Walk-in Ref: WLK/XXXX"
+  
+  For same-day immediate slots (X-ray/ECG):
+  "Please proceed to Room [X] for your [X-ray Chest].
+   Show this message at the counter."
+
+UI:
+- Slot booking screen:
+  Toggle: WALK-IN slots | SCHEDULED slots | ALL available
+  Walk-in pool shown in distinct color (orange)
+  Immediate availability indicator: "2 walk-in slots available today"
+  Waitlist button if all slots taken
+
+---
+
+## STAGE 5: Patient Arrival, Check-in & Safety Screening
+(Unified — same as previous stage but with walk-in differences)
+
+WALK-IN CHECK-IN DIFFERENCES:
+
+IDENTITY VERIFICATION:
+  Walk-in patient: verify name + mobile number + walk-in number
+  (No IP/OP wristband — use walk-in registration number)
+
+PAYMENT VERIFICATION:
+  OPD: check billing gate → PAID badge
+  IPD: auto-cleared → IPD badge
+  WALK-IN: check radiology counter payment → PAID badge
+  If walk-in not paid → "Please pay at radiology reception counter"
+  (Walk-in counter is IN the radiology dept — patient doesn't leave dept)
+
+PRESCRIPTION VERIFICATION (walk-in):
+  Receptionist reviews uploaded prescription
+  Confirms: investigations on prescription match investigations ordered
+  For self-referral: confirms radiologist approval is in place
+
+SAFETY SCREENING: (same as all patients)
+  Pregnancy screening (female 12–55, ionising)
+  MRI safety form (every MRI)
+  Contrast consent + creatinine check (contrast studies)
+  
+WALK-IN SPECIFIC CHECKLIST:
+  ✓ Walk-in registration complete
+  ✓ Prescription uploaded (if external referral)
+  ✓ Radiologist approval obtained (if self-referral CT/MRI)
+  ✓ Payment confirmed
+  ✓ Safety screening cleared
+  ✓ Patient identity verified
+  → All checked → CHECK-IN confirmed → DICOM MWL push
+
+UI:
+- Walk-in check-in screen:
+  Large walk-in number display (WLK/XXXX)
+  Prescription thumbnail visible (click to view full)
+  Payment status: PAID at radiology counter ✓
+  No billing counter redirect needed
+  Same safety screening forms as OPD/IPD
+
+---
+
+## STAGE 6: Image Acquisition
+(Same as previous stage — no walk-in differences at modality level)
+
+Walk-in patients go through identical image acquisition workflow.
+Accession number from HMIS order flows to DICOM MWL → scanner.
+All radiation dose recording, quality checks, contrast monitoring same.
+
+---
+
+## STAGE 7: Radiologist Reporting
+(Same workflow — key walk-in differences in critical result section)
+
+WALK-IN CRITICAL RESULT ESCALATION:
+When radiologist marks CRITICAL FINDING for walk-in patient:
+
+MANDATORY NOTIFICATION (hard block before finalization):
+
+Priority 1 — Call patient directly:
+  Patient's registered mobile number shown prominently
+  Radiologist calls patient
+  Logs: "Patient notified at [time]. 
+         Patient response: [acknowledged/no answer/callback requested]"
+
+Priority 2 — Call external referring doctor (if prescription available):
+  External doctor's phone number shown
+  Radiologist calls doctor
+  Logs: "Dr. [name] notified at [time]."
+
+If patient UNREACHABLE after 3 attempts over 30 minutes:
+  Log: "Unable to reach patient. Attempts: [times]"
+  Escalate: notify radiology in-charge
+  In-charge attempts contact
+  Document all attempts
+
+If BOTH unreachable:
+  Escalate to department head
+  Consider: contact emergency contact person (from registration)
+  Document entire attempt trail
+
+HARD BLOCK: Cannot finalize report until notification logged
+(even if patient unreachable — must document all attempts)
+
+REPORT WRITTEN NOTIFICATION (walk-in):
+  External doctor email/WhatsApp with urgent flag:
+  Subject: "URGENT: Critical Finding — [Patient Name] — [Investigation]"
+  Body: Report PDF + note asking doctor to contact patient urgently
+
+UI:
+- Reporting workstation: walk-in badge on patient header
+- Critical notification modal (walk-in version):
+  Shows: patient phone + external doctor phone side by side
+  Attempt logging: timestamp + outcome per attempt
+  Escalation button if unreachable
+
+---
+
+## STAGE 8: Walk-in Report Delivery
+
+DATABASE TABLES:
+- walkin_report_deliveries (id, report_id FK,
+  order_id FK, walkin_registration_id FK,
+  patient_id FK,
+  
+  -- Patient delivery
+  patient_whatsapp_sent: bool, patient_whatsapp_sent_at nullable,
+  patient_sms_sent: bool, patient_sms_sent_at nullable,
+  patient_email_sent: bool, patient_email_sent_at nullable,
+  patient_portal_link_sent: bool,
+  
+  -- External doctor delivery
+  doctor_email_sent: bool, doctor_email_sent_at nullable,
+  doctor_whatsapp_sent: bool, doctor_whatsapp_sent_at nullable,
+  
+  -- Counter collection
+  counter_collected: bool,
+  counter_collected_at nullable,
+  collected_by_name nullable,
+  collected_by_relation nullable,
+  collector_id_verified: bool,
+  
+  -- Hard copy
+  report_printed: bool, printed_at nullable,
+  cd_burned: bool, cd_burned_at nullable,
+  
+  -- Portal access
+  portal_link_url nullable,
+  portal_link_expires_at nullable,
+  portal_views: int)
+
+- walkin_report_access_log (id, patient_id FK, report_id FK,
+  access_type: portal | whatsapp_link | email_link,
+  accessed_at, ip_address varchar,
+  device_type varchar nullable)
+
+WORKFLOW:
+On report FINALIZED for walk-in patient:
+
+STEP 1 — AUTO DELIVERY (simultaneous):
+
+A. PATIENT WHATSAPP (if mobile number verified):
+   Send PDF report directly to patient's WhatsApp:
+   Message: "Dear [Name], your [CT Brain] report from 
+   [Hospital Name] Radiology is ready.
+   Walk-in Ref: WLK/XXXX | Date: [date]
+   Please find your report attached.
+   For queries: [phone] | [email]"
+   [PDF Attachment]
+
+B. PATIENT SMS (always):
+   "Your [CT Brain] report is ready.
+   Download: [short link] | Ref: WLK/XXXX
+   [Hospital Name] Radiology | [phone]"
+
+C. PATIENT EMAIL (if email provided):
+   Subject: "Your Radiology Report — [Investigation] — [Date]"
+   Body: Summary + PDF attachment + portal login link
+
+D. EXTERNAL REFERRING DOCTOR (if email/phone available):
+   Email: "Report ready for your patient [Name] [Age/Gender]
+   referred on [date]. Report attached."
+   PDF attachment
+   WhatsApp if phone available (with patient consent)
+
+E. PATIENT PORTAL:
+   Generate secure portal link (one-time or time-limited):
+   GET [hospital-domain]/radiology/report/{token}
+   
+   Portal shows:
+   Patient name, investigation, date
+   Full report text
+   Key images (DICOM web viewer or JPG previews)
+   Download PDF button
+   Download DICOM images button
+   Print button
+   
+   Portal access duration: per walkin_report_validity_days config
+   (e.g., 30 days after report date)
+   After expiry: patient can request extension at reception
+   
+   OTP-secured access:
+   Patient enters phone number → OTP sent → enters OTP → views report
+   (No username/password required for walk-in patients)
+
+STEP 2 — COUNTER COLLECTION (optional, patient's choice):
+   Patient can also collect printed report at counter
+   Counter staff verifies before handing:
+   "Please confirm your name and registered mobile number"
+   
+   If THIRD PARTY collecting on patient's behalf:
+   Third party: states their name + relation to patient
+   Counter staff calls patient's registered mobile:
+   "Someone named [X] claiming to be your [relation] is collecting 
+   your report. Do you authorize this?"
+   Patient verbal authorization logged
+   Third party shows ID
+   Details recorded: collected_by_name, collected_by_relation
+   
+   DUPLICATE PRINT:
+   "DUPLICATE" watermark on reprinted reports
+   Reason for duplicate recorded
+
+STEP 3 — CD/DVD BURNING (for DICOM images):
+   Patient requests images on CD
+   POST /api/radiology/images/burn-request/{order_id}
+   Tech burns DICOM images + embedded DICOM viewer
+   CD label printed with: patient name, investigation, date, accession number
+   CD_burned: true + timestamp
+
+STEP 4 — REPORT AMENDMENT (walk-in):
+   Amendment report created (same as OPD/IPD)
+   Re-delivery to all channels:
+   "UPDATED REPORT: Your [CT Brain] report has been amended.
+   Please discard previous copy. Updated report: [link]"
+   Re-delivery to external doctor as well
+
+WALK-IN PATIENT PORTAL FEATURES:
+   /radiology/portal (patient-facing, separate from HMIS)
+   
+   Login: phone number → OTP
+   Dashboard shows all walk-in visits from this number:
+   [Visit 1: CT Brain — 10 Apr 2026 — View Report]
+   [Visit 2: X-ray Chest — 5 Mar 2026 — View Report]
+   
+   Per report:
+   Report text (full)
+   Key images viewer (JPG previews of marked images)
+   Download PDF
+   Download DICOM (zip)
+   Print
+   Share via WhatsApp (re-shares from portal)
+   
+   Visit summary:
+   Investigation name, date, radiologist name, 
+   accession number, walk-in reference number
+
+UI:
+- Report delivery status screen (staff view):
+  Per order: delivery channel grid with sent/delivered/failed badges
+  Failed delivery: retry button
+  Counter collection log: record collector details
+
+- Walk-in patient portal (patient-facing):
+  Clean, mobile-first design
+  OTP login only (no password needed)
+  Report list → tap to view → full report with images
+  Download and print buttons prominent
+  Hospital contact details at bottom
+
+---
+
+## STAGE 9: IPD-Specific Workflows
+(Portable studies, ICU standing orders, transport — same as previous)
+
+[Include all IPD workflows from previous prompt here exactly as specified]
+
+Portable study dispatches, ICU standing orders, 
+transport requests, critical result IPD escalation,
+discharge summary auto-integration — all unchanged.
+
+---
+
+## STAGE 10: Quality, Reports & Analytics
+
+WALK-IN SPECIFIC REPORTS:
+1. Walk-in Daily Register
+   - Walk-in number | patient | registration type | investigations |
+     payment mode | amount | report status
+   - Filter: date | registration type | modality
+
+2. Walk-in Revenue Report
+   - Revenue by registration type:
+     External referral | Self-referred | Corporate | Insurance | Camp
+   - Payment mode breakdown (cash/UPI/card/corporate/TPA)
+   - Daily/weekly/monthly trends
+
+3. Referrer Analytics Report
+   - Top referring doctors/clinics (by count and revenue)
+   - New referrers this month
+   - Referral growth trend (MoM)
+   - Investigation type breakdown per referrer
+   - This report is for BUSINESS DEVELOPMENT / marketing use
+
+4. Corporate Health Checkup Report
+   - Company-wise: employees examined | pending | completed
+   - Package utilization (which tests in package were done)
+   - Monthly corporate billing summary
+
+5. Walk-in Report Delivery Status
+   - All walk-in reports: delivery channel status per report
+   - Failed deliveries pending retry
+   - Portal access statistics (views per report)
+
+6. Self-Referral Audit Report
+   - All self-referrals: approved vs declined
+   - Radiologist approval TAT
+   - Declined self-referrals: reasons
+
+COMBINED OPERATIONAL REPORTS (all source types):
+7. Daily Investigation Register (all sources combined)
+8. Modality Utilization Report:
+   - Walk-in vs OPD vs IPD utilization per modality
+   - Walk-in slot pool: used vs available
+
+MANAGEMENT DASHBOARD ADDITIONS:
+Walk-in KPI cards:
+  Today's walk-in registrations
+  Walk-in revenue today
+  Walk-in report delivery: delivered | pending
+  Top referrer today (doctor name + count)
+
+---
+
+## COMPLETE INTEGRATION MAP
+
+BILLING MODULE:
+  OPD/IPD: existing billing integration (as before)
+  
+  WALK-IN: new endpoint:
+  POST /api/billing/walkin/collect-payment
+  {order_id, patient_id, amount, payment_mode, 
+   payment_reference, cashier_id, counter: "radiology_reception"}
+  → Receipt generated → order unlocked
+  
+  CORPORATE: POST /api/billing/corporate/post-charge
+  {corporate_account_id, employee_id, amount, order_id}
+  
+  TPA WALK-IN: POST /api/tpa/walkin/claim/create
+  {order_id, tpa_id, auth_number, patient_details, investigation}
+
+IPD MODULE:
+  Same as before — all IPD integrations unchanged
+
+NOTIFICATION SERVICE:
+  Walk-in specific templates:
+  walkin_appointment_confirmed, walkin_report_ready_whatsapp,
+  walkin_report_ready_sms, walkin_critical_result_patient,
+  walkin_critical_result_doctor, walkin_slot_available
+
+PATIENT PORTAL:
+  Standalone route: /radiology/portal
+  OTP authentication (no HMIS credentials needed)
+  Read-only patient-facing report viewer
+
+---
+
+## ROLE-BASED ACCESS
+
+| Role | Walk-in Access |
+|---|---|
+| radiology_receptionist | Register walk-in, collect payment, schedule slots |
+| radiology_technologist | Check-in, imaging, portable dispatch |
+| radiologist | Approve self-referrals, report, validate |
+| senior_radiologist | Validate reports, peer review, critical oversight |
+| billing_executive | Walk-in payment collection backup |
+| billing_manager | Walk-in concessions, corporate billing oversight |
+| org_admin | All access, configuration, reports |
+| auditor | Read-only all records |
+
+---
+
+## GENERAL TECHNICAL REQUIREMENTS
+
+- Walk-in patient portal: separate frontend route (/radiology/portal)
+  Mobile-first responsive design
+  OTP authentication (no HMIS login needed)
+  
+- Walk-in payment: collected at radiology reception 
+  (not main billing counter)
+  Same payment engine but counter = radiology_reception
+  
+- Report PDF generation:
+  Walk-in reports: hospital letterhead + 
+  "Referred by: Dr. [name], [clinic]" (if external referral)
+  "Self-referred" (if self-referred)
+  Patient contact details on report (not IP/OP number)
+  
+- WhatsApp integration:
+  POST /api/notifications/whatsapp/send-document
+  {phone, pdf_url, message_text}
+  
+- Short URL generation for SMS:
+  POST /api/utils/short-url/create
+  {long_url} → returns short URL for SMS
+  
+- Walk-in data retention:
+  Reports accessible via portal for walkin_report_validity_days
+  Patient records retained permanently (for future visits)
+  Prescription scans retained per AERB requirements
+
+- All amounts: DECIMAL(12,2), currency INR
+- All timestamps: IST (Asia/Kolkata)
+- Walk-in number format: WLK/YYYY/BRANCH/NNNN
+
+Start with Stage 1 (Master Setup). 
+Confirm each stage complete before proceeding.
