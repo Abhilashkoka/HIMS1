@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
+import { checkBillingClearanceForDischarge } from "./ipd-advance-deposits";
 
 async function checkTpaClearanceForDischarge(admissionId: number): Promise<{ cleared: boolean; message: string }> {
   try {
@@ -208,6 +209,12 @@ router.patch("/ipd/admissions/:id", async (req, res): Promise<void> => {
     const tpaClearance = await checkTpaClearanceForDischarge(params.data.id);
     if (!tpaClearance.cleared) {
       res.status(403).json({ error: tpaClearance.message });
+      return;
+    }
+
+    const billingClearance = await checkBillingClearanceForDischarge(params.data.id);
+    if (!billingClearance.cleared) {
+      res.status(403).json({ error: billingClearance.message });
       return;
     }
 

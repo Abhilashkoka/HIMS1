@@ -29,6 +29,7 @@ import Administration from "@/pages/Administration";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
+import IpdAdvanceDeposits from "@/pages/IpdAdvanceDeposits";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -76,6 +77,7 @@ function ProtectedRoutes() {
             <Route path="/ipd" component={IpdModule} />
             <Route path="/ipd/patient/:admissionId" component={IpdPatient} />
             <Route path="/ipd/admissions" component={IpdModule} />
+            <Route path="/ipd/advance-deposits" component={IpdAdvanceDeposits} />
             <Route path="/operation-theater" component={OperationTheater} />
             <Route path="/appointments" component={Appointments} />
             <Route path="/inventory" component={Inventory} />

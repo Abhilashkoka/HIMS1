@@ -56,6 +56,7 @@ import notificationsRouter from "./notifications";
 import tpaIntegrationRouter from "./tpa-integration";
 import billingConfigRouter from "./billing-config";
 import billingEngineRouter from "./billing-engine";
+import ipdAdvanceDepositsRouter from "./ipd-advance-deposits";
 
 const router: IRouter = Router();
 
@@ -116,5 +117,6 @@ router.use(notificationsRouter);
 router.use(tpaIntegrationRouter);
 router.use(billingConfigRouter);
 router.use(billingEngineRouter);
+router.use(ipdAdvanceDepositsRouter);
 
 export default router;

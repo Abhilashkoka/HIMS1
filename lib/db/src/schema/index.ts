@@ -25,3 +25,4 @@ export * from "./government-schemes";
 export * from "./fraud-audit";
 export * from "./billing-config";
 export * from "./billing-engine";
+export * from "./ipd-advance-deposits";

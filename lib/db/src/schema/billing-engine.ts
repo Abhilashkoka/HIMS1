@@ -56,7 +56,7 @@ export const paymentReceiptsTable = pgTable("payment_receipts", {
   orgId: integer("org_id").notNull().default(1),
   branchId: integer("branch_id"),
   receiptNumber: varchar("receipt_number", { length: 40 }).notNull(),
-  billId: integer("bill_id").notNull().references(() => patientBillsTable.id),
+  billId: integer("bill_id").references(() => patientBillsTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   receiptDate: timestamp("receipt_date", { withTimezone: true }).notNull().defaultNow(),
   paymentMode: varchar("payment_mode", { length: 30 }).notNull(),
