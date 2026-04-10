@@ -16,6 +16,7 @@ import {
   UserPlus, ClipboardList, CheckCircle, XCircle, Clock, Phone, Calendar,
   Stethoscope, Briefcase, ShieldCheck, Heart, ChevronRight, List,
   LayoutList, PlusCircle, CalendarClock, CalendarCheck, ClipboardCheck,
+  Camera, Pen, Lock, PhoneCall, Edit,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -3222,6 +3223,825 @@ function CheckinSafety() {
   );
 }
 
+// ==================== STAGE 6: IMAGE ACQUISITION ====================
+function ImageAcquisition() {
+  const [worklist, setWorklist] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [selectedAcq, setSelectedAcq] = useState<any>(null);
+  const [doseForm, setDoseForm] = useState<any>({});
+  const [contrastForm, setContrastForm] = useState<any>({});
+  const [qualityForm, setQualityForm] = useState<any>({});
+  const [saving, setSaving] = useState(false);
+
+  const loadWorklist = useCallback(async () => {
+    setLoading(true);
+    try {
+      let url = "/radiology/acquisition/worklist?";
+      if (statusFilter) url += `status=${statusFilter}&`;
+      const data = await apiFetch(url);
+      setWorklist(data);
+    } catch (e) { console.error(e); }
+    setLoading(false);
+  }, [statusFilter]);
+
+  useEffect(() => { loadWorklist(); }, [loadWorklist]);
+
+  const loadCheckedInOrders = async () => {
+    try {
+      const data = await apiFetch("/radiology/orders?status=checked_in");
+      return data.orders || data;
+    } catch { return []; }
+  };
+
+  const startAcquisition = async (orderId: number) => {
+    try {
+      const acq = await apiFetch("/radiology/acquisition/start", { method: "POST", body: JSON.stringify({ order_id: orderId }) });
+      await loadWorklist();
+      setSelectedAcq(acq);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const openAcquisition = async (id: number) => {
+    try {
+      const acq = await apiFetch(`/radiology/acquisition/${id}`);
+      setSelectedAcq(acq);
+      setDoseForm({ kvp: acq.kvp || "", ma: acq.ma || "", exposure_time_ms: acq.exposure_time_ms || "", ctdi_vol: acq.ctdi_vol || "", dlp: acq.dlp || "", dap: acq.dap || "", effective_dose_msv: acq.effective_dose_msv || "", fluoroscopy_time_sec: acq.fluoroscopy_time_sec || "" });
+      setContrastForm({ contrast_given: acq.contrast_given || false, contrast_agent: acq.contrast_agent || "", contrast_volume_ml: acq.contrast_volume_ml || "", contrast_route: acq.contrast_route || "", contrast_batch_number: acq.contrast_batch_number || "", contrast_reaction: acq.contrast_reaction || "none_sel", contrast_reaction_details: acq.contrast_reaction_details || "" });
+      setQualityForm({ number_of_images: acq.number_of_images || "", series_count: acq.series_count || "", image_quality: acq.image_quality || "none_sel", quality_notes: acq.quality_notes || "", laterality: acq.laterality || "", patient_position: acq.patient_position || "", special_notes: acq.special_notes || "" });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const saveAcquisitionData = async () => {
+    if (!selectedAcq) return;
+    setSaving(true);
+    try {
+      const payload: any = {};
+      for (const [k, v] of Object.entries(doseForm)) { if (v !== "" && v !== null) payload[k] = Number(v); }
+      if (contrastForm.contrast_given) {
+        payload.contrast_given = true;
+        if (contrastForm.contrast_agent) payload.contrast_agent = contrastForm.contrast_agent;
+        if (contrastForm.contrast_volume_ml) payload.contrast_volume_ml = Number(contrastForm.contrast_volume_ml);
+        if (contrastForm.contrast_route) payload.contrast_route = contrastForm.contrast_route;
+        if (contrastForm.contrast_batch_number) payload.contrast_batch_number = contrastForm.contrast_batch_number;
+        if (contrastForm.contrast_reaction && contrastForm.contrast_reaction !== "none_sel") payload.contrast_reaction = contrastForm.contrast_reaction;
+        if (contrastForm.contrast_reaction_details) payload.contrast_reaction_details = contrastForm.contrast_reaction_details;
+      } else { payload.contrast_given = false; }
+      if (qualityForm.number_of_images) payload.number_of_images = Number(qualityForm.number_of_images);
+      if (qualityForm.series_count) payload.series_count = Number(qualityForm.series_count);
+      if (qualityForm.image_quality && qualityForm.image_quality !== "none_sel") payload.image_quality = qualityForm.image_quality;
+      if (qualityForm.quality_notes) payload.quality_notes = qualityForm.quality_notes;
+      if (qualityForm.laterality) payload.laterality = qualityForm.laterality;
+      if (qualityForm.patient_position) payload.patient_position = qualityForm.patient_position;
+      if (qualityForm.special_notes) payload.special_notes = qualityForm.special_notes;
+
+      const updated = await apiFetch(`/radiology/acquisition/${selectedAcq.id}`, { method: "PATCH", body: JSON.stringify(payload) });
+      setSelectedAcq({ ...selectedAcq, ...updated });
+    } catch (e: any) { alert(e.message); }
+    setSaving(false);
+  };
+
+  const completeAcquisition = async () => {
+    if (!selectedAcq) return;
+    if (!confirm("Complete image acquisition? This will move the study to the reporting worklist.")) return;
+    try {
+      await apiFetch(`/radiology/acquisition/${selectedAcq.id}/complete`, { method: "POST" });
+      setSelectedAcq(null);
+      await loadWorklist();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const [pendingOrders, setPendingOrders] = useState<any[]>([]);
+  const [showPending, setShowPending] = useState(false);
+
+  const loadPendingOrders = async () => {
+    const orders = await loadCheckedInOrders();
+    setPendingOrders(orders);
+    setShowPending(true);
+  };
+
+  if (selectedAcq) {
+    const a = selectedAcq;
+    const isCT = a.modality === "CT" || a.modality === "PET_CT";
+    const isXray = a.modality === "X-ray" || a.modality === "portable_X-ray";
+    const isFluoro = a.modality === "fluoroscopy" || a.modality === "C_arm";
+    const showDose = isCT || isXray || isFluoro;
+
+    return (
+      <div className="space-y-4">
+        <Button variant="ghost" size="sm" onClick={() => { setSelectedAcq(null); loadWorklist(); }}><ArrowLeft className="w-4 h-4 mr-1" />Back to Worklist</Button>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Patient & Order</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-2">
+              <p className="font-semibold text-base">{a.first_name} {a.last_name}</p>
+              <div className="flex justify-between"><span className="text-gray-500">MRN</span><span>{a.mrn}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Order</span><span className="font-mono text-xs">{a.order_number}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Accession</span><span className="font-mono text-xs">{a.accession_number}</span></div>
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Investigation</span><span>{a.investigation_name}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Modality</span><Badge variant="outline">{a.modality || a.order_modality}</Badge></div>
+              {a.urgency === "stat" && <Badge className="bg-red-600 text-white">STAT</Badge>}
+              {a.contrast_required && <Badge className="bg-amber-100 text-amber-800 border-amber-300">Contrast Required</Badge>}
+              {a.allergies && <div className="bg-red-50 p-2 rounded text-xs text-red-700">Allergies: {a.allergies}</div>}
+              {a.special_instructions && <div className="bg-amber-50 p-2 rounded text-xs text-amber-700">{a.special_instructions}</div>}
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Status</span><Badge className={a.status === "completed" ? "bg-green-100 text-green-800" : a.status === "in_progress" ? "bg-blue-100 text-blue-800" : "bg-gray-100"}>{a.status}</Badge></div>
+              {a.technologist_name && <div className="flex justify-between"><span className="text-gray-500">Technologist</span><span>{a.technologist_name}</span></div>}
+            </CardContent>
+          </Card>
+
+          <div className="lg:col-span-2 space-y-4">
+            {showDose && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Radiation Dose Recording</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {isCT && (<>
+                      <div><Label className="text-xs">CTDIvol (mGy)</Label><Input type="number" value={doseForm.ctdi_vol} onChange={e => setDoseForm({...doseForm, ctdi_vol: e.target.value})} /></div>
+                      <div><Label className="text-xs">DLP (mGy.cm)</Label><Input type="number" value={doseForm.dlp} onChange={e => setDoseForm({...doseForm, dlp: e.target.value})} /></div>
+                    </>)}
+                    {isXray && (<>
+                      <div><Label className="text-xs">kVp</Label><Input type="number" value={doseForm.kvp} onChange={e => setDoseForm({...doseForm, kvp: e.target.value})} /></div>
+                      <div><Label className="text-xs">mA</Label><Input type="number" value={doseForm.ma} onChange={e => setDoseForm({...doseForm, ma: e.target.value})} /></div>
+                      <div><Label className="text-xs">Exposure (ms)</Label><Input type="number" value={doseForm.exposure_time_ms} onChange={e => setDoseForm({...doseForm, exposure_time_ms: e.target.value})} /></div>
+                      <div><Label className="text-xs">DAP</Label><Input type="number" value={doseForm.dap} onChange={e => setDoseForm({...doseForm, dap: e.target.value})} /></div>
+                    </>)}
+                    {isFluoro && (
+                      <div><Label className="text-xs">Fluoroscopy Time (s)</Label><Input type="number" value={doseForm.fluoroscopy_time_sec} onChange={e => setDoseForm({...doseForm, fluoroscopy_time_sec: e.target.value})} /></div>
+                    )}
+                    <div><Label className="text-xs">Effective Dose (mSv)</Label><Input type="number" value={doseForm.effective_dose_msv} onChange={e => setDoseForm({...doseForm, effective_dose_msv: e.target.value})} /></div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {a.contrast_required && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Contrast Administration</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="flex items-center gap-2 mb-3">
+                    <Switch checked={contrastForm.contrast_given} onCheckedChange={v => setContrastForm({...contrastForm, contrast_given: v})} />
+                    <Label>Contrast Administered</Label>
+                  </div>
+                  {contrastForm.contrast_given && (
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                      <div><Label className="text-xs">Agent</Label><Input value={contrastForm.contrast_agent} onChange={e => setContrastForm({...contrastForm, contrast_agent: e.target.value})} /></div>
+                      <div><Label className="text-xs">Volume (ml)</Label><Input type="number" value={contrastForm.contrast_volume_ml} onChange={e => setContrastForm({...contrastForm, contrast_volume_ml: e.target.value})} /></div>
+                      <div><Label className="text-xs">Route</Label>
+                        <Select value={contrastForm.contrast_route || "none_sel"} onValueChange={v => setContrastForm({...contrastForm, contrast_route: v === "none_sel" ? "" : v})}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none_sel">Select route</SelectItem>
+                            <SelectItem value="IV">IV</SelectItem>
+                            <SelectItem value="oral">Oral</SelectItem>
+                            <SelectItem value="rectal">Rectal</SelectItem>
+                            <SelectItem value="intra-articular">Intra-articular</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div><Label className="text-xs">Batch Number</Label><Input value={contrastForm.contrast_batch_number} onChange={e => setContrastForm({...contrastForm, contrast_batch_number: e.target.value})} /></div>
+                      <div><Label className="text-xs">Reaction</Label>
+                        <Select value={contrastForm.contrast_reaction || "none_sel"} onValueChange={v => setContrastForm({...contrastForm, contrast_reaction: v})}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none_sel">No reaction</SelectItem>
+                            <SelectItem value="mild">Mild</SelectItem>
+                            <SelectItem value="moderate">Moderate</SelectItem>
+                            <SelectItem value="severe">Severe</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {contrastForm.contrast_reaction && contrastForm.contrast_reaction !== "none_sel" && (
+                        <div className="col-span-full"><Label className="text-xs">Reaction Details</Label><Textarea value={contrastForm.contrast_reaction_details} onChange={e => setContrastForm({...contrastForm, contrast_reaction_details: e.target.value})} rows={2} /></div>
+                      )}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Image Quality & Details</CardTitle></CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div><Label className="text-xs">Number of Images</Label><Input type="number" value={qualityForm.number_of_images} onChange={e => setQualityForm({...qualityForm, number_of_images: e.target.value})} /></div>
+                  <div><Label className="text-xs">Series Count</Label><Input type="number" value={qualityForm.series_count} onChange={e => setQualityForm({...qualityForm, series_count: e.target.value})} /></div>
+                  <div><Label className="text-xs">Image Quality</Label>
+                    <Select value={qualityForm.image_quality || "none_sel"} onValueChange={v => setQualityForm({...qualityForm, image_quality: v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none_sel">Select quality</SelectItem>
+                        <SelectItem value="optimal">Optimal</SelectItem>
+                        <SelectItem value="acceptable">Acceptable</SelectItem>
+                        <SelectItem value="suboptimal">Suboptimal</SelectItem>
+                        <SelectItem value="repeat_needed">Repeat Needed</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div><Label className="text-xs">Laterality</Label>
+                    <Select value={qualityForm.laterality || "none_sel"} onValueChange={v => setQualityForm({...qualityForm, laterality: v === "none_sel" ? "" : v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none_sel">N/A</SelectItem>
+                        <SelectItem value="left">Left</SelectItem>
+                        <SelectItem value="right">Right</SelectItem>
+                        <SelectItem value="bilateral">Bilateral</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div><Label className="text-xs">Patient Position</Label><Input value={qualityForm.patient_position} onChange={e => setQualityForm({...qualityForm, patient_position: e.target.value})} placeholder="e.g. Supine" /></div>
+                  <div className="col-span-full"><Label className="text-xs">Quality Notes</Label><Textarea value={qualityForm.quality_notes} onChange={e => setQualityForm({...qualityForm, quality_notes: e.target.value})} rows={2} /></div>
+                  <div className="col-span-full"><Label className="text-xs">Special Notes</Label><Textarea value={qualityForm.special_notes} onChange={e => setQualityForm({...qualityForm, special_notes: e.target.value})} rows={2} /></div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="flex gap-2 justify-end">
+              <Button onClick={saveAcquisitionData} disabled={saving || a.status === "completed"}>
+                <Save className="w-4 h-4 mr-1" />{saving ? "Saving..." : "Save"}
+              </Button>
+              {a.status === "in_progress" && (
+                <Button onClick={completeAcquisition} className="bg-green-600 hover:bg-green-700">
+                  <CheckCircle className="w-4 h-4 mr-1" />Complete Acquisition
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Technologist Worklist</h2>
+        <div className="flex gap-2">
+          <Select value={statusFilter || "none_sel"} onValueChange={v => setStatusFilter(v === "none_sel" ? "" : v)}>
+            <SelectTrigger className="w-[140px]"><SelectValue placeholder="All Status" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_sel">All Status</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="in_progress">In Progress</SelectItem>
+              <SelectItem value="completed">Completed</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant="outline" size="sm" onClick={loadPendingOrders}><Plus className="w-4 h-4 mr-1" />Start New</Button>
+          <Button variant="outline" size="sm" onClick={loadWorklist}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+        </div>
+      </div>
+
+      {showPending && pendingOrders.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Checked-in Orders Ready for Acquisition</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {pendingOrders.map((o: any) => (
+                <div key={o.id} className="flex items-center justify-between p-2 border rounded text-sm">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-xs">{o.order_number}</span>
+                    <span>{o.first_name ? `${o.first_name} ${o.last_name}` : `Patient #${o.patient_id}`}</span>
+                    <Badge variant="outline">{o.modality}</Badge>
+                    <span className="text-gray-500">{o.investigation_name}</span>
+                  </div>
+                  <Button size="sm" onClick={() => { startAcquisition(o.id); setShowPending(false); }}>
+                    <Camera className="w-3.5 h-3.5 mr-1" />Start
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+      {showPending && pendingOrders.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-500">No checked-in orders pending acquisition.</CardContent></Card>
+      )}
+
+      <Card>
+        <CardContent className="p-0">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b bg-gray-50">
+              <th className="p-3 text-left font-medium">Started</th>
+              <th className="p-3 text-left font-medium">Patient</th>
+              <th className="p-3 text-left font-medium">Order #</th>
+              <th className="p-3 text-left font-medium">Investigation</th>
+              <th className="p-3 text-left font-medium">Modality</th>
+              <th className="p-3 text-left font-medium">Technologist</th>
+              <th className="p-3 text-left font-medium">Status</th>
+              <th className="p-3 text-left font-medium">Actions</th>
+            </tr></thead>
+            <tbody>
+              {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">Loading...</td></tr>}
+              {!loading && worklist.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-gray-500">No acquisitions found.</td></tr>}
+              {worklist.map((a: any) => (
+                <tr key={a.id} className="border-b hover:bg-gray-50">
+                  <td className="p-3 text-xs">{a.started_at ? new Date(a.started_at).toLocaleString() : "-"}</td>
+                  <td className="p-3 font-medium">{a.first_name} {a.last_name}<br/><span className="text-xs text-gray-500">{a.mrn}</span></td>
+                  <td className="p-3 font-mono text-xs">{a.order_number}</td>
+                  <td className="p-3">{a.investigation_name}</td>
+                  <td className="p-3"><Badge variant="outline">{a.modality}</Badge></td>
+                  <td className="p-3 text-xs">{a.technologist_name}</td>
+                  <td className="p-3"><Badge className={a.status === "completed" ? "bg-green-100 text-green-800" : a.status === "in_progress" ? "bg-blue-100 text-blue-800" : "bg-gray-100"}>{a.status}</Badge></td>
+                  <td className="p-3">
+                    <Button size="sm" variant="outline" onClick={() => openAcquisition(a.id)}>
+                      {a.status === "in_progress" ? <><Edit className="w-3.5 h-3.5 mr-1" />Continue</> : <><Eye className="w-3.5 h-3.5 mr-1" />View</>}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ==================== STAGE 7: RADIOLOGIST REPORTING ====================
+function RadiologistReporting() {
+  const [worklist, setWorklist] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [urgencyFilter, setUrgencyFilter] = useState("");
+  const [selectedReport, setSelectedReport] = useState<any>(null);
+  const [reportForm, setReportForm] = useState<any>({});
+  const [saving, setSaving] = useState(false);
+  const [showCriticalModal, setShowCriticalModal] = useState(false);
+  const [showAmendModal, setShowAmendModal] = useState(false);
+  const [amendForm, setAmendForm] = useState<any>({});
+  const [criticalForm, setCriticalForm] = useState<any>({ notification_type: "patient_call", outcome: "none_sel" });
+  const [templates, setTemplates] = useState<any[]>([]);
+
+  const loadWorklist = useCallback(async () => {
+    setLoading(true);
+    try {
+      let url = "/radiology/reporting/worklist?";
+      if (statusFilter) url += `status=${statusFilter}&`;
+      if (urgencyFilter) url += `urgency=${urgencyFilter}&`;
+      const data = await apiFetch(url);
+      setWorklist(data);
+    } catch (e) { console.error(e); }
+    setLoading(false);
+  }, [statusFilter, urgencyFilter]);
+
+  useEffect(() => { loadWorklist(); }, [loadWorklist]);
+
+  useEffect(() => {
+    apiFetch("/radiology/report-templates").then(setTemplates).catch(() => {});
+  }, []);
+
+  const loadPendingAcquisitions = async () => {
+    try {
+      const data = await apiFetch("/radiology/orders?status=images_acquired");
+      return data.orders || data;
+    } catch { return []; }
+  };
+
+  const startReporting = async (orderId: number) => {
+    try {
+      const report = await apiFetch("/radiology/reporting/start", { method: "POST", body: JSON.stringify({ order_id: orderId }) });
+      openReport(report.id);
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const openReport = async (id: number) => {
+    try {
+      const report = await apiFetch(`/radiology/reports/${id}`);
+      setSelectedReport(report);
+      setReportForm({
+        technique: report.technique || "",
+        comparison: report.comparison || "",
+        findings: report.findings || "",
+        impression: report.impression || "",
+        recommendations: report.recommendations || "",
+        is_critical: report.is_critical || false,
+        critical_finding_description: report.critical_finding_description || "",
+        is_abnormal: report.is_abnormal || false,
+      });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const saveReport = async (newStatus?: string) => {
+    if (!selectedReport) return;
+    setSaving(true);
+    try {
+      const payload: any = { ...reportForm };
+      if (newStatus) payload.status = newStatus;
+      const updated = await apiFetch(`/radiology/reports/${selectedReport.id}`, { method: "PATCH", body: JSON.stringify(payload) });
+      setSelectedReport({ ...selectedReport, ...updated });
+    } catch (e: any) { alert(e.message); }
+    setSaving(false);
+  };
+
+  const finalizeReport = async () => {
+    if (!selectedReport) return;
+    if (!reportForm.findings || !reportForm.impression) { alert("Findings and impression are required."); return; }
+    if (!confirm("Finalize this report? It will become immutable. Any future changes will require an amendment.")) return;
+    try {
+      await saveReport();
+      const result = await apiFetch(`/radiology/reports/${selectedReport.id}/finalize`, { method: "POST" });
+      setSelectedReport({ ...selectedReport, ...result });
+      await loadWorklist();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const submitCriticalNotification = async () => {
+    if (!selectedReport || criticalForm.outcome === "none_sel") return;
+    try {
+      await apiFetch("/radiology/critical-notifications", {
+        method: "POST",
+        body: JSON.stringify({
+          report_id: selectedReport.id,
+          order_id: selectedReport.order_id,
+          patient_id: selectedReport.patient_id,
+          ...criticalForm,
+          outcome: criticalForm.outcome === "none_sel" ? null : criticalForm.outcome,
+        }),
+      });
+      const updated = await apiFetch(`/radiology/reports/${selectedReport.id}`);
+      setSelectedReport(updated);
+      setCriticalForm({ notification_type: "patient_call", outcome: "none_sel", target_name: "", target_phone: "", notes: "" });
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const submitAmendment = async () => {
+    if (!selectedReport || !amendForm.reason) { alert("Reason is required."); return; }
+    try {
+      const result = await apiFetch(`/radiology/reports/${selectedReport.id}/amend`, {
+        method: "POST",
+        body: JSON.stringify(amendForm),
+      });
+      setSelectedReport({ ...selectedReport, ...result });
+      setShowAmendModal(false);
+      setAmendForm({});
+      await loadWorklist();
+    } catch (e: any) { alert(e.message); }
+  };
+
+  const [pendingOrders, setPendingOrders] = useState<any[]>([]);
+  const [showPending, setShowPending] = useState(false);
+
+  const handleLoadPending = async () => {
+    const orders = await loadPendingAcquisitions();
+    setPendingOrders(orders);
+    setShowPending(true);
+  };
+
+  const applyTemplate = (t: any) => {
+    const data = t.sections || t.template_sections;
+    if (data) {
+      try {
+        const body = typeof data === "string" ? JSON.parse(data) : data;
+        if (Array.isArray(body)) {
+          const findingsSection = body.find((s: any) => s.title?.toLowerCase().includes("finding"));
+          const impressionSection = body.find((s: any) => s.title?.toLowerCase().includes("impression"));
+          setReportForm((prev: any) => ({
+            ...prev,
+            findings: findingsSection?.content || prev.findings,
+            impression: impressionSection?.content || prev.impression,
+          }));
+        } else {
+          setReportForm((prev: any) => ({
+            ...prev,
+            technique: body.technique || prev.technique,
+            findings: body.findings || prev.findings,
+            impression: body.impression || prev.impression,
+            recommendations: body.recommendations || prev.recommendations,
+          }));
+        }
+      } catch { /* ignore parse errors */ }
+    }
+  };
+
+  if (selectedReport) {
+    const r = selectedReport;
+    const isFinal = r.status === "final" || r.status === "amended" || r.status === "addendum";
+    const isWalkin = r.source === "walkin_self" || r.source === "walkin_referral" || r.source === "walkin_corporate" || r.source === "walkin_insurance";
+
+    return (
+      <div className="space-y-4">
+        <Button variant="ghost" size="sm" onClick={() => { setSelectedReport(null); loadWorklist(); }}><ArrowLeft className="w-4 h-4 mr-1" />Back to Worklist</Button>
+
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Patient & Study</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-2">
+              <p className="font-semibold text-base">{r.first_name} {r.last_name}</p>
+              {isWalkin && <Badge className="bg-purple-100 text-purple-800">Walk-in</Badge>}
+              {r.walkin_number && <span className="text-xs text-gray-500 ml-1">{r.walkin_number}</span>}
+              <div className="flex justify-between"><span className="text-gray-500">MRN</span><span>{r.mrn}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Gender</span><span>{r.gender}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">DOB</span><span>{r.date_of_birth ? new Date(r.date_of_birth).toLocaleDateString() : "N/A"}</span></div>
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Order</span><span className="font-mono text-xs">{r.order_number}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Accession</span><span className="font-mono text-xs">{r.accession_number}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Investigation</span><span>{r.investigation_name}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Modality</span><Badge variant="outline">{r.order_modality}</Badge></div>
+              <div className="flex justify-between"><span className="text-gray-500">Urgency</span><Badge className={r.urgency === "stat" ? "bg-red-100 text-red-800" : r.urgency === "urgent" ? "bg-amber-100 text-amber-800" : "bg-gray-100"}>{r.urgency}</Badge></div>
+              {r.clinical_indication && <div><p className="text-gray-500 text-xs">Clinical Indication</p><p className="text-xs mt-1">{r.clinical_indication}</p></div>}
+              {r.referring_doctor_id && <div className="flex justify-between"><span className="text-gray-500">Ref. Doctor ID</span><span className="text-xs">#{r.referring_doctor_id}</span></div>}
+              {r.external_doctor_name && <div className="flex justify-between"><span className="text-gray-500">Ext. Doctor</span><span className="text-xs">{r.external_doctor_name}</span></div>}
+              {r.allergies && <div className="bg-red-50 p-2 rounded text-xs text-red-700">Allergies: {r.allergies}</div>}
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Images</span><span>{r.number_of_images || 0}</span></div>
+              <div className="flex justify-between"><span className="text-gray-500">Quality</span><span>{r.image_quality || "N/A"}</span></div>
+              {r.effective_dose_msv && <div className="flex justify-between"><span className="text-gray-500">Dose</span><span>{r.effective_dose_msv} mSv</span></div>}
+              <Separator />
+              <div className="flex justify-between"><span className="text-gray-500">Status</span>
+                <Badge className={r.status === "final" ? "bg-green-100 text-green-800" : r.status === "amended" ? "bg-amber-100 text-amber-800" : r.status === "draft" ? "bg-blue-100 text-blue-800" : "bg-gray-100"}>{r.status} v{r.version}</Badge>
+              </div>
+              {r.radiologist_name && <div className="flex justify-between"><span className="text-gray-500">Radiologist</span><span className="text-xs">{r.radiologist_name}</span></div>}
+              {r.finalized_at && <div className="flex justify-between"><span className="text-gray-500">Finalized</span><span className="text-xs">{new Date(r.finalized_at).toLocaleString()}</span></div>}
+              {r.tat_minutes != null && <div className="flex justify-between"><span className="text-gray-500">TAT</span><span>{r.tat_minutes} min</span></div>}
+            </CardContent>
+          </Card>
+
+          <div className="lg:col-span-3 space-y-4">
+            {!isFinal && templates.length > 0 && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Apply Template</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="flex flex-wrap gap-2">
+                    {templates.filter((t: any) => t.is_active).map((t: any) => (
+                      <Button key={t.id} variant="outline" size="sm" onClick={() => applyTemplate(t)}>{t.template_name}</Button>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Report</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <div><Label className="text-xs font-medium">Technique</Label>
+                  <Textarea value={reportForm.technique} onChange={e => setReportForm({...reportForm, technique: e.target.value})} rows={2} disabled={isFinal} placeholder="Describe imaging technique..." /></div>
+                <div><Label className="text-xs font-medium">Comparison</Label>
+                  <Input value={reportForm.comparison} onChange={e => setReportForm({...reportForm, comparison: e.target.value})} disabled={isFinal} placeholder="Prior studies for comparison..." /></div>
+                <div><Label className="text-xs font-medium">Findings</Label>
+                  <Textarea value={reportForm.findings} onChange={e => setReportForm({...reportForm, findings: e.target.value})} rows={8} disabled={isFinal} placeholder="Detailed findings..." className="font-mono text-sm" /></div>
+                <div><Label className="text-xs font-medium">Impression</Label>
+                  <Textarea value={reportForm.impression} onChange={e => setReportForm({...reportForm, impression: e.target.value})} rows={4} disabled={isFinal} placeholder="Summary impression..." className="font-mono text-sm" /></div>
+                <div><Label className="text-xs font-medium">Recommendations</Label>
+                  <Textarea value={reportForm.recommendations} onChange={e => setReportForm({...reportForm, recommendations: e.target.value})} rows={2} disabled={isFinal} placeholder="Follow-up recommendations..." /></div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2"><CardTitle className="text-sm">Classification</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-2">
+                    <Switch checked={reportForm.is_abnormal} onCheckedChange={v => setReportForm({...reportForm, is_abnormal: v})} disabled={isFinal} />
+                    <Label>Abnormal</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch checked={reportForm.is_critical} onCheckedChange={v => setReportForm({...reportForm, is_critical: v})} disabled={isFinal} />
+                    <Label className="text-red-700 font-semibold">Critical Finding</Label>
+                  </div>
+                </div>
+                {reportForm.is_critical && (
+                  <div>
+                    <Label className="text-xs">Critical Finding Description</Label>
+                    <Textarea value={reportForm.critical_finding_description} onChange={e => setReportForm({...reportForm, critical_finding_description: e.target.value})} rows={2} disabled={isFinal} placeholder="Describe the critical finding..." />
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {reportForm.is_critical && (
+              <Card className="border-red-200 bg-red-50">
+                <CardHeader className="pb-2"><CardTitle className="text-sm text-red-800">Critical Finding Notifications</CardTitle></CardHeader>
+                <CardContent className="space-y-3">
+                  {r.critical_notification_completed && <Badge className="bg-green-100 text-green-800">Notifications Completed</Badge>}
+                  {!r.critical_notification_completed && !isFinal && <p className="text-xs text-red-700">Critical finding notifications must be completed before finalization.</p>}
+
+                  {(r.critical_notifications || []).length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium">Notification Log:</p>
+                      {(r.critical_notifications || []).map((n: any) => (
+                        <div key={n.id} className="bg-white p-2 rounded border text-xs">
+                          <div className="flex justify-between">
+                            <Badge variant="outline">{n.notification_type}</Badge>
+                            <Badge className={n.outcome === "acknowledged" ? "bg-green-100 text-green-800" : n.outcome === "no_answer" ? "bg-red-100 text-red-800" : "bg-gray-100"}>{n.outcome}</Badge>
+                          </div>
+                          <p className="mt-1">To: {n.target_name} {n.target_phone && `(${n.target_phone})`}</p>
+                          <p className="text-gray-500">Attempt #{n.attempt_number} at {new Date(n.attempted_at).toLocaleString()}</p>
+                          {n.notes && <p className="text-gray-600 mt-1">{n.notes}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!isFinal && (
+                    <div className="border-t pt-3 space-y-2">
+                      <p className="text-xs font-medium">Log New Notification:</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div><Label className="text-xs">Type</Label>
+                          <Select value={criticalForm.notification_type} onValueChange={v => setCriticalForm({...criticalForm, notification_type: v})}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="patient_call">Patient Call</SelectItem>
+                              <SelectItem value="doctor_call">Doctor Call</SelectItem>
+                              <SelectItem value="escalation_incharge">Escalation (In-charge)</SelectItem>
+                              <SelectItem value="escalation_head">Escalation (Dept Head)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div><Label className="text-xs">Outcome</Label>
+                          <Select value={criticalForm.outcome || "none_sel"} onValueChange={v => setCriticalForm({...criticalForm, outcome: v})}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none_sel">Select outcome</SelectItem>
+                              <SelectItem value="acknowledged">Acknowledged</SelectItem>
+                              <SelectItem value="no_answer">No Answer</SelectItem>
+                              <SelectItem value="voicemail">Voicemail</SelectItem>
+                              <SelectItem value="callback_requested">Callback Requested</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div><Label className="text-xs">Name</Label>
+                          <Input value={criticalForm.target_name || ""} onChange={e => setCriticalForm({...criticalForm, target_name: e.target.value})} placeholder={criticalForm.notification_type === "patient_call" ? (r.first_name + " " + r.last_name) : (r.external_doctor_name || "")} /></div>
+                        <div><Label className="text-xs">Phone</Label>
+                          <Input value={criticalForm.target_phone || ""} onChange={e => setCriticalForm({...criticalForm, target_phone: e.target.value})} placeholder={r.phone || ""} /></div>
+                      </div>
+                      <div><Label className="text-xs">Notes</Label><Textarea value={criticalForm.notes || ""} onChange={e => setCriticalForm({...criticalForm, notes: e.target.value})} rows={2} /></div>
+                      <Button size="sm" onClick={submitCriticalNotification} disabled={criticalForm.outcome === "none_sel"}>
+                        <PhoneCall className="w-3.5 h-3.5 mr-1" />Log Notification
+                      </Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {r.amendments && r.amendments.length > 0 && (
+              <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Amendment History</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  {r.amendments.map((am: any) => (
+                    <div key={am.id} className="border rounded p-3 text-sm">
+                      <div className="flex justify-between mb-1">
+                        <Badge variant="outline">Amendment #{am.amendment_number}</Badge>
+                        <span className="text-xs text-gray-500">{new Date(am.finalized_at || am.created_at).toLocaleString()} by {am.amended_by_name}</span>
+                      </div>
+                      <p className="text-xs"><strong>Reason:</strong> {am.reason}</p>
+                      {am.new_findings !== am.previous_findings && <p className="text-xs mt-1"><strong>Updated Findings:</strong> {am.new_findings}</p>}
+                      {am.new_impression !== am.previous_impression && <p className="text-xs mt-1"><strong>Updated Impression:</strong> {am.new_impression}</p>}
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="flex gap-2 justify-end">
+              {!isFinal && (
+                <>
+                  <Button variant="outline" onClick={() => saveReport("draft")} disabled={saving}>
+                    <Save className="w-4 h-4 mr-1" />{saving ? "Saving..." : "Save Draft"}
+                  </Button>
+                  <Button onClick={finalizeReport} className="bg-green-600 hover:bg-green-700" disabled={saving || (reportForm.is_critical && !r.critical_notification_completed)}>
+                    <Lock className="w-4 h-4 mr-1" />Finalize Report
+                  </Button>
+                </>
+              )}
+              {isFinal && (
+                <Button variant="outline" onClick={() => {
+                  setAmendForm({ reason: "", new_findings: reportForm.findings, new_impression: reportForm.impression, new_recommendations: reportForm.recommendations });
+                  setShowAmendModal(true);
+                }}><Edit className="w-4 h-4 mr-1" />Create Amendment</Button>
+              )}
+            </div>
+
+            {showAmendModal && (
+              <Card className="border-amber-200 bg-amber-50">
+                <CardHeader className="pb-2"><CardTitle className="text-sm">Create Amendment</CardTitle></CardHeader>
+                <CardContent className="space-y-3">
+                  <div><Label className="text-xs font-medium">Reason for Amendment *</Label>
+                    <Textarea value={amendForm.reason || ""} onChange={e => setAmendForm({...amendForm, reason: e.target.value})} rows={2} /></div>
+                  <div><Label className="text-xs font-medium">Updated Findings</Label>
+                    <Textarea value={amendForm.new_findings || ""} onChange={e => setAmendForm({...amendForm, new_findings: e.target.value})} rows={4} className="font-mono text-sm" /></div>
+                  <div><Label className="text-xs font-medium">Updated Impression</Label>
+                    <Textarea value={amendForm.new_impression || ""} onChange={e => setAmendForm({...amendForm, new_impression: e.target.value})} rows={3} className="font-mono text-sm" /></div>
+                  <div><Label className="text-xs font-medium">Updated Recommendations</Label>
+                    <Textarea value={amendForm.new_recommendations || ""} onChange={e => setAmendForm({...amendForm, new_recommendations: e.target.value})} rows={2} /></div>
+                  <div className="flex gap-2 justify-end">
+                    <Button variant="outline" onClick={() => setShowAmendModal(false)}>Cancel</Button>
+                    <Button onClick={submitAmendment} disabled={!amendForm.reason}><Save className="w-4 h-4 mr-1" />Submit Amendment</Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Radiologist Reporting Worklist</h2>
+        <div className="flex gap-2">
+          <Select value={statusFilter || "none_sel"} onValueChange={v => setStatusFilter(v === "none_sel" ? "" : v)}>
+            <SelectTrigger className="w-[130px]"><SelectValue placeholder="All Status" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_sel">All Status</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="in_progress">In Progress</SelectItem>
+              <SelectItem value="draft">Draft</SelectItem>
+              <SelectItem value="final">Finalized</SelectItem>
+              <SelectItem value="amended">Amended</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={urgencyFilter || "none_sel"} onValueChange={v => setUrgencyFilter(v === "none_sel" ? "" : v)}>
+            <SelectTrigger className="w-[130px]"><SelectValue placeholder="All Urgency" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none_sel">All Urgency</SelectItem>
+              <SelectItem value="stat">STAT</SelectItem>
+              <SelectItem value="urgent">Urgent</SelectItem>
+              <SelectItem value="routine">Routine</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant="outline" size="sm" onClick={handleLoadPending}><Plus className="w-4 h-4 mr-1" />Start New</Button>
+          <Button variant="outline" size="sm" onClick={loadWorklist}><RefreshCw className="w-4 h-4 mr-1" />Refresh</Button>
+        </div>
+      </div>
+
+      {showPending && pendingOrders.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Studies Ready for Reporting</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {pendingOrders.map((o: any) => (
+                <div key={o.id} className="flex items-center justify-between p-2 border rounded text-sm">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-xs">{o.order_number}</span>
+                    <span>{o.first_name ? `${o.first_name} ${o.last_name}` : `Patient #${o.patient_id}`}</span>
+                    <Badge variant="outline">{o.modality}</Badge>
+                    <span className="text-gray-500">{o.investigation_name}</span>
+                    {o.urgency === "stat" && <Badge className="bg-red-100 text-red-800">STAT</Badge>}
+                  </div>
+                  <Button size="sm" onClick={() => { startReporting(o.id); setShowPending(false); }}>
+                    <Pen className="w-3.5 h-3.5 mr-1" />Report
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+      {showPending && pendingOrders.length === 0 && (
+        <Card><CardContent className="py-6 text-center text-sm text-gray-500">No studies ready for reporting.</CardContent></Card>
+      )}
+
+      <Card>
+        <CardContent className="p-0">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b bg-gray-50">
+              <th className="p-3 text-left font-medium">Started</th>
+              <th className="p-3 text-left font-medium">Patient</th>
+              <th className="p-3 text-left font-medium">Order</th>
+              <th className="p-3 text-left font-medium">Investigation</th>
+              <th className="p-3 text-left font-medium">Urgency</th>
+              <th className="p-3 text-left font-medium">Radiologist</th>
+              <th className="p-3 text-left font-medium">Status</th>
+              <th className="p-3 text-left font-medium">TAT</th>
+              <th className="p-3 text-left font-medium">Actions</th>
+            </tr></thead>
+            <tbody>
+              {loading && <tr><td colSpan={9} className="p-6 text-center text-gray-500">Loading...</td></tr>}
+              {!loading && worklist.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-gray-500">No reports found.</td></tr>}
+              {worklist.map((r: any) => (
+                <tr key={r.id} className={`border-b hover:bg-gray-50 ${r.is_critical ? "bg-red-50" : ""}`}>
+                  <td className="p-3 text-xs">{r.started_at ? new Date(r.started_at).toLocaleString() : "-"}</td>
+                  <td className="p-3 font-medium">{r.first_name} {r.last_name}<br/><span className="text-xs text-gray-500">{r.mrn}</span></td>
+                  <td className="p-3 font-mono text-xs">{r.order_number}</td>
+                  <td className="p-3">{r.investigation_name}</td>
+                  <td className="p-3"><Badge className={r.urgency === "stat" ? "bg-red-100 text-red-800" : r.urgency === "urgent" ? "bg-amber-100 text-amber-800" : "bg-gray-100"}>{r.urgency}</Badge></td>
+                  <td className="p-3 text-xs">{r.radiologist_name}</td>
+                  <td className="p-3">
+                    <Badge className={r.status === "final" ? "bg-green-100 text-green-800" : r.status === "amended" ? "bg-amber-100 text-amber-800" : r.status === "draft" ? "bg-blue-100 text-blue-800" : r.status === "in_progress" ? "bg-cyan-100 text-cyan-800" : "bg-gray-100"}>
+                      {r.status}{r.is_critical ? " [CRITICAL]" : ""}
+                    </Badge>
+                  </td>
+                  <td className="p-3 text-xs">{r.tat_minutes != null ? `${r.tat_minutes}m` : "-"}</td>
+                  <td className="p-3">
+                    <Button size="sm" variant="outline" onClick={() => openReport(r.id)}>
+                      {r.status === "final" || r.status === "amended" ? <><Eye className="w-3.5 h-3.5 mr-1" />View</> : <><Pen className="w-3.5 h-3.5 mr-1" />Edit</>}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export default function Radiology() {
   const [activeTab, setActiveTab] = useState("order-queue");
 
@@ -3242,6 +4062,8 @@ export default function Radiology() {
             <TabsTrigger value="scheduling" className="text-xs"><CalendarClock className="w-3.5 h-3.5 mr-1" />Scheduling</TabsTrigger>
             <TabsTrigger value="appointments" className="text-xs"><CalendarCheck className="w-3.5 h-3.5 mr-1" />Appointments</TabsTrigger>
             <TabsTrigger value="checkin" className="text-xs"><ClipboardCheck className="w-3.5 h-3.5 mr-1" />Check-in</TabsTrigger>
+            <TabsTrigger value="acquisition" className="text-xs"><Camera className="w-3.5 h-3.5 mr-1" />Acquisition</TabsTrigger>
+            <TabsTrigger value="reporting" className="text-xs"><Pen className="w-3.5 h-3.5 mr-1" />Reporting</TabsTrigger>
             <TabsTrigger value="walkin-register" className="text-xs"><UserPlus className="w-3.5 h-3.5 mr-1" />Walk-in Register</TabsTrigger>
             <TabsTrigger value="walkin-list" className="text-xs"><List className="w-3.5 h-3.5 mr-1" />Registrations</TabsTrigger>
             <TabsTrigger value="pending-approvals" className="text-xs"><Clock className="w-3.5 h-3.5 mr-1" />Approvals</TabsTrigger>
@@ -3263,6 +4085,8 @@ export default function Radiology() {
         <TabsContent value="scheduling"><SlotScheduling /></TabsContent>
         <TabsContent value="appointments"><AppointmentList /></TabsContent>
         <TabsContent value="checkin"><CheckinSafety /></TabsContent>
+        <TabsContent value="acquisition"><ImageAcquisition /></TabsContent>
+        <TabsContent value="reporting"><RadiologistReporting /></TabsContent>
         <TabsContent value="walkin-register"><WalkinRegistration /></TabsContent>
         <TabsContent value="walkin-list"><WalkinRegistrationList /></TabsContent>
         <TabsContent value="pending-approvals"><PendingApprovals /></TabsContent>

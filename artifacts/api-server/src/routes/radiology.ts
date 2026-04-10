@@ -1868,4 +1868,378 @@ router.post("/radiology/checkin/:id/complete", requireAuth, async (req: Request,
   }
 });
 
+// ==================== STAGE 6: IMAGE ACQUISITION ====================
+
+router.get("/radiology/acquisition/worklist", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { date, status, modality } = req.query;
+    let query = sql`
+      SELECT a.*,
+             o.order_number, o.accession_number, o.investigation_name, o.modality as order_modality,
+             o.source, o.urgency, o.contrast_required, o.special_instructions, o.clinical_indication,
+             p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth, p.allergies,
+             wr.walkin_number
+      FROM radiology_acquisitions a
+      JOIN radiology_orders o ON o.id = a.order_id
+      JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE 1=1
+    `;
+    if (date) query = sql`${query} AND DATE(a.created_at) = ${date}`;
+    if (status) query = sql`${query} AND a.status = ${status}`;
+    if (modality) query = sql`${query} AND a.modality = ${modality}`;
+    query = sql`${query} ORDER BY CASE a.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, a.created_at DESC`;
+    const result = await db.execute(query);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/acquisition/start", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { order_id } = req.body;
+    const user = (req as any).user;
+
+    const orderRes = await db.execute(sql`SELECT * FROM radiology_orders WHERE id = ${order_id}`);
+    if (!orderRes.rows[0]) return res.status(404).json({ error: "Order not found" });
+    const order: any = orderRes.rows[0];
+
+    const existingRes = await db.execute(sql`SELECT id FROM radiology_acquisitions WHERE order_id = ${order_id} AND status NOT IN ('cancelled','quality_rejected')`);
+    if (existingRes.rows.length > 0) return res.status(400).json({ error: "Acquisition already exists for this order" });
+
+    const checkinRes = await db.execute(sql`SELECT id FROM radiology_checkins WHERE order_id = ${order_id} AND checkin_status = 'completed' ORDER BY id DESC LIMIT 1`);
+    const apptRes = await db.execute(sql`SELECT id FROM radiology_appointments WHERE order_id = ${order_id} ORDER BY id DESC LIMIT 1`);
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_acquisitions (order_id, patient_id, checkin_id, appointment_id, technologist_id, technologist_name, modality, investigation_name, status, started_at)
+      VALUES (${order_id}, ${order.patient_id}, ${checkinRes.rows[0]?.id || null}, ${apptRes.rows[0]?.id || null},
+              ${user?.id || null}, ${user?.full_name || 'Technologist'}, ${order.modality}, ${order.investigation_name},
+              'in_progress', NOW())
+      RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'in_progress', updated_at = NOW() WHERE id = ${order_id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/radiology/acquisition/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT a.*,
+             o.order_number, o.accession_number, o.investigation_name, o.modality as order_modality,
+             o.source, o.urgency, o.contrast_required, o.special_instructions, o.clinical_indication,
+             p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth, p.allergies,
+             wr.walkin_number
+      FROM radiology_acquisitions a
+      JOIN radiology_orders o ON o.id = a.order_id
+      JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE a.id = ${parseInt(id)}
+    `);
+    if (!result.rows[0]) return res.status(404).json({ error: "Acquisition not found" });
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch("/radiology/acquisition/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const fields = req.body;
+    const setClauses: any[] = [];
+    const allowedFields = [
+      'kvp','ma','exposure_time_ms','ctdi_vol','dlp','dap','effective_dose_msv','fluoroscopy_time_sec',
+      'contrast_given','contrast_agent','contrast_volume_ml','contrast_route','contrast_batch_number',
+      'contrast_expiry','contrast_reaction','contrast_reaction_details',
+      'number_of_images','series_count','image_quality','quality_notes',
+      'laterality','patient_position','special_notes','status'
+    ];
+
+    let updateSql = sql`UPDATE radiology_acquisitions SET updated_at = NOW()`;
+    for (const f of allowedFields) {
+      if (fields[f] !== undefined) {
+        updateSql = sql`${updateSql}, ${sql.raw(f)} = ${fields[f]}`;
+      }
+    }
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    const result = await db.execute(updateSql);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/acquisition/:id/complete", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const acqRes = await db.execute(sql`SELECT * FROM radiology_acquisitions WHERE id = ${parseInt(id)}`);
+    if (!acqRes.rows[0]) return res.status(404).json({ error: "Acquisition not found" });
+    const acq: any = acqRes.rows[0];
+
+    if (acq.status !== 'in_progress') return res.status(400).json({ error: "Acquisition is not in progress" });
+
+    const result = await db.execute(sql`
+      UPDATE radiology_acquisitions SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'images_acquired', updated_at = NOW() WHERE id = ${acq.order_id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== STAGE 7: RADIOLOGIST REPORTING ====================
+
+router.get("/radiology/reporting/worklist", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { status, modality, urgency } = req.query;
+    let query = sql`
+      SELECT r.*,
+             o.order_number, o.accession_number, o.investigation_name, o.modality as order_modality,
+             o.source, o.urgency, o.contrast_required, o.clinical_indication, o.special_instructions,
+             o.external_doctor_name,
+             p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth, p.allergies,
+             a.completed_at as acquisition_completed_at, a.number_of_images, a.image_quality,
+             wr.walkin_number
+      FROM radiology_reports r
+      JOIN radiology_orders o ON o.id = r.order_id
+      JOIN patients p ON p.id = r.patient_id
+      LEFT JOIN radiology_acquisitions a ON a.id = r.acquisition_id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE 1=1
+    `;
+    if (status) query = sql`${query} AND r.status = ${status}`;
+    if (modality) query = sql`${query} AND o.modality = ${modality}`;
+    if (urgency) query = sql`${query} AND o.urgency = ${urgency}`;
+    query = sql`${query} ORDER BY
+      CASE o.urgency WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 WHEN 'routine' THEN 2 ELSE 3 END,
+      CASE r.status WHEN 'in_progress' THEN 0 WHEN 'draft' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
+      r.created_at ASC`;
+    const result = await db.execute(query);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/reporting/start", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { order_id } = req.body;
+    const user = (req as any).user;
+
+    const orderRes = await db.execute(sql`SELECT * FROM radiology_orders WHERE id = ${order_id}`);
+    if (!orderRes.rows[0]) return res.status(404).json({ error: "Order not found" });
+    const order: any = orderRes.rows[0];
+
+    const existingRes = await db.execute(sql`SELECT id FROM radiology_reports WHERE order_id = ${order_id} AND status NOT IN ('amended')`);
+    if (existingRes.rows.length > 0) return res.status(400).json({ error: "Report already exists for this order", report_id: existingRes.rows[0].id });
+
+    const acqRes = await db.execute(sql`SELECT id FROM radiology_acquisitions WHERE order_id = ${order_id} AND status = 'completed' ORDER BY id DESC LIMIT 1`);
+
+    const templateRes = await db.execute(sql`
+      SELECT id, template_name, sections FROM report_templates WHERE modality = ${order.modality} AND is_active = true ORDER BY id LIMIT 1
+    `);
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_reports (order_id, patient_id, acquisition_id, radiologist_id, radiologist_name,
+        status, template_id, template_name, clinical_indication, started_at)
+      VALUES (${order_id}, ${order.patient_id}, ${acqRes.rows[0]?.id || null},
+              ${user?.id || null}, ${user?.full_name || 'Radiologist'},
+              'in_progress', ${templateRes.rows[0]?.id || null}, ${templateRes.rows[0]?.template_name || null},
+              ${order.clinical_indication}, NOW())
+      RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'reporting', updated_at = NOW() WHERE id = ${order_id}`);
+    res.json({ ...result.rows[0], template_sections: templateRes.rows[0]?.sections || null });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/radiology/reports/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT r.*,
+             o.order_number, o.accession_number, o.investigation_name, o.modality as order_modality,
+             o.source, o.urgency, o.contrast_required, o.clinical_indication, o.special_instructions,
+             o.external_doctor_name,
+             p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth, p.allergies,
+             a.completed_at as acquisition_completed_at, a.number_of_images, a.image_quality,
+             a.effective_dose_msv, a.contrast_given, a.contrast_agent,
+             wr.walkin_number
+      FROM radiology_reports r
+      JOIN radiology_orders o ON o.id = r.order_id
+      JOIN patients p ON p.id = r.patient_id
+      LEFT JOIN radiology_acquisitions a ON a.id = r.acquisition_id
+      LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
+      WHERE r.id = ${parseInt(id)}
+    `);
+    if (!result.rows[0]) return res.status(404).json({ error: "Report not found" });
+
+    const amendments = await db.execute(sql`SELECT * FROM radiology_report_amendments WHERE report_id = ${parseInt(id)} ORDER BY amendment_number`);
+    const notifications = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE report_id = ${parseInt(id)} ORDER BY attempted_at`);
+
+    res.json({ ...result.rows[0], amendments: amendments.rows, critical_notifications: notifications.rows });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch("/radiology/reports/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const fields = req.body;
+
+    const reportRes = await db.execute(sql`SELECT status FROM radiology_reports WHERE id = ${parseInt(id)}`);
+    if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
+    const report: any = reportRes.rows[0];
+    if (report.status === 'final') return res.status(400).json({ error: "Finalized reports cannot be edited. Use amendment workflow." });
+
+    const allowedFields = ['technique','comparison','findings','impression','recommendations','status',
+      'is_critical','critical_finding_description','is_abnormal','template_id','template_name'];
+
+    let updateSql = sql`UPDATE radiology_reports SET updated_at = NOW()`;
+    for (const f of allowedFields) {
+      if (fields[f] !== undefined) {
+        updateSql = sql`${updateSql}, ${sql.raw(f)} = ${fields[f]}`;
+      }
+    }
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    const result = await db.execute(updateSql);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/reports/:id/finalize", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = (req as any).user;
+
+    const reportRes = await db.execute(sql`
+      SELECT r.*, o.source FROM radiology_reports r
+      JOIN radiology_orders o ON o.id = r.order_id
+      WHERE r.id = ${parseInt(id)}
+    `);
+    if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
+    const report: any = reportRes.rows[0];
+
+    if (report.status === 'final') return res.status(400).json({ error: "Report already finalized" });
+    if (!report.findings || !report.impression) return res.status(400).json({ error: "Findings and impression are required" });
+
+    if (report.is_critical && !report.critical_notification_completed) {
+      return res.status(400).json({ error: "Critical finding notification must be completed before finalization" });
+    }
+
+    const startedAt = report.started_at ? new Date(report.started_at) : new Date();
+    const tat = Math.round((Date.now() - startedAt.getTime()) / 60000);
+
+    const result = await db.execute(sql`
+      UPDATE radiology_reports SET
+        status = 'final', finalized_at = NOW(), finalized_by = ${user?.id || null},
+        tat_minutes = ${tat}, updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+
+    await db.execute(sql`UPDATE radiology_orders SET status = 'reported', updated_at = NOW() WHERE id = ${report.order_id}`);
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/reports/:id/amend", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { reason, new_findings, new_impression, new_recommendations } = req.body;
+    const user = (req as any).user;
+
+    if (!reason) return res.status(400).json({ error: "Amendment reason is required" });
+
+    const reportRes = await db.execute(sql`SELECT * FROM radiology_reports WHERE id = ${parseInt(id)}`);
+    if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
+    const report: any = reportRes.rows[0];
+
+    if (report.status !== 'final' && report.status !== 'amended') {
+      return res.status(400).json({ error: "Only finalized reports can be amended" });
+    }
+
+    const countRes = await db.execute(sql`SELECT COUNT(*)::int as count FROM radiology_report_amendments WHERE report_id = ${parseInt(id)}`);
+    const amendNum = (countRes.rows[0] as any).count + 1;
+
+    await db.execute(sql`
+      INSERT INTO radiology_report_amendments (report_id, order_id, amendment_number, amended_by, amended_by_name,
+        reason, previous_findings, previous_impression, previous_recommendations,
+        new_findings, new_impression, new_recommendations, finalized_at)
+      VALUES (${parseInt(id)}, ${report.order_id}, ${amendNum}, ${user?.id || null}, ${user?.full_name || 'Unknown'},
+        ${reason}, ${report.findings}, ${report.impression}, ${report.recommendations},
+        ${new_findings || report.findings}, ${new_impression || report.impression},
+        ${new_recommendations || report.recommendations}, NOW())
+    `);
+
+    const result = await db.execute(sql`
+      UPDATE radiology_reports SET
+        status = 'amended', version = version + 1,
+        findings = ${new_findings || report.findings},
+        impression = ${new_impression || report.impression},
+        recommendations = ${new_recommendations || report.recommendations},
+        updated_at = NOW()
+      WHERE id = ${parseInt(id)} RETURNING *
+    `);
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/radiology/critical-notifications", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { report_id, order_id, patient_id, notification_type, target_name, target_phone, target_email, attempt_number, outcome, notes } = req.body;
+    const user = (req as any).user;
+
+    const result = await db.execute(sql`
+      INSERT INTO radiology_critical_notifications (report_id, order_id, patient_id, notification_type,
+        target_name, target_phone, target_email, attempt_number, attempted_by, outcome, notes)
+      VALUES (${report_id}, ${order_id}, ${patient_id}, ${notification_type},
+        ${target_name}, ${target_phone || null}, ${target_email || null},
+        ${attempt_number || 1}, ${user?.id || null}, ${outcome}, ${notes || null})
+      RETURNING *
+    `);
+
+    const allNotifs = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE report_id = ${report_id}`);
+    const hasPatientNotif = allNotifs.rows.some((n: any) => n.notification_type === 'patient_call');
+    const hasDoctorNotif = allNotifs.rows.some((n: any) => n.notification_type === 'doctor_call');
+
+    if (hasPatientNotif || hasDoctorNotif) {
+      await db.execute(sql`UPDATE radiology_reports SET critical_notification_completed = true, updated_at = NOW() WHERE id = ${report_id}`);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/radiology/critical-notifications/:orderId", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { orderId } = req.params;
+    const result = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE order_id = ${parseInt(orderId)} ORDER BY attempted_at`);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
