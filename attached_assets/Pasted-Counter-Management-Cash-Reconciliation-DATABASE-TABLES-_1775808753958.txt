@@ -1,0 +1,75 @@
+Counter Management & Cash Reconciliation
+
+DATABASE TABLES:
+- billing_counters (id, org_id, branch_id, counter_name,
+  counter_type: OPD | IPD | discharge | insurance | general | pharmacy_OPD,
+  floor, location_description,
+  is_active: bool)
+
+- cash_shifts (id, org_id, branch_id, counter_id FK,
+  cashier_id FK → users,
+  shift_type: morning | afternoon | evening | night | custom,
+  shift_start, shift_end nullable,
+  opening_cash: decimal,
+  expected_closing_cash: decimal,
+  actual_closing_cash: decimal nullable,
+  cash_variance: decimal nullable,
+  total_cash_collected: decimal,
+  total_upi_collected: decimal,
+  total_card_collected: decimal,
+  total_other_collected: decimal,
+  total_collections: decimal,
+  total_refunds_paid: decimal,
+  net_collections: decimal,
+  status: open | closed | reconciled,
+  supervisor_id FK → users nullable,
+  handover_acknowledged: bool,
+  handover_acknowledged_at nullable,
+  notes text)
+
+- denomination_summary (id, shift_id FK,
+  summary_type: opening | closing,
+  denom_2000: int, denom_500: int, denom_200: int,
+  denom_100: int, denom_50: int, denom_20: int,
+  denom_10: int, denom_5: int, denom_coins: int,
+  total: decimal)
+
+FEATURES:
+- Shift opening:
+  Cashier selects counter → enters opening cash balance
+  Denomination-wise opening entry (optional)
+  Shift record created with status: OPEN
+  All collections during shift linked to this shift_id
+
+- Shift operations:
+  All payments collected during shift linked to shift
+  Real-time collection totals visible to cashier:
+  Cash: ₹X | UPI: ₹X | Card: ₹X | Total: ₹X
+
+- Shift closing:
+  Cashier counts physical cash → enters denomination-wise closing count
+  System calculates:
+  Expected cash = opening_cash + total_cash_collected - total_cash_refunds
+  Actual = entered by cashier
+  Variance = expected - actual
+  If variance > ₹50 (configurable): supervisor approval required before shift close
+  Shift status: CLOSED
+
+- Handover:
+  Shift summary report printed / shown
+  Supervisor (billing_manager) acknowledges handover
+  Cash bag sealed with shift reference number
+  Shift status: RECONCILED
+
+- Multi-counter management:
+  Each counter has independent shifts and cash registers
+  Branch-level consolidated view for billing_manager
+  Counter-wise collection comparison
+
+UI:
+- Shift opening screen: counter selection + denomination entry
+- Cashier workstation header: always shows current shift total 
+  (cash | UPI | card | total) with running tally
+- Shift closing: denomination entry grid with auto-total + variance display
+- Supervisor handover screen: shift summary with approve button
+- Counter dashboard: all counters with shift status and today's collections

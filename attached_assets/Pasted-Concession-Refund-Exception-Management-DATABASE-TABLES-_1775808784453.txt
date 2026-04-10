@@ -1,0 +1,83 @@
+Concession, Refund & Exception Management
+
+DATABASE TABLES:
+- concession_requests (id, org_id, branch_id,
+  bill_id FK, patient_id FK,
+  requested_by FK → users,
+  concession_type: doctor_discretion | bpl | staff | loyalty | 
+                   hardship | management | insurance_writeoff | other,
+  concession_level: bill | line_item,
+  line_item_details JSON nullable,
+  concession_amount: decimal, concession_percent: decimal,
+  justification text,
+  supporting_document_url nullable,
+  status: pending | approved | rejected | applied,
+  reviewed_by FK → users nullable,
+  review_notes text nullable,
+  approved_at nullable)
+
+- refund_requests (id, org_id, branch_id,
+  refund_number AUTO (format: REF/YYYY/BRANCH/NNNN),
+  patient_id FK,
+  refund_type: cancellation | overpayment | discharge_surplus | 
+               insurance_settlement | duplicate_payment | other,
+  original_receipt_ids JSON,
+  original_amount: decimal,
+  refund_amount: decimal,
+  reason text,
+  refund_mode: cash | upi | neft | cheque | store_credit,
+  bank_account_name nullable, bank_account_number nullable,
+  ifsc_code nullable, upi_id nullable,
+  requested_by FK → users,
+  approved_by FK → users nullable,
+  processed_by FK → users nullable,
+  processed_at nullable,
+  collection_acknowledged_by varchar nullable,
+  collection_acknowledged_at nullable,
+  status: requested | approved | processed | collected | unclaimed | cancelled)
+
+- payment_exceptions (id, org_id, branch_id,
+  exception_type: emergency_bypass | stat_bypass | credit_extension | 
+                  deposit_overdraft | insurance_pending,
+  service_type varchar, service_id varchar,
+  patient_id FK, admission_id FK nullable,
+  exception_reason text,
+  granted_by FK → users,
+  payment_deadline nullable,
+  payment_received: bool,
+  payment_received_at nullable,
+  status: active | payment_received | expired | written_off)
+
+FEATURES:
+- Concession workflow:
+  billing_executive raises request with reason + amount
+  If within their limit → auto-approved and applied
+  If above limit → sent to billing_manager for approval
+  billing_manager approves/rejects with comments
+  On approval → bill updated, concession recorded
+  Concession cannot exceed 100% of bill (billing_manager) or 
+  override limit without org_admin approval
+
+- Refund workflow:
+  Any refund request requires billing_manager approval
+  Refund processed → mode selected per patient preference
+  Cash refund: cashier hands over → patient signs acknowledgement
+  UPI/NEFT: processed within 24 hours → UTR recorded
+  Unclaimed cash refunds: after 7 days → SMS reminder sent
+  After 30 days → escalate to billing_manager
+  After 90 days → write-off consideration with org_admin approval
+  Monthly unclaimed refund report
+
+- Payment exception management:
+  For emergency bypass, STAT bypass, insurance pending:
+  Exception granted by billing_manager
+  Payment deadline set
+  Automatic follow-up alerts at deadline
+  If payment received → exception closed
+  If expired → billing_manager decision: extend | write-off | escalate
+
+UI:
+- Concession approval queue: pending requests with approve/reject buttons
+- Refund tracker: all refunds in pipeline with status
+- Exception dashboard: active exceptions with deadline countdown
+- Unclaimed refund list with contact buttons

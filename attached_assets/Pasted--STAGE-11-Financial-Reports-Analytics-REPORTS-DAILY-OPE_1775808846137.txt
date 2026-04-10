@@ -1,0 +1,81 @@
+
+
+## STAGE 11: Financial Reports & Analytics
+
+REPORTS:
+
+DAILY OPERATIONAL REPORTS (auto-generate at day-end):
+1. Daily Collection Report
+   - Counter-wise: cash | UPI | card | insurance | advance | total
+   - Department-wise: OPD | lab | radiology | IPD advance | discharge
+   - Payment mode summary
+   - Shift-wise breakdown
+
+2. Daily Cash Register
+   - Opening balance + collections + refunds paid = expected closing
+   - Actual closing (per cashier entry)
+   - Variance flag
+
+3. Today's IPD Advance Register
+   - All advances received today: patient | admission | amount | mode | receipt
+
+4. Today's Discharge Settlement Report
+   - All discharges: final bill | advance adjusted | balance collected | refund issued
+
+5. Pending Payment Report (Exceptions)
+   - All active payment exceptions with deadlines
+   - STAT bypasses with collection status
+   - Emergency admissions with pending advance
+
+IPD FINANCIAL REPORTS:
+6. Active Admission Deposit Status
+   - All admitted patients: advance balance vs running bill vs utilization %
+   - Deposit exhaustion risk list (utilization >80%)
+
+7. Advance Deposit Ledger (per patient)
+   - All deposit and top-up transactions for an admission
+
+8. Running Bill Summary
+   - All admitted patients with charge-category-wise totals
+
+9. Discharge Pending (Financial Hold)
+   - Patients clinically ready for discharge but pending billing clearance
+
+OPD REPORTS:
+10. Appointment Payment Status Report
+    - Confirmed vs payment-pending vs overdue appointments per day
+
+11. OPD Revenue Report
+    - Doctor-wise consultation revenue
+    - Department-wise OPD service revenue
+
+LAB / RADIOLOGY:
+12. Lab Order Payment Status
+    - Prescribed vs paid vs sample-collected vs reported
+
+13. Radiology Order Payment Status
+    - Prescribed vs paid vs performed vs reported
+
+FINANCIAL SUMMARY:
+14. Revenue by Department (bar chart + table)
+15. Revenue by Payment Mode (pie chart + table)
+16. Monthly Revenue Trend (line chart)
+17. Concession & Waiver Report (by type, by approver, by department)
+18. Refund Report (by type, by mode, status)
+19. Outstanding Dues Report (all partial payments, credit patients)
+20. GST Collection Report (HSN/SAC wise for taxable services)
+
+MANAGEMENT DASHBOARD KPIs:
+- Today's Total Collections
+- Today's IPD Advances
+- Active Admissions | Total Advance | Running Bill | Net Exposure
+- Deposit Exhaustion Alerts Count
+- Pending Payment Exceptions
+- Pending Refunds Count + Amount
+- Month-to-date Revenue vs Last Month
+- Revenue by Department (donut chart)
+
+ALL REPORTS:
+- Date range, branch, department, payment mode, patient category filters
+- Export to Excel and PDF
+- Schedule auto-email to billing_manager and CFO (daily | weekly | monthly)

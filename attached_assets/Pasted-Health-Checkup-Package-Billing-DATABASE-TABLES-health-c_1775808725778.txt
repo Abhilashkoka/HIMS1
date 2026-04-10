@@ -1,0 +1,52 @@
+Health Checkup Package Billing
+
+DATABASE TABLES:
+- health_checkup_bills (id, bill_id FK → patient_bills,
+  package_id FK → health_checkup_packages,
+  patient_id FK, booked_date, scheduled_date,
+  services_unlocked JSON (service_type, service_id, status: unlocked | completed),
+  report_status: pending | partial | complete,
+  report_compiled_at nullable,
+  report_url nullable)
+
+WORKFLOW INTEGRATION:
+STEP 1 — PACKAGE SELECTION:
+  Patient selects health checkup package at reception
+  Package details shown: included tests, consultation, radiology
+  Bill generated for package rate
+  Patient pays → single receipt generated
+
+STEP 2 — AUTO-UNLOCK ALL SERVICES:
+  On payment confirmation:
+  System calls:
+  POST /api/billing/health-checkup/unlock-all/{health_checkup_bill_id}
+  
+  For each included service:
+  → Lab: create lab order with status PAID for each included test
+  → Radiology: create radiology order with status PAID for each investigation
+  → OPD: create appointment with status CONFIRMED for included consultation
+  → All services marked as UNLOCKED simultaneously
+
+STEP 3 — PATIENT FOLLOWS CHECKUP FLOW:
+  Patient follows printed schedule (reception gives checkup sequence)
+  Each department: gate check → PAID → service rendered → marked COMPLETED
+  Progress tracked in health_checkup_bills.services_unlocked
+
+STEP 4 — CONSOLIDATED REPORT:
+  Once all services COMPLETED:
+  System consolidates: all lab reports + radiology reports + doctor notes
+  Compiled PDF report generated
+  Handed to patient + sent via WhatsApp/email
+
+FEATURES:
+- Package bill shows all included services with individual rates and 
+  package price (showing savings)
+- Service completion tracker (checklist of completed vs pending services in package)
+- Report compilation status visible to billing and reception
+- Partial completion: if patient skips a service, remaining services remain unlocked
+  (patient can return same day or within validity period — configurable: 1–7 days)
+
+UI:
+- Package selection screen: package card with included services list + price
+- Checkup progress tracker: visual checklist per patient (shared with patient on display)
+- Report compilation screen: pending reports shown → compile when all done
