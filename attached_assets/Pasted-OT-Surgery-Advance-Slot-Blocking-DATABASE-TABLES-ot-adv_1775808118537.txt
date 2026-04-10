@@ -1,0 +1,79 @@
+OT Surgery Advance & Slot Blocking
+
+DATABASE TABLES:
+- ot_advance_requests (id, org_id, branch_id,
+  patient_id FK, admission_id FK nullable,
+  surgeon_id FK → users, anaesthetist_id FK nullable,
+  procedure_name, cpt_code nullable,
+  ot_id FK, scheduled_date, scheduled_time, expected_duration_mins,
+  surgery_advance_rule_id FK → surgery_advance_rules,
+  estimated_procedure_cost: decimal,
+  advance_required: decimal,
+  advance_received: decimal,
+  advance_deposit_id FK nullable,
+  ot_slot_status: pending_payment | advance_paid | slot_blocked | 
+                  completed | cancelled,
+  cancellation_reason nullable, 
+  cancelled_at nullable,
+  cancellation_policy_applied JSON,
+  refund_amount nullable,
+  refund_status: not_applicable | pending | processed)
+
+WORKFLOW INTEGRATION:
+STEP 1 — SURGERY SCHEDULING:
+  Surgeon schedules surgery in OT module
+  System calls: POST /api/billing/ot/create-advance-request
+  {patient_id, procedure_name, ot_id, scheduled_date, estimated_cost}
+  
+  Billing calculates advance required from surgery_advance_rules:
+  e.g., Appendectomy: 50% of ₹45,000 = ₹22,500 minimum advance
+  
+  OT slot status: PENDING_PAYMENT
+  OT module shows slot as TENTATIVE (not confirmed)
+  SMS to patient: "Surgery scheduled for [date]. 
+   Please deposit ₹[advance_required] at billing counter to confirm OT slot."
+
+STEP 2 — ADVANCE PAYMENT:
+  Patient pays advance at billing counter
+  Advance receipt generated
+  OT slot status: ADVANCE_PAID → SLOT_BLOCKED
+  OT module confirms slot (shows patient name on OT schedule)
+  SMS confirmation: "OT slot confirmed for [date] [time]. 
+   Dr. [surgeon]. Advance: ₹[amount]. Receipt: ADV/XXXX"
+
+STEP 3 — UNPAID OT SLOT:
+  If advance not paid within 48 hours (configurable per procedure):
+  Reminder SMS sent
+  If not paid within 72 hours:
+  OT slot released
+  Surgeon and OT coordinator notified
+  Bed blocking (if done) also cancelled
+
+STEP 4 — CANCELLATION:
+  Patient or hospital cancels surgery
+  System applies cancellation policy based on hours before scheduled time:
+  >48 hours: 100% refund
+  24–48 hours: 75% refund
+  <24 hours: 50% refund (per surgery_advance_rules configuration)
+  Refund amount calculated → refund request created → processed
+
+STEP 5 — POST-SURGERY BILLING:
+  Surgery completed
+  OT charges, implant charges, consumables posted to IPD running bill
+  Surgeon fees, anaesthetist fees added
+  Advance already received adjusted at final discharge settlement
+
+FEATURES:
+- OT advance calculator: enter procedure → auto-show advance required
+- OT schedule integration: unconfirmed (pending payment) vs confirmed 
+  (advance paid) slots clearly differentiated in OT schedule view
+- Cancellation refund calculator: auto-calculate refund per policy
+- Surgeon dashboard: shows which scheduled surgeries have advance confirmed
+  vs pending (so surgeon knows which surgeries are confirmed)
+
+UI:
+- OT slot booking: advance required prominently shown before confirming slot
+- OT schedule view: 
+  CONFIRMED (green — advance paid) | TENTATIVE (yellow — pending payment)
+- Cancellation refund calculator popup
+- Advance tracker: all pending OT advances with payment deadline countdown

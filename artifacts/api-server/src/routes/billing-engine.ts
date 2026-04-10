@@ -1531,4 +1531,367 @@ router.post("/billing/radiology/payment-confirm", requireAuth, async (req: Reque
   }
 });
 
+// ─── OT SURGERY ADVANCE & SLOT BLOCKING ───────────────────────────────
+
+router.post("/billing/ot/create-advance-request", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { patientId, otBookingId, surgeonId, anaesthetistId, procedureName, cptCode, otId, scheduledDate, scheduledTime, expectedDurationMins, estimatedProcedureCost } = req.body;
+    if (!patientId || !surgeonId || !procedureName || !scheduledDate || !estimatedProcedureCost) {
+      res.status(400).json({ error: "patientId, surgeonId, procedureName, scheduledDate, estimatedProcedureCost required" });
+      return;
+    }
+
+    const ruleResult = await db.execute(sql`
+      SELECT id, advance_percent, minimum_advance, cancellation_policy
+      FROM surgery_advance_rules WHERE is_active = true
+      AND LOWER(procedure_name) = LOWER(${procedureName})
+      LIMIT 1
+    `);
+
+    let advancePercent = 50;
+    let minimumAdvance = 0;
+    let ruleId: number | null = null;
+    if (ruleResult.rows.length > 0) {
+      const rule = ruleResult.rows[0] as any;
+      advancePercent = Number(rule.advance_percent);
+      minimumAdvance = Number(rule.minimum_advance);
+      ruleId = rule.id;
+    }
+
+    const cost = Number(estimatedProcedureCost);
+    const calculatedAdvance = Math.max(cost * (advancePercent / 100), minimumAdvance);
+    const paymentDeadline = new Date(scheduledDate);
+    paymentDeadline.setHours(paymentDeadline.getHours() - 48);
+
+    const result = await db.execute(sql`
+      INSERT INTO ot_advance_requests (
+        patient_id, ot_booking_id, surgeon_id, anaesthetist_id,
+        procedure_name, cpt_code, ot_id, scheduled_date, scheduled_time,
+        expected_duration_mins, surgery_advance_rule_id,
+        estimated_procedure_cost, advance_required,
+        ot_slot_status, payment_deadline
+      ) VALUES (
+        ${patientId}, ${otBookingId || null}, ${surgeonId}, ${anaesthetistId || null},
+        ${procedureName}, ${cptCode || null}, ${otId || null}, ${scheduledDate}, ${scheduledTime || null},
+        ${expectedDurationMins || 60}, ${ruleId},
+        ${cost}, ${calculatedAdvance},
+        'pending_payment', ${paymentDeadline.toISOString()}
+      )
+      RETURNING *
+    `);
+
+    if (otBookingId) {
+      await db.execute(sql`
+        UPDATE ot_bookings SET status = 'tentative' WHERE id = ${otBookingId}
+      `).catch(() => {});
+    }
+
+    res.json({ success: true, advanceRequest: result.rows[0], advanceRequired: calculatedAdvance });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ot/pending-advances", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT oar.*,
+        p.first_name || ' ' || p.last_name AS patient_name,
+        p.mrn,
+        d.first_name || ' ' || d.last_name AS surgeon_name,
+        r.name AS ot_room_name
+      FROM ot_advance_requests oar
+      JOIN patients p ON p.id = oar.patient_id
+      LEFT JOIN doctors d ON d.id = oar.surgeon_id
+      LEFT JOIN ot_rooms r ON r.id = oar.ot_id
+      WHERE oar.ot_slot_status IN ('pending_payment', 'advance_paid')
+      ORDER BY oar.scheduled_date ASC, oar.scheduled_time ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ot/overdue-advances", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT oar.*,
+        p.first_name || ' ' || p.last_name AS patient_name,
+        p.mrn,
+        d.first_name || ' ' || d.last_name AS surgeon_name
+      FROM ot_advance_requests oar
+      JOIN patients p ON p.id = oar.patient_id
+      LEFT JOIN doctors d ON d.id = oar.surgeon_id
+      WHERE oar.ot_slot_status = 'pending_payment'
+        AND oar.payment_deadline < NOW()
+      ORDER BY oar.payment_deadline ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ot/all-requests", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT oar.*,
+        p.first_name || ' ' || p.last_name AS patient_name,
+        p.mrn,
+        d.first_name || ' ' || d.last_name AS surgeon_name,
+        r.name AS ot_room_name
+      FROM ot_advance_requests oar
+      JOIN patients p ON p.id = oar.patient_id
+      LEFT JOIN doctors d ON d.id = oar.surgeon_id
+      LEFT JOIN ot_rooms r ON r.id = oar.ot_id
+      ORDER BY oar.created_at DESC
+      LIMIT 200
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ot/advance/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const result = await db.execute(sql`
+      SELECT oar.*,
+        p.first_name || ' ' || p.last_name AS patient_name,
+        p.mrn,
+        d.first_name || ' ' || d.last_name AS surgeon_name,
+        r.name AS ot_room_name
+      FROM ot_advance_requests oar
+      JOIN patients p ON p.id = oar.patient_id
+      LEFT JOIN doctors d ON d.id = oar.surgeon_id
+      LEFT JOIN ot_rooms r ON r.id = oar.ot_id
+      WHERE oar.id = ${id}
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Advance request not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/ot/pay-advance", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { advanceRequestId, amountPaid, paymentMethod, referenceNumber } = req.body;
+    if (!advanceRequestId || !amountPaid) {
+      res.status(400).json({ error: "advanceRequestId and amountPaid required" });
+      return;
+    }
+
+    const adv = await db.execute(sql`SELECT * FROM ot_advance_requests WHERE id = ${advanceRequestId}`);
+    if (adv.rows.length === 0) { res.status(404).json({ error: "Advance request not found" }); return; }
+    const request = adv.rows[0] as any;
+
+    if (request.ot_slot_status === 'cancelled') {
+      res.status(400).json({ error: "Cannot pay for cancelled request" });
+      return;
+    }
+
+    const newReceived = Number(request.advance_received) + Number(amountPaid);
+    const required = Number(request.advance_required);
+    const meetsRequirement = newReceived >= required;
+
+    const receiptNum = `ADV/${new Date().getFullYear()}/${String(advanceRequestId).padStart(4, '0')}`;
+
+    const newStatus = meetsRequirement ? 'slot_blocked' : 'advance_paid';
+
+    await db.execute(sql`
+      UPDATE ot_advance_requests
+      SET advance_received = ${newReceived},
+          ot_slot_status = ${newStatus},
+          advance_receipt_number = ${receiptNum},
+          updated_at = NOW()
+      WHERE id = ${advanceRequestId}
+    `);
+
+    if (meetsRequirement && request.ot_booking_id) {
+      await db.execute(sql`
+        UPDATE ot_bookings SET status = 'confirmed' WHERE id = ${request.ot_booking_id}
+      `).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      receiptNumber: receiptNum,
+      advanceReceived: newReceived,
+      advanceRequired: required,
+      slotStatus: newStatus,
+      message: meetsRequirement ? "Advance paid in full. OT slot confirmed." : "Partial advance received. Full advance needed to confirm slot."
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/ot/cancel", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { advanceRequestId, cancellationReason } = req.body;
+    if (!advanceRequestId) { res.status(400).json({ error: "advanceRequestId required" }); return; }
+
+    const adv = await db.execute(sql`
+      SELECT oar.*, sar.cancellation_policy
+      FROM ot_advance_requests oar
+      LEFT JOIN surgery_advance_rules sar ON sar.id = oar.surgery_advance_rule_id
+      WHERE oar.id = ${advanceRequestId}
+    `);
+    if (adv.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    const request = adv.rows[0] as any;
+
+    if (request.ot_slot_status === 'completed' || request.ot_slot_status === 'cancelled') {
+      res.status(400).json({ error: "Cannot cancel completed or already cancelled request" });
+      return;
+    }
+
+    const advanceReceived = Number(request.advance_received);
+    let refundPercent = 100;
+    const hoursBeforeSurgery = (new Date(request.scheduled_date).getTime() - Date.now()) / (1000 * 60 * 60);
+
+    const policy = request.cancellation_policy as Array<{ hours_before: number; refund_percent: number }> | null;
+    if (policy && Array.isArray(policy) && policy.length > 0) {
+      const sorted = [...policy].sort((a, b) => b.hours_before - a.hours_before);
+      for (const tier of sorted) {
+        if (hoursBeforeSurgery < tier.hours_before) {
+          refundPercent = tier.refund_percent;
+        } else {
+          break;
+        }
+      }
+    } else {
+      if (hoursBeforeSurgery > 48) refundPercent = 100;
+      else if (hoursBeforeSurgery > 24) refundPercent = 75;
+      else refundPercent = 50;
+    }
+
+    const refundAmount = advanceReceived * (refundPercent / 100);
+    const refundStatus = advanceReceived > 0 ? 'pending' : 'not_applicable';
+    const policyApplied = { hours_before_surgery: Math.round(hoursBeforeSurgery), refund_percent: refundPercent, refund_amount: refundAmount };
+
+    await db.execute(sql`
+      UPDATE ot_advance_requests
+      SET ot_slot_status = 'cancelled',
+          cancellation_reason = ${cancellationReason || 'Cancelled by user'},
+          cancelled_at = NOW(),
+          cancellation_policy_applied = ${JSON.stringify(policyApplied)}::jsonb,
+          refund_amount = ${refundAmount},
+          refund_status = ${refundStatus},
+          updated_at = NOW()
+      WHERE id = ${advanceRequestId}
+    `);
+
+    if (request.ot_booking_id) {
+      await db.execute(sql`
+        UPDATE ot_bookings SET status = 'cancelled' WHERE id = ${request.ot_booking_id}
+      `).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      refundAmount,
+      refundPercent,
+      refundStatus,
+      policyApplied,
+      message: `Surgery cancelled. ${refundPercent}% refund of advance (${refundAmount.toFixed(2)}).`
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/ot/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { advanceRequestId } = req.body;
+    if (!advanceRequestId) { res.status(400).json({ error: "advanceRequestId required" }); return; }
+
+    await db.execute(sql`
+      UPDATE ot_advance_requests
+      SET ot_slot_status = 'completed', updated_at = NOW()
+      WHERE id = ${advanceRequestId}
+    `);
+
+    res.json({ success: true, message: "Surgery marked complete. Advance will adjust at final settlement." });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/ot/calculate-refund", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { advanceRequestId } = req.body;
+    if (!advanceRequestId) { res.status(400).json({ error: "advanceRequestId required" }); return; }
+
+    const adv = await db.execute(sql`
+      SELECT oar.*, sar.cancellation_policy
+      FROM ot_advance_requests oar
+      LEFT JOIN surgery_advance_rules sar ON sar.id = oar.surgery_advance_rule_id
+      WHERE oar.id = ${advanceRequestId}
+    `);
+    if (adv.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    const request = adv.rows[0] as any;
+
+    const advanceReceived = Number(request.advance_received);
+    const hoursBeforeSurgery = (new Date(request.scheduled_date).getTime() - Date.now()) / (1000 * 60 * 60);
+
+    let refundPercent = 100;
+    const policy = request.cancellation_policy as Array<{ hours_before: number; refund_percent: number }> | null;
+    if (policy && Array.isArray(policy) && policy.length > 0) {
+      const sorted = [...policy].sort((a, b) => b.hours_before - a.hours_before);
+      for (const tier of sorted) {
+        if (hoursBeforeSurgery < tier.hours_before) {
+          refundPercent = tier.refund_percent;
+        } else {
+          break;
+        }
+      }
+    } else {
+      if (hoursBeforeSurgery > 48) refundPercent = 100;
+      else if (hoursBeforeSurgery > 24) refundPercent = 75;
+      else refundPercent = 50;
+    }
+
+    const refundAmount = advanceReceived * (refundPercent / 100);
+
+    res.json({
+      advanceReceived,
+      hoursBeforeSurgery: Math.round(hoursBeforeSurgery),
+      refundPercent,
+      refundAmount,
+      policyTiers: policy || [
+        { hours_before: 48, refund_percent: 100 },
+        { hours_before: 24, refund_percent: 75 },
+        { hours_before: 0, refund_percent: 50 }
+      ]
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/ot/surgeon-dashboard/:surgeonId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { surgeonId } = req.params;
+    const result = await db.execute(sql`
+      SELECT oar.*,
+        p.first_name || ' ' || p.last_name AS patient_name,
+        p.mrn,
+        r.name AS ot_room_name
+      FROM ot_advance_requests oar
+      JOIN patients p ON p.id = oar.patient_id
+      LEFT JOIN ot_rooms r ON r.id = oar.ot_id
+      WHERE oar.surgeon_id = ${Number(surgeonId)}
+        AND oar.ot_slot_status IN ('pending_payment', 'advance_paid', 'slot_blocked')
+        AND oar.scheduled_date >= CURRENT_DATE
+      ORDER BY oar.scheduled_date ASC, oar.scheduled_time ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;

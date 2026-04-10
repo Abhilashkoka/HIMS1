@@ -99,7 +99,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -108,6 +108,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "concessions", label: "Concessions", icon: Percent },
   { id: "appt-billing", label: "OPD Billing Queue", icon: Stethoscope },
   { id: "rad-billing", label: "Radiology Billing", icon: Zap },
+  { id: "ot-advances", label: "OT Advances", icon: Scissors },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
   { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
   { id: "category-matrix", label: "Patient Category Matrix", icon: DollarSign },
@@ -218,6 +219,7 @@ export default function Billing() {
       {activeTab === "concessions" && <ConcessionManager />}
       {activeTab === "appt-billing" && <AppointmentBillingQueue />}
       {activeTab === "rad-billing" && <RadiologyBillingQueue />}
+      {activeTab === "ot-advances" && <OTAdvanceTracker />}
       {activeTab === "rates" && <ServiceRateMaster />}
       {activeTab === "doctor-rates" && <DoctorRateCard />}
       {activeTab === "category-matrix" && <PatientCategoryMatrix />}
@@ -3124,6 +3126,354 @@ function RadiologyBillingQueue() {
             }
           }}
         />
+      )}
+    </>
+  );
+}
+
+
+function OTAdvanceTracker() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [cancelDialog, setCancelDialog] = useState<any>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [refundPreview, setRefundPreview] = useState<any>(null);
+  const [loadingRefund, setLoadingRefund] = useState(false);
+  const [payDialog, setPayDialog] = useState<any>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState("cash");
+  const [payRef, setPayRef] = useState("");
+  const [detailDialog, setDetailDialog] = useState<any>(null);
+  const [viewMode, setViewMode] = useState<"pending" | "all">("pending");
+
+  const { data: pendingAdvances = [] } = useQuery({
+    queryKey: ["ot-pending-advances"],
+    queryFn: () => apiFetch("/billing/ot/pending-advances"),
+    refetchInterval: 15000,
+  });
+
+  const { data: overdueAdvances = [] } = useQuery({
+    queryKey: ["ot-overdue-advances"],
+    queryFn: () => apiFetch("/billing/ot/overdue-advances"),
+    refetchInterval: 30000,
+  });
+
+  const { data: allRequests = [] } = useQuery({
+    queryKey: ["ot-all-requests"],
+    queryFn: () => apiFetch("/billing/ot/all-requests"),
+    enabled: viewMode === "all",
+  });
+
+  const payMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/ot/pay-advance", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["ot-pending-advances"] });
+      qc.invalidateQueries({ queryKey: ["ot-overdue-advances"] });
+      qc.invalidateQueries({ queryKey: ["ot-all-requests"] });
+      toast({ title: result.message || "Advance payment recorded" });
+      setPayDialog(null);
+      setPayAmount("");
+      setPayRef("");
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/ot/cancel", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["ot-pending-advances"] });
+      qc.invalidateQueries({ queryKey: ["ot-overdue-advances"] });
+      qc.invalidateQueries({ queryKey: ["ot-all-requests"] });
+      toast({ title: result.message || "Surgery cancelled" });
+      setCancelDialog(null);
+      setCancelReason("");
+      setRefundPreview(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  async function fetchRefundPreview(advanceRequestId: number) {
+    setLoadingRefund(true);
+    try {
+      const result = await apiFetch("/billing/ot/calculate-refund", { method: "POST", body: JSON.stringify({ advanceRequestId }) });
+      setRefundPreview(result);
+    } catch { setRefundPreview(null); }
+    setLoadingRefund(false);
+  }
+
+  function formatDeadline(d: string | null) {
+    if (!d) return null;
+    const deadline = new Date(d);
+    const now = new Date();
+    const diff = deadline.getTime() - now.getTime();
+    if (diff < 0) return "OVERDUE";
+    const hrs = Math.floor(diff / 3600000);
+    const mins = Math.floor((diff % 3600000) / 60000);
+    if (hrs > 24) return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+    return `${hrs}h ${mins}m`;
+  }
+
+  function statusBadge(status: string) {
+    switch (status) {
+      case "pending_payment": return <Badge variant="outline">Pending Payment</Badge>;
+      case "advance_paid": return <Badge className="bg-amber-100 text-amber-800">Partial Advance</Badge>;
+      case "slot_blocked": return <Badge className="bg-green-100 text-green-800">Slot Confirmed</Badge>;
+      case "completed": return <Badge className="bg-blue-100 text-blue-800">Completed</Badge>;
+      case "cancelled": return <Badge variant="destructive">Cancelled</Badge>;
+      default: return <Badge variant="secondary">{status}</Badge>;
+    }
+  }
+
+  const displayList = viewMode === "pending" ? pendingAdvances : allRequests;
+
+  return (
+    <>
+      {overdueAdvances.length > 0 && (
+        <Card className="border-red-200 bg-red-50 mb-4">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <AlertCircle className="h-4 w-4 text-red-600" />
+              <span className="font-semibold text-red-700">{overdueAdvances.length} Overdue OT Advance{overdueAdvances.length > 1 ? "s" : ""}</span>
+            </div>
+            <p className="text-xs text-red-600 mb-2">These surgery slots may be released if advance is not received.</p>
+            <div className="flex flex-wrap gap-2">
+              {overdueAdvances.map((a: any) => (
+                <Badge key={a.id} variant="destructive" className="text-xs">
+                  {a.patient_name} - {a.procedure_name} ({formatCurrency(a.advance_required)})
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Scissors className="h-5 w-5" />
+              OT Surgery Advance Tracker
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <Badge variant="outline">{pendingAdvances.length} pending</Badge>
+              <div className="flex border rounded-md">
+                <Button variant={viewMode === "pending" ? "default" : "ghost"} size="sm" className="h-7 text-xs rounded-r-none" onClick={() => setViewMode("pending")}>Pending</Button>
+                <Button variant={viewMode === "all" ? "default" : "ghost"} size="sm" className="h-7 text-xs rounded-l-none" onClick={() => setViewMode("all")}>All</Button>
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {displayList.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">
+              {viewMode === "pending" ? "No pending OT advance requests" : "No OT advance requests found"}
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>Procedure</TableHead>
+                  <TableHead>Surgeon</TableHead>
+                  <TableHead>OT / Date</TableHead>
+                  <TableHead className="text-right">Est. Cost</TableHead>
+                  <TableHead className="text-right">Advance Req.</TableHead>
+                  <TableHead className="text-right">Received</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Deadline</TableHead>
+                  <TableHead></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {displayList.map((adv: any) => {
+                  const deadlineText = formatDeadline(adv.payment_deadline);
+                  const isOverdue = deadlineText === "OVERDUE";
+                  const balance = Number(adv.advance_required) - Number(adv.advance_received);
+                  const isPending = adv.ot_slot_status === "pending_payment" || adv.ot_slot_status === "advance_paid";
+                  return (
+                    <TableRow key={adv.id} className={isOverdue && isPending ? "bg-red-50" : ""}>
+                      <TableCell>
+                        <div className="font-medium text-sm">{adv.patient_name}</div>
+                        <div className="text-xs text-muted-foreground">{adv.mrn}</div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="text-sm font-medium">{adv.procedure_name}</div>
+                        {adv.cpt_code && <div className="text-xs text-muted-foreground">CPT: {adv.cpt_code}</div>}
+                      </TableCell>
+                      <TableCell className="text-sm">{adv.surgeon_name || "--"}</TableCell>
+                      <TableCell>
+                        <div className="text-sm">{adv.ot_room_name || "OT"}</div>
+                        <div className="text-xs text-muted-foreground">{formatDate(adv.scheduled_date)} {adv.scheduled_time || ""}</div>
+                      </TableCell>
+                      <TableCell className="text-right">{formatCurrency(adv.estimated_procedure_cost)}</TableCell>
+                      <TableCell className="text-right font-medium">{formatCurrency(adv.advance_required)}</TableCell>
+                      <TableCell className="text-right">
+                        {Number(adv.advance_received) > 0 ? (
+                          <span className="text-green-700 font-medium">{formatCurrency(adv.advance_received)}</span>
+                        ) : (
+                          <span className="text-muted-foreground">--</span>
+                        )}
+                      </TableCell>
+                      <TableCell>{statusBadge(adv.ot_slot_status)}</TableCell>
+                      <TableCell>
+                        {isPending && deadlineText && (
+                          <span className={`text-xs font-medium ${isOverdue ? "text-red-600" : "text-amber-600"}`}>{deadlineText}</span>
+                        )}
+                        {adv.ot_slot_status === "cancelled" && adv.refund_status === "pending" && (
+                          <span className="text-xs text-amber-600">Refund Pending</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-1">
+                          {isPending && (
+                            <>
+                              <Button size="sm" className="h-7 text-xs" onClick={() => { setPayDialog(adv); setPayAmount(String(balance > 0 ? balance : adv.advance_required)); }}>
+                                <DollarSign className="h-3 w-3 mr-1" />Pay
+                              </Button>
+                              <Button size="sm" variant="outline" className="h-7 text-xs text-red-600" onClick={() => { setCancelDialog(adv); fetchRefundPreview(adv.id); }}>
+                                <X className="h-3 w-3 mr-1" />Cancel
+                              </Button>
+                            </>
+                          )}
+                          <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setDetailDialog(adv)}>
+                            <Eye className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {payDialog && (
+        <Dialog open={true} onOpenChange={() => { setPayDialog(null); setPayAmount(""); setPayRef(""); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Collect OT Advance</DialogTitle></DialogHeader>
+            <div className="space-y-3">
+              <div className="bg-muted/50 p-3 rounded-md space-y-1 text-sm">
+                <div className="flex justify-between"><span className="text-muted-foreground">Patient</span><span className="font-medium">{payDialog.patient_name}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Procedure</span><span className="font-medium">{payDialog.procedure_name}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Surgery Date</span><span>{formatDate(payDialog.scheduled_date)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Estimated Cost</span><span>{formatCurrency(payDialog.estimated_procedure_cost)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Advance Required</span><span className="font-semibold text-red-600">{formatCurrency(payDialog.advance_required)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Already Received</span><span className="text-green-700">{formatCurrency(payDialog.advance_received)}</span></div>
+              </div>
+              <div>
+                <Label>Amount to Collect (INR)</Label>
+                <Input type="number" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+              </div>
+              <div>
+                <Label>Payment Method</Label>
+                <select className="w-full border rounded px-3 py-2 text-sm" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+                  <option value="cash">Cash</option>
+                  <option value="card">Card</option>
+                  <option value="upi">UPI</option>
+                  <option value="neft">NEFT/RTGS</option>
+                  <option value="cheque">Cheque</option>
+                </select>
+              </div>
+              {payMethod !== "cash" && (
+                <div>
+                  <Label>Reference Number</Label>
+                  <Input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="Transaction/Cheque reference" />
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => { setPayDialog(null); setPayAmount(""); setPayRef(""); }}>Cancel</Button>
+                <Button
+                  disabled={!payAmount || Number(payAmount) <= 0}
+                  onClick={() => payMutation.mutate({ advanceRequestId: payDialog.id, amountPaid: Number(payAmount), paymentMethod: payMethod, referenceNumber: payRef || undefined })}
+                >
+                  Collect Advance
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {cancelDialog && (
+        <Dialog open={true} onOpenChange={() => { setCancelDialog(null); setCancelReason(""); setRefundPreview(null); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Cancel Surgery</DialogTitle></DialogHeader>
+            <div className="space-y-3">
+              <div className="bg-muted/50 p-3 rounded-md space-y-1 text-sm">
+                <div className="flex justify-between"><span className="text-muted-foreground">Patient</span><span className="font-medium">{cancelDialog.patient_name}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Procedure</span><span className="font-medium">{cancelDialog.procedure_name}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Surgery Date</span><span>{formatDate(cancelDialog.scheduled_date)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Advance Received</span><span>{formatCurrency(cancelDialog.advance_received)}</span></div>
+              </div>
+              {loadingRefund ? (
+                <div className="text-center py-2 text-sm text-muted-foreground">Calculating refund...</div>
+              ) : refundPreview && (
+                <div className="bg-amber-50 border border-amber-200 p-3 rounded-md space-y-1 text-sm">
+                  <h4 className="font-semibold text-amber-800">Refund Calculator</h4>
+                  <div className="flex justify-between"><span>Hours before surgery</span><span className="font-medium">{refundPreview.hoursBeforeSurgery}h</span></div>
+                  <div className="flex justify-between"><span>Refund percentage</span><span className="font-medium">{refundPreview.refundPercent}%</span></div>
+                  <div className="flex justify-between text-base"><span className="font-medium">Refund Amount</span><span className="font-bold text-green-700">{formatCurrency(refundPreview.refundAmount)}</span></div>
+                  {refundPreview.policyTiers && (
+                    <div className="mt-2 pt-2 border-t border-amber-200">
+                      <p className="text-xs text-amber-700 font-medium mb-1">Cancellation Policy Tiers:</p>
+                      {refundPreview.policyTiers.map((tier: any, i: number) => (
+                        <div key={i} className="text-xs text-amber-700">
+                          {">"}{tier.hours_before}h before: {tier.refund_percent}% refund
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div>
+                <Label>Cancellation Reason</Label>
+                <Textarea value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Reason for cancellation" rows={2} />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => { setCancelDialog(null); setCancelReason(""); setRefundPreview(null); }}>Go Back</Button>
+                <Button variant="destructive" onClick={() => cancelMutation.mutate({ advanceRequestId: cancelDialog.id, cancellationReason: cancelReason || undefined })}>
+                  Confirm Cancellation
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {detailDialog && (
+        <Dialog open={true} onOpenChange={() => setDetailDialog(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader><DialogTitle>OT Advance Details</DialogTitle></DialogHeader>
+            <div className="space-y-2 text-sm">
+              <div className="grid grid-cols-2 gap-y-2 gap-x-4">
+                <span className="text-muted-foreground">Patient</span><span className="font-medium">{detailDialog.patient_name}</span>
+                <span className="text-muted-foreground">MRN</span><span className="font-mono">{detailDialog.mrn}</span>
+                <span className="text-muted-foreground">Procedure</span><span className="font-medium">{detailDialog.procedure_name}</span>
+                <span className="text-muted-foreground">CPT Code</span><span>{detailDialog.cpt_code || "--"}</span>
+                <span className="text-muted-foreground">Surgeon</span><span>{detailDialog.surgeon_name || "--"}</span>
+                <span className="text-muted-foreground">OT Room</span><span>{detailDialog.ot_room_name || "--"}</span>
+                <span className="text-muted-foreground">Scheduled</span><span>{formatDate(detailDialog.scheduled_date)} {detailDialog.scheduled_time || ""}</span>
+                <span className="text-muted-foreground">Duration</span><span>{detailDialog.expected_duration_mins || 60} mins</span>
+                <span className="text-muted-foreground">Estimated Cost</span><span className="font-medium">{formatCurrency(detailDialog.estimated_procedure_cost)}</span>
+                <span className="text-muted-foreground">Advance Required</span><span className="font-semibold text-red-600">{formatCurrency(detailDialog.advance_required)}</span>
+                <span className="text-muted-foreground">Advance Received</span><span className="font-semibold text-green-700">{formatCurrency(detailDialog.advance_received)}</span>
+                <span className="text-muted-foreground">Receipt #</span><span className="font-mono">{detailDialog.advance_receipt_number || "--"}</span>
+                <span className="text-muted-foreground">Status</span><span>{statusBadge(detailDialog.ot_slot_status)}</span>
+              </div>
+              {detailDialog.ot_slot_status === "cancelled" && (
+                <div className="bg-red-50 p-3 rounded-md space-y-1 mt-3">
+                  <p className="font-medium text-red-700">Cancellation Details</p>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span>{detailDialog.cancellation_reason || "--"}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Cancelled At</span><span>{detailDialog.cancelled_at ? new Date(detailDialog.cancelled_at).toLocaleString("en-IN") : "--"}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Refund Amount</span><span className="font-medium">{formatCurrency(detailDialog.refund_amount)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Refund Status</span><span className="capitalize">{detailDialog.refund_status}</span></div>
+                </div>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </>
   );

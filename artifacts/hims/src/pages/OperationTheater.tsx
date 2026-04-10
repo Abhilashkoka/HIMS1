@@ -10,7 +10,7 @@ import {
   getListOtRoomsQueryKey,
   getListOtBookingsQueryKey,
 } from "@workspace/api-client-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import {
   Scissors,
@@ -20,7 +20,20 @@ import {
   XCircle,
   AlertCircle,
   ChevronLeft,
+  DollarSign,
+  ShieldCheck,
 } from "lucide-react";
+
+const API = "/api";
+function getToken() { return localStorage.getItem("hims_access_token") || ""; }
+function otHeaders() { return { Authorization: `Bearer ${getToken()}`, "Content-Type": "application/json" }; }
+async function otApiFetch(url: string, opts?: RequestInit) {
+  const r = await fetch(`${API}${url}`, { ...opts, headers: { ...otHeaders(), ...(opts?.headers || {}) } });
+  if (r.status === 401) { localStorage.removeItem("hims_access_token"); localStorage.removeItem("hims_refresh_token"); localStorage.removeItem("hims_user"); window.location.href = "/"; throw new Error("Session expired"); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Request failed"); }
+  return r.json();
+}
+function formatCurrency(v: any) { return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(Number(v || 0)); }
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -460,6 +473,7 @@ export default function OperationTheater() {
         <TabsList>
           <TabsTrigger value="rooms">OT Rooms</TabsTrigger>
           <TabsTrigger value="bookings">Bookings</TabsTrigger>
+          <TabsTrigger value="advance-tracker">Advance Tracker</TabsTrigger>
         </TabsList>
 
         <TabsContent value="rooms" className="space-y-4">
@@ -560,6 +574,10 @@ export default function OperationTheater() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="advance-tracker" className="space-y-4">
+          <OTAdvanceScheduleView />
         </TabsContent>
       </Tabs>
 
@@ -908,6 +926,183 @@ function OperationDataForm({
           {isPending ? "Saving..." : "Save Operation Data"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+
+function OTAdvanceScheduleView() {
+  const { data: pendingAdvances = [] } = useQuery({
+    queryKey: ["ot-schedule-advances"],
+    queryFn: () => otApiFetch("/billing/ot/pending-advances"),
+    refetchInterval: 15000,
+  });
+
+  const { data: overdueAdvances = [] } = useQuery({
+    queryKey: ["ot-schedule-overdue"],
+    queryFn: () => otApiFetch("/billing/ot/overdue-advances"),
+    refetchInterval: 30000,
+  });
+
+  const { data: allRequests = [] } = useQuery({
+    queryKey: ["ot-schedule-all"],
+    queryFn: () => otApiFetch("/billing/ot/all-requests"),
+  });
+
+  function formatDeadline(d: string | null) {
+    if (!d) return null;
+    const deadline = new Date(d);
+    const diff = deadline.getTime() - Date.now();
+    if (diff < 0) return "OVERDUE";
+    const hrs = Math.floor(diff / 3600000);
+    const mins = Math.floor((diff % 3600000) / 60000);
+    if (hrs > 24) return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+    return `${hrs}h ${mins}m`;
+  }
+
+  function slotStatusBadge(status: string) {
+    switch (status) {
+      case "pending_payment": return <Badge className="bg-amber-100 text-amber-800 border-amber-200"><Clock className="h-3 w-3 mr-1" />Tentative</Badge>;
+      case "advance_paid": return <Badge className="bg-blue-100 text-blue-800 border-blue-200"><DollarSign className="h-3 w-3 mr-1" />Partial Advance</Badge>;
+      case "slot_blocked": return <Badge className="bg-green-100 text-green-800 border-green-200"><ShieldCheck className="h-3 w-3 mr-1" />Confirmed</Badge>;
+      case "completed": return <Badge className="bg-gray-100 text-gray-800 border-gray-200"><CheckCircle2 className="h-3 w-3 mr-1" />Completed</Badge>;
+      case "cancelled": return <Badge className="bg-red-100 text-red-800 border-red-200"><XCircle className="h-3 w-3 mr-1" />Cancelled</Badge>;
+      default: return <Badge variant="secondary">{status}</Badge>;
+    }
+  }
+
+  const confirmedSlots = allRequests.filter((a: any) => a.ot_slot_status === "slot_blocked");
+  const tentativeSlots = allRequests.filter((a: any) => a.ot_slot_status === "pending_payment" || a.ot_slot_status === "advance_paid");
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-4 gap-4">
+        <Card>
+          <CardContent className="pt-4 pb-3 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-lg bg-green-50 flex items-center justify-center">
+              <ShieldCheck className="h-5 w-5 text-green-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold">{confirmedSlots.length}</p>
+              <p className="text-xs text-muted-foreground">Confirmed Slots</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 pb-3 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-lg bg-amber-50 flex items-center justify-center">
+              <Clock className="h-5 w-5 text-amber-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold">{tentativeSlots.length}</p>
+              <p className="text-xs text-muted-foreground">Tentative (Pending Payment)</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 pb-3 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-lg bg-red-50 flex items-center justify-center">
+              <AlertCircle className="h-5 w-5 text-red-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold">{overdueAdvances.length}</p>
+              <p className="text-xs text-muted-foreground">Overdue Advances</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 pb-3 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-lg bg-indigo-50 flex items-center justify-center">
+              <DollarSign className="h-5 w-5 text-indigo-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold">
+                {formatCurrency(pendingAdvances.reduce((sum: number, a: any) => sum + Number(a.advance_required) - Number(a.advance_received), 0))}
+              </p>
+              <p className="text-xs text-muted-foreground">Pending Collection</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {overdueAdvances.length > 0 && (
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <AlertCircle className="h-4 w-4 text-red-600" />
+              <span className="font-semibold text-red-700">{overdueAdvances.length} Overdue -- Slots may be released</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {overdueAdvances.map((a: any) => (
+                <Badge key={a.id} variant="destructive" className="text-xs">
+                  {a.patient_name} - {a.procedure_name}
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">OT Schedule -- Advance Status</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {allRequests.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">No OT advance requests. Schedule a surgery to see advance requirements here.</div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>Procedure</TableHead>
+                  <TableHead>Surgeon</TableHead>
+                  <TableHead>OT / Date</TableHead>
+                  <TableHead className="text-right">Advance Req.</TableHead>
+                  <TableHead className="text-right">Received</TableHead>
+                  <TableHead>Slot Status</TableHead>
+                  <TableHead>Deadline</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {allRequests.map((adv: any) => {
+                  const deadlineText = formatDeadline(adv.payment_deadline);
+                  const isOverdue = deadlineText === "OVERDUE";
+                  const isPending = adv.ot_slot_status === "pending_payment" || adv.ot_slot_status === "advance_paid";
+                  return (
+                    <TableRow key={adv.id} className={isOverdue && isPending ? "bg-red-50" : adv.ot_slot_status === "slot_blocked" ? "bg-green-50/30" : ""}>
+                      <TableCell>
+                        <div className="font-medium text-sm">{adv.patient_name}</div>
+                        <div className="text-xs text-muted-foreground">{adv.mrn}</div>
+                      </TableCell>
+                      <TableCell className="text-sm">{adv.procedure_name}</TableCell>
+                      <TableCell className="text-sm">{adv.surgeon_name || "--"}</TableCell>
+                      <TableCell>
+                        <div className="text-sm">{adv.ot_room_name || "--"}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {adv.scheduled_date ? new Date(adv.scheduled_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "--"} {adv.scheduled_time || ""}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right font-medium">{formatCurrency(adv.advance_required)}</TableCell>
+                      <TableCell className="text-right">
+                        {Number(adv.advance_received) > 0 ? (
+                          <span className="text-green-700 font-medium">{formatCurrency(adv.advance_received)}</span>
+                        ) : <span className="text-muted-foreground">--</span>}
+                      </TableCell>
+                      <TableCell>{slotStatusBadge(adv.ot_slot_status)}</TableCell>
+                      <TableCell>
+                        {isPending && deadlineText && (
+                          <span className={`text-xs font-medium ${isOverdue ? "text-red-600" : "text-amber-600"}`}>{deadlineText}</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }
