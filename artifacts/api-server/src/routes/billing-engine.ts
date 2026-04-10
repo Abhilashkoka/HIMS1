@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
-import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable } from "@workspace/db";
+import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
@@ -1937,6 +1937,122 @@ router.get("/billing/engine/counters", async (req, res): Promise<void> => {
   }
 });
 
+async function generateRefundNumber(branchId?: number): Promise<string> {
+  const seqResult = await db.execute(sql`SELECT nextval('refund_request_seq') as seq`);
+  const seq = String((seqResult.rows[0] as any).seq).padStart(4, "0");
+  const year = new Date().getFullYear();
+  const branch = branchId ? `B${branchId}` : "HQ";
+  return `REF/${year}/${branch}/${seq}`;
+}
+
+router.post("/billing/engine/concession-requests", async (req, res): Promise<void> => {
+  try {
+    const { billId, concessionType, lineItemIndex, requestedAmount, requestedPercent, justification } = req.body;
+    if (!billId || !requestedAmount || !justification) {
+      res.status(400).json({ error: "billId, requestedAmount, and justification are required" });
+      return;
+    }
+
+    const [bill] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, billId));
+    if (!bill) { res.status(404).json({ error: "Bill not found" }); return; }
+
+    const grossAmount = Number(bill.netAmount) + Number(bill.concessionAmount || 0);
+    if (Number(requestedAmount) > grossAmount) {
+      res.status(400).json({ error: "Concession cannot exceed bill gross amount" });
+      return;
+    }
+
+    const concPercent = requestedPercent || ((Number(requestedAmount) / grossAmount) * 100);
+    const role = req.user?.role || "";
+    const limits = CONCESSION_LIMITS[role];
+
+    let status = "pending";
+    let autoApproved = false;
+
+    if (limits && concPercent <= limits.percent && Number(requestedAmount) <= limits.amount) {
+      status = "approved";
+      autoApproved = true;
+    }
+
+    if (concPercent >= 100 && role !== "org_admin" && role !== "super_admin") {
+      status = "pending";
+      autoApproved = false;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO concession_requests (
+        bill_id, patient_id, concession_type, line_item_index,
+        requested_amount, requested_percent, justification, status,
+        requested_by, requested_by_role, auto_approved,
+        approved_by, approved_at
+      ) VALUES (
+        ${billId}, ${bill.patientId}, ${concessionType || "bill_level"},
+        ${lineItemIndex || null}, ${String(requestedAmount)},
+        ${String(Math.round(concPercent * 100) / 100)},
+        ${justification}, ${status},
+        ${req.user?.userId || null}, ${role}, ${autoApproved},
+        ${autoApproved ? req.user?.userId || null : null},
+        ${autoApproved ? sql`NOW()` : null}
+      ) RETURNING *
+    `);
+
+    if (autoApproved) {
+      const newNet = Math.round((grossAmount - Number(requestedAmount)) * 100) / 100;
+      const paid = Number(bill.amountPaid) || 0;
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          concession_amount = ${String(requestedAmount)},
+          concession_reason = ${justification},
+          concession_status = 'approved',
+          concession_approved_by = ${req.user?.userId || null},
+          net_amount = ${String(newNet)},
+          balance_due = ${String(Math.max(0, newNet - paid))},
+          last_updated_at = NOW()
+        WHERE id = ${billId}
+      `);
+    }
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/concession-requests", async (req, res): Promise<void> => {
+  try {
+    const status = req.query.status as string || "all";
+    let statusFilter = sql`1=1`;
+    if (status !== "all") statusFilter = sql`cr.status = ${status}`;
+
+    const result = await db.execute(sql`
+      SELECT cr.*,
+        pb.bill_number, pb.net_amount, pb.concession_amount as current_concession,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        u.full_name as requested_by_name,
+        u2.full_name as approved_by_name
+      FROM concession_requests cr
+      JOIN patient_bills pb ON cr.bill_id = pb.id
+      JOIN patients p ON cr.patient_id = p.id
+      LEFT JOIN auth_users u ON cr.requested_by = u.id
+      LEFT JOIN auth_users u2 ON cr.approved_by = u2.id
+      WHERE ${statusFilter}
+      ORDER BY
+        CASE cr.status WHEN 'pending' THEN 0 ELSE 1 END,
+        cr.created_at DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post("/billing/engine/counters", async (req, res): Promise<void> => {
   try {
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
@@ -1965,6 +2081,115 @@ router.post("/billing/engine/counters", async (req, res): Promise<void> => {
   }
 });
 
+router.post("/billing/engine/concession-requests/:id/approve", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { comment } = req.body;
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can approve concessions" });
+      return;
+    }
+
+    const crResult = await db.execute(sql`SELECT * FROM concession_requests WHERE id = ${id}`);
+    if (!crResult.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
+    const cr = crResult.rows[0] as any;
+    if (cr.status !== "pending") { res.status(400).json({ error: "Request is not pending" }); return; }
+
+    await db.execute(sql`
+      UPDATE concession_requests SET
+        status = 'approved', approved_by = ${req.user.userId},
+        approved_at = NOW(), approval_comment = ${comment || null}, updated_at = NOW()
+      WHERE id = ${id}
+    `);
+
+    const [bill] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, cr.bill_id));
+    if (bill) {
+      const grossAmount = Number(bill.netAmount) + Number(bill.concessionAmount || 0);
+      const newNet = Math.round((grossAmount - Number(cr.requested_amount)) * 100) / 100;
+      const paid = Number(bill.amountPaid) || 0;
+      await db.execute(sql`
+        UPDATE patient_bills SET
+          concession_amount = ${cr.requested_amount},
+          concession_reason = ${cr.justification},
+          concession_status = 'approved',
+          concession_approved_by = ${req.user.userId},
+          net_amount = ${String(newNet)},
+          balance_due = ${String(Math.max(0, newNet - paid))},
+          last_updated_at = NOW()
+        WHERE id = ${cr.bill_id}
+      `);
+    }
+
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/concession-requests/:id/reject", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+    if (!reason) { res.status(400).json({ error: "Rejection reason required" }); return; }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can reject concessions" });
+      return;
+    }
+
+    const crResult = await db.execute(sql`SELECT status FROM concession_requests WHERE id = ${id}`);
+    if (!crResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((crResult.rows[0] as any).status !== "pending") {
+      res.status(400).json({ error: "Only pending requests can be rejected" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE concession_requests SET
+        status = 'rejected', rejected_by = ${req.user.userId},
+        rejected_at = NOW(), rejection_reason = ${reason}, updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests", async (req, res): Promise<void> => {
+  try {
+    const { billId, patientId, refundReason, refundAmount, description } = req.body;
+    if (!patientId || !refundReason || !refundAmount) {
+      res.status(400).json({ error: "patientId, refundReason, and refundAmount are required" });
+      return;
+    }
+
+    const refundNumber = await generateRefundNumber(req.user?.branchId || undefined);
+
+    const result = await db.execute(sql`
+      INSERT INTO refund_requests (
+        refund_number, bill_id, patient_id, refund_reason,
+        refund_amount, description, status, requested_by
+      ) VALUES (
+        ${refundNumber}, ${billId || null}, ${patientId},
+        ${refundReason}, ${String(refundAmount)},
+        ${description || null}, 'pending',
+        ${req.user?.userId || null}
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.put("/billing/engine/counters/:id", async (req, res): Promise<void> => {
   try {
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
@@ -1985,6 +2210,239 @@ router.put("/billing/engine/counters/:id", async (req, res): Promise<void> => {
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Counter not found" }); return; }
     res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/refund-requests", async (req, res): Promise<void> => {
+  try {
+    const status = req.query.status as string || "all";
+    let statusFilter = sql`1=1`;
+    if (status !== "all") statusFilter = sql`rr.status = ${status}`;
+
+    const result = await db.execute(sql`
+      SELECT rr.*,
+        pb.bill_number, pb.net_amount,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        u.full_name as requested_by_name,
+        u2.full_name as approved_by_name,
+        u3.full_name as processed_by_name
+      FROM refund_requests rr
+      LEFT JOIN patient_bills pb ON rr.bill_id = pb.id
+      JOIN patients p ON rr.patient_id = p.id
+      LEFT JOIN auth_users u ON rr.requested_by = u.id
+      LEFT JOIN auth_users u2 ON rr.approved_by = u2.id
+      LEFT JOIN auth_users u3 ON rr.processed_by = u3.id
+      WHERE ${statusFilter}
+      ORDER BY
+        CASE rr.status
+          WHEN 'pending' THEN 0
+          WHEN 'approved' THEN 1
+          WHEN 'processing' THEN 2
+          WHEN 'ready' THEN 3
+          WHEN 'unclaimed' THEN 4
+          ELSE 5
+        END,
+        rr.created_at DESC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests/:id/approve", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can approve refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT * FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((rrResult.rows[0] as any).status !== "pending") {
+      res.status(400).json({ error: "Request is not pending" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'approved', approved_by = ${req.user.userId},
+        approved_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests/:id/reject", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+    if (!reason) { res.status(400).json({ error: "Rejection reason required" }); return; }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can reject refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((rrResult.rows[0] as any).status !== "pending") {
+      res.status(400).json({ error: "Only pending requests can be rejected" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'rejected', rejected_by = ${req.user.userId},
+        rejected_at = NOW(), rejection_reason = ${reason}, updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests/:id/process", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { refundMode, bankAccountName, bankAccountNumber, bankIfsc, utrNumber, chequeNumber } = req.body;
+    if (!refundMode) { res.status(400).json({ error: "refundMode required" }); return; }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "billing_cashier"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions to process refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT * FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((rrResult.rows[0] as any).status !== "approved") {
+      res.status(400).json({ error: "Refund must be approved before processing" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'processing', refund_mode = ${refundMode},
+        bank_account_name = ${bankAccountName || null},
+        bank_account_number = ${bankAccountNumber || null},
+        bank_ifsc = ${bankIfsc || null},
+        utr_number = ${utrNumber || null},
+        cheque_number = ${chequeNumber || null},
+        processed_by = ${req.user?.userId || null},
+        processed_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `);
+
+    if (refundMode === "cash") {
+      await db.execute(sql`
+        UPDATE refund_requests SET status = 'ready', unclaimed_since = NOW() WHERE id = ${id}
+      `);
+    } else {
+      await db.execute(sql`
+        UPDATE refund_requests SET status = 'ready' WHERE id = ${id}
+      `);
+    }
+
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests/:id/collect", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { patientAcknowledgement } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "billing_cashier"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const id = parseInt(req.params.id);
+    const { counterName, counterType, location } = req.body;
+    const result = await db.execute(sql`
+      UPDATE billing_counters SET
+        counter_name = COALESCE(${counterName || null}, counter_name),
+        counter_type = COALESCE(${counterType || null}, counter_type),
+        location = COALESCE(${location || null}, location),
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (!result.rows.length) { res.status(404).json({ error: "Counter not found" }); return; }
+    res.json(result.rows[0]);
+
+    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((rrResult.rows[0] as any).status !== "ready") {
+      res.status(400).json({ error: "Refund must be ready before collection" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'collected', collected_at = NOW(),
+        patient_acknowledgement = ${patientAcknowledgement || false},
+        unclaimed_since = NULL, updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/refund-requests/:id/cancel", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can cancel refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (rrResult.rows[0] as any).status;
+    if (["collected", "cancelled", "written_off"].includes(currentStatus)) {
+      res.status(400).json({ error: `Cannot cancel a ${currentStatus} refund` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'cancelled', rejection_reason = ${reason || 'Cancelled'},
+        updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+      res.status(403).json({ error: "Only billing managers can cancel refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (rrResult.rows[0] as any).status;
+    if (["collected", "cancelled", "written_off"].includes(currentStatus)) {
+      res.status(400).json({ error: `Cannot cancel a ${currentStatus} refund` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'cancelled', rejection_reason = ${reason || 'Cancelled'},
+        updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -2125,6 +2583,33 @@ router.get("/billing/engine/shifts", async (req, res): Promise<void> => {
   }
 });
 
+router.get("/billing/engine/refund-requests/unclaimed", async (_req, res): Promise<void> => {
+  try {
+    const result = await db.execute(sql`
+      SELECT rr.*,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        pb.bill_number,
+        EXTRACT(DAY FROM (NOW() - rr.unclaimed_since)) as days_unclaimed
+      FROM refund_requests rr
+      JOIN patients p ON rr.patient_id = p.id
+      LEFT JOIN patient_bills pb ON rr.bill_id = pb.id
+      WHERE rr.status = 'ready' AND rr.refund_mode = 'cash'
+        AND rr.unclaimed_since IS NOT NULL
+      ORDER BY rr.unclaimed_since ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post("/billing/engine/shifts/:id/close", async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
@@ -2212,6 +2697,64 @@ router.post("/billing/engine/shifts/:id/reconcile", async (req, res): Promise<vo
   }
 });
 
+router.post("/billing/engine/refund-requests/:id/write-off", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can write off refunds" });
+      return;
+    }
+
+    const rrResult = await db.execute(sql`SELECT status FROM refund_requests WHERE id = ${id}`);
+    if (!rrResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (rrResult.rows[0] as any).status;
+    if (!["ready", "unclaimed"].includes(currentStatus) && currentStatus !== "ready") {
+      res.status(400).json({ error: `Cannot write off a ${currentStatus} refund` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE refund_requests SET
+        status = 'written_off', written_off_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/payment-exceptions", async (req, res): Promise<void> => {
+  try {
+    const { patientId, billId, exceptionType, reason, amount, deadline } = req.body;
+    if (!patientId || !exceptionType || !reason || !deadline) {
+      res.status(400).json({ error: "patientId, exceptionType, reason, and deadline are required" });
+      return;
+    }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can grant payment exceptions" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO payment_exceptions (
+        patient_id, bill_id, exception_type, reason, amount,
+        deadline, status, granted_by
+      ) VALUES (
+        ${patientId}, ${billId || null}, ${exceptionType},
+        ${reason}, ${amount ? String(amount) : null},
+        ${deadline}, 'active', ${req.user.userId}
+      ) RETURNING *
+    `);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get("/billing/engine/counter-dashboard", async (req, res): Promise<void> => {
   try {
     const today = new Date().toISOString().split("T")[0];
@@ -2261,6 +2804,186 @@ router.get("/billing/engine/counter-dashboard", async (req, res): Promise<void> 
       branchSummary: branchSummary.rows[0] || {},
       pendingApprovals: pendingApprovals.rows,
     });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/engine/payment-exceptions", async (req, res): Promise<void> => {
+  try {
+    const status = req.query.status as string || "all";
+    let statusFilter = sql`1=1`;
+    if (status !== "all") statusFilter = sql`pe.status = ${status}`;
+
+    const result = await db.execute(sql`
+      SELECT pe.*,
+        concat(p.first_name, ' ', p.last_name) as patient_name,
+        p.mrn as patient_mrn, p.phone as patient_phone,
+        pb.bill_number, pb.net_amount, pb.balance_due,
+        u.full_name as granted_by_name,
+        CASE
+          WHEN pe.extended_deadline IS NOT NULL THEN pe.extended_deadline
+          ELSE pe.deadline
+        END as effective_deadline,
+        EXTRACT(EPOCH FROM (
+          CASE WHEN pe.extended_deadline IS NOT NULL THEN pe.extended_deadline ELSE pe.deadline END
+          - NOW()
+        )) / 3600 as hours_remaining
+      FROM payment_exceptions pe
+      JOIN patients p ON pe.patient_id = p.id
+      LEFT JOIN patient_bills pb ON pe.bill_id = pb.id
+      LEFT JOIN auth_users u ON pe.granted_by = u.id
+      WHERE ${statusFilter}
+      ORDER BY
+        CASE pe.status WHEN 'active' THEN 0 WHEN 'expired' THEN 1 ELSE 2 END,
+        pe.deadline ASC
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/payment-exceptions/:id/receive", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { paymentReceiptId } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager", "billing_cashier"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+
+    const peResult = await db.execute(sql`SELECT status FROM payment_exceptions WHERE id = ${id}`);
+    if (!peResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((peResult.rows[0] as any).status !== "active") {
+      res.status(400).json({ error: "Only active exceptions can receive payment" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE payment_exceptions SET
+        status = 'resolved', payment_received_at = NOW(),
+        payment_receipt_id = ${paymentReceiptId || null}, updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/payment-exceptions/:id/extend", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { newDeadline, reason } = req.body;
+    if (!newDeadline) { res.status(400).json({ error: "newDeadline required" }); return; }
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can extend exceptions" });
+      return;
+    }
+
+    const peResult = await db.execute(sql`SELECT status FROM payment_exceptions WHERE id = ${id}`);
+    if (!peResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (peResult.rows[0] as any).status;
+    if (!["active", "expired"].includes(currentStatus)) {
+      res.status(400).json({ error: `Cannot extend a ${currentStatus} exception` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE payment_exceptions SET
+        extended_deadline = ${newDeadline},
+        extended_by = ${req.user.userId},
+        extended_reason = ${reason || null},
+        status = 'active', updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/payment-exceptions/:id/expire", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can expire exceptions" });
+      return;
+    }
+
+    const peResult = await db.execute(sql`SELECT status FROM payment_exceptions WHERE id = ${id}`);
+    if (!peResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if ((peResult.rows[0] as any).status !== "active") {
+      res.status(400).json({ error: "Only active exceptions can be expired" }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE payment_exceptions SET status = 'expired', updated_at = NOW() WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+});
+
+router.post("/billing/engine/payment-exceptions/:id/write-off", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    const { reason } = req.body;
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can write off exceptions" });
+      return;
+    }
+
+    const peResult = await db.execute(sql`SELECT status FROM payment_exceptions WHERE id = ${id}`);
+    if (!peResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (peResult.rows[0] as any).status;
+    if (!["active", "expired"].includes(currentStatus)) {
+      res.status(400).json({ error: `Cannot write off a ${currentStatus} exception` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE payment_exceptions SET
+        status = 'written_off', written_off_by = ${req.user.userId},
+        written_off_at = NOW(), written_off_reason = ${reason || null},
+        updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/billing/engine/payment-exceptions/:id/escalate", async (req, res): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+
+    const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: "Only billing managers can escalate exceptions" });
+      return;
+    }
+
+    const peResult = await db.execute(sql`SELECT status FROM payment_exceptions WHERE id = ${id}`);
+    if (!peResult.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const currentStatus = (peResult.rows[0] as any).status;
+    if (!["active", "expired"].includes(currentStatus)) {
+      res.status(400).json({ error: `Cannot escalate a ${currentStatus} exception` }); return;
+    }
+
+    await db.execute(sql`
+      UPDATE payment_exceptions SET
+        escalated_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `);
+    res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

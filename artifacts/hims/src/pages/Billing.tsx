@@ -105,13 +105,15 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "refund-tracker" | "exception-dashboard" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
   { id: "bill-list", label: "Bills & Payments", icon: Banknote },
   { id: "receipts", label: "Receipts", icon: Receipt },
-  { id: "concessions", label: "Concessions", icon: Percent },
+  { id: "concessions", label: "Concession Queue", icon: Percent },
+  { id: "refund-tracker", label: "Refund Tracker", icon: Receipt },
+  { id: "exception-dashboard", label: "Exceptions", icon: AlertCircle },
   { id: "appt-billing", label: "OPD Billing Queue", icon: Stethoscope },
   { id: "rad-billing", label: "Radiology Billing", icon: Zap },
   { id: "ot-advances", label: "OT Advances", icon: Scissors },
@@ -249,6 +251,8 @@ export default function Billing() {
       {activeTab === "bill-list" && <BillList />}
       {activeTab === "receipts" && <ReceiptList />}
       {activeTab === "concessions" && <ConcessionManager />}
+      {activeTab === "refund-tracker" && <RefundTracker />}
+      {activeTab === "exception-dashboard" && <ExceptionDashboard />}
       {activeTab === "appt-billing" && <AppointmentBillingQueue />}
       {activeTab === "rad-billing" && <RadiologyBillingQueue />}
       {activeTab === "ot-advances" && <OTAdvanceTracker />}
@@ -2602,89 +2606,765 @@ function ReceiptList() {
 function ConcessionManager() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [showCreate, setShowCreate] = useState(false);
+  const [createForm, setCreateForm] = useState({ billId: "", requestedAmount: "", justification: "", concessionType: "bill_level" });
+  const [rejectId, setRejectId] = useState<number | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["billing-engine-bills", "all", "all"],
-    queryFn: () => apiFetch("/billing/engine/bills?status=all"),
+  const { data: requests = [], isLoading } = useQuery({
+    queryKey: ["concession-requests", statusFilter],
+    queryFn: () => apiFetch(`/billing/engine/concession-requests?status=${statusFilter}`),
   });
 
-  const bills = (data?.bills || []).filter((b: any) => b.concession_amount && Number(b.concession_amount) > 0);
+  const createMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/concession-requests", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: (data: any) => {
+      qc.invalidateQueries({ queryKey: ["concession-requests"] });
+      toast({ title: data.auto_approved ? "Concession auto-approved" : "Concession request created" });
+      setShowCreate(false);
+      setCreateForm({ billId: "", requestedAmount: "", justification: "", concessionType: "bill_level" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
 
   const approveMutation = useMutation({
-    mutationFn: (id: number) => apiFetch(`/billing/engine/bills/${id}/approve-concession`, { method: "POST" }),
+    mutationFn: ({ id, comment }: { id: number; comment?: string }) =>
+      apiFetch(`/billing/engine/concession-requests/${id}/approve`, { method: "POST", body: JSON.stringify({ comment }) }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["concession-requests"] });
       qc.invalidateQueries({ queryKey: ["billing-engine"] });
       toast({ title: "Concession approved" });
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  const waiveMutation = useMutation({
-    mutationFn: (data: { id: number; reason: string }) =>
-      apiFetch(`/billing/engine/bills/${data.id}/waive`, { method: "POST", body: JSON.stringify({ reason: data.reason }) }),
+  const rejectMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: number; reason: string }) =>
+      apiFetch(`/billing/engine/concession-requests/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["billing-engine"] });
-      toast({ title: "Bill waived" });
+      qc.invalidateQueries({ queryKey: ["concession-requests"] });
+      toast({ title: "Concession rejected" });
+      setRejectId(null);
+      setRejectReason("");
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-lg">Concession & Waiver Management</CardTitle>
-        <p className="text-sm text-muted-foreground">Review and approve concession requests. Role-based limits apply.</p>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Bill #</TableHead>
-              <TableHead>Patient</TableHead>
-              <TableHead className="text-right">Net Amount</TableHead>
-              <TableHead className="text-right">Concession</TableHead>
-              <TableHead>Reason</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isLoading ? (
-              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
-            ) : bills.length === 0 ? (
-              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">No concessions found</TableCell></TableRow>
-            ) : bills.map((b: any) => (
-              <TableRow key={b.id}>
-                <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
-                <TableCell className="text-sm">{b.patient_name}</TableCell>
-                <TableCell className="text-right">{formatCurrency(b.net_amount)}</TableCell>
-                <TableCell className="text-right font-medium text-red-600">{formatCurrency(b.concession_amount)}</TableCell>
-                <TableCell className="text-sm">{b.concession_reason || "--"}</TableCell>
-                <TableCell>
-                  <Badge variant={b.concession_status === "approved" ? "default" : b.concession_status === "pending_approval" ? "destructive" : "secondary"}>
-                    {b.concession_status || "auto"}
-                  </Badge>
-                </TableCell>
-                <TableCell>
-                  <div className="flex gap-1">
-                    {b.concession_status === "pending_approval" && (
-                      <Button size="sm" variant="outline" onClick={() => approveMutation.mutate(b.id)}>
-                        <CheckCircle className="h-3.5 w-3.5 mr-1" /> Approve
-                      </Button>
-                    )}
-                    {b.payment_status !== "waived" && b.payment_status !== "paid" && (
-                      <Button size="sm" variant="ghost" onClick={() => waiveMutation.mutate({ id: b.id, reason: "Full waiver" })}>
-                        Full Waiver
-                      </Button>
-                    )}
-                  </div>
-                </TableCell>
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-lg">Concession Approval Queue</CardTitle>
+              <p className="text-sm text-muted-foreground">Review and approve concession requests. Role-based limits apply for auto-approval.</p>
+            </div>
+            <Button size="sm" onClick={() => setShowCreate(true)}><Plus className="h-4 w-4 mr-1" /> New Request</Button>
+          </div>
+          <div className="flex gap-2 mt-2">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="approved">Approved</SelectItem>
+                <SelectItem value="rejected">Rejected</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Bill #</TableHead>
+                <TableHead>Patient</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead className="text-right">%</TableHead>
+                <TableHead>Justification</TableHead>
+                <TableHead>Requested By</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : requests.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No concession requests found</TableCell></TableRow>
+              ) : requests.map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-mono text-xs">{r.bill_number}</TableCell>
+                  <TableCell className="text-sm">{r.patient_name}<br /><span className="text-xs text-muted-foreground">{r.patient_mrn}</span></TableCell>
+                  <TableCell><Badge variant="outline">{r.concession_type === "line_item" ? "Line Item" : "Bill Level"}</Badge></TableCell>
+                  <TableCell className="text-right font-medium text-red-600">{formatCurrency(r.requested_amount)}</TableCell>
+                  <TableCell className="text-right">{Number(r.requested_percent).toFixed(1)}%</TableCell>
+                  <TableCell className="text-sm max-w-[200px] truncate">{r.justification}</TableCell>
+                  <TableCell className="text-sm">{r.requested_by_name}<br /><span className="text-xs text-muted-foreground">{r.requested_by_role}</span></TableCell>
+                  <TableCell>
+                    <Badge variant={r.status === "approved" ? "default" : r.status === "pending" ? "destructive" : "secondary"}>
+                      {r.auto_approved ? "Auto-approved" : r.status}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    {r.status === "pending" && (
+                      <div className="flex gap-1">
+                        <Button size="sm" variant="outline" onClick={() => approveMutation.mutate({ id: r.id })}>
+                          <CheckCircle className="h-3.5 w-3.5 mr-1" /> Approve
+                        </Button>
+                        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setRejectId(r.id)}>
+                          <XCircle className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>New Concession Request</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Bill ID</Label>
+              <Input type="number" value={createForm.billId} onChange={(e) => setCreateForm({ ...createForm, billId: e.target.value })} placeholder="Enter bill ID" />
+            </div>
+            <div>
+              <Label>Concession Type</Label>
+              <Select value={createForm.concessionType} onValueChange={(v) => setCreateForm({ ...createForm, concessionType: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="bill_level">Bill Level</SelectItem>
+                  <SelectItem value="line_item">Line Item</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Concession Amount (INR)</Label>
+              <Input type="number" value={createForm.requestedAmount} onChange={(e) => setCreateForm({ ...createForm, requestedAmount: e.target.value })} />
+            </div>
+            <div>
+              <Label>Justification</Label>
+              <Textarea value={createForm.justification} onChange={(e) => setCreateForm({ ...createForm, justification: e.target.value })} rows={3} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={() => createMutation.mutate({ billId: parseInt(createForm.billId), requestedAmount: parseFloat(createForm.requestedAmount), justification: createForm.justification, concessionType: createForm.concessionType })} disabled={!createForm.billId || !createForm.requestedAmount || !createForm.justification}>
+                <Save className="h-4 w-4 mr-1" /> Submit
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={rejectId !== null} onOpenChange={() => { setRejectId(null); setRejectReason(""); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Reject Concession</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Rejection Reason</Label>
+              <Textarea value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} rows={3} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => { setRejectId(null); setRejectReason(""); }}>Cancel</Button>
+              <Button variant="destructive" onClick={() => rejectId && rejectMutation.mutate({ id: rejectId, reason: rejectReason })} disabled={!rejectReason}>Reject</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function RefundTracker() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [showCreate, setShowCreate] = useState(false);
+  const [showProcess, setShowProcess] = useState<any>(null);
+  const [showUnclaimed, setShowUnclaimed] = useState(false);
+  const [createForm, setCreateForm] = useState({ billId: "", patientId: "", refundReason: "overpayment", refundAmount: "", description: "" });
+  const [processForm, setProcessForm] = useState({ refundMode: "cash", bankAccountName: "", bankAccountNumber: "", bankIfsc: "", utrNumber: "", chequeNumber: "" });
+
+  const { data: refunds = [], isLoading } = useQuery({
+    queryKey: ["refund-requests", statusFilter],
+    queryFn: () => apiFetch(`/billing/engine/refund-requests?status=${statusFilter}`),
+  });
+
+  const { data: unclaimedRefunds = [] } = useQuery({
+    queryKey: ["unclaimed-refunds"],
+    queryFn: () => apiFetch("/billing/engine/refund-requests/unclaimed"),
+    enabled: showUnclaimed,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/refund-requests", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      toast({ title: "Refund request created" });
+      setShowCreate(false);
+      setCreateForm({ billId: "", patientId: "", refundReason: "overpayment", refundAmount: "", description: "" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const approveMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/refund-requests/${id}/approve`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      toast({ title: "Refund approved" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/refund-requests/${id}/reject`, { method: "POST", body: JSON.stringify({ reason: "Rejected" }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      toast({ title: "Refund rejected" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const processMutation = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) => apiFetch(`/billing/engine/refund-requests/${id}/process`, { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      toast({ title: "Refund processed" });
+      setShowProcess(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const collectMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/refund-requests/${id}/collect`, { method: "POST", body: JSON.stringify({ patientAcknowledgement: true }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      qc.invalidateQueries({ queryKey: ["unclaimed-refunds"] });
+      toast({ title: "Refund collected" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const writeOffMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/refund-requests/${id}/write-off`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["refund-requests"] });
+      qc.invalidateQueries({ queryKey: ["unclaimed-refunds"] });
+      toast({ title: "Refund written off" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const REFUND_REASONS = [
+    { value: "cancellation", label: "Cancellation" },
+    { value: "overpayment", label: "Overpayment" },
+    { value: "discharge_surplus", label: "Discharge Surplus" },
+    { value: "insurance_settlement", label: "Insurance Settlement" },
+    { value: "duplicate_payment", label: "Duplicate Payment" },
+  ];
+
+  const statusColor = (s: string) => {
+    switch (s) {
+      case "pending": return "destructive" as const;
+      case "approved": return "default" as const;
+      case "processing": return "secondary" as const;
+      case "ready": return "outline" as const;
+      case "collected": return "default" as const;
+      case "cancelled": case "rejected": return "secondary" as const;
+      case "written_off": return "secondary" as const;
+      default: return "secondary" as const;
+    }
+  };
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-lg">Refund Tracker</CardTitle>
+              <p className="text-sm text-muted-foreground">Track refund requests through approval, processing, and collection pipeline.</p>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => setShowUnclaimed(!showUnclaimed)}>
+                <Clock className="h-4 w-4 mr-1" /> {showUnclaimed ? "Hide" : "Show"} Unclaimed
+              </Button>
+              <Button size="sm" onClick={() => setShowCreate(true)}><Plus className="h-4 w-4 mr-1" /> New Refund</Button>
+            </div>
+          </div>
+          <div className="flex gap-2 mt-2">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="approved">Approved</SelectItem>
+                <SelectItem value="processing">Processing</SelectItem>
+                <SelectItem value="ready">Ready</SelectItem>
+                <SelectItem value="collected">Collected</SelectItem>
+                <SelectItem value="written_off">Written Off</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {showUnclaimed && unclaimedRefunds.length > 0 && (
+            <div className="mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+              <h4 className="font-medium text-yellow-800 mb-2">Unclaimed Cash Refunds ({unclaimedRefunds.length})</h4>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Refund #</TableHead>
+                    <TableHead>Patient</TableHead>
+                    <TableHead>Phone</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead>Days Unclaimed</TableHead>
+                    <TableHead></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {unclaimedRefunds.map((u: any) => (
+                    <TableRow key={u.id}>
+                      <TableCell className="font-mono text-xs">{u.refund_number}</TableCell>
+                      <TableCell>{u.patient_name}</TableCell>
+                      <TableCell>{u.patient_phone || "--"}</TableCell>
+                      <TableCell className="text-right font-medium">{formatCurrency(u.refund_amount)}</TableCell>
+                      <TableCell>
+                        <Badge variant={Number(u.days_unclaimed) > 30 ? "destructive" : Number(u.days_unclaimed) > 7 ? "secondary" : "outline"}>
+                          {Math.floor(Number(u.days_unclaimed))} days
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-1">
+                          <Button size="sm" variant="outline" onClick={() => collectMutation.mutate(u.id)}>Collected</Button>
+                          {Number(u.days_unclaimed) >= 90 && (
+                            <Button size="sm" variant="ghost" className="text-red-600" onClick={() => writeOffMutation.mutate(u.id)}>Write Off</Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Refund #</TableHead>
+                <TableHead>Patient</TableHead>
+                <TableHead>Reason</TableHead>
+                <TableHead>Bill #</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Mode</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : refunds.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No refund requests found</TableCell></TableRow>
+              ) : refunds.map((r: any) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-mono text-xs">{r.refund_number}</TableCell>
+                  <TableCell className="text-sm">{r.patient_name}<br /><span className="text-xs text-muted-foreground">{r.patient_mrn}</span></TableCell>
+                  <TableCell><Badge variant="outline">{r.refund_reason?.replace("_", " ")}</Badge></TableCell>
+                  <TableCell className="font-mono text-xs">{r.bill_number || "--"}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(r.refund_amount)}</TableCell>
+                  <TableCell className="text-sm">{r.refund_mode || "--"}</TableCell>
+                  <TableCell><Badge variant={statusColor(r.status)}>{r.status}</Badge></TableCell>
+                  <TableCell className="text-xs">{formatDate(r.created_at)}</TableCell>
+                  <TableCell>
+                    <div className="flex gap-1">
+                      {r.status === "pending" && (
+                        <>
+                          <Button size="sm" variant="outline" onClick={() => approveMutation.mutate(r.id)}>Approve</Button>
+                          <Button size="sm" variant="ghost" className="text-red-600" onClick={() => rejectMutation.mutate(r.id)}>
+                            <XCircle className="h-3.5 w-3.5" />
+                          </Button>
+                        </>
+                      )}
+                      {r.status === "approved" && (
+                        <Button size="sm" variant="outline" onClick={() => { setShowProcess(r); setProcessForm({ refundMode: "cash", bankAccountName: "", bankAccountNumber: "", bankIfsc: "", utrNumber: "", chequeNumber: "" }); }}>Process</Button>
+                      )}
+                      {r.status === "ready" && (
+                        <Button size="sm" variant="outline" onClick={() => collectMutation.mutate(r.id)}>Collected</Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>New Refund Request</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Patient ID</Label>
+              <Input type="number" value={createForm.patientId} onChange={(e) => setCreateForm({ ...createForm, patientId: e.target.value })} />
+            </div>
+            <div>
+              <Label>Bill ID (optional)</Label>
+              <Input type="number" value={createForm.billId} onChange={(e) => setCreateForm({ ...createForm, billId: e.target.value })} />
+            </div>
+            <div>
+              <Label>Refund Reason</Label>
+              <Select value={createForm.refundReason} onValueChange={(v) => setCreateForm({ ...createForm, refundReason: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {REFUND_REASONS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Refund Amount (INR)</Label>
+              <Input type="number" value={createForm.refundAmount} onChange={(e) => setCreateForm({ ...createForm, refundAmount: e.target.value })} />
+            </div>
+            <div>
+              <Label>Description</Label>
+              <Textarea value={createForm.description} onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })} rows={2} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={() => createMutation.mutate({ patientId: parseInt(createForm.patientId), billId: createForm.billId ? parseInt(createForm.billId) : null, refundReason: createForm.refundReason, refundAmount: parseFloat(createForm.refundAmount), description: createForm.description })} disabled={!createForm.patientId || !createForm.refundAmount}>
+                <Save className="h-4 w-4 mr-1" /> Submit
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showProcess !== null} onOpenChange={() => setShowProcess(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Process Refund - {showProcess?.refund_number}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div className="p-2 bg-muted rounded text-sm">
+              <p>Patient: {showProcess?.patient_name}</p>
+              <p>Amount: {formatCurrency(showProcess?.refund_amount || 0)}</p>
+            </div>
+            <div>
+              <Label>Refund Mode</Label>
+              <Select value={processForm.refundMode} onValueChange={(v) => setProcessForm({ ...processForm, refundMode: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cash">Cash</SelectItem>
+                  <SelectItem value="upi">UPI</SelectItem>
+                  <SelectItem value="neft">NEFT</SelectItem>
+                  <SelectItem value="cheque">Cheque</SelectItem>
+                  <SelectItem value="store_credit">Store Credit</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {(processForm.refundMode === "neft" || processForm.refundMode === "upi") && (
+              <>
+                <div>
+                  <Label>Account Holder Name</Label>
+                  <Input value={processForm.bankAccountName} onChange={(e) => setProcessForm({ ...processForm, bankAccountName: e.target.value })} />
+                </div>
+                {processForm.refundMode === "neft" && (
+                  <>
+                    <div>
+                      <Label>Account Number</Label>
+                      <Input value={processForm.bankAccountNumber} onChange={(e) => setProcessForm({ ...processForm, bankAccountNumber: e.target.value })} />
+                    </div>
+                    <div>
+                      <Label>IFSC Code</Label>
+                      <Input value={processForm.bankIfsc} onChange={(e) => setProcessForm({ ...processForm, bankIfsc: e.target.value })} />
+                    </div>
+                  </>
+                )}
+                <div>
+                  <Label>UTR Number</Label>
+                  <Input value={processForm.utrNumber} onChange={(e) => setProcessForm({ ...processForm, utrNumber: e.target.value })} />
+                </div>
+              </>
+            )}
+            {processForm.refundMode === "cheque" && (
+              <div>
+                <Label>Cheque Number</Label>
+                <Input value={processForm.chequeNumber} onChange={(e) => setProcessForm({ ...processForm, chequeNumber: e.target.value })} />
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowProcess(null)}>Cancel</Button>
+              <Button onClick={() => showProcess && processMutation.mutate({ id: showProcess.id, data: processForm })}>
+                <Save className="h-4 w-4 mr-1" /> Process Refund
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function ExceptionDashboard() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState("active");
+  const [showCreate, setShowCreate] = useState(false);
+  const [showExtend, setShowExtend] = useState<any>(null);
+  const [createForm, setCreateForm] = useState({ patientId: "", billId: "", exceptionType: "emergency_bypass", reason: "", amount: "", deadline: "" });
+  const [extendForm, setExtendForm] = useState({ newDeadline: "", reason: "" });
+
+  const { data: exceptions = [], isLoading } = useQuery({
+    queryKey: ["payment-exceptions", statusFilter],
+    queryFn: () => apiFetch(`/billing/engine/payment-exceptions?status=${statusFilter}`),
+    refetchInterval: 60000,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (data: any) => apiFetch("/billing/engine/payment-exceptions", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Exception granted" });
+      setShowCreate(false);
+      setCreateForm({ patientId: "", billId: "", exceptionType: "emergency_bypass", reason: "", amount: "", deadline: "" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const receiveMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/payment-exceptions/${id}/receive`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Payment received" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const expireMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/payment-exceptions/${id}/expire`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Exception expired" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const writeOffMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/payment-exceptions/${id}/write-off`, { method: "POST", body: JSON.stringify({ reason: "Write-off" }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Exception written off" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const extendMutation = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) => apiFetch(`/billing/engine/payment-exceptions/${id}/extend`, { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Deadline extended" });
+      setShowExtend(null);
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const escalateMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/billing/engine/payment-exceptions/${id}/escalate`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["payment-exceptions"] });
+      toast({ title: "Exception escalated" });
+    },
+    onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const EXCEPTION_TYPES = [
+    { value: "emergency_bypass", label: "Emergency Bypass" },
+    { value: "stat_bypass", label: "STAT Bypass" },
+    { value: "credit_extension", label: "Credit Extension" },
+    { value: "deposit_overdraft", label: "Deposit Overdraft" },
+    { value: "insurance_pending", label: "Insurance Pending" },
+  ];
+
+  function formatCountdown(hours: number) {
+    if (hours <= 0) return "EXPIRED";
+    if (hours < 1) return `${Math.round(hours * 60)}m`;
+    if (hours < 24) return `${Math.round(hours)}h`;
+    return `${Math.floor(hours / 24)}d ${Math.round(hours % 24)}h`;
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-lg">Payment Exception Dashboard</CardTitle>
+              <p className="text-sm text-muted-foreground">Active exceptions with countdown timers and follow-up actions.</p>
+            </div>
+            <Button size="sm" onClick={() => setShowCreate(true)}><Plus className="h-4 w-4 mr-1" /> Grant Exception</Button>
+          </div>
+          <div className="flex gap-2 mt-2">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="expired">Expired</SelectItem>
+                <SelectItem value="resolved">Resolved</SelectItem>
+                <SelectItem value="written_off">Written Off</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Patient</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Reason</TableHead>
+                <TableHead>Bill #</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Deadline</TableHead>
+                <TableHead>Countdown</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              ) : exceptions.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No exceptions found</TableCell></TableRow>
+              ) : exceptions.map((e: any) => {
+                const hoursLeft = Number(e.hours_remaining) || 0;
+                const isExpired = hoursLeft <= 0 && e.status === "active";
+                const isUrgent = hoursLeft > 0 && hoursLeft < 24;
+                return (
+                  <TableRow key={e.id} className={isExpired ? "bg-red-50" : isUrgent ? "bg-yellow-50" : ""}>
+                    <TableCell className="text-sm">{e.patient_name}<br /><span className="text-xs text-muted-foreground">{e.patient_mrn}</span></TableCell>
+                    <TableCell><Badge variant="outline">{e.exception_type?.replace(/_/g, " ")}</Badge></TableCell>
+                    <TableCell className="text-sm max-w-[200px] truncate">{e.reason}</TableCell>
+                    <TableCell className="font-mono text-xs">{e.bill_number || "--"}</TableCell>
+                    <TableCell className="text-right font-medium">{e.amount ? formatCurrency(e.amount) : "--"}</TableCell>
+                    <TableCell className="text-xs">{formatDate(e.effective_deadline)}</TableCell>
+                    <TableCell>
+                      <Badge variant={isExpired ? "destructive" : isUrgent ? "secondary" : "outline"}>
+                        {e.status === "active" ? formatCountdown(hoursLeft) : "--"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={e.status === "active" ? "default" : e.status === "resolved" ? "default" : "secondary"}>
+                        {e.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      {e.status === "active" && (
+                        <div className="flex gap-1 flex-wrap">
+                          <Button size="sm" variant="outline" onClick={() => receiveMutation.mutate(e.id)}>
+                            <CheckCircle className="h-3.5 w-3.5 mr-1" /> Received
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => { setShowExtend(e); setExtendForm({ newDeadline: "", reason: "" }); }}>Extend</Button>
+                          {isExpired && (
+                            <>
+                              <Button size="sm" variant="ghost" className="text-red-600" onClick={() => writeOffMutation.mutate(e.id)}>Write Off</Button>
+                              <Button size="sm" variant="ghost" onClick={() => escalateMutation.mutate(e.id)}>Escalate</Button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {e.status === "expired" && (
+                        <div className="flex gap-1">
+                          <Button size="sm" variant="ghost" onClick={() => { setShowExtend(e); setExtendForm({ newDeadline: "", reason: "" }); }}>Extend</Button>
+                          <Button size="sm" variant="ghost" className="text-red-600" onClick={() => writeOffMutation.mutate(e.id)}>Write Off</Button>
+                        </div>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Grant Payment Exception</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Patient ID</Label>
+              <Input type="number" value={createForm.patientId} onChange={(e) => setCreateForm({ ...createForm, patientId: e.target.value })} />
+            </div>
+            <div>
+              <Label>Bill ID (optional)</Label>
+              <Input type="number" value={createForm.billId} onChange={(e) => setCreateForm({ ...createForm, billId: e.target.value })} />
+            </div>
+            <div>
+              <Label>Exception Type</Label>
+              <Select value={createForm.exceptionType} onValueChange={(v) => setCreateForm({ ...createForm, exceptionType: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {EXCEPTION_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Reason</Label>
+              <Textarea value={createForm.reason} onChange={(e) => setCreateForm({ ...createForm, reason: e.target.value })} rows={2} />
+            </div>
+            <div>
+              <Label>Amount (optional)</Label>
+              <Input type="number" value={createForm.amount} onChange={(e) => setCreateForm({ ...createForm, amount: e.target.value })} />
+            </div>
+            <div>
+              <Label>Deadline</Label>
+              <Input type="datetime-local" value={createForm.deadline} onChange={(e) => setCreateForm({ ...createForm, deadline: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
+              <Button onClick={() => createMutation.mutate({ patientId: parseInt(createForm.patientId), billId: createForm.billId ? parseInt(createForm.billId) : null, exceptionType: createForm.exceptionType, reason: createForm.reason, amount: createForm.amount ? parseFloat(createForm.amount) : null, deadline: createForm.deadline })} disabled={!createForm.patientId || !createForm.reason || !createForm.deadline}>
+                <Save className="h-4 w-4 mr-1" /> Grant Exception
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showExtend !== null} onOpenChange={() => setShowExtend(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Extend Deadline</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div className="p-2 bg-muted rounded text-sm">
+              <p>Patient: {showExtend?.patient_name}</p>
+              <p>Current Deadline: {formatDate(showExtend?.effective_deadline)}</p>
+            </div>
+            <div>
+              <Label>New Deadline</Label>
+              <Input type="datetime-local" value={extendForm.newDeadline} onChange={(e) => setExtendForm({ ...extendForm, newDeadline: e.target.value })} />
+            </div>
+            <div>
+              <Label>Reason</Label>
+              <Textarea value={extendForm.reason} onChange={(e) => setExtendForm({ ...extendForm, reason: e.target.value })} rows={2} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowExtend(null)}>Cancel</Button>
+              <Button onClick={() => showExtend && extendMutation.mutate({ id: showExtend.id, data: extendForm })} disabled={!extendForm.newDeadline}>
+                <Save className="h-4 w-4 mr-1" /> Extend
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
