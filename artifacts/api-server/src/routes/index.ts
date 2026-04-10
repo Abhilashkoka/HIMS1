@@ -50,6 +50,7 @@ import cashlessBillingRouter from "./cashless-billing";
 import preauthRouter from "./preauth";
 import accountsReceivableRouter from "./accounts-receivable";
 import governmentSchemesRouter from "./government-schemes";
+import tpaReportsRouter from "./tpa-reports";
 
 const router: IRouter = Router();
 
@@ -104,5 +105,6 @@ router.use(claimSubmissionRouter);
 router.use(preauthRouter);
 router.use(accountsReceivableRouter);
 router.use(governmentSchemesRouter);
+router.use(tpaReportsRouter);
 
 export default router;
