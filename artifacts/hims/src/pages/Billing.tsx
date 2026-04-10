@@ -586,7 +586,7 @@ function DoctorRateCard() {
                 <SelectTrigger><SelectValue placeholder="Select doctor" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">-- Select --</SelectItem>
-                  {doctors.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}
+                  {doctors.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.firstName} {d.lastName}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>

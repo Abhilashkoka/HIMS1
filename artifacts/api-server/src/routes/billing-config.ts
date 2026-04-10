@@ -380,9 +380,9 @@ router.get("/billing/config/doctor-rates", async (req, res): Promise<void> => {
     const doctorId = req.query.doctorId ? parseInt(req.query.doctorId as string) : undefined;
 
     const result = await db.execute(sql`
-      SELECT dcr.*, u.full_name as doctor_name
+      SELECT dcr.*, concat(d.first_name, ' ', d.last_name) as doctor_name
       FROM doctor_consultation_rates dcr
-      LEFT JOIN auth_users u ON dcr.doctor_id = u.id
+      LEFT JOIN doctors d ON dcr.doctor_id = d.id
       ${doctorId ? sql`WHERE dcr.doctor_id = ${doctorId}` : sql``}
       ORDER BY dcr.doctor_id, dcr.visit_type
     `);
