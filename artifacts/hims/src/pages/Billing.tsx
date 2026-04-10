@@ -75,6 +75,13 @@ function authHeaders() {
 
 async function apiFetch(path: string, opts?: RequestInit) {
   const res = await fetch(`${API}${path}`, { ...opts, headers: { ...authHeaders(), ...opts?.headers } });
+  if (res.status === 401) {
+    localStorage.removeItem("hims_access_token");
+    localStorage.removeItem("hims_refresh_token");
+    localStorage.removeItem("hims_user");
+    window.location.href = "/";
+    throw new Error("Session expired. Please log in again.");
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);

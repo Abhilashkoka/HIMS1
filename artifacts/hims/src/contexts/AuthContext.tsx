@@ -117,7 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const scheduleTokenRefresh = useCallback(() => {
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
-    refreshTimerRef.current = setTimeout(() => { refreshAccessToken(); }, 13 * 60 * 1000);
+    refreshTimerRef.current = setTimeout(() => { refreshAccessToken(); }, 7 * 60 * 60 * 1000);
   }, [refreshAccessToken]);
 
   const resetInactivityTimer = useCallback(() => {
