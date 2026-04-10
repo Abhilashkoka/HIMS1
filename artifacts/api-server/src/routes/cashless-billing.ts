@@ -2,8 +2,22 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { logAuditTrail, runFraudDetectionEngine } from "../lib/audit-logger";
 
 const router = Router();
+
+const FINALIZED_STATUSES = ['generated', 'submitted', 'approved', 'settled'];
+
+async function assertBillNotFinalized(billId: number): Promise<void> {
+  const bill = await db.execute(sql`SELECT status FROM insurance_bills WHERE id = ${billId}`);
+  if (!bill.rows[0]) return;
+  const status = (bill.rows[0] as any).status;
+  if (FINALIZED_STATUSES.includes(status)) {
+    throw Object.assign(new Error(
+      `Bill is in '${status}' status. Direct changes to bill items/charges are not allowed on finalized bills. Use the bill amendment workflow to request changes.`
+    ), { statusCode: 403 });
+  }
+}
 
 router.use("/cashless-billing", requireAuth);
 
@@ -27,7 +41,7 @@ router.get("/cashless-billing/bills", async (req: Request, res: Response) => {
     parts.push(sql`ORDER BY ib.created_at DESC`);
     const result = await db.execute(sql.join(parts, sql` `));
     res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/bills/:id", async (req: Request, res: Response) => {
@@ -44,7 +58,7 @@ router.get("/cashless-billing/bills/:id", async (req: Request, res: Response) =>
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Bill not found" });
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/bills", async (req: Request, res: Response) => {
@@ -62,8 +76,11 @@ router.post("/cashless-billing/bills", async (req: Request, res: Response) => {
         ${b.policy_number || null}, ${b.approved_amount || 0}, ${b.created_by || null})
       RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "insurance_bill", entityId: (result.rows[0] as any).id, action: "create" });
+    }
     res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/bills/:id/status", async (req: Request, res: Response) => {
@@ -89,23 +106,98 @@ router.patch("/cashless-billing/bills/:id/status", async (req: Request, res: Res
     if (status === "approved") dateUpdates.push(sql`approved_at = NOW()`);
     if (status === "settled") dateUpdates.push(sql`settled_at = NOW()`);
     const result = await db.execute(sql`UPDATE insurance_bills SET ${sql.join(dateUpdates, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
+
+    await logAuditTrail(req, {
+      entityType: "insurance_bill",
+      entityId: Number(id),
+      action: "status_change",
+      fieldName: "status",
+      oldValue: current,
+      newValue: status,
+    });
+
+    if (status === "generated" || status === "submitted") {
+      try {
+        const detectResult = await runFraudDetectionEngine(Number(id));
+        if (detectResult.alertsGenerated > 0) {
+          console.log(`[FraudDetect] Auto-detection on bill ${id}: ${detectResult.alertsGenerated} alert(s) created`);
+        }
+      } catch (detectErr: any) {
+        console.error("[FraudDetect] Error during auto-detection:", detectErr.message);
+      }
+    }
+
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/bills/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
+    const oldBill = await db.execute(sql`SELECT * FROM insurance_bills WHERE id = ${Number(id)}`);
+    if (!oldBill.rows[0]) return res.status(404).json({ error: "Bill not found" });
+    const currentStatus = (oldBill.rows[0] as any).status;
+    let amd: any = null;
+    if (FINALIZED_STATUSES.includes(currentStatus)) {
+      if (!f.amendment_id) {
+        return res.status(403).json({
+          error: `Bill is in '${currentStatus}' status. Direct edits are not allowed on finalized bills. Use the bill amendment workflow to request changes.`
+        });
+      }
+      const amendment = await db.execute(sql`
+        SELECT ba.*, au.role as approver_role FROM bill_amendments ba
+        LEFT JOIN auth_users au ON ba.approved_by = au.id
+        WHERE ba.id = ${Number(f.amendment_id)} AND ba.bill_id = ${Number(id)} AND ba.status = 'approved'
+      `);
+      if (!amendment.rows[0]) {
+        return res.status(403).json({ error: "A valid approved amendment is required to modify a finalized bill." });
+      }
+      amd = amendment.rows[0];
+      if (amd.approver_role !== 'billing_manager') {
+        return res.status(403).json({ error: "Amendment must be approved by a billing_manager to be applied." });
+      }
+      const approvedFields = new Set<string>();
+      if (amd.field_changes) {
+        const changes = typeof amd.field_changes === 'string' ? JSON.parse(amd.field_changes) : amd.field_changes;
+        for (const c of changes) { if (c.field) approvedFields.add(c.field); }
+      }
+      const editableFields = ['approved_amount', 'settlement_amount', 'notes', 'billing_mode', 'tpa_id',
+        'policy_number', 'insurance_profile_id', 'preauth_id'];
+      for (const k of editableFields) {
+        if (f[k] !== undefined && !approvedFields.has(k)) {
+          return res.status(403).json({ error: `Field '${k}' is not included in the approved amendment. Only approved fields may be changed.` });
+        }
+      }
+    }
     const s: any[] = [];
     const fields = ['approved_amount', 'settlement_amount', 'notes', 'billing_mode', 'tpa_id',
       'policy_number', 'insurance_profile_id', 'preauth_id'];
     for (const k of fields) { if (f[k] !== undefined) s.push(sql`${sql.raw(k)} = ${f[k]}`); }
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
-    const result = await db.execute(sql`UPDATE insurance_bills SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+
+    const isAmendment = FINALIZED_STATUSES.includes(currentStatus) && f.amendment_id;
+    const amendmentReason = isAmendment ? amd?.reason : f.change_reason;
+
+    const txResult = await db.transaction(async (tx) => {
+      if (isAmendment) {
+        await tx.execute(sql`UPDATE bill_amendments SET status = 'applied', updated_at = NOW() WHERE id = ${Number(f.amendment_id)}`);
+      }
+      const result = await tx.execute(sql`UPDATE insurance_bills SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
+      return result;
+    });
+
+    if (oldBill.rows[0] && txResult.rows[0]) {
+      const old: any = oldBill.rows[0];
+      for (const k of fields) {
+        if (f[k] !== undefined && String(old[k]) !== String(f[k])) {
+          await logAuditTrail(req, { entityType: "insurance_bill", entityId: Number(id), action: "update", fieldName: k, oldValue: String(old[k] ?? ""), newValue: String(f[k]), changeReason: amendmentReason });
+        }
+      }
+    }
+    res.json(txResult.rows[0]);
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/items/:billId", async (req: Request, res: Response) => {
@@ -114,13 +206,14 @@ router.get("/cashless-billing/items/:billId", async (req: Request, res: Response
       SELECT * FROM insurance_bill_items WHERE bill_id = ${Number(req.params.billId)} ORDER BY charge_date DESC, id DESC
     `);
     res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/items", async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.item_name) return res.status(400).json({ error: "bill_id and item_name required" });
+    await assertBillNotFinalized(Number(b.bill_id));
     const grossAmount = (b.quantity || 1) * (b.unit_rate || 0);
     const result = await db.execute(sql`
       INSERT INTO insurance_bill_items (bill_id, admission_id, charge_date, charge_source, source_reference_id,
@@ -140,14 +233,20 @@ router.post("/cashless-billing/items", async (req: Request, res: Response) => {
       RETURNING *
     `);
     await recalculateBillTotals(Number(b.bill_id));
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: (result.rows[0] as any).id, action: "create", metadata: { billId: b.bill_id, itemName: b.item_name } });
+    }
     res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/items/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
+    const oldItem = await db.execute(sql`SELECT * FROM insurance_bill_items WHERE id = ${Number(id)}`);
+    const old = oldItem.rows[0] as any;
+    if (old) await assertBillNotFinalized(old.bill_id);
     const s: any[] = [];
     const fields = ['tpa_payable', 'patient_payable', 'copay_amount', 'is_excluded', 'exclusion_reason',
       'is_package_item', 'package_group_id', 'payable_classification', 'tpa_rate',
@@ -158,23 +257,37 @@ router.patch("/cashless-billing/items/:id", async (req: Request, res: Response) 
     }
     if (s.length === 0) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE insurance_bill_items SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    if (result.rows[0]) await recalculateBillTotals((result.rows[0] as any).bill_id);
+    if (result.rows[0]) {
+      await recalculateBillTotals((result.rows[0] as any).bill_id);
+      for (const k of fields) {
+        if (f[k] !== undefined && old && String(old[k] ?? "") !== String(f[k])) {
+          await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: Number(id), action: "update", fieldName: k, oldValue: String(old[k] ?? ""), newValue: String(f[k]) });
+        }
+      }
+    }
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.delete("/cashless-billing/items/:id", async (req: Request, res: Response) => {
   try {
-    const item = await db.execute(sql`DELETE FROM insurance_bill_items WHERE id = ${Number(req.params.id)} RETURNING bill_id`);
-    if (item.rows[0]) await recalculateBillTotals((item.rows[0] as any).bill_id);
+    const item = await db.execute(sql`SELECT * FROM insurance_bill_items WHERE id = ${Number(req.params.id)}`);
+    const deleted = item.rows[0] as any;
+    if (deleted) await assertBillNotFinalized(deleted.bill_id);
+    await db.execute(sql`DELETE FROM insurance_bill_items WHERE id = ${Number(req.params.id)}`);
+    if (deleted) {
+      await recalculateBillTotals(deleted.bill_id);
+      await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: Number(req.params.id), action: "delete", metadata: { billId: deleted.bill_id, itemName: deleted.item_name, grossAmount: deleted.gross_amount } });
+    }
     res.json({ message: "Deleted" });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/auto-classify", async (req: Request, res: Response) => {
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
+    await assertBillNotFinalized(Number(bill_id));
 
     const bill = await db.execute(sql`
       SELECT ib.*, pip.tpa_id, pip.copay_percent, pip.copay_applicable, pip.room_entitlement,
@@ -301,8 +414,9 @@ router.post("/cashless-billing/auto-classify", async (req: Request, res: Respons
     }
 
     await recalculateBillTotals(bill_id);
+    await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "auto_classify", metadata: { itemsClassified: totalUpdated, admissionId: admission_id } });
     res.json({ message: `Classified ${totalUpdated} items`, updated: totalUpdated });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/charge-post", async (req: Request, res: Response) => {
@@ -317,6 +431,9 @@ router.post("/cashless-billing/charge-post", async (req: Request, res: Response)
     `);
 
     let billId: number;
+    if (bill.rows[0]) {
+      await assertBillNotFinalized((bill.rows[0] as any).id);
+    }
     if (!bill.rows[0]) {
       const link = await db.execute(sql`
         SELECT ail.*, pip.tpa_id, pip.policy_number, pip.copay_percent, pip.copay_applicable
@@ -356,8 +473,14 @@ router.post("/cashless-billing/charge-post", async (req: Request, res: Response)
     }
 
     await recalculateBillTotals(billId);
+    if (!bill.rows[0]) {
+      await logAuditTrail(req, { entityType: "insurance_bill", entityId: billId, action: "create", metadata: { source: "charge-post", admissionId: admission_id } });
+    }
+    for (const ins of inserted) {
+      await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: ins.id, action: "create", metadata: { billId, itemName: ins.item_name, source: "charge-post" } });
+    }
     res.status(201).json({ bill_id: billId, items_added: inserted.length, items: inserted });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/packages/:billId", async (req: Request, res: Response) => {
@@ -368,13 +491,14 @@ router.get("/cashless-billing/packages/:billId", async (req: Request, res: Respo
       FROM package_billing_groups pbg WHERE pbg.bill_id = ${Number(req.params.billId)} ORDER BY pbg.created_at
     `);
     res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/packages", async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.package_name) return res.status(400).json({ error: "bill_id and package_name required" });
+    await assertBillNotFinalized(Number(b.bill_id));
     const result = await db.execute(sql`
       INSERT INTO package_billing_groups (bill_id, admission_id, package_code, package_name, procedure_rate_id,
         package_rate, includes_room, includes_pharmacy, includes_consumables, includes_doctor_fee,
@@ -387,7 +511,7 @@ router.post("/cashless-billing/packages", async (req: Request, res: Response) =>
       RETURNING *
     `);
     res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, res: Response) => {
@@ -395,6 +519,8 @@ router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, 
     const { id } = req.params;
     const { item_ids } = req.body;
     if (!item_ids?.length) return res.status(400).json({ error: "item_ids required" });
+    const pkg = await db.execute(sql`SELECT bill_id FROM package_billing_groups WHERE id = ${Number(id)}`);
+    if (pkg.rows[0]) await assertBillNotFinalized((pkg.rows[0] as any).bill_id);
     for (const itemId of item_ids) {
       await db.execute(sql`
         UPDATE insurance_bill_items SET package_group_id = ${Number(id)}, is_package_item = true
@@ -405,8 +531,8 @@ router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, 
       SELECT COALESCE(SUM(gross_amount), 0) as total FROM insurance_bill_items WHERE package_group_id = ${Number(id)}
     `);
     const total = (totalCharges.rows[0] as any).total || 0;
-    const pkg = await db.execute(sql`SELECT package_rate FROM package_billing_groups WHERE id = ${Number(id)}`);
-    const pkgRate = (pkg.rows[0] as any)?.package_rate || 0;
+    const pkgInfo = await db.execute(sql`SELECT package_rate FROM package_billing_groups WHERE id = ${Number(id)}`);
+    const pkgRate = (pkgInfo.rows[0] as any)?.package_rate || 0;
     const savings = Math.max(0, total - pkgRate);
     const excess = Math.max(0, pkgRate > 0 ? 0 : total - pkgRate);
     await db.execute(sql`
@@ -414,7 +540,7 @@ router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, 
         excess_over_package = ${excess} WHERE id = ${Number(id)}
     `);
     res.json({ message: "Items assigned", total_charges: total, savings });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/non-payables/:billId", async (req: Request, res: Response) => {
@@ -423,38 +549,49 @@ router.get("/cashless-billing/non-payables/:billId", async (req: Request, res: R
       SELECT * FROM bill_non_payables WHERE bill_id = ${Number(req.params.billId)} ORDER BY created_at DESC
     `);
     res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/non-payables", async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.item_name || !b.reason) return res.status(400).json({ error: "bill_id, item_name, reason required" });
+    await assertBillNotFinalized(Number(b.bill_id));
     const result = await db.execute(sql`
       INSERT INTO bill_non_payables (bill_id, bill_item_id, admission_id, item_name, amount, reason, reason_category, tpa_rule_id)
       VALUES (${b.bill_id}, ${b.bill_item_id || null}, ${b.admission_id}, ${b.item_name},
         ${b.amount || 0}, ${b.reason}, ${b.reason_category || 'exclusion'}, ${b.tpa_rule_id || null})
       RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "bill_non_payable", entityId: (result.rows[0] as any).id, action: "create", metadata: { billId: b.bill_id, itemName: b.item_name, amount: b.amount } });
+    }
     res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/non-payables/:id/dispute", async (req: Request, res: Response) => {
   try {
     const { is_disputed, dispute_notes } = req.body;
+    const npCheck = await db.execute(sql`SELECT bill_id FROM bill_non_payables WHERE id = ${Number(req.params.id)}`);
+    if (npCheck.rows[0]) await assertBillNotFinalized((npCheck.rows[0] as any).bill_id);
+    const oldNp = await db.execute(sql`SELECT is_disputed FROM bill_non_payables WHERE id = ${Number(req.params.id)}`);
     const result = await db.execute(sql`
       UPDATE bill_non_payables SET is_disputed = ${is_disputed || false}, dispute_notes = ${dispute_notes || null}
       WHERE id = ${Number(req.params.id)} RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "bill_non_payable", entityId: Number(req.params.id), action: "update", fieldName: "is_disputed", oldValue: String((oldNp.rows[0] as any)?.is_disputed ?? false), newValue: String(is_disputed || false) });
+    }
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/room-rent-check", async (req: Request, res: Response) => {
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
+    await assertBillNotFinalized(Number(bill_id));
 
     const bill = await db.execute(sql`
       SELECT ib.*, pip.room_entitlement, pip.tpa_id
@@ -511,7 +648,7 @@ router.post("/cashless-billing/room-rent-check", async (req: Request, res: Respo
         ? `Room upgrade amount (₹${cumulativeUpgrade.toLocaleString()}) exceeds threshold. Patient owes significant upgrade charges.`
         : null,
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/cghs-check", async (req: Request, res: Response) => {
@@ -572,7 +709,7 @@ router.post("/cashless-billing/cghs-check", async (req: Request, res: Response) 
       mismatches,
       mismatch_count: mismatches.length,
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/pmjay-check", async (req: Request, res: Response) => {
@@ -622,7 +759,7 @@ router.post("/cashless-billing/pmjay-check", async (req: Request, res: Response)
       })),
       compliance_status: balanceBillingItems.length === 0 ? 'compliant' : 'violation',
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/generate-interim", async (req: Request, res: Response) => {
@@ -630,13 +767,17 @@ router.post("/cashless-billing/generate-interim", async (req: Request, res: Resp
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
     await recalculateBillTotals(bill_id);
+    const oldBill = await db.execute(sql`SELECT status, bill_type FROM insurance_bills WHERE id = ${bill_id}`);
+    const oldStatus = (oldBill.rows[0] as any)?.status;
     const result = await db.execute(sql`
       UPDATE insurance_bills SET bill_type = 'interim', status = 'generated', generated_at = NOW(), updated_at = NOW()
       WHERE id = ${bill_id} RETURNING *
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Bill not found" });
+    await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "generated", metadata: { billType: "interim" } });
+    await runFraudDetectionEngine(bill_id);
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/generate-final", async (req: Request, res: Response) => {
@@ -648,6 +789,7 @@ router.post("/cashless-billing/generate-final", async (req: Request, res: Respon
     const bill = await db.execute(sql`SELECT * FROM insurance_bills WHERE id = ${bill_id}`);
     if (!bill.rows[0]) return res.status(404).json({ error: "Bill not found" });
     const b: any = bill.rows[0];
+    const oldStatus = b.status;
 
     const shortfall = Math.max(0, b.total_billed_amount - (b.approved_amount || 0));
 
@@ -656,8 +798,10 @@ router.post("/cashless-billing/generate-final", async (req: Request, res: Respon
         shortfall_amount = ${shortfall}, generated_at = NOW(), updated_at = NOW()
       WHERE id = ${bill_id} RETURNING *
     `);
+    await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "generated", metadata: { billType: "final", shortfall } });
+    await runFraudDetectionEngine(bill_id);
     res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/revise", async (req: Request, res: Response) => {
@@ -713,9 +857,10 @@ router.post("/cashless-billing/revise", async (req: Request, res: Response) => {
     await db.execute(sql`
       UPDATE insurance_bills SET change_log = ${JSON.stringify(changeLog)}::jsonb WHERE id = ${newBillId}
     `);
+    await logAuditTrail(req, { entityType: "insurance_bill", entityId: newBillId, action: "create", metadata: { parentBillId: bill_id, version: (orig.version || 1) + 1, revisionNotes: revision_notes } });
 
     res.status(201).json(newBill.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/summary/:admissionId", async (req: Request, res: Response) => {
@@ -756,7 +901,7 @@ router.get("/cashless-billing/summary/:admissionId", async (req: Request, res: R
         settlement: activeBill.settlement_amount,
       },
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 async function recalculateBillTotals(billId: number) {

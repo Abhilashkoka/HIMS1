@@ -4,8 +4,8 @@ info:
   version: 0.1.0
   description: Hospital Information Management System API
 servers:
-  - url: /api
-    description: Base API path
+- url: /api
+  description: Base API path
 tags:
   - name: health
     description: Health operations
@@ -45,1715 +45,1756 @@ tags:
     description: ABHA ID generation via ABDM
   - name: government-schemes
     description: Government health scheme management (PMJAY, CGHS, ECHS, State Schemes, ESI)
-
+  - name: fraud-audit
+    description: Fraud detection, audit trail, and bill amendments
 paths:
   /healthz:
     get:
       operationId: healthCheck
-      tags: [health]
+      tags:
+      - health
       summary: Health check
       description: Returns server health status
       responses:
-        "200":
+        '200':
           description: Healthy
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthStatus"
-
-  # ── Cases ──
+                $ref: '#/components/schemas/HealthStatus'
   /cases:
     get:
       operationId: listCases
-      tags: [cases]
+      tags:
+      - cases
       summary: List all cases
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [open, closed]
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - closed
       responses:
-        "200":
+        '200':
           description: List of cases
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Case"
+                  $ref: '#/components/schemas/Case'
     post:
       operationId: createCase
-      tags: [cases]
+      tags:
+      - cases
       summary: Create a new case
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateCaseBody"
+              $ref: '#/components/schemas/CreateCaseBody'
       responses:
-        "201":
+        '201':
           description: Case created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Case"
-
+                $ref: '#/components/schemas/Case'
   /cases/{id}:
     get:
       operationId: getCase
-      tags: [cases]
+      tags:
+      - cases
       summary: Get case by ID
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Case details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Case"
+                $ref: '#/components/schemas/Case'
     patch:
       operationId: updateCase
-      tags: [cases]
+      tags:
+      - cases
       summary: Update a case
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateCaseBody"
+              $ref: '#/components/schemas/UpdateCaseBody'
       responses:
-        "200":
+        '200':
           description: Case updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Case"
-
-  # ── Patients ──
+                $ref: '#/components/schemas/Case'
   /patients:
     get:
       operationId: listPatients
-      tags: [patients]
+      tags:
+      - patients
       summary: List all patients
       parameters:
-        - name: search
-          in: query
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
+      - name: search
+        in: query
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          default: 50
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          default: 0
       responses:
-        "200":
+        '200':
           description: Patient list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Patient"
+                  $ref: '#/components/schemas/Patient'
     post:
       operationId: createPatient
-      tags: [patients]
+      tags:
+      - patients
       summary: Register a new patient
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePatientBody"
+              $ref: '#/components/schemas/CreatePatientBody'
       responses:
-        "201":
+        '201':
           description: Patient created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Patient"
-
+                $ref: '#/components/schemas/Patient'
   /patients/{id}:
     get:
       operationId: getPatient
-      tags: [patients]
+      tags:
+      - patients
       summary: Get patient details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Patient details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Patient"
-        "404":
+                $ref: '#/components/schemas/Patient'
+        '404':
           description: Not found
     patch:
       operationId: updatePatient
-      tags: [patients]
+      tags:
+      - patients
       summary: Update patient information
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePatientBody"
+              $ref: '#/components/schemas/UpdatePatientBody'
       responses:
-        "200":
+        '200':
           description: Patient updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Patient"
+                $ref: '#/components/schemas/Patient'
     delete:
       operationId: deletePatient
-      tags: [patients]
+      tags:
+      - patients
       summary: Delete patient record
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "204":
+        '204':
           description: Patient deleted
-
   /patients/{id}/timeline:
     get:
       operationId: getPatientTimeline
-      tags: [patients]
+      tags:
+      - patients
       summary: Get patient medical timeline
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Patient timeline
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/TimelineEntry"
-
+                  $ref: '#/components/schemas/TimelineEntry'
   /patients/{id}/vitals:
     get:
       operationId: getPatientVitals
-      tags: [patients]
+      tags:
+      - patients
       summary: Get patient vitals history
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Patient vitals
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Vitals"
+                  $ref: '#/components/schemas/Vitals'
     post:
       operationId: recordVitals
-      tags: [patients]
+      tags:
+      - patients
       summary: Record patient vitals
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateVitalsBody"
+              $ref: '#/components/schemas/CreateVitalsBody'
       responses:
-        "201":
+        '201':
           description: Vitals recorded
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Vitals"
-
-  # ── Departments ──
+                $ref: '#/components/schemas/Vitals'
   /departments:
     get:
       operationId: listDepartments
-      tags: [departments]
+      tags:
+      - departments
       summary: List departments
       responses:
-        "200":
+        '200':
           description: Department list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Department"
+                  $ref: '#/components/schemas/Department'
     post:
       operationId: createDepartment
-      tags: [departments]
+      tags:
+      - departments
       summary: Create department
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateDepartmentBody"
+              $ref: '#/components/schemas/CreateDepartmentBody'
       responses:
-        "201":
+        '201':
           description: Department created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Department"
-
-  # ── Doctors ──
+                $ref: '#/components/schemas/Department'
   /doctors:
     get:
       operationId: listDoctors
-      tags: [doctors]
+      tags:
+      - doctors
       summary: List doctors
       parameters:
-        - name: departmentId
-          in: query
-          schema:
-            type: integer
+      - name: departmentId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Doctor list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Doctor"
+                  $ref: '#/components/schemas/Doctor'
     post:
       operationId: createDoctor
-      tags: [doctors]
+      tags:
+      - doctors
       summary: Create doctor
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateDoctorBody"
+              $ref: '#/components/schemas/CreateDoctorBody'
       responses:
-        "201":
+        '201':
           description: Doctor created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Doctor"
-
+                $ref: '#/components/schemas/Doctor'
   /doctors/{id}:
     get:
       operationId: getDoctor
-      tags: [doctors]
+      tags:
+      - doctors
       summary: Get doctor details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Doctor details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Doctor"
-
-  # ── OPD Queue ──
+                $ref: '#/components/schemas/Doctor'
   /opd/queue:
     get:
       operationId: listOpdQueue
-      tags: [opd-queue]
+      tags:
+      - opd-queue
       summary: Get current OPD queue
       parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [waiting, in_consultation, completed, cancelled]
-        - name: doctorId
-          in: query
-          schema:
-            type: integer
-        - name: date
-          in: query
-          schema:
-            type: string
-            format: date
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - waiting
+          - in_consultation
+          - completed
+          - cancelled
+      - name: doctorId
+        in: query
+        schema:
+          type: integer
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
       responses:
-        "200":
+        '200':
           description: Queue entries
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/QueueEntry"
+                  $ref: '#/components/schemas/QueueEntry'
     post:
       operationId: addToOpdQueue
-      tags: [opd-queue]
+      tags:
+      - opd-queue
       summary: Add patient to OPD queue
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateQueueEntryBody"
+              $ref: '#/components/schemas/CreateQueueEntryBody'
       responses:
-        "201":
+        '201':
           description: Queue entry created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/QueueEntry"
-
+                $ref: '#/components/schemas/QueueEntry'
   /opd/queue/{id}:
     patch:
       operationId: updateQueueEntry
-      tags: [opd-queue]
+      tags:
+      - opd-queue
       summary: Update queue entry status
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateQueueEntryBody"
+              $ref: '#/components/schemas/UpdateQueueEntryBody'
       responses:
-        "200":
+        '200':
           description: Queue entry updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/QueueEntry"
+                $ref: '#/components/schemas/QueueEntry'
     delete:
       operationId: removeFromOpdQueue
-      tags: [opd-queue]
+      tags:
+      - opd-queue
       summary: Remove from queue
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "204":
+        '204':
           description: Removed
-
   /opd/queue/stats:
     get:
       operationId: getQueueStats
-      tags: [opd-queue]
+      tags:
+      - opd-queue
       summary: Get queue statistics
       responses:
-        "200":
+        '200':
           description: Queue stats
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/QueueStats"
-
-  # ── OPD Visits ──
+                $ref: '#/components/schemas/QueueStats'
   /opd/visits:
     get:
       operationId: listOpdVisits
-      tags: [opd-visits]
+      tags:
+      - opd-visits
       summary: List OPD visits
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: doctorId
-          in: query
-          schema:
-            type: integer
-        - name: date
-          in: query
-          schema:
-            type: string
-            format: date
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: doctorId
+        in: query
+        schema:
+          type: integer
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
       responses:
-        "200":
+        '200':
           description: OPD visits
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/OpdVisit"
+                  $ref: '#/components/schemas/OpdVisit'
     post:
       operationId: createOpdVisit
-      tags: [opd-visits]
+      tags:
+      - opd-visits
       summary: Create OPD visit record
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateOpdVisitBody"
+              $ref: '#/components/schemas/CreateOpdVisitBody'
       responses:
-        "201":
+        '201':
           description: Visit created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OpdVisit"
-
+                $ref: '#/components/schemas/OpdVisit'
   /opd/visits/{id}:
     get:
       operationId: getOpdVisit
-      tags: [opd-visits]
+      tags:
+      - opd-visits
       summary: Get OPD visit details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Visit details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OpdVisit"
+                $ref: '#/components/schemas/OpdVisit'
     patch:
       operationId: updateOpdVisit
-      tags: [opd-visits]
+      tags:
+      - opd-visits
       summary: Update OPD visit
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateOpdVisitBody"
+              $ref: '#/components/schemas/UpdateOpdVisitBody'
       responses:
-        "200":
+        '200':
           description: Visit updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OpdVisit"
-
-  # ── Prescriptions ──
+                $ref: '#/components/schemas/OpdVisit'
   /prescriptions:
     get:
       operationId: listPrescriptions
-      tags: [prescriptions]
+      tags:
+      - prescriptions
       summary: List prescriptions
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: visitId
-          in: query
-          schema:
-            type: integer
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: visitId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Prescriptions
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Prescription"
+                  $ref: '#/components/schemas/Prescription'
     post:
       operationId: createPrescription
-      tags: [prescriptions]
+      tags:
+      - prescriptions
       summary: Create prescription
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePrescriptionBody"
+              $ref: '#/components/schemas/CreatePrescriptionBody'
       responses:
-        "201":
+        '201':
           description: Prescription created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Prescription"
-
+                $ref: '#/components/schemas/Prescription'
   /prescriptions/{id}:
     get:
       operationId: getPrescription
-      tags: [prescriptions]
+      tags:
+      - prescriptions
       summary: Get prescription details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Prescription details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Prescription"
-
-  # ── Lab Reports ──
+                $ref: '#/components/schemas/Prescription'
   /lab-reports:
     get:
       operationId: listLabReports
-      tags: [lab-reports]
+      tags:
+      - lab-reports
       summary: List lab reports
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [pending, processing, completed]
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          - processing
+          - completed
       responses:
-        "200":
+        '200':
           description: Lab reports
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/LabReport"
+                  $ref: '#/components/schemas/LabReport'
     post:
       operationId: createLabReport
-      tags: [lab-reports]
+      tags:
+      - lab-reports
       summary: Create lab report
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateLabReportBody"
+              $ref: '#/components/schemas/CreateLabReportBody'
       responses:
-        "201":
+        '201':
           description: Lab report created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LabReport"
-
+                $ref: '#/components/schemas/LabReport'
   /lab-reports/{id}:
     get:
       operationId: getLabReport
-      tags: [lab-reports]
+      tags:
+      - lab-reports
       summary: Get lab report
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Lab report details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LabReport"
+                $ref: '#/components/schemas/LabReport'
     patch:
       operationId: updateLabReport
-      tags: [lab-reports]
+      tags:
+      - lab-reports
       summary: Update lab report
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateLabReportBody"
+              $ref: '#/components/schemas/UpdateLabReportBody'
       responses:
-        "200":
+        '200':
           description: Lab report updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LabReport"
-
-  # ── IPD Admissions ──
+                $ref: '#/components/schemas/LabReport'
   /ipd/admissions:
     get:
       operationId: listIpdAdmissions
-      tags: [ipd-admissions]
+      tags:
+      - ipd-admissions
       summary: List IPD admissions
       parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [admitted, discharged, transferred]
-        - name: wardId
-          in: query
-          schema:
-            type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - admitted
+          - discharged
+          - transferred
+      - name: wardId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Admissions
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/IpdAdmission"
+                  $ref: '#/components/schemas/IpdAdmission'
     post:
       operationId: createIpdAdmission
-      tags: [ipd-admissions]
+      tags:
+      - ipd-admissions
       summary: Admit patient
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateIpdAdmissionBody"
+              $ref: '#/components/schemas/CreateIpdAdmissionBody'
       responses:
-        "201":
+        '201':
           description: Admission created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IpdAdmission"
-
+                $ref: '#/components/schemas/IpdAdmission'
   /ipd/admissions/{id}:
     get:
       operationId: getIpdAdmission
-      tags: [ipd-admissions]
+      tags:
+      - ipd-admissions
       summary: Get admission details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Admission details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IpdAdmission"
+                $ref: '#/components/schemas/IpdAdmission'
     patch:
       operationId: updateIpdAdmission
-      tags: [ipd-admissions]
+      tags:
+      - ipd-admissions
       summary: Update admission / discharge
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateIpdAdmissionBody"
+              $ref: '#/components/schemas/UpdateIpdAdmissionBody'
       responses:
-        "200":
+        '200':
           description: Admission updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IpdAdmission"
-
-  # ── IPD Beds ──
+                $ref: '#/components/schemas/IpdAdmission'
   /ipd/beds:
     get:
       operationId: listBeds
-      tags: [ipd-beds]
+      tags:
+      - ipd-beds
       summary: List beds
       parameters:
-        - name: wardId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [available, occupied, maintenance]
+      - name: wardId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - available
+          - occupied
+          - maintenance
       responses:
-        "200":
+        '200':
           description: Beds
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Bed"
+                  $ref: '#/components/schemas/Bed'
     post:
       operationId: createBed
-      tags: [ipd-beds]
+      tags:
+      - ipd-beds
       summary: Create bed
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateBedBody"
+              $ref: '#/components/schemas/CreateBedBody'
       responses:
-        "201":
+        '201':
           description: Bed created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Bed"
-
+                $ref: '#/components/schemas/Bed'
   /ipd/beds/{id}:
     patch:
       operationId: updateBed
-      tags: [ipd-beds]
+      tags:
+      - ipd-beds
       summary: Update bed status
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateBedBody"
+              $ref: '#/components/schemas/UpdateBedBody'
       responses:
-        "200":
+        '200':
           description: Bed updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Bed"
-
-  # ── Appointments ──
+                $ref: '#/components/schemas/Bed'
   /appointments:
     get:
       operationId: listAppointments
-      tags: [appointments]
+      tags:
+      - appointments
       summary: List appointments
       parameters:
-        - name: doctorId
-          in: query
-          schema:
-            type: integer
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: date
-          in: query
-          schema:
-            type: string
-            format: date
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [scheduled, completed, cancelled, no_show]
+      - name: doctorId
+        in: query
+        schema:
+          type: integer
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - scheduled
+          - completed
+          - cancelled
+          - no_show
       responses:
-        "200":
+        '200':
           description: Appointments
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Appointment"
+                  $ref: '#/components/schemas/Appointment'
     post:
       operationId: createAppointment
-      tags: [appointments]
+      tags:
+      - appointments
       summary: Schedule appointment
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateAppointmentBody"
+              $ref: '#/components/schemas/CreateAppointmentBody'
       responses:
-        "201":
+        '201':
           description: Appointment created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Appointment"
-
+                $ref: '#/components/schemas/Appointment'
   /appointments/{id}:
     patch:
       operationId: updateAppointment
-      tags: [appointments]
+      tags:
+      - appointments
       summary: Update appointment
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateAppointmentBody"
+              $ref: '#/components/schemas/UpdateAppointmentBody'
       responses:
-        "200":
+        '200':
           description: Appointment updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Appointment"
-
-  # ── Settings ──
+                $ref: '#/components/schemas/Appointment'
   /settings:
     get:
       operationId: getSettings
-      tags: [settings]
+      tags:
+      - settings
       summary: Get application settings
       responses:
-        "200":
+        '200':
           description: Settings
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AppSettings"
+                $ref: '#/components/schemas/AppSettings'
     patch:
       operationId: updateSettings
-      tags: [settings]
+      tags:
+      - settings
       summary: Update application settings
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateSettingsBody"
+              $ref: '#/components/schemas/UpdateSettingsBody'
       responses:
-        "200":
+        '200':
           description: Settings updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AppSettings"
-
-  # ── Dashboard (wow endpoints) ──
+                $ref: '#/components/schemas/AppSettings'
   /dashboard/stats:
     get:
       operationId: getDashboardStats
-      tags: [dashboard]
+      tags:
+      - dashboard
       summary: Get dashboard statistics
       responses:
-        "200":
+        '200':
           description: Dashboard stats
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DashboardStats"
-
+                $ref: '#/components/schemas/DashboardStats'
   /dashboard/recent-activity:
     get:
       operationId: getRecentActivity
-      tags: [dashboard]
+      tags:
+      - dashboard
       summary: Get recent activity feed
       parameters:
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 20
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          default: 20
       responses:
-        "200":
+        '200':
           description: Recent activity
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/ActivityEntry"
-
+                  $ref: '#/components/schemas/ActivityEntry'
   /dashboard/department-stats:
     get:
       operationId: getDepartmentStats
-      tags: [dashboard]
+      tags:
+      - dashboard
       summary: Get department-wise patient stats
       responses:
-        "200":
+        '200':
           description: Department stats
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/DepartmentStat"
-
+                  $ref: '#/components/schemas/DepartmentStat'
   /dashboard/opd-trends:
     get:
       operationId: getOpdTrends
-      tags: [dashboard]
+      tags:
+      - dashboard
       summary: Get OPD visit trends (last 7 days)
       responses:
-        "200":
+        '200':
           description: OPD trends
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/OpdTrend"
-
-
-  # ── Billing ──
+                  $ref: '#/components/schemas/OpdTrend'
   /bills:
     get:
       operationId: listBills
-      tags: [billing]
+      tags:
+      - billing
       summary: List bills
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: paymentStatus
-          in: query
-          schema:
-            type: string
-            enum: [pending, partial, paid]
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: paymentStatus
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          - partial
+          - paid
       responses:
-        "200":
+        '200':
           description: Bills list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Bill"
+                  $ref: '#/components/schemas/Bill'
     post:
       operationId: createBill
-      tags: [billing]
+      tags:
+      - billing
       summary: Create a bill
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateBillBody"
+              $ref: '#/components/schemas/CreateBillBody'
       responses:
-        "201":
+        '201':
           description: Bill created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Bill"
-
+                $ref: '#/components/schemas/Bill'
   /bills/{id}:
     get:
       operationId: getBill
-      tags: [billing]
+      tags:
+      - billing
       summary: Get bill details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Bill details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Bill"
-
-  # ── Pathology (LIS) ──
+                $ref: '#/components/schemas/Bill'
   /pathology/test-master:
     get:
       operationId: listPathTestMaster
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List all tests in the test master catalog
       parameters:
-        - name: department
-          in: query
-          schema:
-            type: string
-        - name: active
-          in: query
-          schema:
-            type: boolean
+      - name: department
+        in: query
+        schema:
+          type: string
+      - name: active
+        in: query
+        schema:
+          type: boolean
       responses:
-        "200":
+        '200':
           description: Test master list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathTestMaster"
+                  $ref: '#/components/schemas/PathTestMaster'
     post:
       operationId: createPathTestMaster
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Add a new test to the master catalog
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathTestMasterBody"
+              $ref: '#/components/schemas/CreatePathTestMasterBody'
       responses:
-        "201":
+        '201':
           description: Test created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathTestMaster"
-
+                $ref: '#/components/schemas/PathTestMaster'
   /pathology/test-master/{id}:
     get:
       operationId: getPathTestMaster
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Get a single test from master catalog
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Test details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathTestMaster"
+                $ref: '#/components/schemas/PathTestMaster'
     patch:
       operationId: updatePathTestMaster
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Update a test in the master catalog
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePathTestMasterBody"
+              $ref: '#/components/schemas/UpdatePathTestMasterBody'
       responses:
-        "200":
+        '200':
           description: Test updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathTestMaster"
-
+                $ref: '#/components/schemas/PathTestMaster'
   /pathology/orders:
     get:
       operationId: listPathOrders
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List lab orders
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
-        - name: priority
-          in: query
-          schema:
-            type: string
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: priority
+        in: query
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Lab orders
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathOrder"
+                  $ref: '#/components/schemas/PathOrder'
     post:
       operationId: createPathOrder
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Create a new lab order
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathOrderBody"
+              $ref: '#/components/schemas/CreatePathOrderBody'
       responses:
-        "201":
+        '201':
           description: Order created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathOrder"
-
+                $ref: '#/components/schemas/PathOrder'
   /pathology/orders/{id}:
     get:
       operationId: getPathOrder
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Get a lab order with details
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Order details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathOrderDetail"
+                $ref: '#/components/schemas/PathOrderDetail'
     patch:
       operationId: updatePathOrder
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Update a lab order status
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePathOrderBody"
+              $ref: '#/components/schemas/UpdatePathOrderBody'
       responses:
-        "200":
+        '200':
           description: Order updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathOrder"
-
+                $ref: '#/components/schemas/PathOrder'
   /pathology/samples:
     get:
       operationId: listPathSamples
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List samples
       parameters:
-        - name: orderId
-          in: query
-          schema:
-            type: integer
+      - name: orderId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Samples list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathSample"
+                  $ref: '#/components/schemas/PathSample'
     post:
       operationId: createPathSample
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Collect a new sample
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathSampleBody"
+              $ref: '#/components/schemas/CreatePathSampleBody'
       responses:
-        "201":
+        '201':
           description: Sample created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathSample"
-
+                $ref: '#/components/schemas/PathSample'
   /pathology/work-queue:
     get:
       operationId: listPathWorkQueue
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Department-wise work queue with TAT info
       parameters:
-        - name: department
-          in: query
-          schema:
-            type: string
-        - name: status
-          in: query
-          schema:
-            type: string
+      - name: department
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Work queue items
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathWorkQueueItem"
-
+                  $ref: '#/components/schemas/PathWorkQueueItem'
   /pathology/samples/{id}:
     patch:
       operationId: updatePathSample
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Update sample (accept/reject)
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePathSampleBody"
+              $ref: '#/components/schemas/UpdatePathSampleBody'
       responses:
-        "200":
+        '200':
           description: Sample updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathSample"
-
+                $ref: '#/components/schemas/PathSample'
   /pathology/results:
     get:
       operationId: listPathResults
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List results for a sample
       parameters:
-        - name: sampleId
-          in: query
-          required: true
-          schema:
-            type: integer
+      - name: sampleId
+        in: query
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Results list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathResult"
+                  $ref: '#/components/schemas/PathResult'
     post:
       operationId: createPathResults
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Enter results for a sample
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathResultsBody"
+              $ref: '#/components/schemas/CreatePathResultsBody'
       responses:
-        "201":
+        '201':
           description: Results saved
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathResult"
-
+                  $ref: '#/components/schemas/PathResult'
   /pathology/results/{id}/approve:
     patch:
       operationId: approvePathResult
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Approve a result entry
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ApprovePathResultBody"
+              $ref: '#/components/schemas/ApprovePathResultBody'
       responses:
-        "200":
+        '200':
           description: Result approved
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathResult"
-
+                $ref: '#/components/schemas/PathResult'
   /pathology/reference-ranges:
     get:
       operationId: listPathReferenceRanges
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Get reference ranges for a test parameter
       parameters:
-        - name: testId
-          in: query
-          required: true
-          schema:
-            type: integer
-        - name: parameter
-          in: query
-          schema:
-            type: string
-        - name: age
-          in: query
-          schema:
-            type: integer
-        - name: gender
-          in: query
-          schema:
-            type: string
+      - name: testId
+        in: query
+        required: true
+        schema:
+          type: integer
+      - name: parameter
+        in: query
+        schema:
+          type: string
+      - name: age
+        in: query
+        schema:
+          type: integer
+      - name: gender
+        in: query
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Reference ranges
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathReferenceRange"
-
+                  $ref: '#/components/schemas/PathReferenceRange'
   /pathology/results/{testId}/delta-check:
     get:
       operationId: getPathDeltaCheck
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Get delta check data for a test and patient
       parameters:
-        - name: testId
-          in: path
-          required: true
-          schema:
-            type: integer
-        - name: patientId
-          in: query
-          required: true
-          schema:
-            type: integer
+      - name: testId
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: patientId
+        in: query
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Delta check data
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/DeltaCheckResult"
-
+                  $ref: '#/components/schemas/DeltaCheckResult'
   /pathology/results/{id}/submit:
     patch:
       operationId: submitPathResult
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Technician submits results for review
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SubmitPathResultsBody"
+              $ref: '#/components/schemas/SubmitPathResultsBody'
       responses:
-        "200":
+        '200':
           description: Results submitted
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathResult"
-
+                $ref: '#/components/schemas/PathResult'
   /pathology/results/{id}/reject:
     patch:
       operationId: rejectPathResult
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Reject a result with reason
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RejectPathResultBody"
+              $ref: '#/components/schemas/RejectPathResultBody'
       responses:
-        "200":
+        '200':
           description: Result rejected
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathResult"
-
+                $ref: '#/components/schemas/PathResult'
   /pathology/results/{id}/rerun:
     post:
       operationId: rerunPathResult
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Create a re-run linked to original result
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "201":
+        '201':
           description: Re-run created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathResult"
-
+                $ref: '#/components/schemas/PathResult'
   /pathology/billing:
     get:
       operationId: listPathBilling
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List pathology bills
       parameters:
-        - name: orderId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
+      - name: orderId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Bills list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathBill"
+                  $ref: '#/components/schemas/PathBill'
     post:
       operationId: createPathBill
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Generate a bill for an order
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathBillBody"
+              $ref: '#/components/schemas/CreatePathBillBody'
       responses:
-        "201":
+        '201':
           description: Bill created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathBill"
-
+                $ref: '#/components/schemas/PathBill'
   /pathology/billing/{id}:
     patch:
       operationId: updatePathBill
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Update bill (payment)
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePathBillBody"
+              $ref: '#/components/schemas/UpdatePathBillBody'
       responses:
-        "200":
+        '200':
           description: Bill updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathBill"
-
+                $ref: '#/components/schemas/PathBill'
   /pathology/reports:
     get:
       operationId: listPathReports
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List dispatched reports
       parameters:
-        - name: orderId
-          in: query
-          schema:
-            type: integer
+      - name: orderId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Reports list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathReport"
+                  $ref: '#/components/schemas/PathReport'
     post:
       operationId: createPathReport
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Generate/dispatch a report
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathReportBody"
+              $ref: '#/components/schemas/CreatePathReportBody'
       responses:
-        "201":
+        '201':
           description: Report created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathReport"
-
+                $ref: '#/components/schemas/PathReport'
   /pathology/reports/{id}/regenerate:
     post:
       operationId: regeneratePathReport
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Regenerate PDF for an existing report
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Report regenerated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathReport"
-        "404":
+                $ref: '#/components/schemas/PathReport'
+        '404':
           description: Report not found
-
   /pathology/qc-log:
     get:
       operationId: listPathQcLog
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List QC log entries
       parameters:
-        - name: testId
-          in: query
-          schema:
-            type: integer
+      - name: testId
+        in: query
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: QC log
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathQcLogEntry"
+                  $ref: '#/components/schemas/PathQcLogEntry'
     post:
       operationId: createPathQcLog
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Log a QC entry
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathQcLogBody"
+              $ref: '#/components/schemas/CreatePathQcLogBody'
       responses:
-        "201":
+        '201':
           description: QC entry logged
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathQcLogEntry"
-
+                $ref: '#/components/schemas/PathQcLogEntry'
   /pathology/analytics:
     get:
       operationId: getPathologyAnalytics
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Comprehensive pathology analytics
       parameters:
-        - name: range
-          in: query
-          schema:
-            type: string
-            enum: [daily, weekly, monthly]
-            default: daily
+      - name: range
+        in: query
+        schema:
+          type: string
+          enum:
+          - daily
+          - weekly
+          - monthly
+          default: daily
       responses:
-        "200":
+        '200':
           description: Pathology analytics data
           content:
             application/json:
@@ -1871,92 +1912,93 @@ paths:
                           type: integer
                         completed:
                           type: integer
-
   /pathology/critical-alerts:
     get:
       operationId: listPathCriticalAlerts
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List critical value alerts
       responses:
-        "200":
+        '200':
           description: Alerts list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathCriticalAlert"
+                  $ref: '#/components/schemas/PathCriticalAlert'
     post:
       operationId: createPathCriticalAlert
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Create a critical alert
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreatePathCriticalAlertBody"
+              $ref: '#/components/schemas/CreatePathCriticalAlertBody'
       responses:
-        "201":
+        '201':
           description: Alert created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathCriticalAlert"
-
+                $ref: '#/components/schemas/PathCriticalAlert'
   /pathology/critical-alerts/{id}/acknowledge:
     patch:
       operationId: acknowledgePathCriticalAlert
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Acknowledge a critical alert
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AcknowledgePathAlertBody"
+              $ref: '#/components/schemas/AcknowledgePathAlertBody'
       responses:
-        "200":
+        '200':
           description: Alert acknowledged
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathCriticalAlert"
-
+                $ref: '#/components/schemas/PathCriticalAlert'
   /pathology/sample-events:
     get:
       operationId: listPathSampleEvents
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List sample audit trail events
       parameters:
-        - name: sampleId
-          in: query
-          required: true
-          schema:
-            type: integer
+      - name: sampleId
+        in: query
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: Sample events
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathSampleEvent"
-
+                  $ref: '#/components/schemas/PathSampleEvent'
   /pathology/tat-summary:
     get:
       operationId: getPathTatSummary
-      tags: [pathology]
+      tags:
+      - pathology
       summary: TAT summary report with breakdowns by test, technician, department
       responses:
-        "200":
+        '200':
           description: TAT summary
           content:
             application/json:
@@ -2023,14 +2065,14 @@ paths:
                           type: integer
                         compliancePct:
                           type: integer
-
   /pathology/tat-breach-check:
     post:
       operationId: checkPathTatBreaches
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Check for TAT breaches and log alerts
       responses:
-        "200":
+        '200':
           description: Breach check results
           content:
             application/json:
@@ -2066,325 +2108,337 @@ paths:
                           type: integer
                         overdueMins:
                           type: integer
-
   /pathology/tat-config:
     get:
       operationId: listPathTatConfig
-      tags: [pathology]
+      tags:
+      - pathology
       summary: List TAT configurations
       responses:
-        "200":
+        '200':
           description: TAT config list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PathTatConfig"
+                  $ref: '#/components/schemas/PathTatConfig'
     post:
       operationId: upsertPathTatConfig
-      tags: [pathology]
+      tags:
+      - pathology
       summary: Create or update TAT config for a test
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpsertPathTatConfigBody"
+              $ref: '#/components/schemas/UpsertPathTatConfigBody'
       responses:
-        "200":
+        '200':
           description: TAT config saved
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PathTatConfig"
-
-  # ── Radiology ──
+                $ref: '#/components/schemas/PathTatConfig'
   /radiology/tests:
     get:
       operationId: listRadiologyTests
-      tags: [radiology]
+      tags:
+      - radiology
       summary: List radiology test catalog
       responses:
-        "200":
+        '200':
           description: Radiology test list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/RadiologyTest"
-
+                  $ref: '#/components/schemas/RadiologyTest'
   /radiology/reports:
     get:
       operationId: listRadiologyReports
-      tags: [radiology]
+      tags:
+      - radiology
       summary: List radiology reports
       parameters:
-        - name: patientId
-          in: query
-          schema:
-            type: integer
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [pending, processing, completed]
+      - name: patientId
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          - processing
+          - completed
       responses:
-        "200":
+        '200':
           description: Radiology reports
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/LabReport"
-
-  # ── Operation Theater Rooms ──
+                  $ref: '#/components/schemas/LabReport'
   /ot/rooms:
     get:
       operationId: listOtRooms
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: List all OT rooms
       parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [available, blocked, maintenance]
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - available
+          - blocked
+          - maintenance
       responses:
-        "200":
+        '200':
           description: OT room list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/OtRoom"
+                  $ref: '#/components/schemas/OtRoom'
     post:
       operationId: createOtRoom
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Create an OT room
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateOtRoomBody"
+              $ref: '#/components/schemas/CreateOtRoomBody'
       responses:
-        "201":
+        '201':
           description: Created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtRoom"
-
+                $ref: '#/components/schemas/OtRoom'
   /ot/rooms/{id}:
     get:
       operationId: getOtRoom
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Get an OT room
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: OT room details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtRoom"
+                $ref: '#/components/schemas/OtRoom'
     patch:
       operationId: updateOtRoom
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Update an OT room
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateOtRoomBody"
+              $ref: '#/components/schemas/UpdateOtRoomBody'
       responses:
-        "200":
+        '200':
           description: Updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtRoom"
-
-  # ── OT Bookings ──
+                $ref: '#/components/schemas/OtRoom'
   /ot/bookings:
     get:
       operationId: listOtBookings
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: List OT bookings
       parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [scheduled, in_progress, completed, cancelled]
-        - name: otRoomId
-          in: query
-          schema:
-            type: integer
-        - name: date
-          in: query
-          schema:
-            type: string
-            format: date
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - scheduled
+          - in_progress
+          - completed
+          - cancelled
+      - name: otRoomId
+        in: query
+        schema:
+          type: integer
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
       responses:
-        "200":
+        '200':
           description: OT booking list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/OtBooking"
+                  $ref: '#/components/schemas/OtBooking'
     post:
       operationId: createOtBooking
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Create an OT booking
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateOtBookingBody"
+              $ref: '#/components/schemas/CreateOtBookingBody'
       responses:
-        "201":
+        '201':
           description: Created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtBooking"
-
+                $ref: '#/components/schemas/OtBooking'
   /ot/bookings/{id}:
     get:
       operationId: getOtBooking
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Get an OT booking
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       responses:
-        "200":
+        '200':
           description: OT booking details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtBooking"
+                $ref: '#/components/schemas/OtBooking'
     patch:
       operationId: updateOtBooking
-      tags: [operation-theater]
+      tags:
+      - operation-theater
       summary: Update an OT booking
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateOtBookingBody"
+              $ref: '#/components/schemas/UpdateOtBookingBody'
       responses:
-        "200":
+        '200':
           description: Updated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OtBooking"
-
+                $ref: '#/components/schemas/OtBooking'
   /abha/aadhaar/otp:
     post:
       operationId: requestAbhaAadhaarOtp
-      tags: [abha]
+      tags:
+      - abha
       summary: Request OTP for Aadhaar-based ABHA generation
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AbhaAadhaarOtpRequest"
+              $ref: '#/components/schemas/AbhaAadhaarOtpRequest'
       responses:
-        "200":
+        '200':
           description: OTP sent successfully
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AbhaAadhaarOtpResponse"
-        "400":
+                $ref: '#/components/schemas/AbhaAadhaarOtpResponse'
+        '400':
           description: Invalid Aadhaar number
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
+                $ref: '#/components/schemas/ErrorResponse'
   /abha/aadhaar/verify:
     post:
       operationId: verifyAbhaAadhaarOtp
-      tags: [abha]
+      tags:
+      - abha
       summary: Verify OTP for Aadhaar-based ABHA generation
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AbhaVerifyOtpRequest"
+              $ref: '#/components/schemas/AbhaVerifyOtpRequest'
       responses:
-        "200":
+        '200':
           description: OTP verified successfully
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AbhaVerifyOtpResponse"
-        "400":
+                $ref: '#/components/schemas/AbhaVerifyOtpResponse'
+        '400':
           description: Invalid OTP or transaction
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
+                $ref: '#/components/schemas/ErrorResponse'
   /abha/create:
     post:
       operationId: createAbhaHealthId
-      tags: [abha]
+      tags:
+      - abha
       summary: Create ABHA Health ID after Aadhaar verification
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AbhaCreateRequest"
+              $ref: '#/components/schemas/AbhaCreateRequest'
       responses:
-        "200":
+        '200':
           description: ABHA ID created successfully
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AbhaCreateResponse"
-        "400":
+                $ref: '#/components/schemas/AbhaCreateResponse'
+        '400':
           description: Verification not completed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: '#/components/schemas/ErrorResponse'
 
   /government-schemes/dashboard:
     get:
@@ -2514,15 +2568,6 @@ paths:
       tags: [government-schemes]
       operationId: listPmjayTransactions
       summary: List PMJAY transactions
-      parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-        - name: search
-          in: query
-          schema:
-            type: string
       responses:
         "200":
           description: List of PMJAY transactions
@@ -2532,6 +2577,221 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/PmjayTransaction"
+
+  /fraud-audit/alerts/dashboard:
+    get:
+      operationId: getFraudAlertsDashboard
+      tags:
+      - fraud-audit
+      summary: Get fraud alerts dashboard summary
+      responses:
+        '200':
+          description: Dashboard summary with counts by type and severity
+  /fraud-audit/alerts:
+    get:
+      operationId: listFraudAlerts
+      tags:
+      - fraud-audit
+      summary: List fraud alerts
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: severity
+        in: query
+        schema:
+          type: string
+      - name: bill_id
+        in: query
+        schema:
+          type: integer
+      - name: search
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: List of fraud alerts
+  /fraud-audit/alerts/{id}:
+    get:
+      operationId: getFraudAlert
+      tags:
+      - fraud-audit
+      summary: Get fraud alert by ID
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Fraud alert details
+  /fraud-audit/alerts/manual:
+    post:
+      operationId: createManualFraudAlert
+      tags:
+      - fraud-audit
+      summary: Submit a manual fraud report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - alert_type
+              - severity
+              - description
+              properties:
+                alert_type:
+                  type: string
+                severity:
+                  type: string
+                description:
+                  type: string
+                bill_id:
+                  type: integer
+                admission_id:
+                  type: integer
+                patient_id:
+                  type: integer
+                is_anonymous:
+                  type: boolean
+      responses:
+        '201':
+          description: Manual fraud alert created
+  /fraud-audit/alerts/{id}/assign:
+    patch:
+      operationId: assignFraudAlert
+      tags:
+      - fraud-audit
+      summary: Assign a fraud alert to an investigator
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assigned_to:
+                  type: string
+      responses:
+        '200':
+          description: Alert assigned
+  /fraud-audit/alerts/{id}/notes:
+    patch:
+      operationId: updateFraudAlertNotes
+      tags:
+      - fraud-audit
+      summary: Update investigation notes on a fraud alert
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                investigation_notes:
+                  type: string
+      responses:
+        '200':
+          description: Notes updated
+  /fraud-audit/alerts/{id}/resolve:
+    patch:
+      operationId: resolveFraudAlert
+      tags:
+      - fraud-audit
+      summary: Resolve a fraud alert
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - resolution
+              properties:
+                resolution:
+                  type: string
+                  enum:
+                  - no_fraud
+                  - corrected
+                  - reported_to_tpa
+                  - escalated
+                resolution_notes:
+                  type: string
+      responses:
+        '200':
+          description: Alert resolved
+  /fraud-audit/detect/{billId}:
+    post:
+      operationId: runFraudDetection
+      tags:
+      - fraud-audit
+      summary: Run all fraud detection rules on a bill
+      parameters:
+      - name: billId
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Detection results with alerts found
+  /fraud-audit/audit-trail:
+    get:
+      operationId: listAuditTrail
+      tags:
+      - fraud-audit
+      summary: List audit trail entries
+      parameters:
+      - name: entity_type
+        in: query
+        schema:
+          type: string
+      - name: entity_id
+        in: query
+        schema:
+          type: integer
+      - name: action
+        in: query
+        schema:
+          type: string
+      - name: date_from
+        in: query
+        schema:
+          type: string
+      - name: date_to
+        in: query
+        schema:
+          type: string
+      - name: user_id
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Audit trail entries
 
   /government-schemes/cghs/validate:
     post:
@@ -2974,28 +3234,60 @@ paths:
       tags: [government-schemes]
       operationId: listStateSchemeTransactions
       summary: List state scheme transactions
+
+  /fraud-audit/audit-trail/export:
+    get:
+      operationId: exportAuditTrail
+      tags:
+      - fraud-audit
+      summary: Export audit trail as CSV or JSON
       parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-        - name: search
-          in: query
-          schema:
-            type: string
-        - name: scheme_id
-          in: query
-          schema:
-            type: integer
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - csv
+          - json
+      - name: entity_type
+        in: query
+        schema:
+          type: string
+      - name: date_from
+        in: query
+        schema:
+          type: string
+      - name: date_to
+        in: query
+        schema:
+          type: string
       responses:
-        "200":
-          description: List of state scheme transactions
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
+        '200':
+          description: Exported audit trail data
+  /fraud-audit/amendments:
+    get:
+      operationId: listBillAmendments
+      tags:
+      - fraud-audit
+      summary: List bill amendments
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: bill_id
+        in: query
+        schema:
+          type: integer
+      - name: search
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: List of bill amendments
+
+  /government-schemes/state/transactions/create:
     post:
       tags: [government-schemes]
       operationId: createStateSchemeTransaction
@@ -3035,7 +3327,7 @@ paths:
                   data:
                     type: object
 
-  /government-schemes/state/transactions/{id}:
+  /government-schemes/state/transactions/{id}/update:
     patch:
       tags: [government-schemes]
       operationId: updateStateSchemeTransaction
@@ -3048,6 +3340,70 @@ paths:
             type: integer
       requestBody:
         required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+    post:
+      operationId: createBillAmendment
+      tags:
+      - fraud-audit
+      summary: Request a bill amendment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bill_id
+              - reason
+              properties:
+                bill_id:
+                  type: integer
+                amendment_type:
+                  type: string
+                field_changes:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      oldValue:
+                        type: string
+                      newValue:
+                        type: string
+                reason:
+                  type: string
+      responses:
+        '201':
+          description: Amendment request created
+  /fraud-audit/amendments/{id}/approve:
+    patch:
+      operationId: approveBillAmendment
+      tags:
+      - fraud-audit
+      summary: Approve a bill amendment
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
         content:
           application/json:
             schema:
@@ -3199,7 +3555,56 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/ClaimTrackerEntry"
-
+              properties:
+                reviewer_notes:
+                  type: string
+      responses:
+        '200':
+          description: Amendment approved and changes applied to bill
+  /fraud-audit/amendments/{id}/reject:
+    patch:
+      operationId: rejectBillAmendment
+      tags:
+      - fraud-audit
+      summary: Reject a bill amendment
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - rejection_reason
+              properties:
+                rejection_reason:
+                  type: string
+      responses:
+        '200':
+          description: Amendment rejected
+  /fraud-audit/users:
+    get:
+      operationId: listFraudAuditUsers
+      tags:
+      - fraud-audit
+      summary: List users for fraud alert assignment
+      responses:
+        '200':
+          description: List of users
+  /fraud-audit/bills-lookup:
+    get:
+      operationId: lookupBillsForFraudAudit
+      tags:
+      - fraud-audit
+      summary: Lookup insurance bills for amendment/fraud forms
+      responses:
+        '200':
+          description: List of insurance bills
 components:
   schemas:
     ErrorResponse:
@@ -3208,17 +3613,15 @@ components:
         error:
           type: string
       required:
-        - error
-
+      - error
     AbhaAadhaarOtpRequest:
       type: object
       properties:
         aadhaar:
           type: string
-          pattern: '^\d{12}$'
+          pattern: ^\d{12}$
       required:
-        - aadhaar
-
+      - aadhaar
     AbhaAadhaarOtpResponse:
       type: object
       properties:
@@ -3227,9 +3630,8 @@ components:
         message:
           type: string
       required:
-        - txnId
-        - message
-
+      - txnId
+      - message
     AbhaVerifyOtpRequest:
       type: object
       properties:
@@ -3238,9 +3640,8 @@ components:
         otp:
           type: string
       required:
-        - txnId
-        - otp
-
+      - txnId
+      - otp
     AbhaVerifyOtpResponse:
       type: object
       properties:
@@ -3249,17 +3650,15 @@ components:
         message:
           type: string
       required:
-        - txnId
-        - message
-
+      - txnId
+      - message
     AbhaCreateRequest:
       type: object
       properties:
         txnId:
           type: string
       required:
-        - txnId
-
+      - txnId
     AbhaCreateResponse:
       type: object
       properties:
@@ -3272,19 +3671,17 @@ components:
         message:
           type: string
       required:
-        - healthIdNumber
-        - healthId
-        - name
-        - message
-
+      - healthIdNumber
+      - healthId
+      - name
+      - message
     HealthStatus:
       type: object
       properties:
         status:
           type: string
       required:
-        - status
-
+      - status
     Patient:
       type: object
       properties:
@@ -3301,34 +3698,62 @@ components:
           format: date
         gender:
           type: string
-          enum: [male, female, other]
+          enum:
+          - male
+          - female
+          - other
         phone:
           type: string
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         address:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         bloodGroup:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyContact:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyPhone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         allergies:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         medicalHistory:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         aadhaarNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         abhaId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         insuranceProvider:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         insuranceId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [active, inactive, deceased]
+          enum:
+          - active
+          - inactive
+          - deceased
         createdAt:
           type: string
           format: date-time
@@ -3336,17 +3761,16 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - mrn
-        - firstName
-        - lastName
-        - dateOfBirth
-        - gender
-        - phone
-        - status
-        - createdAt
-        - updatedAt
-
+      - id
+      - mrn
+      - firstName
+      - lastName
+      - dateOfBirth
+      - gender
+      - phone
+      - status
+      - createdAt
+      - updatedAt
     CreatePatientBody:
       type: object
       properties:
@@ -3359,42 +3783,66 @@ components:
           format: date
         gender:
           type: string
-          enum: [male, female, other]
+          enum:
+          - male
+          - female
+          - other
         phone:
           type: string
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         address:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         bloodGroup:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyContact:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyPhone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         allergies:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         medicalHistory:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         aadhaarNumber:
-          type: ["string", "null"]
-          pattern: '^\d{12}$'
+          type:
+          - string
+          - 'null'
+          pattern: ^\d{12}$
           description: 12-digit Aadhaar number
         abhaId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           maxLength: 30
           description: ABHA Health ID
         insuranceProvider:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         insuranceId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - firstName
-        - lastName
-        - dateOfBirth
-        - gender
-        - phone
-
+      - firstName
+      - lastName
+      - dateOfBirth
+      - gender
+      - phone
     UpdatePatientBody:
       type: object
       properties:
@@ -3405,35 +3853,59 @@ components:
         phone:
           type: string
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         address:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         bloodGroup:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyContact:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         emergencyPhone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         allergies:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         medicalHistory:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         aadhaarNumber:
-          type: ["string", "null"]
-          pattern: '^\d{12}$'
+          type:
+          - string
+          - 'null'
+          pattern: ^\d{12}$
           description: 12-digit Aadhaar number
         abhaId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           maxLength: 30
           description: ABHA Health ID
         insuranceProvider:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         insuranceId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [active, inactive, deceased]
-
+          enum:
+          - active
+          - inactive
+          - deceased
     Case:
       type: object
       properties:
@@ -3444,17 +3916,27 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         patientMrn:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [open, closed]
+          enum:
+          - open
+          - closed
         type:
           type: string
-          enum: [opd, ipd]
+          enum:
+          - opd
+          - ipd
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
@@ -3462,14 +3944,13 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - caseNumber
-        - patientId
-        - status
-        - type
-        - createdAt
-        - updatedAt
-
+      - id
+      - caseNumber
+      - patientId
+      - status
+      - type
+      - createdAt
+      - updatedAt
     CreateCaseBody:
       type: object
       properties:
@@ -3477,21 +3958,27 @@ components:
           type: integer
         type:
           type: string
-          enum: [opd, ipd]
+          enum:
+          - opd
+          - ipd
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-
+      - patientId
     UpdateCaseBody:
       type: object
       properties:
         status:
           type: string
-          enum: [open, closed]
+          enum:
+          - open
+          - closed
         diagnosis:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     Department:
       type: object
       properties:
@@ -3500,28 +3987,30 @@ components:
         name:
           type: string
         description:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         isActive:
           type: boolean
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - name
-        - isActive
-        - createdAt
-
+      - id
+      - name
+      - isActive
+      - createdAt
     CreateDepartmentBody:
       type: object
       properties:
         name:
           type: string
         description:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - name
-
+      - name
     Doctor:
       type: object
       properties:
@@ -3536,11 +4025,15 @@ components:
         departmentId:
           type: integer
         departmentName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         phone:
           type: string
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         licenseNumber:
           type: string
         isAvailable:
@@ -3549,16 +4042,15 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - firstName
-        - lastName
-        - specialization
-        - departmentId
-        - phone
-        - licenseNumber
-        - isAvailable
-        - createdAt
-
+      - id
+      - firstName
+      - lastName
+      - specialization
+      - departmentId
+      - phone
+      - licenseNumber
+      - isAvailable
+      - createdAt
     CreateDoctorBody:
       type: object
       properties:
@@ -3573,17 +4065,18 @@ components:
         phone:
           type: string
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         licenseNumber:
           type: string
       required:
-        - firstName
-        - lastName
-        - specialization
-        - departmentId
-        - phone
-        - licenseNumber
-
+      - firstName
+      - lastName
+      - specialization
+      - departmentId
+      - phone
+      - licenseNumber
     QueueEntry:
       type: object
       properties:
@@ -3592,59 +4085,91 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         patientMrn:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         caseId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         caseNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tokenNumber:
           type: integer
         status:
           type: string
-          enum: [waiting, in_consultation, completed, cancelled]
+          enum:
+          - waiting
+          - in_consultation
+          - completed
+          - cancelled
         priority:
           type: string
-          enum: [normal, urgent, emergency]
+          enum:
+          - normal
+          - urgent
+          - emergency
         chiefComplaint:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         symptomsType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         symptomsTitle:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         symptomsDescription:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         consultationNotes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         knownAllergies:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         checkInTime:
           type: string
           format: date-time
         consultationStartTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         consultationEndTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - tokenNumber
-        - status
-        - priority
-        - checkInTime
-        - createdAt
-
+      - id
+      - patientId
+      - doctorId
+      - tokenNumber
+      - status
+      - priority
+      - checkInTime
+      - createdAt
     CreateQueueEntryBody:
       type: object
       properties:
@@ -3654,30 +4179,47 @@ components:
           type: integer
         priority:
           type: string
-          enum: [normal, urgent, emergency]
+          enum:
+          - normal
+          - urgent
+          - emergency
         chiefComplaint:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - doctorId
-
+      - patientId
+      - doctorId
     UpdateQueueEntryBody:
       type: object
       properties:
         status:
           type: string
-          enum: [waiting, in_consultation, completed, cancelled]
+          enum:
+          - waiting
+          - in_consultation
+          - completed
+          - cancelled
         symptomsType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         symptomsTitle:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         symptomsDescription:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         consultationNotes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         knownAllergies:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     QueueStats:
       type: object
       properties:
@@ -3692,12 +4234,11 @@ components:
         totalToday:
           type: integer
       required:
-        - totalWaiting
-        - totalInConsultation
-        - totalCompleted
-        - averageWaitTime
-        - totalToday
-
+      - totalWaiting
+      - totalInConsultation
+      - totalCompleted
+      - averageWaitTime
+      - totalToday
     OpdVisit:
       type: object
       properties:
@@ -3706,26 +4247,40 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         visitDate:
           type: string
           format: date-time
         chiefComplaint:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         followUpDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date
         status:
           type: string
-          enum: [in_progress, completed]
+          enum:
+          - in_progress
+          - completed
         createdAt:
           type: string
           format: date-time
@@ -3733,14 +4288,13 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - visitDate
-        - status
-        - createdAt
-        - updatedAt
-
+      - id
+      - patientId
+      - doctorId
+      - visitDate
+      - status
+      - createdAt
+      - updatedAt
     CreateOpdVisitBody:
       type: object
       properties:
@@ -3749,30 +4303,44 @@ components:
         doctorId:
           type: integer
         chiefComplaint:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         followUpDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - doctorId
-
+      - patientId
+      - doctorId
     UpdateOpdVisitBody:
       type: object
       properties:
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         followUpDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [in_progress, completed]
-
+          enum:
+          - in_progress
+          - completed
     Prescription:
       type: object
       properties:
@@ -3781,53 +4349,76 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         visitId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         prescriptionType:
           type: string
-          enum: [digital, manual]
+          enum:
+          - digital
+          - manual
         medications:
           type: array
           items:
-            $ref: "#/components/schemas/Medication"
+            $ref: '#/components/schemas/Medication'
         headerNote:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         footerNote:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         instructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         surgeryRecommendation:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         pathologyTests:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
         radiologyTests:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
         notifyTo:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - medications
-        - prescriptionType
-        - createdAt
-
+      - id
+      - patientId
+      - doctorId
+      - medications
+      - prescriptionType
+      - createdAt
     Medication:
       type: object
       properties:
@@ -3844,14 +4435,15 @@ components:
         route:
           type: string
         instructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - name
-        - dosage
-        - frequency
-        - duration
-        - route
-
+      - name
+      - dosage
+      - frequency
+      - duration
+      - route
     CreatePrescriptionBody:
       type: object
       properties:
@@ -3860,41 +4452,60 @@ components:
         doctorId:
           type: integer
         visitId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         prescriptionType:
           type: string
-          enum: [digital, manual]
+          enum:
+          - digital
+          - manual
         medications:
           type: array
           items:
-            $ref: "#/components/schemas/Medication"
+            $ref: '#/components/schemas/Medication'
         headerNote:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         footerNote:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         instructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         surgeryRecommendation:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         pathologyTests:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
         radiologyTests:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
         notifyTo:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: string
       required:
-        - patientId
-        - doctorId
-        - medications
-
+      - patientId
+      - doctorId
+      - medications
     LabReport:
       type: object
       properties:
@@ -3903,43 +4514,57 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         testName:
           type: string
         testCategory:
           type: string
         status:
           type: string
-          enum: [pending, processing, completed]
+          enum:
+          - pending
+          - processing
+          - completed
         results:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         normalRange:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         remarks:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         orderedAt:
           type: string
           format: date-time
         completedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - testName
-        - testCategory
-        - status
-        - orderedAt
-        - createdAt
-
+      - id
+      - patientId
+      - doctorId
+      - testName
+      - testCategory
+      - status
+      - orderedAt
+      - createdAt
     CreateLabReportBody:
       type: object
       properties:
@@ -3952,24 +4577,31 @@ components:
         testCategory:
           type: string
         normalRange:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - doctorId
-        - testName
-        - testCategory
-
+      - patientId
+      - doctorId
+      - testName
+      - testCategory
     UpdateLabReportBody:
       type: object
       properties:
         status:
           type: string
-          enum: [pending, processing, completed]
+          enum:
+          - pending
+          - processing
+          - completed
         results:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         remarks:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     IpdAdmission:
       type: object
       properties:
@@ -3978,34 +4610,57 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         caseId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         caseNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         bedId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         bedNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         wardName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         admissionDate:
           type: string
           format: date-time
         dischargeDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [admitted, discharged, transferred]
+          enum:
+          - admitted
+          - discharged
+          - transferred
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
@@ -4013,14 +4668,13 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - admissionDate
-        - status
-        - createdAt
-        - updatedAt
-
+      - id
+      - patientId
+      - doctorId
+      - admissionDate
+      - status
+      - createdAt
+      - updatedAt
     CreateIpdAdmissionBody:
       type: object
       properties:
@@ -4029,30 +4683,45 @@ components:
         doctorId:
           type: integer
         bedId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - doctorId
-
+      - patientId
+      - doctorId
     UpdateIpdAdmissionBody:
       type: object
       properties:
         bedId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         diagnosis:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [admitted, discharged, transferred]
+          enum:
+          - admitted
+          - discharged
+          - transferred
         dischargeDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     Bed:
       type: object
       properties:
@@ -4063,28 +4732,44 @@ components:
         wardId:
           type: integer
         wardName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         block:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         floor:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         status:
           type: string
-          enum: [available, occupied, maintenance]
+          enum:
+          - available
+          - occupied
+          - maintenance
         patientId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         admissionId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
       required:
-        - id
-        - bedNumber
-        - wardId
-        - status
-
+      - id
+      - bedNumber
+      - wardId
+      - status
     CreateBedBody:
       type: object
       properties:
@@ -4093,18 +4778,21 @@ components:
         wardId:
           type: integer
       required:
-        - bedNumber
-        - wardId
-
+      - bedNumber
+      - wardId
     UpdateBedBody:
       type: object
       properties:
         status:
           type: string
-          enum: [available, occupied, maintenance]
+          enum:
+          - available
+          - occupied
+          - maintenance
         patientId:
-          type: ["integer", "null"]
-
+          type:
+          - integer
+          - 'null'
     Appointment:
       type: object
       properties:
@@ -4113,11 +4801,15 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         appointmentDate:
           type: string
           format: date-time
@@ -4125,29 +4817,42 @@ components:
           type: integer
         type:
           type: string
-          enum: [consultation, follow_up, procedure, virtual_consultation]
+          enum:
+          - consultation
+          - follow_up
+          - procedure
+          - virtual_consultation
         status:
           type: string
-          enum: [scheduled, completed, cancelled, no_show]
+          enum:
+          - scheduled
+          - completed
+          - cancelled
+          - no_show
         priority:
           type: string
-          enum: [very_urgent, urgent, normal, low]
+          enum:
+          - very_urgent
+          - urgent
+          - normal
+          - low
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - doctorId
-        - appointmentDate
-        - duration
-        - type
-        - status
-        - priority
-        - createdAt
-
+      - id
+      - patientId
+      - doctorId
+      - appointmentDate
+      - duration
+      - type
+      - status
+      - priority
+      - createdAt
     CreateAppointmentBody:
       type: object
       properties:
@@ -4162,20 +4867,29 @@ components:
           type: integer
         type:
           type: string
-          enum: [consultation, follow_up, procedure, virtual_consultation]
+          enum:
+          - consultation
+          - follow_up
+          - procedure
+          - virtual_consultation
         priority:
           type: string
-          enum: [very_urgent, urgent, normal, low]
+          enum:
+          - very_urgent
+          - urgent
+          - normal
+          - low
           default: normal
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - doctorId
-        - appointmentDate
-        - duration
-        - type
-
+      - patientId
+      - doctorId
+      - appointmentDate
+      - duration
+      - type
     UpdateAppointmentBody:
       type: object
       properties:
@@ -4186,13 +4900,22 @@ components:
           type: integer
         status:
           type: string
-          enum: [scheduled, completed, cancelled, no_show]
+          enum:
+          - scheduled
+          - completed
+          - cancelled
+          - no_show
         priority:
           type: string
-          enum: [very_urgent, urgent, normal, low]
+          enum:
+          - very_urgent
+          - urgent
+          - normal
+          - low
         notes:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     AppSettings:
       type: object
       properties:
@@ -4201,15 +4924,25 @@ components:
         hospitalName:
           type: string
         hospitalLogo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         address:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         phone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         website:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         currency:
           type: string
         timezone:
@@ -4267,7 +5000,9 @@ components:
         pathDefaultTatHours:
           type: integer
         pathSampleInstructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         pathAutoNotifyResults:
           type: boolean
         radReportPrefix:
@@ -4303,74 +5038,85 @@ components:
         patientRequireGovId:
           type: boolean
         patientDefaultBloodGroup:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         updatedAt:
           type: string
           format: date-time
       required:
-        - id
-        - hospitalName
-        - currency
-        - timezone
-        - dateFormat
-        - timeFormat
-        - appointmentDuration
-        - workingHoursStart
-        - workingHoursEnd
-        - workingDays
-        - opdTokenPrefix
-        - enableSmsNotifications
-        - enableEmailNotifications
-        - primaryColor
-        - accentColor
-        - opdMaxTokensPerDay
-        - opdDefaultConsultationFee
-        - opdAutoAssignDoctor
-        - opdFollowUpDays
-        - ipdBedNumberPrefix
-        - ipdDischargeSummaryRequired
-        - ipdMaxStayAlertDays
-        - ipdDefaultDailyRate
-        - otDefaultSurgeryDuration
-        - otPreOpChecklistRequired
-        - otPostOpReviewHours
-        - otConsentFormRequired
-        - pathReportPrefix
-        - pathDefaultTatHours
-        - pathAutoNotifyResults
-        - radReportPrefix
-        - radDefaultTatHours
-        - radAutoNotifyResults
-        - apptMaxPerDoctorPerDay
-        - apptAllowWalkIns
-        - apptReminderHours
-        - apptSlotDuration
-        - billingInvoicePrefix
-        - billingTaxRate
-        - billingEnableCash
-        - billingEnableCard
-        - billingEnableUpi
-        - billingEnableInsurance
-        - patientMrnPrefix
-        - patientAutoGenerateMrn
-        - patientRequireGovId
-        - updatedAt
-
+      - id
+      - hospitalName
+      - currency
+      - timezone
+      - dateFormat
+      - timeFormat
+      - appointmentDuration
+      - workingHoursStart
+      - workingHoursEnd
+      - workingDays
+      - opdTokenPrefix
+      - enableSmsNotifications
+      - enableEmailNotifications
+      - primaryColor
+      - accentColor
+      - opdMaxTokensPerDay
+      - opdDefaultConsultationFee
+      - opdAutoAssignDoctor
+      - opdFollowUpDays
+      - ipdBedNumberPrefix
+      - ipdDischargeSummaryRequired
+      - ipdMaxStayAlertDays
+      - ipdDefaultDailyRate
+      - otDefaultSurgeryDuration
+      - otPreOpChecklistRequired
+      - otPostOpReviewHours
+      - otConsentFormRequired
+      - pathReportPrefix
+      - pathDefaultTatHours
+      - pathAutoNotifyResults
+      - radReportPrefix
+      - radDefaultTatHours
+      - radAutoNotifyResults
+      - apptMaxPerDoctorPerDay
+      - apptAllowWalkIns
+      - apptReminderHours
+      - apptSlotDuration
+      - billingInvoicePrefix
+      - billingTaxRate
+      - billingEnableCash
+      - billingEnableCard
+      - billingEnableUpi
+      - billingEnableInsurance
+      - patientMrnPrefix
+      - patientAutoGenerateMrn
+      - patientRequireGovId
+      - updatedAt
     UpdateSettingsBody:
       type: object
       properties:
         hospitalName:
           type: string
         hospitalLogo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         address:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         phone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         email:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         website:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         currency:
           type: string
         timezone:
@@ -4428,7 +5174,9 @@ components:
         pathDefaultTatHours:
           type: integer
         pathSampleInstructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         pathAutoNotifyResults:
           type: boolean
         radReportPrefix:
@@ -4464,8 +5212,9 @@ components:
         patientRequireGovId:
           type: boolean
         patientDefaultBloodGroup:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     Vitals:
       type: object
       properties:
@@ -4474,53 +5223,87 @@ components:
         patientId:
           type: integer
         bloodPressureSystolic:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         bloodPressureDiastolic:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         heartRate:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         temperature:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         respiratoryRate:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         oxygenSaturation:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         weight:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         height:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         recordedAt:
           type: string
           format: date-time
         recordedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - id
-        - patientId
-        - recordedAt
-
+      - id
+      - patientId
+      - recordedAt
     CreateVitalsBody:
       type: object
       properties:
         bloodPressureSystolic:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         bloodPressureDiastolic:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         heartRate:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         temperature:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         respiratoryRate:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         oxygenSaturation:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         weight:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         height:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         recordedBy:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     TimelineEntry:
       type: object
       properties:
@@ -4530,23 +5313,32 @@ components:
           type: integer
         type:
           type: string
-          enum: [visit, prescription, lab_report, admission, discharge, vitals]
+          enum:
+          - visit
+          - prescription
+          - lab_report
+          - admission
+          - discharge
+          - vitals
         title:
           type: string
         description:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         date:
           type: string
           format: date-time
         metadata:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - id
-        - patientId
-        - type
-        - title
-        - date
-
+      - id
+      - patientId
+      - type
+      - title
+      - date
     DashboardStats:
       type: object
       properties:
@@ -4571,17 +5363,16 @@ components:
         averageWaitTime:
           type: integer
       required:
-        - totalPatients
-        - totalDoctors
-        - opdVisitsToday
-        - ipdAdmissions
-        - availableBeds
-        - totalBeds
-        - pendingLabReports
-        - appointmentsToday
-        - queueWaiting
-        - averageWaitTime
-
+      - totalPatients
+      - totalDoctors
+      - opdVisitsToday
+      - ipdAdmissions
+      - availableBeds
+      - totalBeds
+      - pendingLabReports
+      - appointmentsToday
+      - queueWaiting
+      - averageWaitTime
     ActivityEntry:
       type: object
       properties:
@@ -4595,15 +5386,18 @@ components:
           type: string
           format: date-time
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - id
-        - type
-        - description
-        - timestamp
-
+      - id
+      - type
+      - description
+      - timestamp
     DepartmentStat:
       type: object
       properties:
@@ -4618,12 +5412,11 @@ components:
         doctorCount:
           type: integer
       required:
-        - departmentId
-        - departmentName
-        - opdVisits
-        - ipdAdmissions
-        - doctorCount
-
+      - departmentId
+      - departmentName
+      - opdVisits
+      - ipdAdmissions
+      - doctorCount
     OpdTrend:
       type: object
       properties:
@@ -4632,9 +5425,8 @@ components:
         count:
           type: integer
       required:
-        - date
-        - count
-
+      - date
+      - count
     Bill:
       type: object
       properties:
@@ -4643,7 +5435,9 @@ components:
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         billNumber:
           type: string
         billType:
@@ -4651,38 +5445,50 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/BillItem"
+            $ref: '#/components/schemas/BillItem'
         subtotal:
           type: number
         discount:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         tax:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         totalAmount:
           type: number
         paidAmount:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         paymentMode:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         paymentStatus:
           type: string
-          enum: [pending, partial, paid]
+          enum:
+          - pending
+          - partial
+          - paid
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - patientId
-        - billNumber
-        - billType
-        - items
-        - subtotal
-        - totalAmount
-        - paymentStatus
-        - createdAt
-
+      - id
+      - patientId
+      - billNumber
+      - billType
+      - items
+      - subtotal
+      - totalAmount
+      - paymentStatus
+      - createdAt
     BillItem:
       type: object
       properties:
@@ -4697,12 +5503,11 @@ components:
         amount:
           type: number
       required:
-        - description
-        - category
-        - quantity
-        - unitPrice
-        - amount
-
+      - description
+      - category
+      - quantity
+      - unitPrice
+      - amount
     CreateBillBody:
       type: object
       properties:
@@ -4713,27 +5518,36 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/BillItem"
+            $ref: '#/components/schemas/BillItem'
         subtotal:
           type: number
         discount:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         tax:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         totalAmount:
           type: number
         paymentMode:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         paidAmount:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - patientId
-        - items
-        - subtotal
-        - totalAmount
-
+      - patientId
+      - items
+      - subtotal
+      - totalAmount
     PathTestMaster:
       type: object
       properties:
@@ -4744,13 +5558,17 @@ components:
         department:
           type: string
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tatMinutes:
           type: integer
         price:
           type: string
         parameters:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: object
             properties:
@@ -4767,8 +5585,14 @@ components:
         createdAt:
           type: string
           format: date-time
-      required: [id, name, department, tatMinutes, price, isActive, createdAt]
-
+      required:
+      - id
+      - name
+      - department
+      - tatMinutes
+      - price
+      - isActive
+      - createdAt
     CreatePathTestMasterBody:
       type: object
       properties:
@@ -4777,13 +5601,17 @@ components:
         department:
           type: string
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tatMinutes:
           type: integer
         price:
           type: string
         parameters:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: object
             properties:
@@ -4795,8 +5623,9 @@ components:
                 type: string
               method:
                 type: string
-      required: [name, department]
-
+      required:
+      - name
+      - department
     UpdatePathTestMasterBody:
       type: object
       properties:
@@ -4805,13 +5634,17 @@ components:
         department:
           type: string
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tatMinutes:
           type: integer
         price:
           type: string
         parameters:
-          type: ["array", "null"]
+          type:
+          - array
+          - 'null'
           items:
             type: object
             properties:
@@ -4825,7 +5658,6 @@ components:
                 type: string
         isActive:
           type: boolean
-
     PathOrder:
       type: object
       properties:
@@ -4858,8 +5690,15 @@ components:
         createdAt:
           type: string
           format: date-time
-      required: [id, orderNumber, patientId, doctorId, visitType, priority, status, createdAt]
-
+      required:
+      - id
+      - orderNumber
+      - patientId
+      - doctorId
+      - visitType
+      - priority
+      - status
+      - createdAt
     PathOrderDetail:
       type: object
       properties:
@@ -4906,9 +5745,18 @@ components:
         samples:
           type: array
           items:
-            $ref: "#/components/schemas/PathSample"
-      required: [id, orderNumber, patientId, doctorId, visitType, priority, status, createdAt, tests, samples]
-
+            $ref: '#/components/schemas/PathSample'
+      required:
+      - id
+      - orderNumber
+      - patientId
+      - doctorId
+      - visitType
+      - priority
+      - status
+      - createdAt
+      - tests
+      - samples
     CreatePathOrderBody:
       type: object
       properties:
@@ -4927,8 +5775,10 @@ components:
           type: array
           items:
             type: integer
-      required: [patientId, doctorId, testIds]
-
+      required:
+      - patientId
+      - doctorId
+      - testIds
     UpdatePathOrderBody:
       type: object
       properties:
@@ -4936,7 +5786,6 @@ components:
           type: string
         priority:
           type: string
-
     PathSample:
       type: object
       properties:
@@ -4947,25 +5796,42 @@ components:
         orderId:
           type: integer
         barcode:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         accepted:
-          type: ["boolean", "null"]
+          type:
+          - boolean
+          - 'null'
         rejectionReason:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assignedTechnician:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
-      required: [id, sampleNumber, orderId, createdAt]
-
+      required:
+      - id
+      - sampleNumber
+      - orderId
+      - createdAt
     PathWorkQueueItem:
       type: object
       properties:
@@ -4974,7 +5840,9 @@ components:
         sampleNumber:
           type: string
         barcode:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         orderId:
           type: integer
         orderNumber:
@@ -4992,49 +5860,81 @@ components:
         status:
           type: string
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         assignedTechnician:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         tatMinutes:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         accepted:
-          type: ["boolean", "null"]
+          type:
+          - boolean
+          - 'null'
         createdAt:
           type: string
           format: date-time
-      required: [id, sampleNumber, orderId, orderNumber, patientName, department, testNames, priority, status, createdAt]
-
+      required:
+      - id
+      - sampleNumber
+      - orderId
+      - orderNumber
+      - patientName
+      - department
+      - testNames
+      - priority
+      - status
+      - createdAt
     CreatePathSampleBody:
       type: object
       properties:
         orderId:
           type: integer
         tubeColour:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedBy:
-          type: ["string", "null"]
-      required: [orderId]
-
+          type:
+          - string
+          - 'null'
+      required:
+      - orderId
     UpdatePathSampleBody:
       type: object
       properties:
         accepted:
           type: boolean
         rejectionReason:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         collectedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         assignedTechnician:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     PathResult:
       type: object
       properties:
@@ -5047,36 +5947,64 @@ components:
         parameter:
           type: string
         value:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         unit:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         normalRange:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         flag:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
         enteredBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         submittedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         approvedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         rejectedReason:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         rerunOf:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         enteredAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         submittedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         approvedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
-      required: [id, sampleId, testId, parameter, status]
-
+      required:
+      - id
+      - sampleId
+      - testId
+      - parameter
+      - status
     PathReferenceRange:
       type: object
       properties:
@@ -5093,37 +6021,63 @@ components:
         ageMax:
           type: integer
         lowCritical:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         low:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         high:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         highCritical:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         unit:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         deltaThresholdPct:
-          type: ["string", "null"]
-      required: [id, testId, parameter, gender, ageMin, ageMax]
-
+          type:
+          - string
+          - 'null'
+      required:
+      - id
+      - testId
+      - parameter
+      - gender
+      - ageMin
+      - ageMax
     DeltaCheckResult:
       type: object
       properties:
         parameter:
           type: string
         previousValue:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         previousDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         deltaPercent:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         thresholdPct:
-          type: ["number", "null"]
+          type:
+          - number
+          - 'null'
         exceeded:
           type: boolean
-      required: [parameter, exceeded]
-
+      required:
+      - parameter
+      - exceeded
     CreatePathResultsBody:
       type: object
       properties:
@@ -5152,32 +6106,35 @@ components:
                 type: string
               flag:
                 type: string
-            required: [parameter]
+            required:
+            - parameter
         enteredBy:
           type: string
-      required: [sampleId, testId, results]
-
+      required:
+      - sampleId
+      - testId
+      - results
     SubmitPathResultsBody:
       type: object
       properties:
         submittedBy:
           type: string
-      required: [submittedBy]
-
+      required:
+      - submittedBy
     RejectPathResultBody:
       type: object
       properties:
         rejectedReason:
           type: string
-      required: [rejectedReason]
-
+      required:
+      - rejectedReason
     ApprovePathResultBody:
       type: object
       properties:
         approvedBy:
           type: string
-      required: [approvedBy]
-
+      required:
+      - approvedBy
     PathBill:
       type: object
       properties:
@@ -5194,14 +6151,23 @@ components:
         paid:
           type: string
         paymentMode:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
         createdAt:
           type: string
           format: date-time
-      required: [id, billNumber, orderId, total, discount, paid, status, createdAt]
-
+      required:
+      - id
+      - billNumber
+      - orderId
+      - total
+      - discount
+      - paid
+      - status
+      - createdAt
     CreatePathBillBody:
       type: object
       properties:
@@ -5212,9 +6178,12 @@ components:
         discount:
           type: string
         paymentMode:
-          type: ["string", "null"]
-      required: [orderId, total]
-
+          type:
+          - string
+          - 'null'
+      required:
+      - orderId
+      - total
     UpdatePathBillBody:
       type: object
       properties:
@@ -5226,7 +6195,6 @@ components:
           type: string
         discount:
           type: string
-
     PathReport:
       type: object
       properties:
@@ -5235,28 +6203,40 @@ components:
         orderId:
           type: integer
         pdfUrl:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         dispatchedVia:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         dispatchedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
         createdAt:
           type: string
           format: date-time
-      required: [id, orderId, createdAt]
-
+      required:
+      - id
+      - orderId
+      - createdAt
     CreatePathReportBody:
       type: object
       properties:
         orderId:
           type: integer
         pdfUrl:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         dispatchedVia:
-          type: ["string", "null"]
-      required: [orderId]
-
+          type:
+          - string
+          - 'null'
+      required:
+      - orderId
     PathQcLogEntry:
       type: object
       properties:
@@ -5267,20 +6247,32 @@ components:
         testName:
           type: string
         controlLot:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         expectedRange:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         actualValue:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         passFail:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         loggedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         loggedAt:
           type: string
           format: date-time
-      required: [id, testId, loggedAt]
-
+      required:
+      - id
+      - testId
+      - loggedAt
     CreatePathQcLogBody:
       type: object
       properties:
@@ -5306,8 +6298,8 @@ components:
           type: string
         loggedBy:
           type: string
-      required: [testId]
-
+      required:
+      - testId
     PathCriticalAlert:
       type: object
       properties:
@@ -5316,43 +6308,77 @@ components:
         resultId:
           type: integer
         orderId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         patientId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         testName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         parameter:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         criticalValue:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         unit:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         flag:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         normalRange:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         sentTo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         sentAt:
           type: string
           format: date-time
         smsStatus:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         smsPatientPhone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         smsDoctorPhone:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         acknowledgedBy:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         acknowledgedAt:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
           format: date-time
-      required: [id, resultId, sentAt]
-
+      required:
+      - id
+      - resultId
+      - sentAt
     CreatePathCriticalAlertBody:
       type: object
       properties:
@@ -5360,15 +6386,15 @@ components:
           type: integer
         sentTo:
           type: string
-      required: [resultId]
-
+      required:
+      - resultId
     AcknowledgePathAlertBody:
       type: object
       properties:
         acknowledgedBy:
           type: string
-      required: [acknowledgedBy]
-
+      required:
+      - acknowledgedBy
     PathSampleEvent:
       type: object
       properties:
@@ -5379,12 +6405,17 @@ components:
         eventName:
           type: string
         actorId:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         timestamp:
           type: string
           format: date-time
-      required: [id, sampleId, eventName, timestamp]
-
+      required:
+      - id
+      - sampleId
+      - eventName
+      - timestamp
     PathTatConfig:
       type: object
       properties:
@@ -5400,8 +6431,12 @@ components:
           type: integer
         statTat:
           type: integer
-      required: [id, testId, routineTat, urgentTat, statTat]
-
+      required:
+      - id
+      - testId
+      - routineTat
+      - urgentTat
+      - statTat
     UpsertPathTatConfigBody:
       type: object
       properties:
@@ -5413,8 +6448,11 @@ components:
           type: integer
         statTat:
           type: integer
-      required: [testId, routineTat, urgentTat, statTat]
-
+      required:
+      - testId
+      - routineTat
+      - urgentTat
+      - statTat
     RadiologyTest:
       type: object
       properties:
@@ -5429,19 +6467,22 @@ components:
         modality:
           type: string
         bodyPart:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         price:
           type: number
         preparationInstructions:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - id
-        - testName
-        - testCode
-        - category
-        - modality
-        - price
-
+      - id
+      - testName
+      - testCode
+      - category
+      - modality
+      - price
     OtRoom:
       type: object
       properties:
@@ -5453,21 +6494,27 @@ components:
           type: string
         status:
           type: string
-          enum: [available, blocked, maintenance]
+          enum:
+          - available
+          - blocked
+          - maintenance
         equipment:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
       required:
-        - id
-        - name
-        - roomNumber
-        - status
-        - createdAt
-
+      - id
+      - name
+      - roomNumber
+      - status
+      - createdAt
     CreateOtRoomBody:
       type: object
       properties:
@@ -5477,15 +6524,21 @@ components:
           type: string
         status:
           type: string
-          enum: [available, blocked, maintenance]
+          enum:
+          - available
+          - blocked
+          - maintenance
         equipment:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - name
-        - roomNumber
-
+      - name
+      - roomNumber
     UpdateOtRoomBody:
       type: object
       properties:
@@ -5495,12 +6548,18 @@ components:
           type: string
         status:
           type: string
-          enum: [available, blocked, maintenance]
+          enum:
+          - available
+          - blocked
+          - maintenance
         equipment:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         notes:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
     OtBooking:
       type: object
       properties:
@@ -5509,91 +6568,167 @@ components:
         otRoomId:
           type: integer
         otRoomName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otRoomNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         patientId:
           type: integer
         patientName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         patientMrn:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         doctorId:
           type: integer
         doctorName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         caseId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         caseNumber:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         operationCategory:
           type: string
         operationName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         operationType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         description:
           type: string
         operationDate:
           type: string
           format: date-time
         startTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         endTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         status:
           type: string
-          enum: [scheduled, in_progress, completed, cancelled]
+          enum:
+          - scheduled
+          - in_progress
+          - completed
+          - cancelled
         assistantConsultant1:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assistantConsultant2:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthetist:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthesiaType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otTechnician:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otAssistant:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         remark:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         result:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         serialNo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         manufacturer:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolModel:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         batchNo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         axialLength:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         aConstant:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolPower:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         optinDioptor:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         acPc:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         mfgDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         expiryDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         supplier:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         purchasePrice:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         mrp:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         invoiceNo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time
@@ -5601,17 +6736,16 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - otRoomId
-        - patientId
-        - doctorId
-        - operationCategory
-        - description
-        - operationDate
-        - status
-        - createdAt
-        - updatedAt
-
+      - id
+      - otRoomId
+      - patientId
+      - doctorId
+      - operationCategory
+      - description
+      - operationDate
+      - status
+      - createdAt
+      - updatedAt
     CreateOtBookingBody:
       type: object
       properties:
@@ -5622,111 +6756,195 @@ components:
         doctorId:
           type: integer
         caseId:
-          type: ["integer", "null"]
+          type:
+          - integer
+          - 'null'
         operationCategory:
           type: string
         operationName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         operationType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         description:
           type: string
         operationDate:
           type: string
           format: date-time
         startTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         endTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assistantConsultant1:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assistantConsultant2:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthetist:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthesiaType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otTechnician:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otAssistant:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         remark:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
       required:
-        - otRoomId
-        - patientId
-        - doctorId
-        - operationCategory
-        - description
-        - operationDate
-
+      - otRoomId
+      - patientId
+      - doctorId
+      - operationCategory
+      - description
+      - operationDate
     UpdateOtBookingBody:
       type: object
       properties:
         status:
           type: string
-          enum: [scheduled, in_progress, completed, cancelled]
+          enum:
+          - scheduled
+          - in_progress
+          - completed
+          - cancelled
         operationName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         operationType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         description:
           type: string
         startTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         endTime:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assistantConsultant1:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         assistantConsultant2:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthetist:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         anesthesiaType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otTechnician:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         otAssistant:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         remark:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         result:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         serialNo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         manufacturer:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolName:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolModel:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         batchNo:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolType:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         axialLength:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         aConstant:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         iolPower:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         optinDioptor:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         acPc:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         mfgDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         expiryDate:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         supplier:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         purchasePrice:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         mrp:
-          type: ["string", "null"]
+          type:
+          - string
+          - 'null'
         invoiceNo:
-          type: ["string", "null"]
-
+          type:
+          - string
+          - 'null'
 
     GovSchemeDashboard:
       type: object

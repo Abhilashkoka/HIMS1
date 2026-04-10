@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
 
@@ -122,6 +123,9 @@ router.post("/claims", async (req: Request, res: Response) => {
         ${b.claimAmount || 0}, 'draft', ${b.submittedBy || null}
       ) RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "claim", entityId: (result.rows[0] as any).id, action: "create" });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -130,6 +134,8 @@ router.put("/claims/:id/status", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, tpaClaimReference, submissionDate, submissionMode } = req.body;
+    const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(id)}`);
+    const oldStatus = oldClaim.rows[0] ? (oldClaim.rows[0] as any).status : null;
     const parts: any[] = [sql`status = ${status}`, sql`updated_at = NOW()`];
     if (tpaClaimReference) parts.push(sql`tpa_claim_reference = ${tpaClaimReference}`);
     if (submissionDate) parts.push(sql`submission_date = ${submissionDate}`);
@@ -139,6 +145,8 @@ router.put("/claims/:id/status", async (req: Request, res: Response) => {
 
     const setClauses = sql.join(parts, sql`, `);
     const result = await db.execute(sql`UPDATE claim_submissions SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    if (!result.rows[0]) return res.status(404).json({ error: "Claim not found" });
+    await logAuditTrail(req, { entityType: "claim", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: status });
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -199,6 +207,10 @@ router.put("/claims/checklist/:id", async (req: Request, res: Response) => {
 
     const setClauses = sql.join(parts, sql`, `);
     const result = await db.execute(sql`UPDATE claim_document_checklist SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    if (result.rows[0]) {
+      const checklist: any = result.rows[0];
+      await logAuditTrail(req, { entityType: "claim_checklist", entityId: Number(id), action: "update", metadata: { claimId: checklist.claim_id, updatedFields: Object.keys(b) } });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -218,6 +230,7 @@ router.post("/claims/:claimId/queries", async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const b = req.body;
+    const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
     const result = await db.execute(sql`
       INSERT INTO claim_queries
         (claim_id, query_source, query_text, response_deadline, assigned_to, query_type)
@@ -228,6 +241,10 @@ router.post("/claims/:claimId/queries", async (req: Request, res: Response) => {
       ) RETURNING *
     `);
     await db.execute(sql`UPDATE claim_submissions SET status = 'query_raised', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "claim_query", entityId: (result.rows[0] as any).id, action: "create", metadata: { claimId: Number(claimId) } });
+      await logAuditTrail(req, { entityType: "claim", entityId: Number(claimId), action: "status_change", fieldName: "status", oldValue: (oldClaim.rows[0] as any)?.status, newValue: "query_raised" });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -236,6 +253,7 @@ router.put("/claims/queries/:id/respond", async (req: Request, res: Response) =>
   try {
     const { id } = req.params;
     const { responseText, responseDocuments } = req.body;
+    const oldQuery = await db.execute(sql`SELECT status, claim_id FROM claim_queries WHERE id = ${Number(id)}`);
     const result = await db.execute(sql`
       UPDATE claim_queries SET
         response_text = ${responseText},
@@ -244,6 +262,9 @@ router.put("/claims/queries/:id/respond", async (req: Request, res: Response) =>
         status = 'responded'
       WHERE id = ${Number(id)} RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "claim_query", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: (oldQuery.rows[0] as any)?.status, newValue: "responded", metadata: { claimId: (oldQuery.rows[0] as any)?.claim_id } });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -264,6 +285,8 @@ router.post("/claims/:claimId/settlements", async (req: Request, res: Response) 
     const { claimId } = req.params;
     const b = req.body;
     const netAmount = Number(b.grossSettlementAmount) - Number(b.totalDeductions || 0);
+    const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
+    const oldClaimStatus = oldClaim.rows[0] ? (oldClaim.rows[0] as any).status : null;
     const result = await db.execute(sql`
       INSERT INTO claim_settlements
         (claim_id, settlement_date, payment_mode, utr_number, cheque_number,
@@ -282,6 +305,10 @@ router.post("/claims/:claimId/settlements", async (req: Request, res: Response) 
       ) RETURNING *
     `);
     await db.execute(sql`UPDATE claim_submissions SET status = 'settled', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "settlement", entityId: (result.rows[0] as any).id, action: "create", metadata: { claimId: Number(claimId), netAmount } });
+      await logAuditTrail(req, { entityType: "claim", entityId: Number(claimId), action: "status_change", fieldName: "status", oldValue: oldClaimStatus, newValue: "settled" });
+    }
 
     const claim = await db.execute(sql`SELECT claim_amount FROM claim_submissions WHERE id = ${Number(claimId)}`);
     if (claim.rows[0] && netAmount < Number(claim.rows[0].claim_amount) * 0.95) {
@@ -306,6 +333,7 @@ router.post("/claims/:claimId/disputes", async (req: Request, res: Response) => 
   try {
     const { claimId } = req.params;
     const b = req.body;
+    const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
     const result = await db.execute(sql`
       INSERT INTO claim_disputes
         (claim_id, settlement_id, dispute_type, dispute_amount,
@@ -317,6 +345,10 @@ router.post("/claims/:claimId/disputes", async (req: Request, res: Response) => 
       ) RETURNING *
     `);
     await db.execute(sql`UPDATE claim_submissions SET status = 'disputed', updated_at = NOW() WHERE id = ${Number(claimId)}`);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "claim_dispute", entityId: (result.rows[0] as any).id, action: "create", metadata: { claimId: Number(claimId) } });
+      await logAuditTrail(req, { entityType: "claim", entityId: Number(claimId), action: "status_change", fieldName: "status", oldValue: (oldClaim.rows[0] as any)?.status, newValue: "disputed" });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -325,6 +357,7 @@ router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const b = req.body;
+    const oldDispute = await db.execute(sql`SELECT status, claim_id FROM claim_disputes WHERE id = ${Number(id)}`);
     const parts: any[] = [];
     if (b.tpaResponse !== undefined) parts.push(sql`tpa_response = ${b.tpaResponse}`);
     if (b.tpaResponse !== undefined) parts.push(sql`tpa_response_at = NOW()`);
@@ -336,6 +369,9 @@ router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
     if (parts.length === 0) return res.json({ message: "Nothing to update" });
     const setClauses = sql.join(parts, sql`, `);
     const result = await db.execute(sql`UPDATE claim_disputes SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
+    if (result.rows[0] && b.status) {
+      await logAuditTrail(req, { entityType: "claim_dispute", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: (oldDispute.rows[0] as any)?.status, newValue: b.status, metadata: { claimId: (oldDispute.rows[0] as any)?.claim_id } });
+    }
     res.json(result.rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

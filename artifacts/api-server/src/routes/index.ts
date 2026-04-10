@@ -51,6 +51,7 @@ import preauthRouter from "./preauth";
 import accountsReceivableRouter from "./accounts-receivable";
 import governmentSchemesRouter from "./government-schemes";
 import tpaReportsRouter from "./tpa-reports";
+import fraudAuditRouter from "./fraud-audit";
 
 const router: IRouter = Router();
 
@@ -106,5 +107,6 @@ router.use(preauthRouter);
 router.use(accountsReceivableRouter);
 router.use(governmentSchemesRouter);
 router.use(tpaReportsRouter);
+router.use(fraudAuditRouter);
 
 export default router;

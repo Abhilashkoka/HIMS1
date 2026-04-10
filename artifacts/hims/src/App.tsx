@@ -34,6 +34,9 @@ import ClaimSubmission from "@/pages/ClaimSubmission";
 import PreAuth from "@/pages/PreAuth";
 import AccountsReceivable from "@/pages/AccountsReceivable";
 import GovernmentSchemes from "@/pages/GovernmentSchemes";
+import FraudDashboard from "@/pages/FraudDashboard";
+import AuditTrail from "@/pages/AuditTrail";
+import BillAmendments from "@/pages/BillAmendments";
 import Mobile from "@/pages/Mobile";
 
 const queryClient = new QueryClient({
@@ -92,6 +95,9 @@ function ProtectedRoutes() {
             <Route path="/pre-auth" component={PreAuth} />
             <Route path="/accounts-receivable" component={AccountsReceivable} />
             <Route path="/government-schemes" component={GovernmentSchemes} />
+            <Route path="/fraud-dashboard" component={FraudDashboard} />
+            <Route path="/audit-trail" component={AuditTrail} />
+            <Route path="/bill-amendments" component={BillAmendments} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

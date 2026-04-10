@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
 
@@ -215,6 +216,9 @@ router.post("/preauth/requests", async (req: Request, res: Response) => {
         ${b.parent_preauth_id || null}, ${tatDeadline})
       RETURNING *
     `);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "preauth", entityId: (result.rows[0] as any).id, action: "create" });
+    }
     res.json({ message: "Pre-auth request created", data: result.rows[0] });
   } catch (e: any) { handleError(res, e); }
 });
@@ -223,6 +227,9 @@ router.patch("/preauth/requests/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
+    const oldPreauth = await db.execute(sql`SELECT * FROM preauth_requests WHERE id = ${Number(id)}`);
+    if (!oldPreauth.rows[0]) return res.status(404).json({ error: "Pre-auth not found" });
+    const oldData: any = oldPreauth.rows[0];
     const s: any[] = [];
 
     const fields = ['admission_id', 'patient_id', 'doctor_id', 'tpa_id', 'policy_number',
@@ -241,6 +248,18 @@ router.patch("/preauth/requests/:id", async (req: Request, res: Response) => {
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE preauth_requests SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
+    const allTrackedFields = [...fields, 'diagnosis_codes', 'procedures', 'documents_checklist'];
+    for (const k of allTrackedFields) {
+      if (f[k] !== undefined) {
+        const oldVal = oldData[k];
+        const newVal = f[k];
+        const oldStr = oldVal != null ? (typeof oldVal === 'object' ? JSON.stringify(oldVal) : String(oldVal)) : '';
+        const newStr = typeof newVal === 'object' ? JSON.stringify(newVal) : String(newVal);
+        if (oldStr !== newStr) {
+          await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "update", fieldName: k, oldValue: oldStr, newValue: newStr });
+        }
+      }
+    }
     res.json({ message: "Updated", data: result.rows[0] });
   } catch (e: any) { handleError(res, e); }
 });
@@ -283,6 +302,7 @@ router.post("/preauth/requests/:id/status", async (req: Request, res: Response) 
     }
 
     const result = await db.execute(sql`UPDATE preauth_requests SET ${sql.join(updates, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
+    await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: currentStatus, newValue: status });
     res.json({ message: "Status updated", data: result.rows[0] });
   } catch (e: any) { handleError(res, e); }
 });
@@ -308,10 +328,15 @@ router.post("/preauth/approvals", async (req: Request, res: Response) => {
       RETURNING *
     `);
     const newStatus = b.approval_type === "partial" ? "partially_approved" : "approved";
-    const existing = await db.execute(sql`SELECT status_log FROM preauth_requests WHERE id = ${b.preauth_id}`);
+    const existing = await db.execute(sql`SELECT status, status_log FROM preauth_requests WHERE id = ${b.preauth_id}`);
+    const oldStatus = (existing.rows[0] as any)?.status;
     const currentLog = (existing.rows[0] as any)?.status_log || [];
     const newLog = [...currentLog, { status: newStatus, timestamp: new Date().toISOString(), user: b.recorded_by || "system", notes: `Approval recorded: Rs ${b.approved_amount}` }];
     await db.execute(sql`UPDATE preauth_requests SET status = ${newStatus}, status_log = ${JSON.stringify(newLog)}, updated_at = NOW() WHERE id = ${b.preauth_id}`);
+    if (result.rows[0]) {
+      await logAuditTrail(req, { entityType: "preauth_approval", entityId: (result.rows[0] as any).id, action: "create", metadata: { preauthId: b.preauth_id, approvedAmount: b.approved_amount } });
+      await logAuditTrail(req, { entityType: "preauth", entityId: b.preauth_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: newStatus });
+    }
     res.json({ message: "Approval recorded", data: result.rows[0] });
   } catch (e: any) { handleError(res, e); }
 });
@@ -410,7 +435,11 @@ router.patch("/preauth/documents/:id/mark-submitted", async (req: Request, res: 
       UPDATE preauth_documents SET is_submitted_to_tpa = true, submitted_at = NOW()
       WHERE id = ${Number(req.params.id)} RETURNING *
     `);
-    res.json({ message: "Marked as submitted", data: result.rows[0] });
+    const doc = result.rows[0] as any;
+    if (doc) {
+      await logAuditTrail(req, { entityType: "preauth_document", entityId: doc.id, action: "update", fieldName: "is_submitted_to_tpa", oldValue: "false", newValue: "true" });
+    }
+    res.json({ message: "Marked as submitted", data: doc });
   } catch (e: any) { handleError(res, e); }
 });
 
@@ -437,7 +466,9 @@ router.post("/preauth/requests/:id/submit-email", async (req: Request, res: Resp
     const existing = await db.execute(sql`SELECT status_log FROM preauth_requests WHERE id = ${Number(id)}`);
     const currentLog = (existing.rows[0] as any)?.status_log || [];
     const newLog = [...currentLog, { status: "submitted", timestamp: new Date().toISOString(), user: req.body.user || "system", notes: `Email composed for ${pa.preauth_email}` }];
+    const oldStatus = pa.status;
     await db.execute(sql`UPDATE preauth_requests SET status = 'submitted', submitted_at = NOW(), submitted_by = ${req.body.user || 'system'}, submission_mode = 'email', status_log = ${JSON.stringify(newLog)}, tat_deadline = ${new Date(Date.now() + (pa.admission_type === 'emergency' ? 2 : 6) * 60 * 60 * 1000).toISOString()}, updated_at = NOW() WHERE id = ${Number(id)}`);
+    await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "submitted", metadata: { submissionMode: "email" } });
 
     res.json({ message: "Email composed", email: emailData });
   } catch (e: any) { handleError(res, e); }
@@ -458,7 +489,9 @@ router.post("/preauth/requests/:id/submit-portal", async (req: Request, res: Res
     const existing = await db.execute(sql`SELECT status_log FROM preauth_requests WHERE id = ${Number(id)}`);
     const currentLog = (existing.rows[0] as any)?.status_log || [];
     const newLog = [...currentLog, { status: "submitted", timestamp: new Date().toISOString(), user: req.body.user || "system", notes: `Submitted via portal${pa.preauth_portal_url ? ': ' + pa.preauth_portal_url : ''}` }];
+    const oldStatus = pa.status;
     await db.execute(sql`UPDATE preauth_requests SET status = 'submitted', submitted_at = NOW(), submitted_by = ${req.body.user || 'system'}, submission_mode = 'online_portal', status_log = ${JSON.stringify(newLog)}, tat_deadline = ${new Date(Date.now() + (pa.admission_type === 'emergency' ? 2 : 6) * 60 * 60 * 1000).toISOString()}, updated_at = NOW() WHERE id = ${Number(id)}`);
+    await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "submitted", metadata: { submissionMode: "online_portal" } });
 
     res.json({ message: "Portal submission logged", portal_url: pa.preauth_portal_url || null });
   } catch (e: any) { handleError(res, e); }
