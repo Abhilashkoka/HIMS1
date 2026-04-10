@@ -1,12 +1,12 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
 
-router.use("/claims", requireAuth);
+router.use("/claims", requireAuth, readOnly, requirePermission("tpa_claims"), requireWriteRole("tpa_claims"));
 
 router.get("/claims/dashboard", async (_req: Request, res: Response) => {
   try {

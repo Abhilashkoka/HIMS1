@@ -22,6 +22,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   FileText,
   Plus,
@@ -102,6 +103,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 };
 
 export default function ClaimSubmission() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_claims");
   const [tab, setTab] = useState("dashboard");
 
   return (
@@ -647,6 +650,8 @@ function ChecklistDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_claims");
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -683,10 +688,10 @@ function ChecklistDialog({
             <p className="text-sm text-muted-foreground mb-3">
               No checklist generated yet
             </p>
-            <Button onClick={() => generateMut.mutate()}>
+            {canWrite && <Button onClick={() => generateMut.mutate()}>
               <ClipboardList className="h-4 w-4 mr-2" />
               Generate Checklist
-            </Button>
+            </Button>}
           </div>
         )}
 

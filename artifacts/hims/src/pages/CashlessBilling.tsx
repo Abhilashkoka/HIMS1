@@ -10,6 +10,7 @@ import {
   ChevronDown, ChevronRight, Search, Plus, FileText, RefreshCw, AlertTriangle,
   Package, Eye, Ban, ArrowUpDown, Check, X, Printer
 } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -47,6 +48,8 @@ const CLASSIFICATION_COLORS: Record<string, string> = {
 };
 
 export default function CashlessBilling() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_billing");
   const [sub, setSub] = useState<SubTab>("live-bill");
   const [selectedAdmissionId, setSelectedAdmissionId] = useState<number | null>(null);
   const [selectedBillId, setSelectedBillId] = useState<number | null>(null);
@@ -56,9 +59,9 @@ export default function CashlessBilling() {
     <div className="p-6 space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold tracking-tight">Cashless Billing Engine</h1>
-        <Button size="sm" onClick={() => setShowNewBillDialog(true)}>
+        {canWrite && <Button size="sm" onClick={() => setShowNewBillDialog(true)}>
           <Plus className="h-4 w-4 mr-1" /> New Insurance Bill
-        </Button>
+        </Button>}
       </div>
 
       <BillSelector

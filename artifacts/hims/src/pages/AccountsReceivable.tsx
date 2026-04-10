@@ -33,6 +33,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   BarChart3,
   BookOpen,
@@ -104,6 +105,8 @@ const TX_BADGE_COLORS: Record<string, string> = {
 };
 
 export default function AccountsReceivable() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_reconciliation");
   const [tab, setTab] = useState<Tab>("dashboard");
 
   return (
@@ -222,6 +225,8 @@ function DashboardTab() {
 }
 
 function LedgerTab() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_reconciliation");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [filters, setFilters] = useState({ tpa_id: "", from_date: "", to_date: "" });
@@ -267,9 +272,9 @@ function LedgerTab() {
           <Label className="text-xs">To</Label>
           <Input type="date" className="mt-1 w-40" value={filters.to_date} onChange={(e) => setFilters((p) => ({ ...p, to_date: e.target.value }))} />
         </div>
-        <Button size="sm" onClick={() => setShowNew(true)}>
+        {canWrite && <Button size="sm" onClick={() => setShowNew(true)}>
           <Plus className="h-4 w-4 mr-1" /> New Entry
-        </Button>
+        </Button>}
       </div>
 
       {isLoading ? (
@@ -475,6 +480,8 @@ function AgingTab() {
 }
 
 function ReconciliationTab() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_reconciliation");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [filterTpa, setFilterTpa] = useState("");
@@ -526,9 +533,9 @@ function ReconciliationTab() {
           <Label className="text-xs">Year</Label>
           <Input className="mt-1" value={filterYear} onChange={(e) => setFilterYear(e.target.value)} />
         </div>
-        <Button size="sm" onClick={() => setShowGenerate(true)}>
+        {canWrite && <Button size="sm" onClick={() => setShowGenerate(true)}>
           <Plus className="h-4 w-4 mr-1" /> Generate
-        </Button>
+        </Button>}
       </div>
 
       {isLoading ? (

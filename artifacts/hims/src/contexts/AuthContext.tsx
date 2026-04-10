@@ -23,11 +23,23 @@ interface AuthState {
   isLoading: boolean;
 }
 
+const WRITE_ROLES: Record<string, string[]> = {
+  tpa_master: ["org_admin", "super_admin", "branch_admin"],
+  tpa_preauth: ["org_admin", "super_admin", "branch_admin", "billing_manager", "tpa_coordinator", "doctor"],
+  tpa_claims: ["org_admin", "super_admin", "branch_admin", "billing_manager", "tpa_coordinator"],
+  tpa_billing: ["org_admin", "super_admin", "branch_admin", "billing_manager", "billing_executive"],
+  tpa_reconciliation: ["org_admin", "super_admin", "branch_admin", "billing_manager", "accounts_executive"],
+  tpa_reports: ["org_admin", "super_admin", "branch_admin", "billing_manager"],
+  tpa_fraud: ["org_admin", "super_admin", "branch_admin", "billing_manager", "medical_director", "compliance_officer"],
+  tpa_registration: ["org_admin", "super_admin", "branch_admin", "tpa_coordinator", "front_desk"],
+};
+
 interface AuthContextType extends AuthState {
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   hasPermission: (module: string) => boolean;
   hasRole: (...roles: string[]) => boolean;
+  canWriteModule: (module: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -181,8 +193,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return roles.includes(state.user.role);
   };
 
+  const canWriteModule = (module: string) => {
+    if (!state.user) return false;
+    const allowed = WRITE_ROLES[module];
+    if (!allowed) return true;
+    return allowed.includes(state.user.role);
+  };
+
   return (
-    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole }}>
+    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule }}>
       {children}
     </AuthContext.Provider>
   );

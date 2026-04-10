@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireRole, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { runFraudDetectionEngine, logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -30,7 +30,7 @@ const router = Router();
   }
 })();
 
-router.use("/fraud-audit", requireAuth);
+router.use("/fraud-audit", requireAuth, readOnly, requirePermission("tpa_fraud"), requireWriteRole("tpa_fraud"));
 
 router.get("/fraud-audit/alerts/dashboard", async (_req: Request, res: Response) => {
   try {

@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { useToast } from "@/hooks/use-toast";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ChevronDown, ChevronRight, Search, Plus, Trash2, ExternalLink, AlertTriangle } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -53,6 +54,8 @@ function expiryBadge(d: string | null) {
 }
 
 export default function TpaInsurance() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const [sub, setSub] = useState<SubTab>("dashboard");
   return (
     <div className="p-6 space-y-4">
@@ -110,6 +113,8 @@ function DashboardView() {
 }
 
 function TpaMasterView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -138,7 +143,7 @@ function TpaMasterView() {
           <div className="relative"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search TPA..." value={search} onChange={e => setSearch(e.target.value)} className="pl-8 w-52" /></div>
           <Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="w-32"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All Status</SelectItem><SelectItem value="active">Active</SelectItem><SelectItem value="expired">Expired</SelectItem><SelectItem value="suspended">Suspended</SelectItem><SelectItem value="terminated">Terminated</SelectItem></SelectContent></Select>
         </div>
-        <Button size="sm" onClick={() => { resetForm(); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add TPA</Button>
+        {canWrite && <Button size="sm" onClick={() => { resetForm(); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add TPA</Button>}
       </div>
       <div className="border rounded-lg overflow-hidden">
         <table className="w-full text-sm">
@@ -265,6 +270,8 @@ function TpaMasterView() {
 }
 
 function RateCardsView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [tpaFilter, setTpaFilter] = useState("all");
@@ -286,7 +293,7 @@ function RateCardsView() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <Select value={tpaFilter} onValueChange={setTpaFilter}><SelectTrigger className="w-52"><SelectValue placeholder="Filter by TPA" /></SelectTrigger><SelectContent><SelectItem value="all">All TPAs</SelectItem>{tpas.map((t: any) => <SelectItem key={t.id} value={String(t.id)}>{t.tpa_name}</SelectItem>)}</SelectContent></Select>
-        <Button size="sm" onClick={() => { setForm({ tpa_id: "", card_name: "", effective_from: "", effective_to: "", room_type: "general", daily_rate: "0", approved_by: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> New Rate Card</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ tpa_id: "", card_name: "", effective_from: "", effective_to: "", room_type: "general", daily_rate: "0", approved_by: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> New Rate Card</Button>}
       </div>
       <div className="border rounded-lg overflow-hidden">
         <table className="w-full text-sm">
@@ -407,6 +414,8 @@ function RateCardsView() {
 }
 
 function ExclusionsView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [tpaFilter, setTpaFilter] = useState("all");
@@ -423,7 +432,7 @@ function ExclusionsView() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <Select value={tpaFilter} onValueChange={setTpaFilter}><SelectTrigger className="w-52"><SelectValue placeholder="Filter by TPA" /></SelectTrigger><SelectContent><SelectItem value="all">All TPAs</SelectItem>{tpas.map((t: any) => <SelectItem key={t.id} value={String(t.id)}>{t.tpa_name}</SelectItem>)}</SelectContent></Select>
-        <Button size="sm" onClick={() => { setForm({ tpa_id: "", exclusion_type: "item", item_name: "", item_code: "", exclusion_reason: "", is_absolute: true }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Exclusion</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ tpa_id: "", exclusion_type: "item", item_name: "", item_code: "", exclusion_reason: "", is_absolute: true }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Exclusion</Button>}
       </div>
       <div className="border rounded-lg overflow-hidden">
         <table className="w-full text-sm">
@@ -474,6 +483,8 @@ function ExclusionsView() {
 }
 
 function SublimitsView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [tpaFilter, setTpaFilter] = useState("all");
@@ -493,7 +504,7 @@ function SublimitsView() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <Select value={tpaFilter} onValueChange={setTpaFilter}><SelectTrigger className="w-52"><SelectValue placeholder="Filter by TPA" /></SelectTrigger><SelectContent><SelectItem value="all">All TPAs</SelectItem>{tpas.map((t: any) => <SelectItem key={t.id} value={String(t.id)}>{t.tpa_name}</SelectItem>)}</SelectContent></Select>
-        <Button size="sm" onClick={() => { setForm({ tpa_id: "", benefit_type: "room_rent", limit_type: "per_day", limit_value: "0", applies_to: "all", notes: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Sub-Limit</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ tpa_id: "", benefit_type: "room_rent", limit_type: "per_day", limit_value: "0", applies_to: "all", notes: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Sub-Limit</Button>}
       </div>
       <div className="border rounded-lg overflow-hidden">
         <table className="w-full text-sm">
@@ -552,6 +563,8 @@ function SublimitsView() {
 }
 
 function CopayView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [tpaFilter, setTpaFilter] = useState("all");
@@ -568,7 +581,7 @@ function CopayView() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <Select value={tpaFilter} onValueChange={setTpaFilter}><SelectTrigger className="w-52"><SelectValue placeholder="Filter by TPA" /></SelectTrigger><SelectContent><SelectItem value="all">All TPAs</SelectItem>{tpas.map((t: any) => <SelectItem key={t.id} value={String(t.id)}>{t.tpa_name}</SelectItem>)}</SelectContent></Select>
-        <Button size="sm" onClick={() => { setForm({ tpa_id: "", copay_type: "fixed_percent", copay_percent: "", copay_amount: "", applies_to: "all", condition_details: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Co-Pay Rule</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ tpa_id: "", copay_type: "fixed_percent", copay_percent: "", copay_amount: "", applies_to: "all", condition_details: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Co-Pay Rule</Button>}
       </div>
       <div className="border rounded-lg overflow-hidden">
         <table className="w-full text-sm">
@@ -622,6 +635,8 @@ function CopayView() {
 }
 
 function GovtSchemesView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [showNew, setShowNew] = useState(false);
@@ -635,7 +650,7 @@ function GovtSchemesView() {
   return (
     <div className="space-y-4">
       <div className="flex justify-end">
-        <Button size="sm" onClick={() => { setForm({ scheme_name: "", scheme_type: "PMJAY", state: "", scheme_code: "", portal_url: "", empanelment_id: "", empanelment_valid_upto: "", helpdesk_phone: "", helpdesk_email: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Scheme</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ scheme_name: "", scheme_type: "PMJAY", state: "", scheme_code: "", portal_url: "", empanelment_id: "", empanelment_valid_upto: "", helpdesk_phone: "", helpdesk_email: "" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Scheme</Button>}
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {schemes.map((s: any) => (
@@ -690,6 +705,8 @@ function GovtSchemesView() {
 }
 
 function CorporatesView() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_master");
   const qc = useQueryClient();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -708,7 +725,7 @@ function CorporatesView() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <div className="relative"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search companies..." value={search} onChange={e => setSearch(e.target.value)} className="pl-8 w-52" /></div>
-        <Button size="sm" onClick={() => { setForm({ company_name: "", industry: "", hr_contact_name: "", hr_phone: "", hr_email: "", insurance_provider: "", policy_number: "", policy_valid_upto: "", credit_limit: "0", payment_cycle_days: "30", billing_cycle: "monthly" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Corporate</Button>
+        {canWrite && <Button size="sm" onClick={() => { setForm({ company_name: "", industry: "", hr_contact_name: "", hr_phone: "", hr_email: "", insurance_provider: "", policy_number: "", policy_valid_upto: "", credit_limit: "0", payment_cycle_days: "30", billing_cycle: "monthly" }); setShowNew(true); }}><Plus className="h-4 w-4 mr-1" /> Add Corporate</Button>}
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {corps.map((c: any) => (

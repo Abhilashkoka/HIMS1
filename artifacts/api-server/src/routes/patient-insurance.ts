@@ -1,11 +1,11 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 
 const router = Router();
 
-router.use("/patient-insurance", requireAuth);
+router.use("/patient-insurance", requireAuth, readOnly, requirePermission("tpa_registration"), requireWriteRole("tpa_registration"));
 
 router.get("/patient-insurance/profiles/:patientId", async (req: Request, res: Response) => {
   try {

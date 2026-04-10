@@ -13,6 +13,7 @@ import {
   CheckCircle, XCircle, HelpCircle, ChevronRight, ChevronLeft,
   Upload, Mail, Globe, Eye, MessageSquare, ArrowUpRight, RefreshCw,
 } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -45,6 +46,8 @@ const DEFAULT_DOCS_CHECKLIST = [
 type ViewMode = "dashboard" | "list" | "create" | "detail" | "query" | "enhancement";
 
 export default function PreAuth() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_preauth");
   const [view, setView] = useState<ViewMode>("dashboard");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -70,9 +73,9 @@ export default function PreAuth() {
               <ChevronLeft className="h-4 w-4 mr-1" /> Dashboard
             </Button>
           )}
-          <Button size="sm" onClick={() => setView("create")}>
+          {canWrite && <Button size="sm" onClick={() => setView("create")}>
             <Plus className="h-4 w-4 mr-1" /> New Pre-Auth
-          </Button>
+          </Button>}
         </div>
       </div>
 

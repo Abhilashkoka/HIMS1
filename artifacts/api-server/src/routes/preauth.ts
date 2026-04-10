@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -11,7 +11,7 @@ function handleError(res: Response, e: any, context: string = "operation") {
   res.status(500).json({ error: `Pre-auth ${context} failed` });
 }
 
-router.use("/preauth", requireAuth);
+router.use("/preauth", requireAuth, readOnly, requirePermission("tpa_preauth"), requireWriteRole("tpa_preauth"));
 
 router.post("/preauth/ensure-tables", async (_req: Request, res: Response) => {
   try {
@@ -151,6 +151,15 @@ router.get("/preauth/requests", async (req: Request, res: Response) => {
       LEFT JOIN tpa_master t ON pr.tpa_id = t.id
     `];
     const conds: any[] = [];
+    if (req.user?.role === "doctor") {
+      const doctorLookup = await db.execute(sql`SELECT id FROM doctors WHERE id = (SELECT employee_id FROM auth_users WHERE id = ${req.user.userId})`);
+      const doctorId = doctorLookup.rows[0]?.id;
+      if (doctorId) {
+        conds.push(sql`pr.doctor_id = ${doctorId}`);
+      } else {
+        return res.json([]);
+      }
+    }
     if (status && status !== "all") conds.push(sql`pr.status = ${status}`);
     if (patient_id) conds.push(sql`pr.patient_id = ${Number(patient_id)}`);
     if (search) conds.push(sql`(pr.preauth_number ILIKE ${'%' + search + '%'} OR p.first_name ILIKE ${'%' + search + '%'} OR p.last_name ILIKE ${'%' + search + '%'})`);
@@ -178,6 +187,13 @@ router.get("/preauth/requests/:id", async (req: Request, res: Response) => {
       WHERE pr.id = ${Number(req.params.id)}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Not found" });
+    if (req.user?.role === "doctor") {
+      const doctorLookup = await db.execute(sql`SELECT id FROM doctors WHERE id = (SELECT employee_id FROM auth_users WHERE id = ${req.user.userId})`);
+      const doctorId = doctorLookup.rows[0]?.id;
+      if (doctorId && (result.rows[0] as any).doctor_id !== doctorId) {
+        return res.status(403).json({ error: "Access denied: not your patient" });
+      }
+    }
     res.json(result.rows[0]);
   } catch (e: any) { handleError(res, e); }
 });

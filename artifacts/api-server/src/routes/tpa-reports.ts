@@ -1,11 +1,11 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 
 const router = Router();
 
-router.use("/tpa-reports", requireAuth);
+router.use("/tpa-reports", requireAuth, readOnly, requirePermission("tpa_reports"), requireWriteRole("tpa_reports"));
 
 interface ParsedFilters {
   dateFrom?: string;

@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import { AlertTriangle, Shield, Search, Plus, Eye, UserCheck, CheckCircle, XCircle, BarChart3, Clock } from "lucide-react";
 
 const API = "/api";
@@ -64,6 +65,8 @@ const RESOLUTION_LABELS: Record<string, string> = {
 };
 
 export default function FraudDashboard() {
+  const { canWriteModule } = useAuth();
+  const canWrite = canWriteModule("tpa_fraud");
   const [tab, setTab] = useState<Tab>("dashboard");
   const [filters, setFilters] = useState({ status: "all", alert_type: "all", severity: "all" });
   const [selectedAlert, setSelectedAlert] = useState<any>(null);
@@ -325,7 +328,7 @@ export default function FraudDashboard() {
                       <TableCell>
                         <div className="flex gap-1">
                           <Button variant="ghost" size="sm" onClick={() => { setSelectedAlert(a); setShowDetail(true); }}><Eye className="h-4 w-4" /></Button>
-                          {a.status !== "resolved" && (
+                          {canWrite && a.status !== "resolved" && (
                             <Button variant="ghost" size="sm" onClick={() => { setSelectedAlert(a); setShowAssign(true); setAssignTo(""); }}><UserCheck className="h-4 w-4" /></Button>
                           )}
                         </div>
@@ -389,11 +392,11 @@ export default function FraudDashboard() {
                 <Label>Description *</Label>
                 <Textarea value={reportForm.description} onChange={e => setReportForm(p => ({ ...p, description: e.target.value }))} rows={4} placeholder="Describe the suspected fraud in detail..." />
               </div>
-              <div className="md:col-span-2">
+              {canWrite && <div className="md:col-span-2">
                 <Button onClick={() => reportMut.mutate({ ...reportForm, bill_id: reportForm.bill_id ? Number(reportForm.bill_id) : undefined })} disabled={!reportForm.alert_type || !reportForm.description || reportMut.isPending}>
                   <Plus className="h-4 w-4 mr-1" /> Submit Report
                 </Button>
-              </div>
+              </div>}
             </div>
           </CardContent>
         </Card>
@@ -479,7 +482,7 @@ export default function FraudDashboard() {
                 </div>
               </div>
 
-              {selectedAlert.status !== "resolved" && (
+              {canWrite && selectedAlert.status !== "resolved" && (
                 <div className="flex gap-2 pt-2 border-t">
                   <Button variant="outline" size="sm" onClick={() => { setShowAssign(true); setAssignTo(""); }}>
                     <UserCheck className="h-4 w-4 mr-1" /> Assign

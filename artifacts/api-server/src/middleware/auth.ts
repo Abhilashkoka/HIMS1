@@ -82,7 +82,7 @@ export function requireRole(...allowedRoles: UserRole[]) {
       res.status(401).json({ error: "Authentication required" });
       return;
     }
-    if (req.user.role === "org_admin") {
+    if (req.user.role === "org_admin" || req.user.role === "super_admin") {
       next();
       return;
     }
@@ -112,6 +112,48 @@ export function requirePermission(...modules: string[]) {
     const hasAccess = modules.some(m => perms.includes(m));
     if (!hasAccess) {
       res.status(403).json({ error: "Access denied to this module" });
+      return;
+    }
+    next();
+  };
+}
+
+export function readOnly(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  if (req.user.role === "auditor" && req.method !== "GET") {
+    res.status(403).json({ error: "Auditor role has read-only access" });
+    return;
+  }
+  next();
+}
+
+export const WRITE_ROLES: Record<string, string[]> = {
+  tpa_master: ["org_admin", "super_admin", "branch_admin"],
+  tpa_preauth: ["org_admin", "super_admin", "branch_admin", "billing_manager", "tpa_coordinator", "doctor"],
+  tpa_claims: ["org_admin", "super_admin", "branch_admin", "billing_manager", "tpa_coordinator"],
+  tpa_billing: ["org_admin", "super_admin", "branch_admin", "billing_manager", "billing_executive"],
+  tpa_reconciliation: ["org_admin", "super_admin", "branch_admin", "billing_manager", "accounts_executive"],
+  tpa_reports: ["org_admin", "super_admin", "branch_admin", "billing_manager"],
+  tpa_fraud: ["org_admin", "super_admin", "branch_admin", "billing_manager", "medical_director", "compliance_officer"],
+  tpa_registration: ["org_admin", "super_admin", "branch_admin", "tpa_coordinator", "front_desk"],
+};
+
+export function requireWriteRole(module: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    if (req.method === "GET") {
+      next();
+      return;
+    }
+    const allowed = WRITE_ROLES[module];
+    if (!allowed || !allowed.includes(req.user.role)) {
+      res.status(403).json({ error: "Write access denied for this module" });
       return;
     }
     next();

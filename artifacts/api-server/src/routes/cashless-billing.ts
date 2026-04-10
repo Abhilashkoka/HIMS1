@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { logAuditTrail, runFraudDetectionEngine } from "../lib/audit-logger";
 
 const router = Router();
@@ -19,7 +19,7 @@ async function assertBillNotFinalized(billId: number): Promise<void> {
   }
 }
 
-router.use("/cashless-billing", requireAuth);
+router.use("/cashless-billing", requireAuth, readOnly, requirePermission("tpa_billing"), requireWriteRole("tpa_billing"));
 
 router.get("/cashless-billing/bills", async (req: Request, res: Response) => {
   try {

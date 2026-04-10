@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql, SQL } from "drizzle-orm";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireRole, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { seedGovernmentSchemes } from "../seed/government-schemes-seed";
 
 const router = Router();
@@ -13,7 +13,7 @@ function handleError(res: Response, e: unknown, context: string = "operation") {
   res.status(500).json({ error: `Government scheme ${context} failed` });
 }
 
-router.use("/government-schemes", requireAuth);
+router.use("/government-schemes", requireAuth, readOnly, requirePermission("tpa_master"), requireWriteRole("tpa_master"));
 
 router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async (_req: Request, res: Response) => {
   try {
