@@ -37,6 +37,10 @@ import {
   FileText,
   Activity,
   Trash2,
+  BarChart3,
+  Shield,
+  AlertOctagon,
+  BookOpen,
 } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
@@ -4386,6 +4390,1099 @@ function TransfusionRecords() {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 8: REPORTS & ANALYTICS
+// ═══════════════════════════════════════════════════════════════════════
+
+function DonorStatisticsReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/donor-statistics")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading donor statistics...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold">{data.total_donors}</div>
+          <div className="text-xs text-gray-500">Total Donors</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-green-600">{data.active_donors}</div>
+          <div className="text-xs text-gray-500">Active Donors</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-blue-600">{data.repeat_donors}</div>
+          <div className="text-xs text-gray-500">Repeat Donors</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-purple-600">{data.first_time_donors}</div>
+          <div className="text-xs text-gray-500">First-time Donors</div>
+        </CardContent></Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Gender Distribution</CardTitle></CardHeader>
+          <CardContent>
+            <div className="flex gap-6 items-center">
+              <div className="flex-1 bg-blue-50 p-4 rounded text-center">
+                <div className="text-xl font-bold text-blue-700">{data.male}</div>
+                <div className="text-xs text-gray-500">Male</div>
+              </div>
+              <div className="flex-1 bg-pink-50 p-4 rounded text-center">
+                <div className="text-xl font-bold text-pink-700">{data.female}</div>
+                <div className="text-xs text-gray-500">Female</div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">By Blood Group</CardTitle></CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-4 gap-2">
+              {(data.by_blood_group || []).map((g: any) => (
+                <div key={g.full_label} className="bg-red-50 rounded p-2 text-center">
+                  <div className="font-bold text-sm text-red-700">{g.full_label || "Unknown"}</div>
+                  <div className="text-xs text-gray-500">{g.cnt}</div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">By Donor Category</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Category</th><th className="text-right py-1">Count</th></tr></thead>
+              <tbody>
+                {(data.by_category || []).map((c: any) => (
+                  <tr key={c.donor_category} className="border-b"><td className="py-1 capitalize">{(c.donor_category || "").replace(/_/g, " ")}</td><td className="text-right py-1">{c.cnt}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Monthly Registrations (12 months)</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-1">
+              {(data.monthly_registrations || []).map((m: any) => {
+                const max = Math.max(...(data.monthly_registrations || []).map((x: any) => parseInt(x.cnt)), 1);
+                return (
+                  <div key={m.month} className="flex items-center gap-2 text-xs">
+                    <span className="w-16 text-gray-500">{m.month}</span>
+                    <div className="flex-1 bg-gray-100 rounded h-4 relative">
+                      <div className="bg-blue-500 h-4 rounded" style={{ width: `${(parseInt(m.cnt) / max) * 100}%` }} />
+                    </div>
+                    <span className="w-8 text-right">{m.cnt}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function CollectionTrendsReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/collection-trends")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading collection trends...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold">{data.total_collected}</div>
+          <div className="text-xs text-gray-500">Total Collections</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-blue-600">{data.avg_volume_ml} ml</div>
+          <div className="text-xs text-gray-500">Avg Volume</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-orange-600">{data.deferral_rate_pct}%</div>
+          <div className="text-xs text-gray-500">Deferral Rate</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-red-600">{data.adverse_reaction_rate_pct}%</div>
+          <div className="text-xs text-gray-500">Adverse Reaction Rate</div>
+        </CardContent></Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">By Donation Source</CardTitle></CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 gap-2">
+              {(data.by_source || []).map((s: any) => (
+                <div key={s.donation_type} className="bg-green-50 rounded p-3 text-center">
+                  <div className="font-bold text-green-700 capitalize">{(s.donation_type || "").replace(/_/g, " ")}</div>
+                  <div className="text-sm text-gray-500">{s.cnt}</div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Monthly Donations (12 months)</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-1">
+              {(data.monthly_donations || []).map((m: any) => (
+                <div key={m.month} className="flex items-center gap-2 text-xs">
+                  <span className="w-16 text-gray-500">{m.month}</span>
+                  <div className="flex gap-1 flex-1">
+                    <Badge variant="outline" className="text-green-600">{m.completed} done</Badge>
+                    <Badge variant="outline" className="text-red-600">{m.aborted} abort</Badge>
+                  </div>
+                  <span className="w-8 text-right font-medium">{m.total}</span>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function WastageAnalysisReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/wastage-analysis")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading wastage analysis...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-red-600">{data.total_discarded}</div>
+          <div className="text-xs text-gray-500">Total Discarded</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-orange-600">{data.wastage_rate_pct}%</div>
+          <div className="text-xs text-gray-500">Wastage Rate</div>
+        </CardContent></Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">By Discard Reason</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Reason</th><th className="text-right py-1">Count</th></tr></thead>
+              <tbody>
+                {(data.by_reason || []).map((r: any) => (
+                  <tr key={r.discard_reason} className="border-b"><td className="py-1 capitalize">{(r.discard_reason || "").replace(/_/g, " ")}</td><td className="text-right py-1">{r.cnt}</td></tr>
+                ))}
+                {(data.by_reason || []).length === 0 && <tr><td colSpan={2} className="text-center py-4 text-gray-400">No discards recorded</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">By Component</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Component</th><th className="text-right py-1">Count</th></tr></thead>
+              <tbody>
+                {(data.by_component || []).map((c: any) => (
+                  <tr key={c.component_name} className="border-b"><td className="py-1">{c.component_name || "Unknown"}</td><td className="text-right py-1">{c.cnt}</td></tr>
+                ))}
+                {(data.by_component || []).length === 0 && <tr><td colSpan={2} className="text-center py-4 text-gray-400">No data</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card className="md:col-span-2">
+          <CardHeader><CardTitle className="text-sm">Monthly Wastage (12 months)</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-1">
+              {(data.monthly_wastage || []).map((m: any) => {
+                const max = Math.max(...(data.monthly_wastage || []).map((x: any) => parseInt(x.cnt)), 1);
+                return (
+                  <div key={m.month} className="flex items-center gap-2 text-xs">
+                    <span className="w-16 text-gray-500">{m.month}</span>
+                    <div className="flex-1 bg-gray-100 rounded h-4 relative">
+                      <div className="bg-red-400 h-4 rounded" style={{ width: `${(parseInt(m.cnt) / max) * 100}%` }} />
+                    </div>
+                    <span className="w-8 text-right">{m.cnt}</span>
+                  </div>
+                );
+              })}
+              {(data.monthly_wastage || []).length === 0 && <div className="text-center py-4 text-gray-400">No data</div>}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function StockUtilizationReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/stock-utilization")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading stock utilization...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold">{data.total_issued}</div>
+          <div className="text-xs text-gray-500">Total Issued</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-green-600">{data.total_transfused}</div>
+          <div className="text-xs text-gray-500">Transfused</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-orange-600">{data.total_returned}</div>
+          <div className="text-xs text-gray-500">Returned</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-blue-600">{data.utilization_rate_pct}%</div>
+          <div className="text-xs text-gray-500">Utilization Rate</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-purple-600">{data.ct_ratio}</div>
+          <div className="text-xs text-gray-500">C/T Ratio</div>
+        </CardContent></Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Issued by Blood Group</CardTitle></CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-4 gap-2">
+              {(data.issued_by_group || []).map((g: any) => (
+                <div key={g.full_label} className="bg-red-50 rounded p-2 text-center">
+                  <div className="font-bold text-sm text-red-700">{g.full_label || "Unknown"}</div>
+                  <div className="text-xs text-gray-500">{g.cnt}</div>
+                </div>
+              ))}
+            </div>
+            {(data.issued_by_group || []).length === 0 && <div className="text-center py-4 text-gray-400">No data</div>}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Issued by Component</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Component</th><th className="text-right py-1">Count</th></tr></thead>
+              <tbody>
+                {(data.issued_by_component || []).map((c: any) => (
+                  <tr key={c.component_name} className="border-b"><td className="py-1">{c.component_name || "Unknown"}</td><td className="text-right py-1">{c.cnt}</td></tr>
+                ))}
+                {(data.issued_by_component || []).length === 0 && <tr><td colSpan={2} className="text-center py-4 text-gray-400">No data</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card className="md:col-span-2">
+          <CardHeader><CardTitle className="text-sm">Monthly Issues (12 months)</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-1">
+              {(data.monthly_issues || []).map((m: any) => {
+                const max = Math.max(...(data.monthly_issues || []).map((x: any) => parseInt(x.cnt)), 1);
+                return (
+                  <div key={m.month} className="flex items-center gap-2 text-xs">
+                    <span className="w-16 text-gray-500">{m.month}</span>
+                    <div className="flex-1 bg-gray-100 rounded h-4 relative">
+                      <div className="bg-green-500 h-4 rounded" style={{ width: `${(parseInt(m.cnt) / max) * 100}%` }} />
+                    </div>
+                    <span className="w-8 text-right">{m.cnt}</span>
+                  </div>
+                );
+              })}
+              {(data.monthly_issues || []).length === 0 && <div className="text-center py-4 text-gray-400">No data</div>}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function TTIPositivityReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/tti-positivity")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading TTI positivity data...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardContent className="pt-4">
+          <div className="text-center mb-4">
+            <div className="text-3xl font-bold text-red-600">{data.overall_positivity_pct}%</div>
+            <div className="text-sm text-gray-500">Overall TTI Positivity Rate</div>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Positivity by Test</CardTitle></CardHeader>
+        <CardContent>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-gray-500"><th className="text-left py-2">Test</th><th className="text-right py-2">Total</th><th className="text-right py-2">Reactive</th><th className="text-right py-2">Non-Reactive</th><th className="text-right py-2">Rate %</th></tr></thead>
+            <tbody>
+              {(data.by_test || []).map((t: any) => (
+                <tr key={t.test_code} className="border-b">
+                  <td className="py-2">{t.test_name} <span className="text-xs text-gray-400">({t.test_code})</span></td>
+                  <td className="text-right py-2">{t.total_tested}</td>
+                  <td className="text-right py-2 text-red-600 font-medium">{t.reactive}</td>
+                  <td className="text-right py-2 text-green-600">{t.non_reactive}</td>
+                  <td className="text-right py-2">
+                    <Badge variant={parseFloat(t.positivity_pct || 0) > 1 ? "destructive" : "outline"}>
+                      {t.positivity_pct || "0.00"}%
+                    </Badge>
+                  </td>
+                </tr>
+              ))}
+              {(data.by_test || []).length === 0 && <tr><td colSpan={5} className="text-center py-4 text-gray-400">No TTI data</td></tr>}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Monthly Positivity (12 months)</CardTitle></CardHeader>
+        <CardContent>
+          <div className="space-y-1">
+            {(data.monthly_positivity || []).map((m: any) => (
+              <div key={m.month} className="flex items-center gap-2 text-xs">
+                <span className="w-16 text-gray-500">{m.month}</span>
+                <Badge variant="outline" className="text-green-600">{m.total} tested</Badge>
+                <Badge variant={parseInt(m.reactive) > 0 ? "destructive" : "outline"}>{m.reactive} reactive</Badge>
+              </div>
+            ))}
+            {(data.monthly_positivity || []).length === 0 && <div className="text-center py-4 text-gray-400">No data</div>}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ComponentProductionReport() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch("/blood-bank/reports/component-production")
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <div className="text-center py-8 text-gray-500">Loading component production data...</div>;
+  if (!data) return <div className="text-center py-8 text-red-500">Failed to load data</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Components by Type</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Component</th><th className="text-left py-1">Code</th><th className="text-right py-1">Count</th></tr></thead>
+              <tbody>
+                {(data.by_component || []).map((c: any) => (
+                  <tr key={c.component_code} className="border-b"><td className="py-1">{c.component_name}</td><td className="py-1 text-gray-400 text-xs">{c.component_code}</td><td className="text-right py-1 font-medium">{c.cnt}</td></tr>
+                ))}
+                {(data.by_component || []).length === 0 && <tr><td colSpan={3} className="text-center py-4 text-gray-400">No data</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Processing by Type</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">Type</th><th className="text-right py-1">Total</th><th className="text-right py-1">Completed</th></tr></thead>
+              <tbody>
+                {(data.processing_by_type || []).map((p: any) => (
+                  <tr key={p.processing_type} className="border-b">
+                    <td className="py-1 capitalize">{(p.processing_type || "").replace(/_/g, " ")}</td>
+                    <td className="text-right py-1">{p.cnt}</td>
+                    <td className="text-right py-1 text-green-600">{p.completed}</td>
+                  </tr>
+                ))}
+                {(data.processing_by_type || []).length === 0 && <tr><td colSpan={3} className="text-center py-4 text-gray-400">No data</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">QC Summary</CardTitle></CardHeader>
+          <CardContent>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b"><th className="text-left py-1">QC Type</th><th className="text-right py-1">Total</th><th className="text-right py-1">Pass</th><th className="text-right py-1">Fail</th></tr></thead>
+              <tbody>
+                {(data.qc_summary || []).map((q: any) => (
+                  <tr key={q.qc_type} className="border-b">
+                    <td className="py-1 capitalize">{(q.qc_type || "").replace(/_/g, " ")}</td>
+                    <td className="text-right py-1">{q.total}</td>
+                    <td className="text-right py-1 text-green-600">{q.passed}</td>
+                    <td className="text-right py-1 text-red-600">{q.failed}</td>
+                  </tr>
+                ))}
+                {(data.qc_summary || []).length === 0 && <tr><td colSpan={4} className="text-center py-4 text-gray-400">No data</td></tr>}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Monthly Separations (12 months)</CardTitle></CardHeader>
+          <CardContent>
+            <div className="space-y-1">
+              {(data.monthly_separation || []).map((m: any) => (
+                <div key={m.month} className="flex items-center gap-2 text-xs">
+                  <span className="w-16 text-gray-500">{m.month}</span>
+                  <Badge variant="outline">{m.separations} sep</Badge>
+                  <Badge variant="outline" className="text-blue-600">{m.components} comp</Badge>
+                </div>
+              ))}
+              {(data.monthly_separation || []).length === 0 && <div className="text-center py-4 text-gray-400">No data</div>}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 9: HEMOVIGILANCE & REGULATORY
+// ═══════════════════════════════════════════════════════════════════════
+
+const REACTION_CATEGORIES: Record<string, string> = {
+  acute_hemolytic: "Acute Hemolytic", delayed_hemolytic: "Delayed Hemolytic",
+  febrile_non_hemolytic: "Febrile Non-Hemolytic", allergic: "Allergic",
+  anaphylactic: "Anaphylactic", taco: "TACO", trali: "TRALI",
+  tta: "TTA", bacterial_contamination: "Bacterial Contamination",
+  ptp: "PTP", ta_gvhd: "TA-GvHD", hypotensive: "Hypotensive", other: "Other",
+};
+const SEVERITY_LABELS: Record<string, string> = {
+  grade_1: "Grade 1 (Mild)", grade_2: "Grade 2 (Moderate)",
+  grade_3: "Grade 3 (Severe)", grade_4: "Grade 4 (Life-threatening)",
+  fatal: "Fatal",
+};
+const IMPUTABILITY_LABELS: Record<string, string> = {
+  definite: "Definite", probable: "Probable", possible: "Possible",
+  unlikely: "Unlikely", excluded: "Excluded", not_assessable: "Not Assessable",
+};
+
+function TransfusionReactionsHV() {
+  const [reactions, setReactions] = useState<any[]>([]);
+  const [filter, setFilter] = useState("all");
+  const [summary, setSummary] = useState<any>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [showInvestigate, setShowInvestigate] = useState<any>(null);
+  const [form, setForm] = useState<any>({});
+  const [invForm, setInvForm] = useState<any>({});
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(() => {
+    apiFetch(`/blood-bank/transfusion-reactions?status=${filter}`).then(setReactions).catch(() => {});
+    apiFetch("/blood-bank/transfusion-reactions/summary").then(setSummary).catch(() => {});
+  }, [filter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleReport = async () => {
+    try {
+      setMsg("");
+      await apiFetch("/blood-bank/transfusion-reactions", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Reaction reported");
+      setShowForm(false);
+      setForm({});
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  const handleInvestigate = async () => {
+    try {
+      setMsg("");
+      await apiFetch(`/blood-bank/transfusion-reactions/${showInvestigate.id}/investigate`, {
+        method: "PUT", body: JSON.stringify(invForm),
+      });
+      setMsg("Investigation updated");
+      setShowInvestigate(null);
+      setInvForm({});
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      {summary && (
+        <div className="grid grid-cols-3 gap-4">
+          <Card><CardContent className="pt-4 text-center">
+            <div className="text-2xl font-bold">{summary.total}</div>
+            <div className="text-xs text-gray-500">Total Reactions</div>
+          </CardContent></Card>
+          <Card><CardContent className="pt-4 text-center">
+            <div className="text-2xl font-bold text-yellow-600">{summary.pending}</div>
+            <div className="text-xs text-gray-500">Pending Investigation</div>
+          </CardContent></Card>
+          <Card><CardContent className="pt-4 text-center">
+            <div className="text-2xl font-bold text-blue-600">{summary.under_investigation}</div>
+            <div className="text-xs text-gray-500">Under Investigation</div>
+          </CardContent></Card>
+        </div>
+      )}
+
+      {msg && <div className="text-sm text-blue-600 bg-blue-50 p-2 rounded">{msg}</div>}
+
+      <div className="flex items-center gap-2">
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            <SelectItem value="pending">Pending</SelectItem>
+            <SelectItem value="under_investigation">Under Investigation</SelectItem>
+            <SelectItem value="completed">Completed</SelectItem>
+            <SelectItem value="closed">Closed</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button size="sm" onClick={() => { setShowForm(true); setShowInvestigate(null); }}>
+          <Plus className="w-4 h-4 mr-1" /> Report Reaction
+        </Button>
+      </div>
+
+      {showForm && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Report Transfusion Reaction</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div><Label className="text-xs">Bag ID *</Label><Input type="number" value={form.bag_id || ""} onChange={e => set("bag_id", parseInt(e.target.value))} /></div>
+              <div><Label className="text-xs">Patient MRN *</Label><Input value={form.patient_mrn || ""} onChange={e => set("patient_mrn", e.target.value)} /></div>
+              <div><Label className="text-xs">Patient Name</Label><Input value={form.patient_name || ""} onChange={e => set("patient_name", e.target.value)} /></div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs">Reaction Category *</Label>
+                <Select value={form.reaction_category || "none_selected"} onValueChange={v => set("reaction_category", v === "none_selected" ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select...</SelectItem>
+                    {Object.entries(REACTION_CATEGORIES).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Severity *</Label>
+                <Select value={form.reaction_severity || "none_selected"} onValueChange={v => set("reaction_severity", v === "none_selected" ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select...</SelectItem>
+                    {Object.entries(SEVERITY_LABELS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Imputability</Label>
+                <Select value={form.imputability || "none_selected"} onValueChange={v => set("imputability", v === "none_selected" ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select...</SelectItem>
+                    {Object.entries(IMPUTABILITY_LABELS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Onset Time</Label><Input type="datetime-local" value={form.onset_time || ""} onChange={e => set("onset_time", e.target.value)} /></div>
+              <div><Label className="text-xs">Outcome</Label>
+                <Select value={form.outcome || "none_selected"} onValueChange={v => set("outcome", v === "none_selected" ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select...</SelectItem>
+                    <SelectItem value="recovered">Recovered</SelectItem>
+                    <SelectItem value="recovered_sequelae">Recovered with Sequelae</SelectItem>
+                    <SelectItem value="not_recovered">Not Recovered</SelectItem>
+                    <SelectItem value="fatal">Fatal</SelectItem>
+                    <SelectItem value="unknown">Unknown</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div><Label className="text-xs">Symptoms</Label><Textarea value={form.symptoms || ""} onChange={e => set("symptoms", e.target.value)} rows={2} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Clinical Findings</Label><Textarea value={form.clinical_findings || ""} onChange={e => set("clinical_findings", e.target.value)} rows={2} /></div>
+              <div><Label className="text-xs">Management Actions</Label><Textarea value={form.management_actions || ""} onChange={e => set("management_actions", e.target.value)} rows={2} /></div>
+            </div>
+            <div><Label className="text-xs">Reported By</Label><Input value={form.reported_by || ""} onChange={e => set("reported_by", e.target.value)} /></div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleReport}>Report Reaction</Button>
+              <Button size="sm" variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {showInvestigate && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Investigate Reaction #{showInvestigate.id} - {showInvestigate.bag_number}</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs">Investigation Status</Label>
+                <Select value={invForm.investigation_status || showInvestigate.investigation_status} onValueChange={v => setInvForm((p: any) => ({ ...p, investigation_status: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="under_investigation">Under Investigation</SelectItem>
+                    <SelectItem value="completed">Completed</SelectItem>
+                    <SelectItem value="closed">Closed</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Investigated By</Label><Input value={invForm.investigated_by || ""} onChange={e => setInvForm((p: any) => ({ ...p, investigated_by: e.target.value }))} /></div>
+            </div>
+            <div><Label className="text-xs">Investigation Findings</Label><Textarea value={invForm.investigation_findings || ""} onChange={e => setInvForm((p: any) => ({ ...p, investigation_findings: e.target.value }))} rows={2} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Corrective Actions</Label><Textarea value={invForm.corrective_actions || ""} onChange={e => setInvForm((p: any) => ({ ...p, corrective_actions: e.target.value }))} rows={2} /></div>
+              <div><Label className="text-xs">Preventive Actions</Label><Textarea value={invForm.preventive_actions || ""} onChange={e => setInvForm((p: any) => ({ ...p, preventive_actions: e.target.value }))} rows={2} /></div>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <Switch checked={invForm.shot_reported || false} onCheckedChange={v => setInvForm((p: any) => ({ ...p, shot_reported: v }))} />
+                <Label className="text-xs">SHOT Reported</Label>
+              </div>
+              {invForm.shot_reported && <Input placeholder="SHOT Reference" value={invForm.shot_reference || ""} onChange={e => setInvForm((p: any) => ({ ...p, shot_reference: e.target.value }))} className="w-48" />}
+              <div className="flex items-center gap-2">
+                <Switch checked={invForm.notified_to_authority || false} onCheckedChange={v => setInvForm((p: any) => ({ ...p, notified_to_authority: v }))} />
+                <Label className="text-xs">Notified to Authority</Label>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleInvestigate}>Update Investigation</Button>
+              <Button size="sm" variant="outline" onClick={() => setShowInvestigate(null)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardContent className="pt-4">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b text-gray-500">
+              <th className="text-left py-2">ID</th><th className="text-left py-2">Bag</th><th className="text-left py-2">Patient</th>
+              <th className="text-left py-2">Category</th><th className="text-left py-2">Severity</th><th className="text-left py-2">Status</th>
+              <th className="text-left py-2">Reported</th><th className="text-right py-2">Actions</th>
+            </tr></thead>
+            <tbody>
+              {reactions.map((r: any) => (
+                <tr key={r.id} className="border-b hover:bg-gray-50">
+                  <td className="py-2">{r.id}</td>
+                  <td className="py-2">{r.bag_number}</td>
+                  <td className="py-2">{r.patient_mrn} - {r.patient_name}</td>
+                  <td className="py-2"><Badge variant="outline" className="text-xs">{REACTION_CATEGORIES[r.reaction_category] || r.reaction_category}</Badge></td>
+                  <td className="py-2">
+                    <Badge variant={r.reaction_severity === "fatal" ? "destructive" : r.reaction_severity === "grade_4" ? "destructive" : "outline"} className="text-xs">
+                      {SEVERITY_LABELS[r.reaction_severity] || r.reaction_severity}
+                    </Badge>
+                  </td>
+                  <td className="py-2">
+                    <Badge variant={r.investigation_status === "pending" ? "destructive" : r.investigation_status === "completed" ? "outline" : "secondary"} className="text-xs capitalize">
+                      {(r.investigation_status || "").replace(/_/g, " ")}
+                    </Badge>
+                  </td>
+                  <td className="py-2">{r.reported_date ? new Date(r.reported_date).toLocaleDateString() : "-"}</td>
+                  <td className="py-2 text-right">
+                    <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={() => { setShowInvestigate(r); setInvForm({}); setShowForm(false); }}>
+                      <Eye className="w-3 h-3 mr-1" /> Investigate
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {reactions.length === 0 && <tr><td colSpan={8} className="text-center py-8 text-gray-400">No transfusion reactions recorded</td></tr>}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function LookbackTraceback() {
+  const [cases, setCases] = useState<any[]>([]);
+  const [filter, setFilter] = useState("all");
+  const [showForm, setShowForm] = useState(false);
+  const [showUpdate, setShowUpdate] = useState<any>(null);
+  const [form, setForm] = useState<any>({ case_type: "lookback" });
+  const [updForm, setUpdForm] = useState<any>({});
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(() => {
+    apiFetch(`/blood-bank/lookback-traceback?case_type=${filter}`).then(setCases).catch(() => {});
+  }, [filter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleCreate = async () => {
+    try {
+      setMsg("");
+      await apiFetch("/blood-bank/lookback-traceback", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Case created");
+      setShowForm(false);
+      setForm({ case_type: "lookback" });
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  const handleUpdate = async () => {
+    try {
+      setMsg("");
+      await apiFetch(`/blood-bank/lookback-traceback/${showUpdate.id}`, {
+        method: "PUT", body: JSON.stringify(updForm),
+      });
+      setMsg("Case updated");
+      setShowUpdate(null);
+      setUpdForm({});
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      {msg && <div className="text-sm text-blue-600 bg-blue-50 p-2 rounded">{msg}</div>}
+      <div className="flex items-center gap-2">
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Cases</SelectItem>
+            <SelectItem value="lookback">Lookback</SelectItem>
+            <SelectItem value="traceback">Traceback</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button size="sm" onClick={() => { setShowForm(true); setShowUpdate(null); }}>
+          <Plus className="w-4 h-4 mr-1" /> New Case
+        </Button>
+      </div>
+
+      {showForm && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">New Lookback/Traceback Case</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs">Case Type *</Label>
+                <Select value={form.case_type} onValueChange={v => set("case_type", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="lookback">Lookback</SelectItem>
+                    <SelectItem value="traceback">Traceback</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Donor ID (if applicable)</Label><Input type="number" value={form.donor_id || ""} onChange={e => set("donor_id", e.target.value ? parseInt(e.target.value) : null)} /></div>
+              <div><Label className="text-xs">Patient MRN (if applicable)</Label><Input value={form.patient_mrn || ""} onChange={e => set("patient_mrn", e.target.value)} /></div>
+            </div>
+            <div><Label className="text-xs">Trigger Event *</Label><Textarea value={form.trigger_event || ""} onChange={e => set("trigger_event", e.target.value)} rows={2} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Bag IDs (comma-separated)</Label><Input value={form.bag_ids || ""} onChange={e => set("bag_ids", e.target.value)} /></div>
+              <div><Label className="text-xs">Initiated By</Label><Input value={form.initiated_by || ""} onChange={e => set("initiated_by", e.target.value)} /></div>
+            </div>
+            <div><Label className="text-xs">Affected Components</Label><Input value={form.affected_components || ""} onChange={e => set("affected_components", e.target.value)} /></div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleCreate}>Create Case</Button>
+              <Button size="sm" variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {showUpdate && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Update Case {showUpdate.reference_number}</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs">Status</Label>
+                <Select value={updForm.investigation_status || showUpdate.investigation_status} onValueChange={v => setUpdForm((p: any) => ({ ...p, investigation_status: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="initiated">Initiated</SelectItem>
+                    <SelectItem value="in_progress">In Progress</SelectItem>
+                    <SelectItem value="completed">Completed</SelectItem>
+                    <SelectItem value="closed">Closed</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Completed By</Label><Input value={updForm.completed_by || ""} onChange={e => setUpdForm((p: any) => ({ ...p, completed_by: e.target.value }))} /></div>
+            </div>
+            <div><Label className="text-xs">Findings</Label><Textarea value={updForm.findings || ""} onChange={e => setUpdForm((p: any) => ({ ...p, findings: e.target.value }))} rows={2} /></div>
+            <div><Label className="text-xs">Actions Taken</Label><Textarea value={updForm.actions_taken || ""} onChange={e => setUpdForm((p: any) => ({ ...p, actions_taken: e.target.value }))} rows={2} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Recipients Notified</Label><Input type="number" value={updForm.recipients_notified ?? ""} onChange={e => setUpdForm((p: any) => ({ ...p, recipients_notified: parseInt(e.target.value) || 0 }))} /></div>
+              <div><Label className="text-xs">Recipients Tested</Label><Input type="number" value={updForm.recipients_tested ?? ""} onChange={e => setUpdForm((p: any) => ({ ...p, recipients_tested: parseInt(e.target.value) || 0 }))} /></div>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <Switch checked={updForm.follow_up_required || false} onCheckedChange={v => setUpdForm((p: any) => ({ ...p, follow_up_required: v }))} />
+                <Label className="text-xs">Follow-up Required</Label>
+              </div>
+            </div>
+            {updForm.follow_up_required && (
+              <div><Label className="text-xs">Follow-up Notes</Label><Textarea value={updForm.follow_up_notes || ""} onChange={e => setUpdForm((p: any) => ({ ...p, follow_up_notes: e.target.value }))} rows={2} /></div>
+            )}
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleUpdate}>Update Case</Button>
+              <Button size="sm" variant="outline" onClick={() => setShowUpdate(null)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardContent className="pt-4">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b text-gray-500">
+              <th className="text-left py-2">Ref</th><th className="text-left py-2">Type</th><th className="text-left py-2">Trigger Event</th>
+              <th className="text-left py-2">Donor</th><th className="text-left py-2">Patient</th><th className="text-left py-2">Status</th>
+              <th className="text-left py-2">Created</th><th className="text-right py-2">Actions</th>
+            </tr></thead>
+            <tbody>
+              {cases.map((c: any) => (
+                <tr key={c.id} className="border-b hover:bg-gray-50">
+                  <td className="py-2 font-mono text-xs">{c.reference_number}</td>
+                  <td className="py-2"><Badge variant={c.case_type === "lookback" ? "outline" : "secondary"} className="text-xs capitalize">{c.case_type}</Badge></td>
+                  <td className="py-2 max-w-[200px] truncate">{c.trigger_event}</td>
+                  <td className="py-2">{c.donor_code ? `${c.donor_code} - ${c.first_name} ${c.last_name}` : "-"}</td>
+                  <td className="py-2">{c.patient_mrn || "-"}</td>
+                  <td className="py-2"><Badge variant={c.investigation_status === "completed" ? "outline" : "secondary"} className="text-xs capitalize">{(c.investigation_status || "").replace(/_/g, " ")}</Badge></td>
+                  <td className="py-2">{c.created_at ? new Date(c.created_at).toLocaleDateString() : "-"}</td>
+                  <td className="py-2 text-right">
+                    <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={() => { setShowUpdate(c); setUpdForm({}); setShowForm(false); }}>
+                      <Eye className="w-3 h-3 mr-1" /> Update
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {cases.length === 0 && <tr><td colSpan={8} className="text-center py-8 text-gray-400">No lookback/traceback cases</td></tr>}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+const COMPLIANCE_TYPES: Record<string, string> = {
+  license_renewal: "License Renewal", inspection: "Inspection", audit: "Audit",
+  accreditation: "Accreditation", sop_review: "SOP Review",
+  equipment_calibration: "Equipment Calibration", staff_training: "Staff Training",
+  proficiency_testing: "Proficiency Testing", external_qa: "External QA",
+};
+
+function RegulatoryCompliance() {
+  const [items, setItems] = useState<any[]>([]);
+  const [filter, setFilter] = useState("all");
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<any>({});
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(() => {
+    apiFetch(`/blood-bank/regulatory-compliance?status=${filter}`).then(setItems).catch(() => {});
+  }, [filter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const set = (k: string, v: any) => setForm((p: any) => ({ ...p, [k]: v }));
+
+  const handleCreate = async () => {
+    try {
+      setMsg("");
+      await apiFetch("/blood-bank/regulatory-compliance", { method: "POST", body: JSON.stringify(form) });
+      setMsg("Compliance item created");
+      setShowForm(false);
+      setForm({});
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  const handleUpdateStatus = async (id: number, status: string) => {
+    try {
+      await apiFetch(`/blood-bank/regulatory-compliance/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          compliance_status: status,
+          completed_date: status === "completed" ? new Date().toISOString().split("T")[0] : null,
+        }),
+      });
+      load();
+    } catch (e: any) { setMsg(e.message); }
+  };
+
+  const overdue = items.filter(i => i.compliance_status !== "completed" && i.compliance_status !== "waived" && new Date(i.due_date) < new Date()).length;
+  const pending = items.filter(i => i.compliance_status === "pending").length;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-4">
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold">{items.length}</div>
+          <div className="text-xs text-gray-500">Total Items</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-yellow-600">{pending}</div>
+          <div className="text-xs text-gray-500">Pending</div>
+        </CardContent></Card>
+        <Card><CardContent className="pt-4 text-center">
+          <div className="text-2xl font-bold text-red-600">{overdue}</div>
+          <div className="text-xs text-gray-500">Overdue</div>
+        </CardContent></Card>
+      </div>
+
+      {msg && <div className="text-sm text-blue-600 bg-blue-50 p-2 rounded">{msg}</div>}
+
+      <div className="flex items-center gap-2">
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            <SelectItem value="pending">Pending</SelectItem>
+            <SelectItem value="in_progress">In Progress</SelectItem>
+            <SelectItem value="completed">Completed</SelectItem>
+            <SelectItem value="overdue">Overdue</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button size="sm" onClick={() => setShowForm(true)}>
+          <Plus className="w-4 h-4 mr-1" /> Add Item
+        </Button>
+      </div>
+
+      {showForm && (
+        <Card>
+          <CardHeader><CardTitle className="text-sm">New Compliance Item</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs">Type *</Label>
+                <Select value={form.compliance_type || "none_selected"} onValueChange={v => set("compliance_type", v === "none_selected" ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none_selected">Select...</SelectItem>
+                    {Object.entries(COMPLIANCE_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label className="text-xs">Title *</Label><Input value={form.title || ""} onChange={e => set("title", e.target.value)} /></div>
+            </div>
+            <div><Label className="text-xs">Description</Label><Textarea value={form.description || ""} onChange={e => set("description", e.target.value)} rows={2} /></div>
+            <div className="grid grid-cols-3 gap-3">
+              <div><Label className="text-xs">Due Date *</Label><Input type="date" value={form.due_date || ""} onChange={e => set("due_date", e.target.value)} /></div>
+              <div><Label className="text-xs">Responsible Person</Label><Input value={form.responsible_person || ""} onChange={e => set("responsible_person", e.target.value)} /></div>
+              <div><Label className="text-xs">Authority</Label><Input value={form.authority_name || ""} onChange={e => set("authority_name", e.target.value)} /></div>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleCreate}>Create</Button>
+              <Button size="sm" variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardContent className="pt-4">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b text-gray-500">
+              <th className="text-left py-2">Type</th><th className="text-left py-2">Title</th><th className="text-left py-2">Due Date</th>
+              <th className="text-left py-2">Responsible</th><th className="text-left py-2">Status</th><th className="text-right py-2">Actions</th>
+            </tr></thead>
+            <tbody>
+              {items.map((item: any) => {
+                const isOverdue = item.compliance_status !== "completed" && item.compliance_status !== "waived" && new Date(item.due_date) < new Date();
+                return (
+                  <tr key={item.id} className={`border-b hover:bg-gray-50 ${isOverdue ? "bg-red-50" : ""}`}>
+                    <td className="py-2"><Badge variant="outline" className="text-xs">{COMPLIANCE_TYPES[item.compliance_type] || item.compliance_type}</Badge></td>
+                    <td className="py-2">{item.title}</td>
+                    <td className="py-2">{item.due_date ? new Date(item.due_date).toLocaleDateString() : "-"} {isOverdue && <Badge variant="destructive" className="text-xs ml-1">Overdue</Badge>}</td>
+                    <td className="py-2">{item.responsible_person || "-"}</td>
+                    <td className="py-2"><Badge variant={item.compliance_status === "completed" ? "outline" : item.compliance_status === "overdue" ? "destructive" : "secondary"} className="text-xs capitalize">{(item.compliance_status || "").replace(/_/g, " ")}</Badge></td>
+                    <td className="py-2 text-right">
+                      {item.compliance_status !== "completed" && (
+                        <div className="flex gap-1 justify-end">
+                          {item.compliance_status === "pending" && <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={() => handleUpdateStatus(item.id, "in_progress")}>Start</Button>}
+                          <Button size="sm" variant="ghost" className="h-6 text-xs text-green-600" onClick={() => handleUpdateStatus(item.id, "completed")}>Complete</Button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {items.length === 0 && <tr><td colSpan={6} className="text-center py-8 text-gray-400">No compliance items</td></tr>}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export default function BloodBank() {
   const [tab, setTab] = useState("config");
 
@@ -4498,6 +5595,35 @@ export default function BloodBank() {
           <TabsTrigger value="transfusions" className="text-xs gap-1">
             <Activity className="w-3.5 h-3.5" /> Transfusions
           </TabsTrigger>
+          <Separator orientation="vertical" className="h-6 mx-1" />
+          <TabsTrigger value="rpt-donors" className="text-xs gap-1">
+            <BarChart3 className="w-3.5 h-3.5" /> Donor Stats
+          </TabsTrigger>
+          <TabsTrigger value="rpt-collections" className="text-xs gap-1">
+            <BarChart3 className="w-3.5 h-3.5" /> Collection Trends
+          </TabsTrigger>
+          <TabsTrigger value="rpt-wastage" className="text-xs gap-1">
+            <BarChart3 className="w-3.5 h-3.5" /> Wastage
+          </TabsTrigger>
+          <TabsTrigger value="rpt-utilization" className="text-xs gap-1">
+            <BarChart3 className="w-3.5 h-3.5" /> Utilization
+          </TabsTrigger>
+          <TabsTrigger value="rpt-tti" className="text-xs gap-1">
+            <ShieldCheck className="w-3.5 h-3.5" /> TTI Rates
+          </TabsTrigger>
+          <TabsTrigger value="rpt-components" className="text-xs gap-1">
+            <BarChart3 className="w-3.5 h-3.5" /> Production
+          </TabsTrigger>
+          <Separator orientation="vertical" className="h-6 mx-1" />
+          <TabsTrigger value="hv-reactions" className="text-xs gap-1">
+            <AlertOctagon className="w-3.5 h-3.5" /> Reactions HV
+          </TabsTrigger>
+          <TabsTrigger value="hv-lookback" className="text-xs gap-1">
+            <BookOpen className="w-3.5 h-3.5" /> Lookback
+          </TabsTrigger>
+          <TabsTrigger value="hv-compliance" className="text-xs gap-1">
+            <Shield className="w-3.5 h-3.5" /> Compliance
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="config"><BloodBankConfig /></TabsContent>
@@ -4530,6 +5656,15 @@ export default function BloodBank() {
         <TabsContent value="requisitions"><RequisitionList /></TabsContent>
         <TabsContent value="blood-issue"><BloodIssue /></TabsContent>
         <TabsContent value="transfusions"><TransfusionRecords /></TabsContent>
+        <TabsContent value="rpt-donors"><DonorStatisticsReport /></TabsContent>
+        <TabsContent value="rpt-collections"><CollectionTrendsReport /></TabsContent>
+        <TabsContent value="rpt-wastage"><WastageAnalysisReport /></TabsContent>
+        <TabsContent value="rpt-utilization"><StockUtilizationReport /></TabsContent>
+        <TabsContent value="rpt-tti"><TTIPositivityReport /></TabsContent>
+        <TabsContent value="rpt-components"><ComponentProductionReport /></TabsContent>
+        <TabsContent value="hv-reactions"><TransfusionReactionsHV /></TabsContent>
+        <TabsContent value="hv-lookback"><LookbackTraceback /></TabsContent>
+        <TabsContent value="hv-compliance"><RegulatoryCompliance /></TabsContent>
       </Tabs>
     </div>
   );

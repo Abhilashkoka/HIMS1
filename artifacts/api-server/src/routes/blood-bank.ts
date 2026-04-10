@@ -2689,4 +2689,564 @@ router.get("/blood-bank/requisition-stats", requireAuth, async (_req: Request, r
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 8: REPORTS & ANALYTICS
+// ═══════════════════════════════════════════════════════════════════════
+
+router.get("/blood-bank/reports/donor-statistics", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const totalDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors`);
+    const activeDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE is_active = true`);
+    const repeatDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE total_donations > 1`);
+    const firstTimeDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE total_donations <= 1`);
+    const maleCount = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE gender = 'male'`);
+    const femaleCount = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE gender = 'female'`);
+
+    const byBloodGroup = await db.execute(sql`
+      SELECT bg.full_label, COUNT(*) AS cnt
+      FROM bb_donors d
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      WHERE d.is_active = true
+      GROUP BY bg.full_label ORDER BY cnt DESC
+    `);
+
+    const byCategory = await db.execute(sql`
+      SELECT donor_category, COUNT(*) AS cnt
+      FROM bb_donors WHERE is_active = true
+      GROUP BY donor_category ORDER BY cnt DESC
+    `);
+
+    const monthlyRegistrations = await db.execute(sql`
+      SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, COUNT(*) AS cnt
+      FROM bb_donors
+      WHERE created_at >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    res.json({
+      total_donors: parseInt((totalDonors.rows[0] as any).cnt),
+      active_donors: parseInt((activeDonors.rows[0] as any).cnt),
+      repeat_donors: parseInt((repeatDonors.rows[0] as any).cnt),
+      first_time_donors: parseInt((firstTimeDonors.rows[0] as any).cnt),
+      male: parseInt((maleCount.rows[0] as any).cnt),
+      female: parseInt((femaleCount.rows[0] as any).cnt),
+      by_blood_group: byBloodGroup.rows,
+      by_category: byCategory.rows,
+      monthly_registrations: monthlyRegistrations.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/reports/collection-trends", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const monthlyDonations = await db.execute(sql`
+      SELECT TO_CHAR(donation_date, 'YYYY-MM') AS month,
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+        COUNT(*) FILTER (WHERE status = 'aborted') AS aborted
+      FROM bb_donations
+      WHERE donation_date >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    const bySource = await db.execute(sql`
+      SELECT donation_type, COUNT(*) AS cnt
+      FROM bb_donations GROUP BY donation_type ORDER BY cnt DESC
+    `);
+
+    const avgVolume = await db.execute(sql`
+      SELECT ROUND(AVG(volume_collected_ml)) AS avg_vol
+      FROM bb_donations WHERE status = 'completed' AND volume_collected_ml > 0
+    `);
+
+    const totalCollected = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_donations WHERE status = 'completed'
+    `);
+
+    const deferralRate = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM bb_donor_deferrals WHERE is_active = true)::float /
+        NULLIF((SELECT COUNT(*) FROM bb_donors WHERE is_active = true), 0) * 100 AS rate
+    `);
+
+    const adverseReactionRate = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM bb_adverse_reactions)::float /
+        NULLIF((SELECT COUNT(*) FROM bb_donations WHERE status = 'completed'), 0) * 100 AS rate
+    `);
+
+    res.json({
+      monthly_donations: monthlyDonations.rows,
+      by_source: bySource.rows,
+      avg_volume_ml: parseInt((avgVolume.rows[0] as any)?.avg_vol || "0"),
+      total_collected: parseInt((totalCollected.rows[0] as any).cnt),
+      deferral_rate_pct: parseFloat((deferralRate.rows[0] as any)?.rate || "0").toFixed(1),
+      adverse_reaction_rate_pct: parseFloat((adverseReactionRate.rows[0] as any)?.rate || "0").toFixed(2),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/reports/wastage-analysis", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const totalDiscarded = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_stock_discards`);
+
+    const byReason = await db.execute(sql`
+      SELECT discard_reason, COUNT(*) AS cnt
+      FROM bb_stock_discards
+      GROUP BY discard_reason ORDER BY cnt DESC
+    `);
+
+    const monthlyWastage = await db.execute(sql`
+      SELECT TO_CHAR(discard_date, 'YYYY-MM') AS month, COUNT(*) AS cnt
+      FROM bb_stock_discards
+      WHERE discard_date >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    const byComponent = await db.execute(sql`
+      SELECT bc.component_name, COUNT(*) AS cnt
+      FROM bb_stock_discards sd
+      JOIN bb_blood_bags b ON b.id = sd.bag_id
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      GROUP BY bc.component_name ORDER BY cnt DESC
+    `);
+
+    const totalCollectedCount = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM bb_donations WHERE status = 'completed'
+    `);
+
+    const wastageRate = (parseInt((totalDiscarded.rows[0] as any).cnt) / Math.max(parseInt((totalCollectedCount.rows[0] as any).cnt), 1) * 100).toFixed(1);
+
+    res.json({
+      total_discarded: parseInt((totalDiscarded.rows[0] as any).cnt),
+      wastage_rate_pct: wastageRate,
+      by_reason: byReason.rows,
+      monthly_wastage: monthlyWastage.rows,
+      by_component: byComponent.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/reports/stock-utilization", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const totalIssued = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_issues`);
+    const totalTransfused = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_issues WHERE return_status = 'transfused'`);
+    const totalReturned = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_issues WHERE return_status IN ('returned_unused','returned_partial')`);
+
+    const issuedByGroup = await db.execute(sql`
+      SELECT bg.full_label, COUNT(*) AS cnt
+      FROM bb_blood_issues bi
+      JOIN bb_blood_bags b ON b.id = bi.bag_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      GROUP BY bg.full_label ORDER BY cnt DESC
+    `);
+
+    const issuedByComponent = await db.execute(sql`
+      SELECT bc.component_name, COUNT(*) AS cnt
+      FROM bb_blood_issues bi
+      JOIN bb_blood_bags b ON b.id = bi.bag_id
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      GROUP BY bc.component_name ORDER BY cnt DESC
+    `);
+
+    const monthlyIssues = await db.execute(sql`
+      SELECT TO_CHAR(issue_date, 'YYYY-MM') AS month, COUNT(*) AS cnt
+      FROM bb_blood_issues
+      WHERE issue_date >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    const crossmatchToTransfusion = await db.execute(sql`
+      SELECT
+        (SELECT COUNT(*) FROM bb_crossmatch)::float /
+        NULLIF((SELECT COUNT(*) FROM bb_blood_issues WHERE return_status = 'transfused'), 0) AS ratio
+    `);
+
+    res.json({
+      total_issued: parseInt((totalIssued.rows[0] as any).cnt),
+      total_transfused: parseInt((totalTransfused.rows[0] as any).cnt),
+      total_returned: parseInt((totalReturned.rows[0] as any).cnt),
+      utilization_rate_pct: ((parseInt((totalTransfused.rows[0] as any).cnt) / Math.max(parseInt((totalIssued.rows[0] as any).cnt), 1)) * 100).toFixed(1),
+      ct_ratio: parseFloat((crossmatchToTransfusion.rows[0] as any)?.ratio || "0").toFixed(2),
+      issued_by_group: issuedByGroup.rows,
+      issued_by_component: issuedByComponent.rows,
+      monthly_issues: monthlyIssues.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/reports/tti-positivity", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const byTest = await db.execute(sql`
+      SELECT tt.test_name, tt.test_code,
+        COUNT(*) AS total_tested,
+        COUNT(*) FILTER (WHERE tr.result = 'reactive') AS reactive,
+        COUNT(*) FILTER (WHERE tr.result = 'non_reactive') AS non_reactive,
+        ROUND(COUNT(*) FILTER (WHERE tr.result = 'reactive')::numeric / NULLIF(COUNT(*), 0) * 100, 2) AS positivity_pct
+      FROM bb_tti_results tr
+      JOIN tti_tests tt ON tt.id = tr.tti_test_id
+      GROUP BY tt.test_name, tt.test_code
+      ORDER BY positivity_pct DESC NULLS LAST
+    `);
+
+    const monthlyPositivity = await db.execute(sql`
+      SELECT TO_CHAR(test_date, 'YYYY-MM') AS month,
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE result = 'reactive') AS reactive
+      FROM bb_tti_results
+      WHERE test_date >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    const overallRate = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE result = 'reactive')::float /
+        NULLIF(COUNT(*), 0) * 100 AS rate
+      FROM bb_tti_results
+    `);
+
+    res.json({
+      by_test: byTest.rows,
+      monthly_positivity: monthlyPositivity.rows,
+      overall_positivity_pct: parseFloat((overallRate.rows[0] as any)?.rate || "0").toFixed(2),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/reports/component-production", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const byComponent = await db.execute(sql`
+      SELECT bc.component_name, bc.component_code, COUNT(*) AS cnt
+      FROM bb_blood_bags b
+      JOIN blood_components bc ON bc.id = b.component_id
+      GROUP BY bc.component_name, bc.component_code
+      ORDER BY cnt DESC
+    `);
+
+    const monthlySeparation = await db.execute(sql`
+      SELECT TO_CHAR(separation_date, 'YYYY-MM') AS month,
+        COUNT(*) AS separations,
+        SUM(components_produced) AS components
+      FROM bb_component_separation
+      WHERE separation_date >= NOW() - INTERVAL '12 months'
+      GROUP BY month ORDER BY month
+    `);
+
+    const processingByType = await db.execute(sql`
+      SELECT processing_type, COUNT(*) AS cnt,
+        COUNT(*) FILTER (WHERE processing_status = 'completed') AS completed
+      FROM bb_component_processing
+      GROUP BY processing_type ORDER BY cnt DESC
+    `);
+
+    const qcSummary = await db.execute(sql`
+      SELECT qc_type,
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE result = 'pass') AS passed,
+        COUNT(*) FILTER (WHERE result = 'fail') AS failed
+      FROM bb_quality_control
+      GROUP BY qc_type ORDER BY total DESC
+    `);
+
+    res.json({
+      by_component: byComponent.rows,
+      monthly_separation: monthlySeparation.rows,
+      processing_by_type: processingByType.rows,
+      qc_summary: qcSummary.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// STAGE 9: HEMOVIGILANCE & REGULATORY
+// ═══════════════════════════════════════════════════════════════════════
+
+router.post("/blood-bank/transfusion-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      transfusion_id, issue_id, bag_id, patient_mrn, patient_name,
+      reaction_category, reaction_severity, imputability,
+      onset_time, symptoms, clinical_findings, lab_findings,
+      management_actions, outcome, reported_by
+    } = req.body;
+
+    if (!bag_id || !patient_mrn || !reaction_category || !reaction_severity) {
+      res.status(400).json({ error: "bag_id, patient_mrn, reaction_category, and reaction_severity are required" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_transfusion_reactions (
+        transfusion_id, issue_id, bag_id, patient_mrn, patient_name,
+        reaction_category, reaction_severity, imputability,
+        onset_time, symptoms, clinical_findings, lab_findings,
+        management_actions, outcome, reported_by
+      ) VALUES (
+        ${transfusion_id || null}, ${issue_id || null}, ${bag_id}, ${patient_mrn}, ${patient_name || null},
+        ${reaction_category}, ${reaction_severity}, ${imputability || null},
+        ${onset_time || null}, ${symptoms || null}, ${clinical_findings || null},
+        ${lab_findings || null}, ${management_actions || null}, ${outcome || null},
+        ${reported_by || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/transfusion-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status } = req.query;
+    const validStatuses = ["pending", "under_investigation", "completed", "closed"];
+    const statusFilter = (status && status !== "all" && validStatuses.includes(String(status)))
+      ? sql`AND tr.investigation_status = ${String(status)}`
+      : sql``;
+
+    const result = await db.execute(sql`
+      SELECT tr.*, b.bag_number, bg.full_label AS blood_group_label
+      FROM bb_transfusion_reactions tr
+      JOIN bb_blood_bags b ON b.id = tr.bag_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      WHERE 1=1 ${statusFilter}
+      ORDER BY tr.reported_date DESC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/transfusion-reactions/:id/investigate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const {
+      investigation_status, investigation_findings, investigated_by,
+      corrective_actions, preventive_actions, shot_reported, shot_reference,
+      notified_to_authority
+    } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_transfusion_reactions SET
+        investigation_status = COALESCE(${investigation_status || null}, investigation_status),
+        investigation_findings = COALESCE(${investigation_findings || null}, investigation_findings),
+        investigated_by = COALESCE(${investigated_by || null}, investigated_by),
+        investigation_date = CASE WHEN ${investigation_status} IN ('completed','closed') THEN NOW() ELSE investigation_date END,
+        corrective_actions = COALESCE(${corrective_actions || null}, corrective_actions),
+        preventive_actions = COALESCE(${preventive_actions || null}, preventive_actions),
+        shot_reported = COALESCE(${shot_reported ?? null}, shot_reported),
+        shot_reference = COALESCE(${shot_reference || null}, shot_reference),
+        notified_to_authority = COALESCE(${notified_to_authority ?? null}, notified_to_authority),
+        notification_date = CASE WHEN ${notified_to_authority} = true THEN NOW() ELSE notification_date END,
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/transfusion-reactions/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_transfusion_reactions`);
+    const pending = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_transfusion_reactions WHERE investigation_status = 'pending'`);
+    const underInvestigation = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_transfusion_reactions WHERE investigation_status = 'under_investigation'`);
+
+    const byCategory = await db.execute(sql`
+      SELECT reaction_category, COUNT(*) AS cnt
+      FROM bb_transfusion_reactions GROUP BY reaction_category ORDER BY cnt DESC
+    `);
+
+    const bySeverity = await db.execute(sql`
+      SELECT reaction_severity, COUNT(*) AS cnt
+      FROM bb_transfusion_reactions GROUP BY reaction_severity ORDER BY cnt DESC
+    `);
+
+    res.json({
+      total: parseInt((total.rows[0] as any).cnt),
+      pending: parseInt((pending.rows[0] as any).cnt),
+      under_investigation: parseInt((underInvestigation.rows[0] as any).cnt),
+      by_category: byCategory.rows,
+      by_severity: bySeverity.rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/lookback-traceback", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      case_type, trigger_event, donor_id, patient_mrn,
+      bag_ids, affected_components, initiated_by
+    } = req.body;
+
+    if (!case_type || !trigger_event) {
+      res.status(400).json({ error: "case_type and trigger_event are required" });
+      return;
+    }
+
+    const refNum = (case_type === "lookback" ? "LB" : "TB") + "-" + Date.now().toString(36).toUpperCase();
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_lookback_traceback (
+        case_type, reference_number, trigger_event, donor_id, patient_mrn,
+        bag_ids, affected_components, initiated_by
+      ) VALUES (
+        ${case_type}, ${refNum}, ${trigger_event},
+        ${donor_id || null}, ${patient_mrn || null},
+        ${bag_ids || null}, ${affected_components || null},
+        ${initiated_by || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/lookback-traceback", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { case_type } = req.query;
+    const validTypes = ["lookback", "traceback"];
+    const typeFilter = (case_type && case_type !== "all" && validTypes.includes(String(case_type)))
+      ? sql`AND lt.case_type = ${String(case_type)}`
+      : sql``;
+
+    const result = await db.execute(sql`
+      SELECT lt.*, d.first_name, d.last_name, d.donor_id AS donor_code
+      FROM bb_lookback_traceback lt
+      LEFT JOIN bb_donors d ON d.id = lt.donor_id
+      WHERE 1=1 ${typeFilter}
+      ORDER BY lt.created_at DESC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/lookback-traceback/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const {
+      investigation_status, findings, actions_taken,
+      recipients_notified, recipients_tested,
+      follow_up_required, follow_up_notes, completed_by
+    } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_lookback_traceback SET
+        investigation_status = COALESCE(${investigation_status || null}, investigation_status),
+        findings = COALESCE(${findings || null}, findings),
+        actions_taken = COALESCE(${actions_taken || null}, actions_taken),
+        recipients_notified = COALESCE(${recipients_notified ?? null}, recipients_notified),
+        recipients_tested = COALESCE(${recipients_tested ?? null}, recipients_tested),
+        follow_up_required = COALESCE(${follow_up_required ?? null}, follow_up_required),
+        follow_up_notes = COALESCE(${follow_up_notes || null}, follow_up_notes),
+        completed_by = COALESCE(${completed_by || null}, completed_by),
+        completed_date = CASE WHEN ${investigation_status} IN ('completed','closed') THEN NOW() ELSE completed_date END,
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/blood-bank/regulatory-compliance", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      compliance_type, title, description, due_date,
+      responsible_person, authority_name, reference_number
+    } = req.body;
+
+    if (!compliance_type || !title || !due_date) {
+      res.status(400).json({ error: "compliance_type, title, and due_date are required" });
+      return;
+    }
+
+    const result = await db.execute(sql`
+      INSERT INTO bb_regulatory_compliance (
+        compliance_type, title, description, due_date,
+        responsible_person, authority_name, reference_number
+      ) VALUES (
+        ${compliance_type}, ${title}, ${description || null}, ${due_date},
+        ${responsible_person || null}, ${authority_name || null}, ${reference_number || null}
+      ) RETURNING *
+    `);
+    res.status(201).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/blood-bank/regulatory-compliance", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { status } = req.query;
+    const validStatuses = ["pending", "in_progress", "completed", "waived"];
+    let statusFilter = sql``;
+
+    if (status === "overdue") {
+      statusFilter = sql`AND compliance_status NOT IN ('completed', 'waived') AND due_date < NOW()`;
+    } else if (status && status !== "all" && validStatuses.includes(String(status))) {
+      statusFilter = sql`AND compliance_status = ${String(status)}`;
+    }
+
+    const result = await db.execute(sql`
+      SELECT * FROM bb_regulatory_compliance
+      WHERE 1=1 ${statusFilter}
+      ORDER BY due_date ASC LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/blood-bank/regulatory-compliance/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+    const { compliance_status, completed_date, remarks } = req.body;
+
+    const result = await db.execute(sql`
+      UPDATE bb_regulatory_compliance SET
+        compliance_status = COALESCE(${compliance_status || null}, compliance_status),
+        completed_date = COALESCE(${completed_date || null}, completed_date),
+        remarks = COALESCE(${remarks || null}, remarks),
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `);
+    if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
