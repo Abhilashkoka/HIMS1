@@ -24,7 +24,7 @@ declare global {
 }
 
 export function generateAccessToken(payload: Omit<AuthPayload, "sessionId"> & { sessionId: number }): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "15m" });
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: "8h" });
 }
 
 export function generateRefreshToken(payload: { userId: number; sessionId: number }): string {
