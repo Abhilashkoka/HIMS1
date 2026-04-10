@@ -147,39 +147,54 @@ export default function Dashboard() {
           </CardHeader>
           <CardContent>
             {deptStatsLoading ? (
-              <Skeleton className="h-[400px] w-full" />
-            ) : (
-              <div className="h-[400px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={(deptStats || []).map((d: any) => ({
-                      name: d.departmentName,
-                      opdVisits: d.opdVisits,
-                      ipdAdmissions: d.ipdAdmissions,
-                    }))}
-                    layout="vertical"
-                    margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis type="number" hide />
-                    <YAxis 
-                      dataKey="name" 
-                      type="category" 
-                      axisLine={false} 
-                      tickLine={false}
-                      tick={{ fill: 'hsl(var(--foreground))', fontSize: 11 }}
-                      width={110}
-                    />
-                    <RechartsTooltip 
-                      cursor={{fill: 'hsl(var(--muted))'}}
-                      contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
-                    />
-                    <Bar dataKey="opdVisits" name="OPD Visits" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} />
-                    <Bar dataKey="ipdAdmissions" name="IPD Admissions" fill="hsl(var(--accent))" radius={[0, 4, 4, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
+              <Skeleton className="h-[300px] w-full" />
+            ) : (() => {
+              const filtered = (deptStats || [])
+                .filter((d: any) => d.opdVisits > 0 || d.ipdAdmissions > 0)
+                .sort((a: any, b: any) => (b.opdVisits + b.ipdAdmissions) - (a.opdVisits + a.ipdAdmissions))
+                .slice(0, 10)
+                .map((d: any) => ({
+                  name: d.departmentName,
+                  opdVisits: d.opdVisits,
+                  ipdAdmissions: d.ipdAdmissions,
+                }));
+              if (filtered.length === 0) {
+                return (
+                  <div className="flex items-center justify-center h-[300px] text-sm text-muted-foreground">
+                    No department activity recorded yet.
+                  </div>
+                );
+              }
+              const chartHeight = Math.max(200, filtered.length * 45 + 20);
+              return (
+                <div style={{ width: '100%', height: chartHeight }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={filtered}
+                      layout="vertical"
+                      margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis type="number" allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }} />
+                      <YAxis 
+                        dataKey="name" 
+                        type="category" 
+                        axisLine={false} 
+                        tickLine={false}
+                        tick={{ fill: 'hsl(var(--foreground))', fontSize: 11 }}
+                        width={120}
+                      />
+                      <RechartsTooltip 
+                        cursor={{fill: 'hsl(var(--muted))'}}
+                        contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
+                      />
+                      <Bar dataKey="opdVisits" name="OPD Visits" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} barSize={16} />
+                      <Bar dataKey="ipdAdmissions" name="IPD Admissions" fill="hsl(var(--accent))" radius={[0, 4, 4, 0]} barSize={16} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              );
+            })()}
           </CardContent>
         </Card>
       </div>
