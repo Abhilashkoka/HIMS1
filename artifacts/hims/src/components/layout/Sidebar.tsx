@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   History,
   FilePenLine,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -66,6 +67,7 @@ const MODULE_MAP: Record<string, string> = {
   "/fraud-dashboard": "billing",
   "/audit-trail": "billing",
   "/bill-amendments": "billing",
+  "/tpa-reports": "pharmacy",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -94,6 +96,7 @@ const navigation = [
   { name: "Fraud Alerts", href: "/fraud-dashboard", icon: AlertTriangle },
   { name: "Audit Trail", href: "/audit-trail", icon: History },
   { name: "Bill Amendments", href: "/bill-amendments", icon: FilePenLine },
+  { name: "TPA Reports", href: "/tpa-reports", icon: BarChart3 },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Administration", href: "/admin", icon: Shield },
