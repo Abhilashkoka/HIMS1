@@ -31,6 +31,7 @@ import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
 import IpdAdvanceDeposits from "@/pages/IpdAdvanceDeposits";
 import Mobile from "@/pages/Mobile";
+import FinancialReports from "@/pages/FinancialReports";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,6 +85,7 @@ function ProtectedRoutes() {
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
             <Route path="/billing" component={Billing} />
+            <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

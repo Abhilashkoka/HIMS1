@@ -58,6 +58,7 @@ import billingConfigRouter from "./billing-config";
 import billingEngineRouter from "./billing-engine";
 import ipdAdvanceDepositsRouter from "./ipd-advance-deposits";
 import healthCheckupBillingRouter from "./health-checkup-billing";
+import financialReportsRouter from "./financial-reports";
 
 const router: IRouter = Router();
 
@@ -120,5 +121,6 @@ router.use(billingConfigRouter);
 router.use(billingEngineRouter);
 router.use(ipdAdvanceDepositsRouter);
 router.use(healthCheckupBillingRouter);
+router.use(financialReportsRouter);
 
 export default router;
