@@ -5,6 +5,14 @@ import { requireAuth, requireWriteRole, requirePermission } from "../middleware/
 
 const router = Router();
 
+function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
+  if (!req.user) return { clause: "", params: [] };
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
+  if (!req.user.branchId) return { clause: "", params: [] };
+  const col = alias ? `${alias}.branch_id` : "branch_id";
+  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
+}
+
 router.get("/roster/compliance/violations", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
   try {
     const { status, severity, violation_type, department_id, from_date, to_date } = req.query;
@@ -14,6 +22,8 @@ router.get("/roster/compliance/violations", requireAuth, requirePermission("duty
       LEFT JOIN auth_users ru ON cv.resolved_by = ru.id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
+    const bw = branchWhere(req, "cv");
+    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
     if (status) { query += ` AND cv.status = $${idx}`; params.push(status); idx++; }
     if (severity) { query += ` AND cv.severity = $${idx}`; params.push(severity); idx++; }
     if (violation_type) { query += ` AND cv.violation_type = $${idx}`; params.push(violation_type); idx++; }

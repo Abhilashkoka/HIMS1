@@ -5,12 +5,22 @@ import { requireAuth, requireWriteRole, requirePermission } from "../middleware/
 
 const router = Router();
 
+function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
+  if (!req.user) return { clause: "", params: [] };
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
+  if (!req.user.branchId) return { clause: "", params: [] };
+  const col = alias ? `${alias}.branch_id` : "branch_id";
+  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
+}
+
 router.get("/roster/payroll-feed", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to, status } = req.query;
     let query = `SELECT pf.*, u.full_name AS staff_name FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
+    const bw = branchWhere(req, "pf");
+    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
     if (period_from) { query += ` AND pf.period_from = $${idx}`; params.push(period_from); idx++; }
     if (period_to) { query += ` AND pf.period_to = $${idx}`; params.push(period_to); idx++; }
     if (status) { query += ` AND pf.status = $${idx}`; params.push(status); idx++; }

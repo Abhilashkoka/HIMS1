@@ -5,6 +5,14 @@ import { requireAuth, requireWriteRole, requirePermission } from "../middleware/
 
 const router = Router();
 
+function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
+  if (!req.user) return { clause: "", params: [] };
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
+  if (!req.user.branchId) return { clause: "", params: [] };
+  const col = alias ? `${alias}.branch_id` : "branch_id";
+  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
+}
+
 router.get("/roster/handovers", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
   try {
     const { date, department_id, status, ward_id } = req.query;
@@ -17,6 +25,8 @@ router.get("/roster/handovers", requireAuth, requirePermission("duty_roster"), a
       LEFT JOIN shift_master ism ON sh.incoming_shift_id = ism.id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
+    const bw = branchWhere(req, "sh");
+    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
     if (date) { query += ` AND sh.handover_date = $${idx}`; params.push(date); idx++; }
     if (department_id) { query += ` AND sh.department_id = $${idx}`; params.push(department_id); idx++; }
     if (ward_id) { query += ` AND sh.ward_id = $${idx}`; params.push(ward_id); idx++; }

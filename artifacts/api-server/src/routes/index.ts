@@ -66,6 +66,8 @@ import rosterAttendanceRouter from "./roster-attendance";
 import rosterHandoverRouter from "./roster-handover";
 import rosterComplianceRouter from "./roster-compliance";
 import rosterPayrollRouter from "./roster-payroll";
+import rosterBranchRouter from "./roster-branch";
+import rosterAnalyticsRouter from "./roster-analytics";
 
 const router: IRouter = Router();
 
@@ -136,5 +138,7 @@ router.use(rosterAttendanceRouter);
 router.use(rosterHandoverRouter);
 router.use(rosterComplianceRouter);
 router.use(rosterPayrollRouter);
+router.use(rosterBranchRouter);
+router.use(rosterAnalyticsRouter);
 
 export default router;

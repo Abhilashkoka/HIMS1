@@ -175,7 +175,7 @@ export function branchScope(req: Request, res: Response, next: NextFunction) {
     res.status(401).json({ error: "Authentication required" });
     return;
   }
-  if (req.user.role === "org_admin") {
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") {
     next();
     return;
   }
@@ -184,4 +184,21 @@ export function branchScope(req: Request, res: Response, next: NextFunction) {
     return;
   }
   next();
+}
+
+export function getBranchFilter(req: Request, tableAlias?: string): { clause: string; params: any[] } {
+  if (!req.user) return { clause: "", params: [] };
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
+  const col = tableAlias ? `${tableAlias}.branch_id` : "branch_id";
+  if (req.user.branchId) return { clause: ` AND ${col} = `, params: [req.user.branchId] };
+  return { clause: "", params: [] };
+}
+
+export function appendBranchScope(req: Request, query: string, params: any[], tableAlias?: string): { query: string; params: any[] } {
+  const bf = getBranchFilter(req, tableAlias);
+  if (bf.clause && bf.params.length > 0) {
+    const idx = params.length + 1;
+    return { query: query + bf.clause + `$${idx}`, params: [...params, ...bf.params] };
+  }
+  return { query, params };
 }

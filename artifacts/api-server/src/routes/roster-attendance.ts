@@ -1,9 +1,17 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth, requireWriteRole, requirePermission, appendBranchScope } from "../middleware/auth";
 
 const router = Router();
+
+function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
+  if (!req.user) return { clause: "", params: [] };
+  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
+  if (!req.user.branchId) return { clause: "", params: [] };
+  const col = alias ? `${alias}.branch_id` : "branch_id";
+  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
+}
 
 router.get("/roster/attendance", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
   try {
@@ -16,6 +24,8 @@ router.get("/roster/attendance", requireAuth, requirePermission("duty_roster"), 
       WHERE ar.attendance_date = $1`;
     const params: any[] = [targetDate];
     let idx = 2;
+    const bw = branchWhere(req, "ar");
+    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
     if (department_id) { query += ` AND ar.staff_id IN (SELECT staff_id FROM staff_roster_profile WHERE department_id = $${idx})`; params.push(department_id); idx++; }
     if (status) { query += ` AND ar.attendance_status = $${idx}`; params.push(status); idx++; }
     query += ` ORDER BY u.full_name`;
@@ -27,16 +37,20 @@ router.get("/roster/attendance", requireAuth, requirePermission("duty_roster"), 
 router.get("/roster/attendance/dashboard", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
-    const present = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'present'`, [today]);
-    const absent = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'absent'`, [today]);
-    const late = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'late'`, [today]);
-    const onLeave = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'on_leave'`, [today]);
-    const ot = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND ot_hours > 0`, [today]);
-    const scheduled = await pool.query(`SELECT COUNT(*) AS cnt FROM roster_assignments WHERE assignment_date = $1`, [today]);
+    const bw = branchWhere(req);
+    const bClause = bw.clause ? bw.clause + '$2' : '';
+    const bParams = bw.params;
 
-    const lateList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.attendance_status = 'late' ORDER BY ar.late_by_mins DESC LIMIT 20`, [today]);
-    const absentList = await pool.query(`SELECT ar.*, u.full_name AS staff_name, arq.status AS replacement_status FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id LEFT JOIN absence_replacement_requests arq ON arq.absent_staff_id = ar.staff_id AND arq.absent_date = ar.attendance_date WHERE ar.attendance_date = $1 AND ar.attendance_status = 'absent' LIMIT 20`, [today]);
-    const otList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.ot_hours > 0 ORDER BY ar.ot_hours DESC LIMIT 20`, [today]);
+    const present = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'present'${bClause}`, [today, ...bParams]);
+    const absent = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'absent'${bClause}`, [today, ...bParams]);
+    const late = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'late'${bClause}`, [today, ...bParams]);
+    const onLeave = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'on_leave'${bClause}`, [today, ...bParams]);
+    const ot = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND ot_hours > 0${bClause}`, [today, ...bParams]);
+    const scheduled = await pool.query(`SELECT COUNT(*) AS cnt FROM roster_assignments WHERE assignment_date = $1${bClause}`, [today, ...bParams]);
+
+    const lateList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.attendance_status = 'late'${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} ORDER BY ar.late_by_mins DESC LIMIT 20`, [today, ...bParams]);
+    const absentList = await pool.query(`SELECT ar.*, u.full_name AS staff_name, arq.status AS replacement_status FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id LEFT JOIN absence_replacement_requests arq ON arq.absent_staff_id = ar.staff_id AND arq.absent_date = ar.attendance_date WHERE ar.attendance_date = $1 AND ar.attendance_status = 'absent'${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} LIMIT 20`, [today, ...bParams]);
+    const otList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.ot_hours > 0${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} ORDER BY ar.ot_hours DESC LIMIT 20`, [today, ...bParams]);
 
     res.json({
       date: today,

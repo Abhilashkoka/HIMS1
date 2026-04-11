@@ -12,6 +12,8 @@ import AttendanceTab from "./duty-roster/AttendanceTab";
 import HandoverTab from "./duty-roster/HandoverTab";
 import ComplianceTab from "./duty-roster/ComplianceTab";
 import PayrollFeedTab from "./duty-roster/PayrollFeedTab";
+import MultiBranchTab from "./duty-roster/MultiBranchTab";
+import AnalyticsTab from "./duty-roster/AnalyticsTab";
 
 const API = "/api";
 const getToken = () => localStorage.getItem("hims_access_token") || "";
@@ -1618,6 +1620,8 @@ export default function DutyRoster() {
           <TabsTrigger value="handover">Handover</TabsTrigger>
           <TabsTrigger value="compliance">Compliance</TabsTrigger>
           <TabsTrigger value="payroll-feed">Payroll Feed</TabsTrigger>
+          <TabsTrigger value="multi-branch">Multi-Branch</TabsTrigger>
+          <TabsTrigger value="analytics">Analytics</TabsTrigger>
           <TabsTrigger value="shifts">Shift Master</TabsTrigger>
           <TabsTrigger value="dept-config">Dept Config</TabsTrigger>
           <TabsTrigger value="certifications">Certifications</TabsTrigger>
@@ -1633,6 +1637,8 @@ export default function DutyRoster() {
         <TabsContent value="handover"><HandoverTab /></TabsContent>
         <TabsContent value="compliance"><ComplianceTab /></TabsContent>
         <TabsContent value="payroll-feed"><PayrollFeedTab /></TabsContent>
+        <TabsContent value="multi-branch"><MultiBranchTab /></TabsContent>
+        <TabsContent value="analytics"><AnalyticsTab /></TabsContent>
         <TabsContent value="shifts"><ShiftMasterTab /></TabsContent>
         <TabsContent value="dept-config"><DeptConfigTab /></TabsContent>
         <TabsContent value="certifications"><CertificationsTab /></TabsContent>
