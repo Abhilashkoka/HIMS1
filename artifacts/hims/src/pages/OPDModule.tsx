@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import OPDAppointments from "./OPDAppointments";
+import OPDVisits from "./OPDVisits";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "registration" | "patient-list" | "duplicates" | "appointments";
+type MainTab = "registration" | "patient-list" | "duplicates" | "appointments" | "visits";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -68,6 +69,7 @@ export default function OPDModule() {
   const tabs: { id: MainTab; label: string }[] = [
     { id: "registration", label: "Patient Registration" },
     { id: "appointments", label: "Appointments" },
+    { id: "visits", label: "OPD Visits" },
     { id: "patient-list", label: "Patient Directory" },
     { id: "duplicates", label: "Duplicate Review" },
   ];
@@ -76,7 +78,7 @@ export default function OPDModule() {
     <div className="min-h-screen bg-gray-50">
       <div className="border-b bg-white px-6 py-4">
         <h1 className="text-xl font-semibold text-gray-900 tracking-tight">OPD Module</h1>
-        <p className="text-sm text-gray-500 mt-1">Patient Master, Registration & Appointments</p>
+        <p className="text-sm text-gray-500 mt-1">Patient Master, Registration, Appointments & Visits</p>
       </div>
 
       <div className="border-b bg-white px-6">
@@ -112,6 +114,9 @@ export default function OPDModule() {
         )}
         {mainTab === "appointments" && (
           <OPDAppointments />
+        )}
+        {mainTab === "visits" && (
+          <OPDVisits />
         )}
         {mainTab === "duplicates" && (
           <DuplicateReview duplicates={duplicates} onResolve={loadDuplicates} />
