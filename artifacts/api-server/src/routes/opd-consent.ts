@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission } from "../middleware/auth";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -18,7 +18,7 @@ function getUserBranchId(req: Request, bodyBranchId?: any): number {
   return bodyBranchId || u?.branchId || 1;
 }
 
-router.get("/opd/consent/templates", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/consent/templates", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "SELECT * FROM consent_form_templates WHERE is_active = true ORDER BY template_name"
@@ -29,7 +29,7 @@ router.get("/opd/consent/templates", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.post("/opd/consent/generate", requireAuth, async (req: Request, res: Response) => {
+router.post("/opd/consent/generate", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { template_id, patient_id, visit_id, preferred_language } = req.body;
     const tpl = await pool.query("SELECT * FROM consent_form_templates WHERE id = $1", [template_id]);
@@ -99,7 +99,7 @@ router.post("/opd/consent/generate", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.post("/opd/consent/sign", requireAuth, async (req: Request, res: Response) => {
+router.post("/opd/consent/sign", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const {
       template_id, patient_id, visit_id, consent_type, final_content,
@@ -158,7 +158,7 @@ router.post("/opd/consent/sign", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.get("/opd/consent/check/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/consent/check/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { visitId } = req.params;
     const { rows: consents } = await pool.query(
@@ -188,7 +188,7 @@ router.get("/opd/consent/check/:visitId", requireAuth, async (req: Request, res:
   }
 });
 
-router.get("/opd/consent/visit/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/consent/visit/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       `SELECT pc.*, cft.template_name, cft.template_code
@@ -203,7 +203,7 @@ router.get("/opd/consent/visit/:visitId", requireAuth, async (req: Request, res:
   }
 });
 
-router.get("/opd/consent/compliance/report", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/consent/compliance/report", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "", 1);
     const { rows } = await pool.query(`

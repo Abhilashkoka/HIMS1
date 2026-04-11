@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePermission } from "../middleware/auth";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -18,7 +18,7 @@ function branchFilter(req: Request, alias = "", paramOffset = 1) {
   return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
 }
 
-router.post("/opd/soap-notes/generate/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.post("/opd/soap-notes/generate/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { visitId } = req.params;
     const userId = (req as any).user?.id;
@@ -137,7 +137,7 @@ router.post("/opd/soap-notes/generate/:visitId", requireAuth, async (req: Reques
   }
 });
 
-router.post("/opd/soap-notes/approve/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.post("/opd/soap-notes/approve/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { final_subjective, final_objective, final_assessment, final_plan } = req.body;
     const userId = (req as any).user?.id;
@@ -154,7 +154,7 @@ router.post("/opd/soap-notes/approve/:visitId", requireAuth, async (req: Request
   }
 });
 
-router.get("/opd/soap-notes/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/soap-notes/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "SELECT * FROM opd_soap_notes WHERE visit_id = $1",
@@ -175,7 +175,7 @@ async function generateMlcNumber(branchId: number): Promise<string> {
   return `MLC/${year}/${branchCode}/${seq}`;
 }
 
-router.post("/opd/mlc/create/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.post("/opd/mlc/create/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { visitId } = req.params;
     const branchId = getUserBranchId(req);
@@ -245,7 +245,7 @@ router.post("/opd/mlc/create/:visitId", requireAuth, async (req: Request, res: R
   }
 });
 
-router.get("/opd/mlc/:visitId", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/mlc/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       `SELECT m.*, u.full_name as examining_doctor_name
@@ -259,7 +259,7 @@ router.get("/opd/mlc/:visitId", requireAuth, async (req: Request, res: Response)
   }
 });
 
-router.get("/opd/mlc", requireAuth, async (req: Request, res: Response) => {
+router.get("/opd/mlc", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "m", 1);
     const { rows } = await pool.query(`
@@ -276,7 +276,7 @@ router.get("/opd/mlc", requireAuth, async (req: Request, res: Response) => {
   }
 });
 
-router.patch("/opd/mlc/:id/sign", requireAuth, async (req: Request, res: Response) => {
+router.patch("/opd/mlc/:id/sign", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "UPDATE mlc_records SET examining_doctor_signed_at = NOW() WHERE id = $1 RETURNING *",
