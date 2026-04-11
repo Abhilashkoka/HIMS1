@@ -2,8 +2,20 @@ import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { ensureFleetTables, seedFleetModule } from "../seed/fleet-seed";
 
 const router = Router();
+
+router.post("/fleet/ensure-tables", requireAuth, requireWriteRole("fleet_admin"), async (_req: Request, res: Response) => {
+  try {
+    await ensureFleetTables();
+    await seedFleetModule();
+    res.json({ message: "Fleet tables ensured and seed data loaded" });
+  } catch (err: any) {
+    console.error("[Fleet] ensure-tables error:", err.message, err.cause ? err.cause.message : "");
+    res.status(500).json({ error: "Fleet table initialization failed. Check server logs for details." });
+  }
+});
 
 // ==================== STAGE 1: FLEET CONFIG ====================
 
