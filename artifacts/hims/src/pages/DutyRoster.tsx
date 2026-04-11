@@ -1154,6 +1154,452 @@ function OnCallTab() {
   );
 }
 
+function SelfServiceTab() {
+  const [view, setView] = useState<"my-roster" | "swaps" | "extra-duty" | "comp-off" | "approvals">("my-roster");
+  const [myRoster, setMyRoster] = useState<any[]>([]);
+  const [todayShift, setTodayShift] = useState<any>(null);
+  const [buddies, setBuddies] = useState<any[]>([]);
+  const [swaps, setSwaps] = useState<any[]>([]);
+  const [extraDuty, setExtraDuty] = useState<any[]>([]);
+  const [compOff, setCompOff] = useState<any[]>([]);
+  const [openShifts, setOpenShifts] = useState<any[]>([]);
+  const [pendingCounts, setPendingCounts] = useState<any>({ swaps: 0, extraDuty: 0, compOff: 0, total: 0 });
+  const [pendingSwaps, setPendingSwaps] = useState<any[]>([]);
+  const [pendingExtraDuty, setPendingExtraDuty] = useState<any[]>([]);
+  const [pendingCompOff, setPendingCompOff] = useState<any[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
+  const [depts, setDepts] = useState<any[]>([]);
+  const [shifts, setShifts] = useState<any[]>([]);
+  const [showSwapForm, setShowSwapForm] = useState(false);
+  const [showExtraDutyForm, setShowExtraDutyForm] = useState(false);
+  const [showCompOffForm, setShowCompOffForm] = useState(false);
+  const [error, setError] = useState("");
+  const [rosterMonth, setRosterMonth] = useState(new Date().getMonth() + 1);
+  const [rosterYear, setRosterYear] = useState(new Date().getFullYear());
+  const [swapForm, setSwapForm] = useState<any>({ target_staff_id: "", requester_date: "", target_date: "", reason: "" });
+  const [extraDutyForm, setExtraDutyForm] = useState<any>({ requested_date: "", requested_shift_id: "", department_id: "", reason: "" });
+  const [compOffForm, setCompOffForm] = useState<any>({ comp_off_date: "", comp_off_earned_from_date: "", comp_off_earned_shift: "" });
+
+  const loadMyRoster = () => {
+    apiFetch(`/roster/my-roster?month=${rosterMonth}&year=${rosterYear}`).then(d => {
+      setMyRoster(d.assignments || []);
+      setTodayShift(d.todayShift || null);
+      setBuddies(d.shiftBuddies || []);
+    }).catch(() => {});
+  };
+
+  const loadRequests = () => {
+    apiFetch("/roster/swaps?my=true").then(d => setSwaps(d.swaps || [])).catch(() => {});
+    apiFetch("/roster/extra-duty?my=true").then(d => setExtraDuty(d.requests || [])).catch(() => {});
+    apiFetch("/roster/comp-off?my=true").then(d => setCompOff(d.requests || [])).catch(() => {});
+  };
+
+  const loadApprovals = () => {
+    apiFetch("/roster/pending-approvals").then(d => setPendingCounts(d)).catch(() => {});
+    apiFetch("/roster/swaps/pending-approvals").then(d => setPendingSwaps(d.swaps || [])).catch(() => setPendingSwaps([]));
+    apiFetch("/roster/extra-duty?status=pending").then(d => setPendingExtraDuty(d.requests || [])).catch(() => setPendingExtraDuty([]));
+    apiFetch("/roster/comp-off?status=pending").then(d => setPendingCompOff(d.requests || [])).catch(() => setPendingCompOff([]));
+  };
+
+  const loadLookups = () => {
+    apiFetch("/roster/users").then(d => setUsers(d.users || [])).catch(() => {});
+    apiFetch("/roster/departments").then(d => setDepts(d.departments || [])).catch(() => {});
+    apiFetch("/roster/shifts").then(d => setShifts(d.shifts || [])).catch(() => {});
+  };
+
+  useEffect(() => { loadLookups(); }, []);
+  useEffect(() => { if (view === 'my-roster') loadMyRoster(); }, [view, rosterMonth, rosterYear]);
+  useEffect(() => { if (view === 'swaps' || view === 'extra-duty' || view === 'comp-off') loadRequests(); }, [view]);
+  useEffect(() => { if (view === 'approvals') loadApprovals(); }, [view]);
+
+  const submitSwap = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/swaps", { method: "POST", body: JSON.stringify(swapForm) });
+      setShowSwapForm(false);
+      loadRequests();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const respondSwap = async (id: number, response: string, decline_reason?: string) => {
+    try {
+      await apiFetch(`/roster/swaps/${id}/respond`, { method: "PUT", body: JSON.stringify({ response, decline_reason }) });
+      loadRequests();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const approveSwap = async (id: number, action: string, notes?: string) => {
+    try {
+      await apiFetch(`/roster/swaps/${id}/approve`, { method: "PUT", body: JSON.stringify({ action, notes }) });
+      loadApprovals();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const submitExtraDuty = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/extra-duty", { method: "POST", body: JSON.stringify(extraDutyForm) });
+      setShowExtraDutyForm(false);
+      loadRequests();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const approveExtraDuty = async (id: number, action: string, rejection_reason?: string) => {
+    try {
+      await apiFetch(`/roster/extra-duty/${id}/approve`, { method: "PUT", body: JSON.stringify({ action, rejection_reason }) });
+      loadApprovals();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const submitCompOff = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/comp-off", { method: "POST", body: JSON.stringify(compOffForm) });
+      setShowCompOffForm(false);
+      loadRequests();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const approveCompOff = async (id: number, action: string, rejection_reason?: string) => {
+    try {
+      await apiFetch(`/roster/comp-off/${id}/approve`, { method: "PUT", body: JSON.stringify({ action, rejection_reason }) });
+      loadApprovals();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const statusColors: Record<string, string> = {
+    pending: "bg-yellow-100 text-yellow-800", pending_target: "bg-yellow-100 text-yellow-800", pending_approval: "bg-blue-100 text-blue-800",
+    target_accepted: "bg-blue-100 text-blue-800", approved: "bg-green-100 text-green-800", rejected: "bg-red-100 text-red-800",
+    cancelled: "bg-gray-100 text-gray-600", expired: "bg-gray-100 text-gray-600"
+  };
+
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-4">
+        <div className="flex gap-2">
+          <Button variant={view === "my-roster" ? "default" : "outline"} size="sm" onClick={() => setView("my-roster")}>My Roster</Button>
+          <Button variant={view === "swaps" ? "default" : "outline"} size="sm" onClick={() => setView("swaps")}>Swap Requests</Button>
+          <Button variant={view === "extra-duty" ? "default" : "outline"} size="sm" onClick={() => setView("extra-duty")}>Extra Duty</Button>
+          <Button variant={view === "comp-off" ? "default" : "outline"} size="sm" onClick={() => setView("comp-off")}>Comp-Off</Button>
+          <Button variant={view === "approvals" ? "default" : "outline"} size="sm" onClick={() => setView("approvals")}>
+            Approvals {pendingCounts.total > 0 && <Badge variant="destructive" className="ml-1">{pendingCounts.total}</Badge>}
+          </Button>
+        </div>
+      </div>
+      {error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+      {view === "my-roster" && (
+        <div>
+          {todayShift && (
+            <Card className="mb-4 border-blue-200 bg-blue-50/30">
+              <CardContent className="p-4">
+                <div className="flex justify-between items-center">
+                  <div>
+                    <p className="text-sm text-muted-foreground">Today's Shift</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="inline-block w-4 h-4 rounded" style={{ backgroundColor: todayShift.color_code }}></span>
+                      <span className="font-semibold text-lg">{todayShift.shift_name}</span>
+                      <Badge variant="outline">{todayShift.shift_start?.slice(0,5)} - {todayShift.shift_end?.slice(0,5)}</Badge>
+                    </div>
+                    <p className="text-sm text-muted-foreground mt-1">{todayShift.department_name}</p>
+                  </div>
+                  {buddies.length > 0 && (
+                    <div>
+                      <p className="text-xs text-muted-foreground mb-1">Shift Buddies</p>
+                      {buddies.map((b: any) => <Badge key={b.id} variant="secondary" className="mr-1">{b.full_name || b.username}</Badge>)}
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          <div className="flex gap-2 mb-3">
+            <Select value={String(rosterMonth)} onValueChange={v => setRosterMonth(parseInt(v))}>
+              <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+              <SelectContent>{Array.from({length:12},(_,i)=>i+1).map(m => <SelectItem key={m} value={String(m)}>{new Date(2000, m-1).toLocaleString("en",{month:"long"})}</SelectItem>)}</SelectContent>
+            </Select>
+            <Select value={String(rosterYear)} onValueChange={v => setRosterYear(parseInt(v))}>
+              <SelectTrigger className="w-24"><SelectValue /></SelectTrigger>
+              <SelectContent>{[2025,2026,2027].map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="grid grid-cols-7 gap-1">
+            {["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(d => <div key={d} className="text-center text-xs font-medium text-muted-foreground p-1">{d}</div>)}
+            {(() => {
+              const firstDay = new Date(rosterYear, rosterMonth - 1, 1).getDay();
+              const daysInMonth = new Date(rosterYear, rosterMonth, 0).getDate();
+              const cells = [];
+              for (let i = 0; i < firstDay; i++) cells.push(<div key={`e${i}`} />);
+              for (let d = 1; d <= daysInMonth; d++) {
+                const dateStr = `${rosterYear}-${String(rosterMonth).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+                const assignment = myRoster.find((a: any) => {
+                  const ad = a.assignment_date?.toISOString?.()?.slice(0,10) || a.assignment_date;
+                  return ad === dateStr;
+                });
+                const isToday = dateStr === new Date().toISOString().slice(0, 10);
+                const isWeekend = new Date(dateStr).getDay() === 0 || new Date(dateStr).getDay() === 6;
+                cells.push(
+                  <div key={d} className={`border rounded p-1 min-h-[60px] text-center ${isToday ? 'ring-2 ring-blue-400' : ''} ${isWeekend ? 'bg-blue-50/50' : ''}`}>
+                    <div className="text-xs text-muted-foreground">{d}</div>
+                    {assignment && (
+                      <div className="mt-1 px-1 py-0.5 rounded text-[10px] text-white font-medium" style={{ backgroundColor: assignment.color_code || '#6b7280' }}>
+                        {assignment.shift_code}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              return cells;
+            })()}
+          </div>
+          {myRoster.length === 0 && <p className="text-center text-muted-foreground mt-4">No roster assignments for this month.</p>}
+        </div>
+      )}
+
+      {view === "swaps" && (
+        <div>
+          <div className="flex justify-end mb-3">
+            <Button size="sm" onClick={() => { setSwapForm({ target_staff_id: "", requester_date: "", target_date: "", reason: "" }); setShowSwapForm(true); }}>Request Swap</Button>
+          </div>
+          <div className="space-y-3">
+            {swaps.map((s: any) => (
+              <Card key={s.id}>
+                <CardContent className="p-4">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className={`px-2 py-0.5 rounded text-xs ${statusColors[s.status] || ""}`}>{s.status?.replace(/_/g, " ")}</span>
+                        {s.all_validations_passed && <Badge variant="outline" className="text-green-600">Valid</Badge>}
+                        {!s.all_validations_passed && <Badge variant="destructive">Issues</Badge>}
+                      </div>
+                      <div className="grid grid-cols-2 gap-4 mt-2 text-sm">
+                        <div>
+                          <p className="text-xs text-muted-foreground">You give</p>
+                          <div className="flex items-center gap-1">
+                            <span className="inline-block w-3 h-3 rounded" style={{ backgroundColor: s.requester_color }}></span>
+                            <span className="font-medium">{s.requester_shift_code}</span>
+                            <span className="text-muted-foreground">on {new Date(s.requester_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
+                          </div>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">You get</p>
+                          <div className="flex items-center gap-1">
+                            <span className="inline-block w-3 h-3 rounded" style={{ backgroundColor: s.target_color }}></span>
+                            <span className="font-medium">{s.target_shift_code}</span>
+                            <span className="text-muted-foreground">on {new Date(s.target_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-1">With: {s.target_full_name || s.target_name} {s.reason && `| Reason: ${s.reason}`}</p>
+                    </div>
+                    <div className="flex gap-1">
+                      {s.status === 'pending_target' && s.target_staff_id === parseInt(localStorage.getItem("hims_user_id") || "0") && (
+                        <>
+                          <Button size="sm" onClick={() => respondSwap(s.id, 'accepted')}>Accept</Button>
+                          <Button size="sm" variant="outline" onClick={() => respondSwap(s.id, 'declined', 'Not available')}>Decline</Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+            {!swaps.length && <Card><CardContent className="p-8 text-center text-muted-foreground">No swap requests.</CardContent></Card>}
+          </div>
+        </div>
+      )}
+
+      {view === "extra-duty" && (
+        <div>
+          <div className="flex justify-end mb-3">
+            <Button size="sm" onClick={() => { setExtraDutyForm({ requested_date: "", requested_shift_id: "", department_id: "", reason: "" }); setShowExtraDutyForm(true); }}>Request Extra Duty</Button>
+          </div>
+          <div className="space-y-3">
+            {extraDuty.map((ed: any) => (
+              <Card key={ed.id}>
+                <CardContent className="p-4 flex justify-between items-center">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className={`px-2 py-0.5 rounded text-xs ${statusColors[ed.status] || ""}`}>{ed.status}</span>
+                      <span className="font-medium">{ed.shift_code} - {ed.shift_name}</span>
+                    </div>
+                    <p className="text-sm">Date: {new Date(ed.requested_date).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })} | {ed.department_name}</p>
+                    {ed.ot_hours && <p className="text-xs text-muted-foreground">OT: {ed.ot_hours}h {ed.ot_cap_check ? '' : '(exceeds OT cap)'} {ed.reason && `| ${ed.reason}`}</p>}
+                    {!ed.ot_cap_check && <Badge variant="destructive" className="text-[10px]">OT Cap Exceeded</Badge>}
+                  </div>
+                  <div className="text-right text-sm">
+                    {ed.approved_by_name && <p className="text-xs text-muted-foreground">By: {ed.approved_by_name}</p>}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+            {!extraDuty.length && <Card><CardContent className="p-8 text-center text-muted-foreground">No extra duty requests.</CardContent></Card>}
+          </div>
+        </div>
+      )}
+
+      {view === "comp-off" && (
+        <div>
+          <div className="flex justify-end mb-3">
+            <Button size="sm" onClick={() => { setCompOffForm({ comp_off_date: "", comp_off_earned_from_date: "", comp_off_earned_shift: "" }); setShowCompOffForm(true); }}>Request Comp-Off</Button>
+          </div>
+          <div className="space-y-3">
+            {compOff.map((co: any) => (
+              <Card key={co.id}>
+                <CardContent className="p-4 flex justify-between items-center">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className={`px-2 py-0.5 rounded text-xs ${statusColors[co.status] || ""}`}>{co.status}</span>
+                    </div>
+                    <p className="text-sm">Comp-Off Date: {new Date(co.comp_off_date).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</p>
+                    {co.comp_off_earned_from_date && <p className="text-xs text-muted-foreground">Earned from: {new Date(co.comp_off_earned_from_date).toLocaleDateString("en-IN")}</p>}
+                    <p className="text-xs text-muted-foreground">Balance: {co.balance_before} &rarr; {co.balance_after}</p>
+                  </div>
+                  <div className="text-right text-sm">
+                    {co.approved_by_name && <p className="text-xs text-muted-foreground">By: {co.approved_by_name}</p>}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+            {!compOff.length && <Card><CardContent className="p-8 text-center text-muted-foreground">No comp-off requests.</CardContent></Card>}
+          </div>
+        </div>
+      )}
+
+      {view === "approvals" && (
+        <div>
+          <div className="flex gap-4 mb-4">
+            <Card className="flex-1"><CardContent className="p-4 text-center"><p className="text-2xl font-bold">{pendingCounts.swaps}</p><p className="text-xs text-muted-foreground">Swap Requests</p></CardContent></Card>
+            <Card className="flex-1"><CardContent className="p-4 text-center"><p className="text-2xl font-bold">{pendingCounts.extraDuty}</p><p className="text-xs text-muted-foreground">Extra Duty</p></CardContent></Card>
+            <Card className="flex-1"><CardContent className="p-4 text-center"><p className="text-2xl font-bold">{pendingCounts.compOff}</p><p className="text-xs text-muted-foreground">Comp-Off</p></CardContent></Card>
+          </div>
+
+          {pendingSwaps.length > 0 && (
+            <div className="mb-4">
+              <h3 className="font-semibold text-sm mb-2">Pending Swap Approvals</h3>
+              {pendingSwaps.map((s: any) => (
+                <Card key={s.id} className="mb-2">
+                  <CardContent className="p-3 flex justify-between items-center">
+                    <div>
+                      <p className="text-sm font-medium">{s.requester_full_name || s.requester_name} wants to swap with {s.target_full_name || s.target_name}</p>
+                      <p className="text-xs text-muted-foreground">{s.requester_shift_code} ({new Date(s.requester_date).toLocaleDateString("en-IN", {day:"numeric",month:"short"})}) for {s.target_shift_code} ({new Date(s.target_date).toLocaleDateString("en-IN", {day:"numeric",month:"short"})})</p>
+                    </div>
+                    <div className="flex gap-1">
+                      <Button size="sm" onClick={() => approveSwap(s.id, 'approve')}>Approve</Button>
+                      <Button size="sm" variant="outline" onClick={() => approveSwap(s.id, 'reject')}>Reject</Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {pendingExtraDuty.length > 0 && (
+            <div className="mb-4">
+              <h3 className="font-semibold text-sm mb-2">Pending Extra Duty Approvals</h3>
+              {pendingExtraDuty.map((ed: any) => (
+                <Card key={ed.id} className="mb-2">
+                  <CardContent className="p-3 flex justify-between items-center">
+                    <div>
+                      <p className="text-sm font-medium">{ed.staff_full_name || ed.staff_name} - {ed.shift_code} ({ed.shift_name})</p>
+                      <p className="text-xs text-muted-foreground">{new Date(ed.requested_date).toLocaleDateString("en-IN", {weekday:"short",day:"numeric",month:"short"})} | {ed.department_name} | OT: {ed.ot_hours}h {!ed.ot_cap_check ? '(EXCEEDS CAP)' : ''}</p>
+                    </div>
+                    <div className="flex gap-1">
+                      <Button size="sm" onClick={() => approveExtraDuty(ed.id, 'approve')}>Approve</Button>
+                      <Button size="sm" variant="outline" onClick={() => approveExtraDuty(ed.id, 'reject')}>Reject</Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {pendingCompOff.length > 0 && (
+            <div className="mb-4">
+              <h3 className="font-semibold text-sm mb-2">Pending Comp-Off Approvals</h3>
+              {pendingCompOff.map((co: any) => (
+                <Card key={co.id} className="mb-2">
+                  <CardContent className="p-3 flex justify-between items-center">
+                    <div>
+                      <p className="text-sm font-medium">{co.staff_full_name || co.staff_name}</p>
+                      <p className="text-xs text-muted-foreground">Comp-Off: {new Date(co.comp_off_date).toLocaleDateString("en-IN", {weekday:"short",day:"numeric",month:"short"})} | Balance: {co.balance_before}</p>
+                    </div>
+                    <div className="flex gap-1">
+                      <Button size="sm" onClick={() => approveCompOff(co.id, 'approve')}>Approve</Button>
+                      <Button size="sm" variant="outline" onClick={() => approveCompOff(co.id, 'reject')}>Reject</Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {pendingCounts.total === 0 && <Card><CardContent className="p-8 text-center text-muted-foreground">No pending approvals.</CardContent></Card>}
+        </div>
+      )}
+
+      <Dialog open={showSwapForm} onOpenChange={setShowSwapForm}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request Shift Swap</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div><Label>Your Shift Date</Label><Input type="date" value={swapForm.requester_date} onChange={e => setSwapForm({ ...swapForm, requester_date: e.target.value })} /></div>
+            <div>
+              <Label>Swap With</Label>
+              <Select value={String(swapForm.target_staff_id)} onValueChange={v => setSwapForm({ ...swapForm, target_staff_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                <SelectContent>{users.map((u: any) => <SelectItem key={u.id} value={String(u.id)}>{u.full_name || u.username}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Their Shift Date</Label><Input type="date" value={swapForm.target_date} onChange={e => setSwapForm({ ...swapForm, target_date: e.target.value })} /></div>
+            <div><Label>Reason</Label><Input value={swapForm.reason} onChange={e => setSwapForm({ ...swapForm, reason: e.target.value })} placeholder="Why do you need this swap?" /></div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={submitSwap}>Submit Request</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showExtraDutyForm} onOpenChange={setShowExtraDutyForm}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request Extra Duty</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div><Label>Date</Label><Input type="date" value={extraDutyForm.requested_date} onChange={e => setExtraDutyForm({ ...extraDutyForm, requested_date: e.target.value })} /></div>
+            <div>
+              <Label>Department</Label>
+              <Select value={String(extraDutyForm.department_id)} onValueChange={v => setExtraDutyForm({ ...extraDutyForm, department_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                <SelectContent>{depts.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Shift</Label>
+              <Select value={String(extraDutyForm.requested_shift_id)} onValueChange={v => setExtraDutyForm({ ...extraDutyForm, requested_shift_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select shift..." /></SelectTrigger>
+                <SelectContent>{shifts.filter((s: any) => s.is_working_shift).map((s: any) => <SelectItem key={s.id} value={String(s.id)}><span className="inline-block w-3 h-3 rounded mr-1" style={{ backgroundColor: s.color_code }}></span>{s.shift_code} - {s.shift_name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Reason</Label><Input value={extraDutyForm.reason} onChange={e => setExtraDutyForm({ ...extraDutyForm, reason: e.target.value })} placeholder="Reason for extra duty" /></div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={submitExtraDuty}>Submit Request</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showCompOffForm} onOpenChange={setShowCompOffForm}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request Comp-Off</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div><Label>Comp-Off Date</Label><Input type="date" value={compOffForm.comp_off_date} onChange={e => setCompOffForm({ ...compOffForm, comp_off_date: e.target.value })} /></div>
+            <div><Label>Earned From Date</Label><Input type="date" value={compOffForm.comp_off_earned_from_date} onChange={e => setCompOffForm({ ...compOffForm, comp_off_earned_from_date: e.target.value })} /></div>
+            <div><Label>Earned From Shift</Label><Input value={compOffForm.comp_off_earned_shift} onChange={e => setCompOffForm({ ...compOffForm, comp_off_earned_shift: e.target.value })} placeholder="e.g. Morning on 15-Apr" /></div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={submitCompOff}>Submit Request</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 export default function DutyRoster() {
   return (
     <div className="p-6">
@@ -1163,6 +1609,7 @@ export default function DutyRoster() {
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="roster-planning">Roster Planning</TabsTrigger>
           <TabsTrigger value="oncall">On-Call</TabsTrigger>
+          <TabsTrigger value="self-service">Self-Service</TabsTrigger>
           <TabsTrigger value="shifts">Shift Master</TabsTrigger>
           <TabsTrigger value="dept-config">Dept Config</TabsTrigger>
           <TabsTrigger value="certifications">Certifications</TabsTrigger>
@@ -1173,6 +1620,7 @@ export default function DutyRoster() {
         <TabsContent value="dashboard"><DashboardTab /></TabsContent>
         <TabsContent value="roster-planning"><RosterPlanningTab /></TabsContent>
         <TabsContent value="oncall"><OnCallTab /></TabsContent>
+        <TabsContent value="self-service"><SelfServiceTab /></TabsContent>
         <TabsContent value="shifts"><ShiftMasterTab /></TabsContent>
         <TabsContent value="dept-config"><DeptConfigTab /></TabsContent>
         <TabsContent value="certifications"><CertificationsTab /></TabsContent>

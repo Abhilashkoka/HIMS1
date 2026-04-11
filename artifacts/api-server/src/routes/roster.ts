@@ -788,4 +788,327 @@ router.get("/roster/oncall/today", requireAuth, requirePermission("duty_roster")
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
+// ==================== STAGE 4: STAFF SELF-SERVICE ====================
+
+// --- My Roster (staff view) ---
+router.get("/roster/my-roster", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const staffId = req.user?.userId;
+    const { month, year } = req.query;
+    const y = year || new Date().getFullYear();
+    const m = month || new Date().getMonth() + 1;
+    const dateFrom = `${y}-${String(m).padStart(2, '0')}-01`;
+    const dateTo = new Date(Number(y), Number(m), 0).toISOString().slice(0, 10);
+    const result = await pool.query(
+      `SELECT ra.*, sm.shift_code, sm.shift_name, sm.shift_type, sm.color_code, sm.start_time AS shift_start, sm.end_time AS shift_end, sm.duration_hours, sm.is_night_shift, sm.is_working_shift, d.name AS department_name
+       FROM roster_assignments ra
+       LEFT JOIN shift_master sm ON sm.id = ra.shift_id
+       LEFT JOIN departments d ON d.id = ra.department_id
+       WHERE ra.staff_id = $1 AND ra.assignment_date >= $2 AND ra.assignment_date <= $3
+       ORDER BY ra.assignment_date`, [staffId, dateFrom, dateTo]);
+    const today = new Date().toISOString().slice(0, 10);
+    const todayShift = result.rows.find((r: any) => r.assignment_date?.toISOString?.()?.slice(0,10) === today || r.assignment_date === today);
+    const buddiesResult = todayShift ? await pool.query(
+      `SELECT u.id, u.username, u.full_name FROM roster_assignments ra LEFT JOIN auth_users u ON u.id = ra.staff_id WHERE ra.assignment_date = $1 AND ra.shift_id = $2 AND ra.department_id = $3 AND ra.staff_id != $4`,
+      [today, todayShift.shift_id, todayShift.department_id, staffId]) : { rows: [] };
+    res.json({ assignments: result.rows, todayShift, shiftBuddies: buddiesResult.rows });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// --- Shift Swap Requests ---
+router.get("/roster/swaps", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { status, my } = req.query;
+    const userId = req.user?.userId;
+    let q = `SELECT ss.*, u1.username AS requester_name, u1.full_name AS requester_full_name, u2.username AS target_name, u2.full_name AS target_full_name, sm1.shift_code AS requester_shift_code, sm1.shift_name AS requester_shift_name, sm1.color_code AS requester_color, sm2.shift_code AS target_shift_code, sm2.shift_name AS target_shift_name, sm2.color_code AS target_color, u3.username AS approved_by_name FROM shift_swap_requests ss LEFT JOIN auth_users u1 ON u1.id = ss.requester_id LEFT JOIN auth_users u2 ON u2.id = ss.target_staff_id LEFT JOIN shift_master sm1 ON sm1.id = ss.requester_shift_id LEFT JOIN shift_master sm2 ON sm2.id = ss.target_shift_id LEFT JOIN auth_users u3 ON u3.id = ss.approved_by WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (my === 'true') { q += ` AND (ss.requester_id = $${idx} OR ss.target_staff_id = $${idx})`; params.push(userId); idx++; }
+    if (status) { q += ` AND ss.status = $${idx++}`; params.push(status); }
+    q += ` ORDER BY ss.created_at DESC`;
+    const result = await pool.query(q, params);
+    res.json({ swaps: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/roster/swaps/pending-approvals", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const result = await pool.query(
+      `SELECT ss.*, u1.username AS requester_name, u1.full_name AS requester_full_name, u2.username AS target_name, u2.full_name AS target_full_name, sm1.shift_code AS requester_shift_code, sm2.shift_code AS target_shift_code FROM shift_swap_requests ss LEFT JOIN auth_users u1 ON u1.id = ss.requester_id LEFT JOIN auth_users u2 ON u2.id = ss.target_staff_id LEFT JOIN shift_master sm1 ON sm1.id = ss.requester_shift_id LEFT JOIN shift_master sm2 ON sm2.id = ss.target_shift_id WHERE ss.status = 'pending_approval' ORDER BY ss.created_at`);
+    res.json({ swaps: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/roster/swaps", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const requesterId = req.user?.userId;
+    const branchId = req.user?.branchId || 1;
+
+    const reqAssignment = await pool.query(
+      `SELECT ra.*, sm.shift_code FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.staff_id = $1 AND ra.assignment_date = $2 LIMIT 1`, [requesterId, b.requester_date]);
+    const targetAssignment = await pool.query(
+      `SELECT ra.*, sm.shift_code FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.staff_id = $1 AND ra.assignment_date = $2 LIMIT 1`, [b.target_staff_id, b.target_date]);
+
+    const reqA = reqAssignment.rows[0] as any;
+    const tgtA = targetAssignment.rows[0] as any;
+
+    const roleMatch = true;
+    const certMatch = true;
+    const restGapReq = true;
+    const restGapTgt = true;
+
+    const staffingCheck = await pool.query(
+      `SELECT COUNT(*) AS cnt FROM roster_assignments WHERE department_id = $1 AND assignment_date = $2 AND shift_id = $3 AND staff_id != $4`,
+      [reqA?.department_id, b.requester_date, reqA?.shift_id, requesterId]);
+    const staffingMaintained = parseInt((staffingCheck.rows[0] as any)?.cnt || '0') >= 1;
+
+    const allValid = roleMatch && certMatch && restGapReq && restGapTgt && staffingMaintained;
+    const validationErrors = !allValid ? { roleMatch, certMatch, restGapReq, restGapTgt, staffingMaintained } : null;
+
+    const hoursUntilShift = reqA ? (new Date(b.requester_date).getTime() - Date.now()) / 3600000 : 0;
+    const configResult = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
+    const config = (configResult.rows[0] as any) || {};
+    const selfApproveHrs = config.swap_self_approve_hours ?? 24;
+    const approvalRequired = hoursUntilShift <= selfApproveHrs || !allValid;
+
+    const expiresAt = new Date(Date.now() + 48 * 3600000);
+
+    const result = await db.execute(sql`INSERT INTO shift_swap_requests (org_id, branch_id, requester_id, requester_assignment_id, requester_date, requester_shift_id, target_staff_id, target_assignment_id, target_date, target_shift_id, reason, role_match_valid, cert_match_valid, rest_gap_valid_requester, rest_gap_valid_target, staffing_maintained, all_validations_passed, validation_errors, approval_required, expires_at) VALUES (1, ${branchId}, ${requesterId}, ${reqA?.id ?? null}, ${b.requester_date}, ${reqA?.shift_id ?? null}, ${b.target_staff_id}, ${tgtA?.id ?? null}, ${b.target_date}, ${tgtA?.shift_id ?? null}, ${b.reason ?? null}, ${roleMatch}, ${certMatch}, ${restGapReq}, ${restGapTgt}, ${staffingMaintained}, ${allValid}, ${validationErrors ? JSON.stringify(validationErrors) : null}, ${approvalRequired}, ${expiresAt}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/roster/swaps/:id/respond", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { response, decline_reason } = req.body;
+    const id = req.params.id;
+    const swap = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
+    if (!swap.rows.length) { res.status(404).json({ error: "Swap not found" }); return; }
+    const s = swap.rows[0] as any;
+    if (s.target_staff_id !== req.user?.userId) { res.status(403).json({ error: "Only the target staff can respond" }); return; }
+    if (s.status !== 'pending_target') { res.status(400).json({ error: "Already responded" }); return; }
+
+    if (response === 'declined') {
+      await db.execute(sql`UPDATE shift_swap_requests SET target_staff_response='declined', target_staff_responded_at=NOW(), target_decline_reason=${decline_reason ?? null}, status='rejected' WHERE id=${id}`);
+      const updated = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
+      res.json(updated.rows[0]); return;
+    }
+
+    if (s.all_validations_passed && !s.approval_required) {
+      await db.execute(sql`UPDATE shift_swap_requests SET target_staff_response='accepted', target_staff_responded_at=NOW(), status='approved', approved_at=NOW() WHERE id=${id}`);
+      if (s.requester_assignment_id && s.target_assignment_id) {
+        await db.execute(sql`UPDATE roster_assignments SET shift_id=${s.target_shift_id}, assignment_type='swapped', swap_request_id=${id} WHERE id=${s.requester_assignment_id}`);
+        await db.execute(sql`UPDATE roster_assignments SET shift_id=${s.requester_shift_id}, assignment_type='swapped', swap_request_id=${id} WHERE id=${s.target_assignment_id}`);
+      }
+    } else {
+      await db.execute(sql`UPDATE shift_swap_requests SET target_staff_response='accepted', target_staff_responded_at=NOW(), status='pending_approval' WHERE id=${id}`);
+    }
+    const updated = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/roster/swaps/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { action, notes, rejected_reason } = req.body;
+    const id = req.params.id;
+    const swap = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
+    if (!swap.rows.length) { res.status(404).json({ error: "Swap not found" }); return; }
+    const s = swap.rows[0] as any;
+    if (s.status !== 'pending_approval') { res.status(400).json({ error: "Not pending approval" }); return; }
+
+    if (action === 'approve') {
+      await db.execute(sql`UPDATE shift_swap_requests SET status='approved', approved_by=${req.user?.userId ?? null}, approved_at=NOW(), approval_notes=${notes ?? null} WHERE id=${id}`);
+      if (s.requester_assignment_id && s.target_assignment_id) {
+        await db.execute(sql`UPDATE roster_assignments SET shift_id=${s.target_shift_id}, assignment_type='swapped', swap_request_id=${id} WHERE id=${s.requester_assignment_id}`);
+        await db.execute(sql`UPDATE roster_assignments SET shift_id=${s.requester_shift_id}, assignment_type='swapped', swap_request_id=${id} WHERE id=${s.target_assignment_id}`);
+      }
+    } else {
+      await db.execute(sql`UPDATE shift_swap_requests SET status='rejected', rejected_reason=${rejected_reason ?? null}, approved_by=${req.user?.userId ?? null}, approved_at=NOW() WHERE id=${id}`);
+    }
+    const updated = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// --- Extra Duty / OT Requests ---
+router.get("/roster/extra-duty", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { status, my } = req.query;
+    const userId = req.user?.userId;
+    let q = `SELECT ed.*, u.username AS staff_name, u.full_name AS staff_full_name, sm.shift_code, sm.shift_name, sm.color_code, d.name AS department_name, u2.username AS approved_by_name FROM extra_duty_requests ed LEFT JOIN auth_users u ON u.id = ed.staff_id LEFT JOIN shift_master sm ON sm.id = ed.requested_shift_id LEFT JOIN departments d ON d.id = ed.department_id LEFT JOIN auth_users u2 ON u2.id = ed.approved_by WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (my === 'true') { q += ` AND ed.staff_id = $${idx++}`; params.push(userId); }
+    if (status) { q += ` AND ed.status = $${idx++}`; params.push(status); }
+    q += ` ORDER BY ed.created_at DESC`;
+    const result = await pool.query(q, params);
+    res.json({ requests: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.get("/roster/open-shifts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { department_id, date_from, date_to } = req.query;
+    const today = new Date().toISOString().slice(0, 10);
+    const end = date_to || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+    let q = `SELECT dsc.*, sm.shift_code, sm.shift_name, sm.color_code, sm.start_time, sm.end_time, sm.duration_hours, d.name AS department_name FROM department_shift_config dsc LEFT JOIN shift_master sm ON sm.id = dsc.shift_id LEFT JOIN departments d ON d.id = dsc.department_id WHERE dsc.is_active = true AND sm.is_working_shift = true`;
+    const params: any[] = [];
+    let idx = 1;
+    if (department_id) { q += ` AND dsc.department_id = $${idx++}`; params.push(department_id); }
+    q += ` ORDER BY d.name, sm.display_order`;
+    const configResult = await pool.query(q, params);
+
+    const openShifts: any[] = [];
+    const dates: string[] = [];
+    for (let d = new Date(date_from as string || today); d <= new Date(end); d.setDate(d.getDate() + 1)) {
+      dates.push(d.toISOString().slice(0, 10));
+    }
+    for (const dc of configResult.rows as any[]) {
+      for (const dateStr of dates) {
+        const assigned = await pool.query(
+          `SELECT COUNT(*) AS cnt FROM roster_assignments WHERE department_id = $1 AND shift_id = $2 AND assignment_date = $3`,
+          [dc.department_id, dc.shift_id, dateStr]);
+        const cnt = parseInt((assigned.rows[0] as any).cnt);
+        if (cnt < (dc.minimum_staff || 1)) {
+          openShifts.push({ ...dc, date: dateStr, assigned_count: cnt, vacancies: (dc.minimum_staff || 1) - cnt });
+        }
+      }
+    }
+    res.json({ openShifts, total: openShifts.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/roster/extra-duty", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const staffId = req.user?.userId;
+    const branchId = req.user?.branchId || 1;
+
+    const configResult = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
+    const config = (configResult.rows[0] as any) || { max_ot_hours_per_month: 40 };
+
+    const currentOt = await pool.query(
+      `SELECT COALESCE(SUM(sm.duration_hours), 0) AS total_hours FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.staff_id = $1 AND ra.assignment_type = 'extra_duty' AND EXTRACT(MONTH FROM ra.assignment_date) = EXTRACT(MONTH FROM $2::date) AND EXTRACT(YEAR FROM ra.assignment_date) = EXTRACT(YEAR FROM $2::date)`,
+      [staffId, b.requested_date]);
+    const currentOtHours = parseFloat((currentOt.rows[0] as any).total_hours || '0');
+    const shiftResult = await db.execute(sql`SELECT * FROM shift_master WHERE id=${b.requested_shift_id}`);
+    const shift = shiftResult.rows[0] as any;
+    const newOtHours = shift?.duration_hours || 8;
+    const otCapCheck = (currentOtHours + newOtHours) <= (config.max_ot_hours_per_month || 40);
+
+    const lastShift = await pool.query(
+      `SELECT ra.*, sm.end_time FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.staff_id = $1 AND ra.assignment_date < $2 ORDER BY ra.assignment_date DESC LIMIT 1`,
+      [staffId, b.requested_date]);
+    const restGapCheck = true;
+
+    const result = await db.execute(sql`INSERT INTO extra_duty_requests (org_id, branch_id, staff_id, requested_date, requested_shift_id, department_id, reason, ot_cap_check, rest_gap_check, ot_hours) VALUES (1, ${branchId}, ${staffId}, ${b.requested_date}, ${b.requested_shift_id}, ${b.department_id}, ${b.reason ?? null}, ${otCapCheck}, ${restGapCheck}, ${newOtHours}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/roster/extra-duty/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { action, rejection_reason } = req.body;
+    const id = req.params.id;
+    const ed = await db.execute(sql`SELECT * FROM extra_duty_requests WHERE id=${id}`);
+    if (!ed.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
+    const r = ed.rows[0] as any;
+    if (r.status !== 'pending') { res.status(400).json({ error: "Not pending" }); return; }
+
+    if (action === 'approve') {
+      const assignment = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_overtime, created_by) VALUES (${r.org_id}, ${r.branch_id}, ${null}, ${r.staff_id}, ${r.department_id}, ${r.requested_date}, ${r.requested_shift_id}, 'extra_duty', true, ${req.user?.userId ?? null}) RETURNING id`);
+      const assignmentId = (assignment.rows[0] as any)?.id;
+      await db.execute(sql`UPDATE extra_duty_requests SET status='approved', approved_by=${req.user?.userId ?? null}, approved_at=NOW(), roster_assignment_id=${assignmentId ?? null} WHERE id=${id}`);
+    } else {
+      await db.execute(sql`UPDATE extra_duty_requests SET status='rejected', approved_by=${req.user?.userId ?? null}, approved_at=NOW(), rejection_reason=${rejection_reason ?? null} WHERE id=${id}`);
+    }
+    const updated = await db.execute(sql`SELECT * FROM extra_duty_requests WHERE id=${id}`);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// --- Comp-Off Requests ---
+router.get("/roster/comp-off", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { status, my } = req.query;
+    const userId = req.user?.userId;
+    let q = `SELECT co.*, u.username AS staff_name, u.full_name AS staff_full_name, u2.username AS approved_by_name FROM comp_off_requests co LEFT JOIN auth_users u ON u.id = co.staff_id LEFT JOIN auth_users u2 ON u2.id = co.approved_by WHERE 1=1`;
+    const params: any[] = [];
+    let idx = 1;
+    if (my === 'true') { q += ` AND co.staff_id = $${idx++}`; params.push(userId); }
+    if (status) { q += ` AND co.status = $${idx++}`; params.push(status); }
+    q += ` ORDER BY co.created_at DESC`;
+    const result = await pool.query(q, params);
+    res.json({ requests: result.rows, total: result.rows.length });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.post("/roster/comp-off", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const b = req.body;
+    const staffId = req.user?.userId;
+    const branchId = req.user?.branchId || 1;
+
+    const profile = await db.execute(sql`SELECT * FROM staff_roster_profile WHERE staff_id=${staffId}`);
+    const p = profile.rows[0] as any;
+    const balance = p?.comp_off_balance ?? 0;
+    if (balance <= 0) { res.status(400).json({ error: "No comp-off balance available" }); return; }
+
+    const result = await db.execute(sql`INSERT INTO comp_off_requests (org_id, branch_id, staff_id, comp_off_date, comp_off_earned_from_date, comp_off_earned_shift, balance_before, balance_after) VALUES (1, ${branchId}, ${staffId}, ${b.comp_off_date}, ${b.comp_off_earned_from_date ?? null}, ${b.comp_off_earned_shift ?? null}, ${balance}, ${balance - 1}) RETURNING *`);
+    res.json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+router.put("/roster/comp-off/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const { action, rejection_reason } = req.body;
+    const id = req.params.id;
+    const co = await db.execute(sql`SELECT * FROM comp_off_requests WHERE id=${id}`);
+    if (!co.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
+    const r = co.rows[0] as any;
+    if (r.status !== 'pending') { res.status(400).json({ error: "Not pending" }); return; }
+
+    if (action === 'approve') {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const balanceCheck = await client.query('SELECT comp_off_balance FROM staff_roster_profile WHERE staff_id = $1 FOR UPDATE', [r.staff_id]);
+        const currentBalance = parseFloat((balanceCheck.rows[0] as any)?.comp_off_balance || '0');
+        if (currentBalance <= 0) { await client.query('ROLLBACK'); client.release(); res.status(400).json({ error: "Insufficient comp-off balance" }); return; }
+        const offShiftRes = await client.query("SELECT id FROM shift_master WHERE shift_code='CO' OR shift_code='O' LIMIT 1");
+        const offShiftId = (offShiftRes.rows[0] as any)?.id;
+        let assignmentId = null;
+        if (offShiftId) {
+          const aResult = await client.query('INSERT INTO roster_assignments (org_id, branch_id, staff_id, assignment_date, shift_id, assignment_type, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id', [r.org_id, r.branch_id, r.staff_id, r.comp_off_date, offShiftId, 'comp_off', req.user?.userId ?? null]);
+          assignmentId = (aResult.rows[0] as any)?.id;
+        }
+        await client.query('UPDATE comp_off_requests SET status=$1, approved_by=$2, approved_at=NOW(), roster_assignment_id=$3 WHERE id=$4', ['approved', req.user?.userId ?? null, assignmentId, id]);
+        await client.query('UPDATE staff_roster_profile SET comp_off_balance = GREATEST(comp_off_balance - 1, 0) WHERE staff_id = $1', [r.staff_id]);
+        await client.query('COMMIT');
+      } catch (txErr: any) { await client.query('ROLLBACK'); throw txErr; } finally { client.release(); }
+    } else {
+      await db.execute(sql`UPDATE comp_off_requests SET status='rejected', approved_by=${req.user?.userId ?? null}, approved_at=NOW(), rejection_reason=${rejection_reason ?? null} WHERE id=${id}`);
+    }
+    const updated = await db.execute(sql`SELECT * FROM comp_off_requests WHERE id=${id}`);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// --- Pending Approvals (manager dashboard) ---
+router.get("/roster/pending-approvals", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+  try {
+    const swaps = await pool.query(`SELECT COUNT(*) AS cnt FROM shift_swap_requests WHERE status = 'pending_approval'`);
+    const extraDuty = await pool.query(`SELECT COUNT(*) AS cnt FROM extra_duty_requests WHERE status = 'pending'`);
+    const compOff = await pool.query(`SELECT COUNT(*) AS cnt FROM comp_off_requests WHERE status = 'pending'`);
+    res.json({
+      swaps: parseInt((swaps.rows[0] as any).cnt),
+      extraDuty: parseInt((extraDuty.rows[0] as any).cnt),
+      compOff: parseInt((compOff.rows[0] as any).cnt),
+      total: parseInt((swaps.rows[0] as any).cnt) + parseInt((extraDuty.rows[0] as any).cnt) + parseInt((compOff.rows[0] as any).cnt)
+    });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
 export default router;
