@@ -632,6 +632,528 @@ function DashboardTab() {
   );
 }
 
+function RosterPlanningTab() {
+  const [periods, setPeriods] = useState<any[]>([]);
+  const [depts, setDepts] = useState<any[]>([]);
+  const [selectedPeriod, setSelectedPeriod] = useState<any>(null);
+  const [assignments, setAssignments] = useState<any[]>([]);
+  const [conflicts, setConflicts] = useState<any[]>([]);
+  const [shifts, setShifts] = useState<any[]>([]);
+  const [showCreate, setShowCreate] = useState(false);
+  const [showGrid, setShowGrid] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState<any>({ period_name: "", period_from: "", period_to: "", department_id: "" });
+
+  const load = () => {
+    apiFetch("/roster/periods").then(d => setPeriods(d.periods || [])).catch(() => {});
+    apiFetch("/roster/departments").then(d => setDepts(d.departments || [])).catch(() => {});
+    apiFetch("/roster/shifts").then(d => setShifts(d.shifts || [])).catch(() => {});
+  };
+  useEffect(() => { load(); }, []);
+
+  const loadGrid = async (period: any) => {
+    setSelectedPeriod(period);
+    const [aRes, cRes] = await Promise.all([
+      apiFetch(`/roster/assignments?period_id=${period.id}`).catch(() => ({ assignments: [] })),
+      apiFetch(`/roster/conflicts?period_id=${period.id}`).catch(() => ({ conflicts: [] }))
+    ]);
+    setAssignments(aRes.assignments || []);
+    setConflicts(cRes.conflicts || []);
+    setShowGrid(true);
+  };
+
+  const createPeriod = async () => {
+    try {
+      setError("");
+      const result = await apiFetch("/roster/periods", { method: "POST", body: JSON.stringify(form) });
+      setShowCreate(false); load();
+      loadGrid(result);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const generate = async () => {
+    if (!selectedPeriod) return;
+    try {
+      setGenerating(true); setError("");
+      const result = await apiFetch(`/roster/generate/${selectedPeriod.id}`, { method: "POST" });
+      setGenerating(false);
+      loadGrid({ ...selectedPeriod, status: 'conflict_review' });
+      load();
+    } catch (e: any) { setError(e.message); setGenerating(false); }
+  };
+
+  const updateStatus = async (status: string, comments?: string) => {
+    try {
+      setError("");
+      await apiFetch(`/roster/periods/${selectedPeriod.id}/status`, { method: "PUT", body: JSON.stringify({ status, comments }) });
+      const updated = await apiFetch(`/roster/periods/${selectedPeriod.id}`);
+      setSelectedPeriod(updated);
+      load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const updateAssignment = async (assignmentId: number, shiftId: number) => {
+    try {
+      await apiFetch(`/roster/assignments/${assignmentId}`, { method: "PUT", body: JSON.stringify({ shift_id: shiftId, assignment_type: 'manually_assigned' }) });
+      if (selectedPeriod) loadGrid(selectedPeriod);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const resolveConflict = async (conflictId: number, status: string, notes?: string) => {
+    try {
+      await apiFetch(`/roster/conflicts/${conflictId}`, { method: "PUT", body: JSON.stringify({ status, resolution_notes: notes, override_reason: status === 'overridden' ? notes : undefined }) });
+      if (selectedPeriod) loadGrid(selectedPeriod);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const statusColors: Record<string, string> = { draft: "bg-gray-100 text-gray-800", conflict_review: "bg-yellow-100 text-yellow-800", dept_head_review: "bg-blue-100 text-blue-800", hr_review: "bg-purple-100 text-purple-800", approved: "bg-green-100 text-green-800", published: "bg-emerald-100 text-emerald-800", closed: "bg-gray-200 text-gray-600" };
+
+  const dates = selectedPeriod ? (() => {
+    const d: string[] = [];
+    for (let dt = new Date(selectedPeriod.period_from); dt <= new Date(selectedPeriod.period_to); dt.setDate(dt.getDate() + 1)) {
+      d.push(dt.toISOString().slice(0, 10));
+    }
+    return d;
+  })() : [];
+
+  const staffList = [...new Map(assignments.map((a: any) => [a.staff_id, { id: a.staff_id, name: a.staff_full_name || a.staff_name }])).values()];
+  const redConflicts = conflicts.filter((c: any) => c.severity === 'red' && c.status === 'open');
+  const amberConflicts = conflicts.filter((c: any) => c.severity === 'amber' && c.status === 'open');
+
+  if (showGrid && selectedPeriod) {
+    return (
+      <div>
+        <div className="flex justify-between items-center mb-4">
+          <div className="flex items-center gap-3">
+            <Button variant="outline" size="sm" onClick={() => setShowGrid(false)}>Back</Button>
+            <h2 className="text-lg font-semibold">{selectedPeriod.period_name}</h2>
+            <span className={`px-2 py-0.5 rounded text-xs ${statusColors[selectedPeriod.status] || ""}`}>{selectedPeriod.status?.replace(/_/g, " ")}</span>
+            <Badge variant="outline">{selectedPeriod.department_name || `Dept ${selectedPeriod.department_id}`}</Badge>
+          </div>
+          <div className="flex gap-2">
+            {!selectedPeriod.is_locked && <Button size="sm" onClick={generate} disabled={generating}>{generating ? "Generating..." : "Auto-Generate"}</Button>}
+            {selectedPeriod.status === 'conflict_review' && redConflicts.length === 0 && <Button size="sm" onClick={() => updateStatus('dept_head_review')}>Submit for Review</Button>}
+            {selectedPeriod.status === 'dept_head_review' && <Button size="sm" onClick={() => updateStatus('hr_review')}>Approve (Dept Head)</Button>}
+            {selectedPeriod.status === 'hr_review' && <Button size="sm" onClick={() => updateStatus('approved')}>Approve (HR)</Button>}
+            {selectedPeriod.status === 'approved' && <Button size="sm" onClick={() => updateStatus('published')}>Publish</Button>}
+          </div>
+        </div>
+        {error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+        <div className="flex gap-4">
+          <div className="flex-1 overflow-auto">
+            <div className="flex gap-2 mb-3">
+              <Badge variant="outline">Staff: {staffList.length}</Badge>
+              <Badge variant="outline">Shifts: {assignments.length}</Badge>
+              {redConflicts.length > 0 && <Badge variant="destructive">{redConflicts.length} Red Conflicts</Badge>}
+              {amberConflicts.length > 0 && <Badge variant="secondary">{amberConflicts.length} Amber Warnings</Badge>}
+            </div>
+            {assignments.length === 0 ? (
+              <Card><CardContent className="p-8 text-center text-muted-foreground">No assignments yet. Click "Auto-Generate" to create the roster, or add staff profiles for this department first.</CardContent></Card>
+            ) : (
+              <div className="border rounded overflow-auto max-h-[60vh]">
+                <table className="text-xs">
+                  <thead className="bg-muted/50 sticky top-0 z-10">
+                    <tr>
+                      <th className="p-1.5 text-left sticky left-0 bg-muted/50 z-20 min-w-[120px]">Staff</th>
+                      {dates.map(d => {
+                        const dt = new Date(d);
+                        const isWeekend = dt.getDay() === 0 || dt.getDay() === 6;
+                        return <th key={d} className={`p-1 text-center min-w-[36px] ${isWeekend ? 'bg-blue-50' : ''}`}>{dt.getDate()}<br/><span className="text-[9px] text-muted-foreground">{['Su','Mo','Tu','We','Th','Fr','Sa'][dt.getDay()]}</span></th>;
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {staffList.map((s: any) => (
+                      <tr key={s.id} className="border-t hover:bg-muted/20">
+                        <td className="p-1.5 sticky left-0 bg-white z-10 font-medium truncate max-w-[120px]">{s.name}</td>
+                        {dates.map(d => {
+                          const a = assignments.find((a: any) => a.staff_id === s.id && a.assignment_date?.slice?.(0,10) === d);
+                          const hasConflict = conflicts.some((c: any) => c.staff_id === s.id && c.conflict_date?.slice?.(0,10) === d && c.status === 'open');
+                          const isWeekend = new Date(d).getDay() === 0 || new Date(d).getDay() === 6;
+                          return (
+                            <td key={d} className={`p-0.5 text-center ${isWeekend ? 'bg-blue-50/50' : ''} ${hasConflict ? 'ring-1 ring-red-500' : ''}`}>
+                              {a ? (
+                                <Select value={String(a.shift_id)} onValueChange={v => updateAssignment(a.id, parseInt(v))}>
+                                  <SelectTrigger className="h-6 w-9 p-0 text-[10px] border-0" style={{ backgroundColor: a.color_code || '#e5e7eb', color: '#fff' }}>
+                                    <span>{a.shift_code}</span>
+                                  </SelectTrigger>
+                                  <SelectContent>{shifts.map((sh: any) => <SelectItem key={sh.id} value={String(sh.id)}><span className="inline-block w-3 h-3 rounded mr-1" style={{ backgroundColor: sh.color_code }}></span>{sh.shift_code} - {sh.shift_name}</SelectItem>)}</SelectContent>
+                                </Select>
+                              ) : <span className="text-muted-foreground">-</span>}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+          {conflicts.length > 0 && (
+            <div className="w-72 border rounded p-3 overflow-y-auto max-h-[60vh]">
+              <h3 className="font-semibold text-sm mb-2">Conflicts</h3>
+              {redConflicts.map((c: any) => (
+                <Card key={c.id} className="mb-2 border-red-300">
+                  <CardContent className="p-2">
+                    <div className="flex justify-between items-start">
+                      <Badge variant="destructive" className="text-[10px]">RED</Badge>
+                      <button onClick={() => resolveConflict(c.id, 'overridden', 'Manager override')} className="text-[10px] text-blue-600 hover:underline">Override</button>
+                    </div>
+                    <p className="text-xs mt-1">{c.description}</p>
+                    <p className="text-[10px] text-muted-foreground">{c.conflict_date?.slice(0,10)} {c.staff_name && `- ${c.staff_name}`}</p>
+                  </CardContent>
+                </Card>
+              ))}
+              {amberConflicts.map((c: any) => (
+                <Card key={c.id} className="mb-2 border-amber-300">
+                  <CardContent className="p-2">
+                    <div className="flex justify-between items-start">
+                      <Badge variant="secondary" className="text-[10px]">AMBER</Badge>
+                      <button onClick={() => resolveConflict(c.id, 'ignored')} className="text-[10px] text-blue-600 hover:underline">Dismiss</button>
+                    </div>
+                    <p className="text-xs mt-1">{c.description}</p>
+                    <p className="text-[10px] text-muted-foreground">{c.conflict_date?.slice(0,10)}</p>
+                  </CardContent>
+                </Card>
+              ))}
+              {redConflicts.length === 0 && amberConflicts.length === 0 && <p className="text-xs text-muted-foreground">All conflicts resolved.</p>}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-4">
+        <h2 className="text-lg font-semibold">Roster Planning</h2>
+        <Button onClick={() => { setForm({ period_name: "", period_from: "", period_to: "", department_id: "" }); setShowCreate(true); }}>Create Period</Button>
+      </div>
+      <div className="grid gap-3">
+        {periods.map((p: any) => (
+          <Card key={p.id} className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => loadGrid(p)}>
+            <CardContent className="p-4 flex justify-between items-center">
+              <div>
+                <div className="font-medium">{p.period_name}</div>
+                <div className="text-sm text-muted-foreground">{p.department_name || `Dept ${p.department_id}`} | {p.period_from?.slice(0,10)} to {p.period_to?.slice(0,10)}</div>
+                <div className="text-xs text-muted-foreground mt-1">Code: {p.period_code} | Staff: {p.total_staff_rostered} | Shifts: {p.total_shifts_planned}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                {p.red_conflicts_count > 0 && <Badge variant="destructive">{p.red_conflicts_count} red</Badge>}
+                {p.amber_warnings_count > 0 && <Badge variant="secondary">{p.amber_warnings_count} amber</Badge>}
+                <span className={`px-2 py-0.5 rounded text-xs ${statusColors[p.status] || ""}`}>{p.status?.replace(/_/g, " ")}</span>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+        {!periods.length && <Card><CardContent className="p-8 text-center text-muted-foreground">No roster periods. Create one to begin planning.</CardContent></Card>}
+      </div>
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Create Roster Period</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div><Label>Period Name</Label><Input value={form.period_name} onChange={e => setForm({ ...form, period_name: e.target.value })} placeholder="e.g. May 2026" /></div>
+            <div>
+              <Label>Department</Label>
+              <Select value={String(form.department_id)} onValueChange={v => setForm({ ...form, department_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                <SelectContent>{depts.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><Label>From</Label><Input type="date" value={form.period_from} onChange={e => setForm({ ...form, period_from: e.target.value })} /></div>
+              <div><Label>To</Label><Input type="date" value={form.period_to} onChange={e => setForm({ ...form, period_to: e.target.value })} /></div>
+            </div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={createPeriod}>Create</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function OnCallTab() {
+  const [view, setView] = useState<"roster" | "callouts" | "report">("roster");
+  const [rosters, setRosters] = useState<any[]>([]);
+  const [callouts, setCallouts] = useState<any[]>([]);
+  const [report, setReport] = useState<any[]>([]);
+  const [depts, setDepts] = useState<any[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
+  const [deptFilter, setDeptFilter] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [showCallout, setShowCallout] = useState(false);
+  const [showAutoGen, setShowAutoGen] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState<any>({ department_id: "", oncall_date: "", first_oncall_staff_id: "", second_oncall_staff_id: "", third_oncall_staff_id: "", role_required: "", oncall_start_time: "18:00", oncall_end_time: "08:00", first_oncall_allowance: 500, callout_allowance: 1000 });
+  const [calloutForm, setCalloutForm] = useState<any>({ oncall_roster_id: "", department_id: "", callout_reason: "", urgency: "urgent" });
+  const [autoGenForm, setAutoGenForm] = useState<any>({ department_id: "", date_from: "", date_to: "", role_required: "" });
+  const [month, setMonth] = useState(new Date().getMonth() + 1);
+  const [year, setYear] = useState(new Date().getFullYear());
+
+  const load = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const endDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    apiFetch(`/roster/oncall?date_from=${today}&date_to=${endDate}${deptFilter && deptFilter !== 'all' ? `&department_id=${deptFilter}` : ''}`).then(d => setRosters(d.rosters || [])).catch(() => {});
+    apiFetch("/roster/callouts").then(d => setCallouts(d.callouts || [])).catch(() => {});
+    apiFetch("/roster/departments").then(d => setDepts(d.departments || [])).catch(() => {});
+    apiFetch("/roster/users").then(d => setUsers(d.users || [])).catch(() => {});
+  };
+  useEffect(() => { load(); }, [deptFilter]);
+
+  const loadReport = () => {
+    apiFetch(`/roster/oncall-report?month=${month}&year=${year}${deptFilter && deptFilter !== 'all' ? `&department_id=${deptFilter}` : ''}`).then(d => setReport(d.report || [])).catch(() => {});
+  };
+  useEffect(() => { if (view === 'report') loadReport(); }, [view, month, year, deptFilter]);
+
+  const createRoster = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/oncall", { method: "POST", body: JSON.stringify(form) });
+      setShowForm(false); load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const autoGenerate = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/oncall/auto-generate", { method: "POST", body: JSON.stringify(autoGenForm) });
+      setShowAutoGen(false); load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const initiateCallout = async () => {
+    try {
+      setError("");
+      await apiFetch("/roster/callouts", { method: "POST", body: JSON.stringify(calloutForm) });
+      setShowCallout(false); load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const acknowledgeCallout = async (id: number) => {
+    try { await apiFetch(`/roster/callouts/${id}/acknowledge`, { method: "PUT" }); load(); } catch (e: any) { setError(e.message); }
+  };
+
+  const arriveCallout = async (id: number) => {
+    try { await apiFetch(`/roster/callouts/${id}/arrive`, { method: "PUT" }); load(); } catch (e: any) { setError(e.message); }
+  };
+
+  const completeCallout = async (id: number) => {
+    try { await apiFetch(`/roster/callouts/${id}/complete`, { method: "PUT", body: JSON.stringify({ outcome_notes: "Completed" }) }); load(); } catch (e: any) { setError(e.message); }
+  };
+
+  const escalateCallout = async (id: number, level: number) => {
+    try { await apiFetch(`/roster/callouts/${id}/escalate`, { method: "PUT", body: JSON.stringify({ level }) }); load(); } catch (e: any) { setError(e.message); }
+  };
+
+  const statusColors: Record<string, string> = { initiated: "bg-red-100 text-red-800", acknowledged: "bg-yellow-100 text-yellow-800", attending: "bg-blue-100 text-blue-800", completed: "bg-green-100 text-green-800", cancelled: "bg-gray-100 text-gray-800" };
+  const getUserName = (id: number) => users.find((u: any) => u.id === id)?.full_name || users.find((u: any) => u.id === id)?.username || `User #${id}`;
+
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-4">
+        <div className="flex gap-2">
+          <Button variant={view === "roster" ? "default" : "outline"} size="sm" onClick={() => setView("roster")}>On-Call Roster</Button>
+          <Button variant={view === "callouts" ? "default" : "outline"} size="sm" onClick={() => setView("callouts")}>
+            Callouts {callouts.filter((c: any) => c.status !== 'completed' && c.status !== 'cancelled').length > 0 && <Badge variant="destructive" className="ml-1">{callouts.filter((c: any) => c.status !== 'completed' && c.status !== 'cancelled').length}</Badge>}
+          </Button>
+          <Button variant={view === "report" ? "default" : "outline"} size="sm" onClick={() => setView("report")}>Monthly Report</Button>
+        </div>
+        <div className="flex gap-2">
+          <Select value={deptFilter} onValueChange={setDeptFilter}>
+            <SelectTrigger className="w-[180px]"><SelectValue placeholder="All Departments" /></SelectTrigger>
+            <SelectContent><SelectItem value="all">All Departments</SelectItem>{depts.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+          </Select>
+          {view === "roster" && <>
+            <Button size="sm" variant="outline" onClick={() => { setAutoGenForm({ department_id: deptFilter || "", date_from: "", date_to: "", role_required: "" }); setShowAutoGen(true); }}>Auto-Rotate</Button>
+            <Button size="sm" onClick={() => { setForm({ department_id: deptFilter || "", oncall_date: "", first_oncall_staff_id: "", second_oncall_staff_id: "", third_oncall_staff_id: "", role_required: "", oncall_start_time: "18:00", oncall_end_time: "08:00", first_oncall_allowance: 500, callout_allowance: 1000 }); setShowForm(true); }}>Add On-Call</Button>
+          </>}
+          {view === "callouts" && <Button size="sm" variant="destructive" onClick={() => { setCalloutForm({ oncall_roster_id: "", department_id: "", callout_reason: "", urgency: "urgent" }); setShowCallout(true); }}>Initiate Callout</Button>}
+        </div>
+      </div>
+      {error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+      {view === "roster" && (
+        <div className="rounded border">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50"><tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Department</th><th className="p-2 text-left">1st On-Call</th><th className="p-2 text-left">2nd On-Call</th><th className="p-2 text-left">3rd On-Call</th><th className="p-2 text-center">Time</th><th className="p-2 text-center">Allowance</th></tr></thead>
+            <tbody>
+              {rosters.map((r: any) => {
+                const isToday = r.oncall_date?.slice(0,10) === new Date().toISOString().slice(0,10);
+                return (
+                  <tr key={r.id} className={`border-t hover:bg-muted/30 ${isToday ? 'bg-blue-50' : ''}`}>
+                    <td className="p-2 font-medium">{new Date(r.oncall_date).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}{isToday && <Badge className="ml-1 text-[10px]">Today</Badge>}</td>
+                    <td className="p-2">{r.department_name}</td>
+                    <td className="p-2 font-medium">{r.first_oncall_name}</td>
+                    <td className="p-2 text-muted-foreground">{r.second_oncall_name || "-"}</td>
+                    <td className="p-2 text-muted-foreground">{r.third_oncall_name || "-"}</td>
+                    <td className="p-2 text-center text-xs">{r.oncall_start_time?.slice(0,5)} - {r.oncall_end_time?.slice(0,5)}</td>
+                    <td className="p-2 text-center text-xs">INR {r.first_oncall_allowance}</td>
+                  </tr>
+                );
+              })}
+              {!rosters.length && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">No on-call rosters for the next 30 days.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {view === "callouts" && (
+        <div className="space-y-3">
+          {callouts.map((c: any) => (
+            <Card key={c.id} className={c.status === 'initiated' ? 'border-red-400 border-2' : ''}>
+              <CardContent className="p-4">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className={`px-2 py-0.5 rounded text-xs ${statusColors[c.status] || ""}`}>{c.status}</span>
+                      <Badge variant={c.urgency === 'emergency' ? 'destructive' : c.urgency === 'urgent' ? 'secondary' : 'outline'}>{c.urgency}</Badge>
+                      <span className="font-medium">{c.department_name}</span>
+                    </div>
+                    <p className="text-sm">{c.callout_reason}</p>
+                    <p className="text-xs text-muted-foreground mt-1">Called by: {c.called_by_name} | {c.callout_time && new Date(c.callout_time).toLocaleString("en-IN")}</p>
+                    {c.first_oncall_name && <p className="text-xs mt-1">1st On-Call: <span className="font-medium">{c.first_oncall_name}</span> {c.first_oncall_acknowledged ? "(Acknowledged)" : "(Pending)"}</p>}
+                    {c.escalated_to_second && <p className="text-xs text-amber-600">Escalated to 2nd: {c.second_oncall_name}</p>}
+                    {c.finally_attended_by && <p className="text-xs text-green-600">Attended by: {c.attended_by_name} | Response: {c.response_time_mins}min | Arrival: {c.arrival_time_mins}min</p>}
+                  </div>
+                  <div className="flex gap-1">
+                    {c.status === 'initiated' && <Button size="sm" onClick={() => acknowledgeCallout(c.id)}>Acknowledge</Button>}
+                    {c.status === 'initiated' && !c.escalated_to_second && <Button size="sm" variant="outline" onClick={() => escalateCallout(c.id, 2)}>Escalate</Button>}
+                    {c.status === 'acknowledged' && <Button size="sm" onClick={() => arriveCallout(c.id)}>Mark Arrived</Button>}
+                    {c.status === 'attending' && <Button size="sm" variant="outline" onClick={() => completeCallout(c.id)}>Complete</Button>}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+          {!callouts.length && <Card><CardContent className="p-8 text-center text-muted-foreground">No callouts recorded.</CardContent></Card>}
+        </div>
+      )}
+
+      {view === "report" && (
+        <div>
+          <div className="flex gap-2 mb-3">
+            <Select value={String(month)} onValueChange={v => setMonth(parseInt(v))}>
+              <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+              <SelectContent>{Array.from({length:12},(_,i)=>i+1).map(m => <SelectItem key={m} value={String(m)}>{new Date(2000, m-1).toLocaleString("en",{month:"long"})}</SelectItem>)}</SelectContent>
+            </Select>
+            <Select value={String(year)} onValueChange={v => setYear(parseInt(v))}>
+              <SelectTrigger className="w-24"><SelectValue /></SelectTrigger>
+              <SelectContent>{[2025,2026,2027].map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="rounded border">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50"><tr><th className="p-2 text-left">Staff</th><th className="p-2 text-center">On-Call Days</th><th className="p-2 text-center">Callouts</th><th className="p-2 text-center">Avg Response</th><th className="p-2 text-center">Avg Arrival</th><th className="p-2 text-center">Breaches</th><th className="p-2 text-center">Standing Allow.</th><th className="p-2 text-center">Callout Fees</th></tr></thead>
+              <tbody>
+                {report.map((r: any) => (
+                  <tr key={r.staff_id} className="border-t">
+                    <td className="p-2 font-medium">{r.staff_name}</td>
+                    <td className="p-2 text-center">{r.oncall_days}</td>
+                    <td className="p-2 text-center">{r.callout_count}</td>
+                    <td className="p-2 text-center">{r.avg_response_mins ? `${parseFloat(r.avg_response_mins).toFixed(0)} min` : '-'}</td>
+                    <td className="p-2 text-center">{r.avg_arrival_mins ? `${parseFloat(r.avg_arrival_mins).toFixed(0)} min` : '-'}</td>
+                    <td className="p-2 text-center">{(parseInt(r.response_breaches || 0) + parseInt(r.arrival_breaches || 0)) > 0 ? <Badge variant="destructive">{parseInt(r.response_breaches || 0) + parseInt(r.arrival_breaches || 0)}</Badge> : '-'}</td>
+                    <td className="p-2 text-center">INR {parseFloat(r.total_standing_allowance || 0).toLocaleString()}</td>
+                    <td className="p-2 text-center">INR {parseFloat(r.total_callout_fees || 0).toLocaleString()}</td>
+                  </tr>
+                ))}
+                {!report.length && <tr><td colSpan={8} className="p-4 text-center text-muted-foreground">No on-call data for this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <Dialog open={showForm} onOpenChange={setShowForm}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>Add On-Call Schedule</DialogTitle></DialogHeader>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Department</Label>
+              <Select value={String(form.department_id)} onValueChange={v => setForm({ ...form, department_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                <SelectContent>{depts.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Date</Label><Input type="date" value={form.oncall_date} onChange={e => setForm({ ...form, oncall_date: e.target.value })} /></div>
+            <div>
+              <Label>1st On-Call (Primary)</Label>
+              <Select value={String(form.first_oncall_staff_id)} onValueChange={v => setForm({ ...form, first_oncall_staff_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                <SelectContent>{users.map((u: any) => <SelectItem key={u.id} value={String(u.id)}>{u.full_name || u.username}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>2nd On-Call (Backup)</Label>
+              <Select value={String(form.second_oncall_staff_id || 0)} onValueChange={v => setForm({ ...form, second_oncall_staff_id: v === '0' ? null : parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Optional..." /></SelectTrigger>
+                <SelectContent><SelectItem value="0">None</SelectItem>{users.map((u: any) => <SelectItem key={u.id} value={String(u.id)}>{u.full_name || u.username}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Start Time</Label><Input type="time" value={form.oncall_start_time} onChange={e => setForm({ ...form, oncall_start_time: e.target.value })} /></div>
+            <div><Label>End Time</Label><Input type="time" value={form.oncall_end_time} onChange={e => setForm({ ...form, oncall_end_time: e.target.value })} /></div>
+            <div><Label>Standing Allowance (INR)</Label><Input type="number" value={form.first_oncall_allowance} onChange={e => setForm({ ...form, first_oncall_allowance: parseFloat(e.target.value) })} /></div>
+            <div><Label>Callout Fee (INR)</Label><Input type="number" value={form.callout_allowance} onChange={e => setForm({ ...form, callout_allowance: parseFloat(e.target.value) })} /></div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={createRoster}>Add</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showCallout} onOpenChange={setShowCallout}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Initiate Callout</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div>
+              <Label>On-Call Roster</Label>
+              <Select value={String(calloutForm.oncall_roster_id)} onValueChange={v => { const r = rosters.find((r: any) => r.id === parseInt(v)); setCalloutForm({ ...calloutForm, oncall_roster_id: parseInt(v), department_id: r?.department_id }); }}>
+                <SelectTrigger><SelectValue placeholder="Select today's on-call..." /></SelectTrigger>
+                <SelectContent>{rosters.filter((r: any) => r.oncall_date?.slice(0,10) === new Date().toISOString().slice(0,10)).map((r: any) => <SelectItem key={r.id} value={String(r.id)}>{r.department_name} - {r.first_oncall_name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Reason</Label><Input value={calloutForm.callout_reason} onChange={e => setCalloutForm({ ...calloutForm, callout_reason: e.target.value })} placeholder="Describe the reason..." /></div>
+            <div>
+              <Label>Urgency</Label>
+              <Select value={calloutForm.urgency} onValueChange={v => setCalloutForm({ ...calloutForm, urgency: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="routine">Routine</SelectItem><SelectItem value="urgent">Urgent</SelectItem><SelectItem value="emergency">Emergency</SelectItem></SelectContent>
+              </Select>
+            </div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button variant="destructive" onClick={initiateCallout}>Initiate Callout</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showAutoGen} onOpenChange={setShowAutoGen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Auto-Rotate On-Call Schedule</DialogTitle></DialogHeader>
+          <div className="grid gap-3">
+            <div>
+              <Label>Department</Label>
+              <Select value={String(autoGenForm.department_id)} onValueChange={v => setAutoGenForm({ ...autoGenForm, department_id: parseInt(v) })}>
+                <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                <SelectContent>{depts.map((d: any) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><Label>From</Label><Input type="date" value={autoGenForm.date_from} onChange={e => setAutoGenForm({ ...autoGenForm, date_from: e.target.value })} /></div>
+              <div><Label>To</Label><Input type="date" value={autoGenForm.date_to} onChange={e => setAutoGenForm({ ...autoGenForm, date_to: e.target.value })} /></div>
+            </div>
+            <div><Label>Role Required</Label><Input value={autoGenForm.role_required} onChange={e => setAutoGenForm({ ...autoGenForm, role_required: e.target.value })} placeholder="e.g. Senior Consultant" /></div>
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <DialogFooter><Button onClick={autoGenerate}>Generate</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 export default function DutyRoster() {
   return (
     <div className="p-6">
@@ -639,6 +1161,8 @@ export default function DutyRoster() {
       <Tabs defaultValue="dashboard">
         <TabsList className="mb-4 flex-wrap">
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
+          <TabsTrigger value="roster-planning">Roster Planning</TabsTrigger>
+          <TabsTrigger value="oncall">On-Call</TabsTrigger>
           <TabsTrigger value="shifts">Shift Master</TabsTrigger>
           <TabsTrigger value="dept-config">Dept Config</TabsTrigger>
           <TabsTrigger value="certifications">Certifications</TabsTrigger>
@@ -647,6 +1171,8 @@ export default function DutyRoster() {
           <TabsTrigger value="config">Settings</TabsTrigger>
         </TabsList>
         <TabsContent value="dashboard"><DashboardTab /></TabsContent>
+        <TabsContent value="roster-planning"><RosterPlanningTab /></TabsContent>
+        <TabsContent value="oncall"><OnCallTab /></TabsContent>
         <TabsContent value="shifts"><ShiftMasterTab /></TabsContent>
         <TabsContent value="dept-config"><DeptConfigTab /></TabsContent>
         <TabsContent value="certifications"><CertificationsTab /></TabsContent>
