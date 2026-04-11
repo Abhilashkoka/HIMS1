@@ -14,6 +14,12 @@ import ComplianceTab from "./duty-roster/ComplianceTab";
 import PayrollFeedTab from "./duty-roster/PayrollFeedTab";
 import MultiBranchTab from "./duty-roster/MultiBranchTab";
 import AnalyticsTab from "./duty-roster/AnalyticsTab";
+import OptimizerTab from "./duty-roster/OptimizerTab";
+import LocumTab from "./duty-roster/LocumTab";
+import FatigueTab from "./duty-roster/FatigueTab";
+import TemplatesTab from "./duty-roster/TemplatesTab";
+import EmergencyTab from "./duty-roster/EmergencyTab";
+import TrainingTab from "./duty-roster/TrainingTab";
 
 const API = "/api";
 const getToken = () => localStorage.getItem("hims_access_token") || "";
@@ -1622,6 +1628,12 @@ export default function DutyRoster() {
           <TabsTrigger value="payroll-feed">Payroll Feed</TabsTrigger>
           <TabsTrigger value="multi-branch">Multi-Branch</TabsTrigger>
           <TabsTrigger value="analytics">Analytics</TabsTrigger>
+          <TabsTrigger value="optimizer">Optimizer</TabsTrigger>
+          <TabsTrigger value="locum">Locum Staff</TabsTrigger>
+          <TabsTrigger value="fatigue">Fatigue</TabsTrigger>
+          <TabsTrigger value="templates">Templates</TabsTrigger>
+          <TabsTrigger value="emergency">Emergency</TabsTrigger>
+          <TabsTrigger value="training">Training</TabsTrigger>
           <TabsTrigger value="shifts">Shift Master</TabsTrigger>
           <TabsTrigger value="dept-config">Dept Config</TabsTrigger>
           <TabsTrigger value="certifications">Certifications</TabsTrigger>
@@ -1639,6 +1651,12 @@ export default function DutyRoster() {
         <TabsContent value="payroll-feed"><PayrollFeedTab /></TabsContent>
         <TabsContent value="multi-branch"><MultiBranchTab /></TabsContent>
         <TabsContent value="analytics"><AnalyticsTab /></TabsContent>
+        <TabsContent value="optimizer"><OptimizerTab /></TabsContent>
+        <TabsContent value="locum"><LocumTab /></TabsContent>
+        <TabsContent value="fatigue"><FatigueTab /></TabsContent>
+        <TabsContent value="templates"><TemplatesTab /></TabsContent>
+        <TabsContent value="emergency"><EmergencyTab /></TabsContent>
+        <TabsContent value="training"><TrainingTab /></TabsContent>
         <TabsContent value="shifts"><ShiftMasterTab /></TabsContent>
         <TabsContent value="dept-config"><DeptConfigTab /></TabsContent>
         <TabsContent value="certifications"><CertificationsTab /></TabsContent>

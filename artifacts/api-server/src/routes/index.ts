@@ -68,6 +68,12 @@ import rosterComplianceRouter from "./roster-compliance";
 import rosterPayrollRouter from "./roster-payroll";
 import rosterBranchRouter from "./roster-branch";
 import rosterAnalyticsRouter from "./roster-analytics";
+import rosterOptimizerRouter from "./roster-optimizer";
+import rosterLocumRouter from "./roster-locum";
+import rosterFatigueRouter from "./roster-fatigue";
+import rosterTemplatesRouter from "./roster-templates";
+import rosterEmergencyRouter from "./roster-emergency";
+import rosterTrainingRouter from "./roster-training";
 
 const router: IRouter = Router();
 
@@ -140,5 +146,11 @@ router.use(rosterComplianceRouter);
 router.use(rosterPayrollRouter);
 router.use(rosterBranchRouter);
 router.use(rosterAnalyticsRouter);
+router.use(rosterOptimizerRouter);
+router.use(rosterLocumRouter);
+router.use(rosterFatigueRouter);
+router.use(rosterTemplatesRouter);
+router.use(rosterEmergencyRouter);
+router.use(rosterTrainingRouter);
 
 export default router;

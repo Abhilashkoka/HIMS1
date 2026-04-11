@@ -1,0 +1,2090 @@
+Continue extending the existing Duty Roster Module already built in 
+Stages 1–10. Add Stages 11–14 as described below. Do NOT rebuild 
+anything from Stages 1–10. These stages add:
+  Stage 11: Intelligent Roster Optimization Engine 
+            (auto-selects OR-Tools / PuLP / OptaPlanner based on 
+            hospital type + scale)
+  Stage 12: Locum / Bank Staff Management
+  Stage 13: Fatigue Scoring, Burnout Prevention & Wellbeing
+  Stage 14: Roster Templates, Emergency Staffing, Training 
+            Integration & Advanced Analytics
+
+Build stage by stage. Confirm each stage complete before proceeding.
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 11: Intelligent Roster Optimization Engine
+═══════════════════════════════════════════════════════════════════
+
+OVERVIEW:
+The roster auto-generation engine from Stage 2 must be replaced with 
+a smart optimization microservice that:
+  1. Detects hospital type + scale at runtime
+  2. Auto-selects the appropriate optimization solver
+  3. Runs as a Python FastAPI microservice
+  4. Node.js calls it via internal REST API
+
+AUTO-SELECTION LOGIC:
+
+The solver is selected automatically based on:
+
+  RULE 1 — Check org configuration:
+    roster_config.multi_branch_enabled = true 
+    AND total_branches >= 3 
+    AND total_rostered_staff >= 500
+    → SELECT: OptaPlanner (enterprise multi-branch)
+    
+  RULE 2 — Check scale:
+    Single branch OR multi_branch_enabled = false
+    AND total_rostered_staff >= 100
+    AND departments_count >= 5
+    → SELECT: OR-Tools (mid to large single hospital)
+    
+  RULE 3 — Default:
+    Single branch
+    AND total_rostered_staff < 100
+    OR departments_count < 5
+    → SELECT: PuLP (small independent hospital)
+    
+  RULE 4 — Manual override (org_admin can force solver):
+    roster_config.solver_override: 
+    auto | ortools | pulp | optaplanner
+    If NOT auto → use specified solver regardless of rules
+
+DATABASE TABLES:
+
+- optimization_engine_config (id, org_id,
+  solver_override: auto | ortools | pulp | optaplanner,
+  
+  -- OR-Tools config
+  ortools_time_limit_seconds: int (default 30),
+  ortools_num_workers: int (default 4),
+  ortools_solution_strategy: 
+    AUTOMATIC | PORTFOLIO | FIXED_SEARCH | 
+    PORTFOLIO_WITH_QUICK_INTENSIFICATION,
+  
+  -- PuLP config
+  pulp_solver: CBC | GLPK | CPLEX | GUROBI (default CBC),
+  pulp_time_limit_seconds: int (default 60),
+  pulp_mip_gap: decimal (default 0.05),
+  
+  -- OptaPlanner config
+  optaplanner_time_limit_seconds: int (default 120),
+  optaplanner_termination_score_feasible: bool (default true),
+  optaplanner_move_thread_count: int (default AUTO),
+  optaplanner_nearby_selection_enabled: bool (default true),
+  
+  -- Common
+  max_iterations: int (default 10000),
+  quality_vs_speed: 
+    fast (30s) | balanced (60s) | quality (120s) | exhaustive (300s),
+  
+  -- Runtime tracking
+  last_solver_used varchar,
+  last_run_at nullable,
+  last_run_duration_ms: int nullable,
+  last_solution_quality_score: decimal nullable,
+  last_conflicts_resolved: int nullable,
+  
+  is_active: bool)
+
+- optimization_run_history (id, org_id, branch_id,
+  period_id FK → roster_periods,
+  run_at, triggered_by FK → users,
+  
+  -- Selection
+  solver_selected: ortools | pulp | optaplanner,
+  solver_selection_reason text,
+  manual_override: bool,
+  
+  -- Input
+  staff_count: int,
+  departments_count: int,
+  branches_count: int,
+  shifts_to_fill: int,
+  hard_constraints_count: int,
+  soft_constraints_count: int,
+  
+  -- Execution
+  duration_ms: int,
+  iterations_completed: int,
+  
+  -- Quality
+  solution_found: bool,
+  is_optimal: bool,
+  is_feasible: bool,
+  solution_score: varchar (OptaPlanner HardSoftScore format),
+  hard_score: int (0 = fully feasible),
+  soft_score: int (higher = better quality),
+  
+  -- Conflicts in solution
+  red_conflicts_in_solution: int,
+  amber_warnings_in_solution: int,
+  
+  -- Cost
+  estimated_roster_cost: decimal,
+  estimated_ot_cost: decimal,
+  
+  -- Comparison (vs previous period)
+  vs_previous_ot_cost_change_percent: decimal nullable,
+  vs_previous_fairness_score_change: decimal nullable,
+  
+  notes text nullable)
+
+───────────────────────────────────────────────────────────────────
+PYTHON FASTAPI MICROSERVICE
+Build at: /optimizer (separate service, port 8001)
+───────────────────────────────────────────────────────────────────
+
+FILE STRUCTURE:
+/optimizer
+  main.py          (FastAPI app)
+  solver_selector.py (auto-selection logic)
+  solvers/
+    ortools_solver.py
+    pulp_solver.py
+    optaplanner_solver.py (Java bridge or 
+                           Python-OptaPy wrapper)
+  models/
+    roster_input.py (Pydantic input schemas)
+    roster_output.py (Pydantic output schemas)
+  constraints/
+    hard_constraints.py
+    soft_constraints.py
+  utils/
+    fairness_calculator.py
+    cost_estimator.py
+    conflict_detector.py
+
+FASTAPI ENDPOINTS:
+
+POST /optimizer/solve
+  Input: RosterSolveRequest (see schema below)
+  Output: RosterSolution
+  Description: Main entry point — auto-selects solver + runs
+
+POST /optimizer/solve/ortools
+  Input: RosterSolveRequest
+  Output: RosterSolution
+  Description: Force OR-Tools solver
+
+POST /optimizer/solve/pulp
+  Input: RosterSolveRequest
+  Output: RosterSolution
+  Description: Force PuLP solver
+
+POST /optimizer/solve/optaplanner
+  Input: RosterSolveRequest
+  Output: RosterSolution
+  Description: Force OptaPlanner solver
+
+GET /optimizer/status/{run_id}
+  Output: RunStatus (for async long-running jobs)
+
+POST /optimizer/validate
+  Input: RosterSolution
+  Output: ValidationResult (conflicts + warnings)
+
+GET /optimizer/health
+  Output: {status, solvers_available, last_run}
+
+POST /optimizer/compare
+  Input: {solution_a: RosterSolution, solution_b: RosterSolution}
+  Output: ComparisonResult (quality metrics side by side)
+
+───────────────────────────────────────────────────────────────────
+INPUT SCHEMA (RosterSolveRequest):
+───────────────────────────────────────────────────────────────────
+
+{
+  "metadata": {
+    "org_id": int,
+    "branch_ids": [int],          // single or multiple branches
+    "period_from": "YYYY-MM-DD",
+    "period_to": "YYYY-MM-DD",
+    "solver_config": {
+      "override": "auto|ortools|pulp|optaplanner",
+      "time_limit_seconds": 60,
+      "quality_vs_speed": "balanced"
+    }
+  },
+  
+  "staff": [
+    {
+      "staff_id": int,
+      "branch_id": int,
+      "department_id": int,
+      "role_type": "senior_nurse|staff_nurse|...",
+      "grade": "Grade1|Grade2|...",
+      "employment_type": "permanent|contractual|...",
+      "eligible_shift_codes": ["M","A","N","LD","LN"],
+      "max_shifts_per_week": 5,
+      "max_hours_per_week": 48,
+      "max_night_shifts_per_month": 10,
+      "max_ot_hours_per_month": 50,
+      "certification_ids": [int],
+      "night_shift_restricted": false,
+      "is_pregnant": false,
+      "can_cross_branch": false,
+      
+      // Unavailability (from leave module)
+      "unavailable_dates": ["2026-01-05","2026-01-06"],
+      
+      // History (for fairness)
+      "night_shifts_last_3_months": 8,
+      "weekend_shifts_last_3_months": 6,
+      "last_shift_end_datetime": "2025-12-31T22:00:00",
+      
+      // Fatigue (from Stage 13)
+      "current_fatigue_score": 45,
+      
+      // Preferences
+      "preferred_shift_type": "morning",
+      "preferred_off_dates": ["2026-01-15","2026-01-22"],
+      "avoid_shift_type": null
+    }
+  ],
+  
+  "departments": [
+    {
+      "department_id": int,
+      "branch_id": int,
+      "department_name": "ICU",
+      "never_leave_unstaffed": true,
+      
+      "shift_requirements": [
+        {
+          "shift_code": "N",
+          "shift_start": "22:00",
+          "shift_end": "06:00",
+          "minimum_staff": 3,
+          "optimal_staff": 4,
+          "maximum_staff": 6,
+          
+          "skill_mix": [
+            {
+              "role_type": "senior_nurse",
+              "minimum_count": 1,
+              "grade_minimum": "Grade2",
+              "certification_ids": [1,3],  // BLS + ACLS
+              "is_mandatory": true
+            },
+            {
+              "role_type": "staff_nurse",
+              "minimum_count": 2,
+              "certification_ids": [1],  // BLS only
+              "is_mandatory": true
+            },
+            {
+              "role_type": "resident_doctor",
+              "minimum_count": 1,
+              "is_mandatory": true
+            }
+          ],
+          
+          "applies_to_days": [0,1,2,3,4,5,6],
+          "applies_to_holidays": true
+        }
+      ]
+    }
+  ],
+  
+  "shifts": [
+    {
+      "shift_code": "M",
+      "shift_name": "Morning",
+      "start_time": "08:00",
+      "end_time": "16:00",
+      "duration_hours": 8,
+      "is_night_shift": false,
+      "is_working_shift": true,
+      "night_allowance": 0,
+      "weekend_allowance": 150,
+      "holiday_allowance": 300
+    }
+  ],
+  
+  "holidays": ["2026-01-26","2026-01-14"],
+  "weekend_days": [0,6],
+  
+  "constraints": {
+    "hard": {
+      "min_rest_hours_between_shifts": 12,
+      "max_consecutive_night_shifts": 3,
+      "max_consecutive_working_days": 7,
+      "enforce_leave_blocks": true,
+      "enforce_certification_requirements": true,
+      "enforce_pregnancy_night_restriction": true,
+      "enforce_female_solo_night_restriction": true,
+      "enforce_max_ot_hours": true,
+      "enforce_weekly_off": true
+    },
+    "soft": {
+      "weight_night_fairness": 10,
+      "weight_weekend_fairness": 8,
+      "weight_preference_fulfillment": 6,
+      "weight_minimize_ot": 9,
+      "weight_minimize_fatigue": 7,
+      "weight_consecutive_same_shift": 4,
+      "weight_workload_balance": 5
+    }
+  },
+  
+  // Multi-branch specific (OptaPlanner)
+  "multi_branch_config": {
+    "enabled": false,
+    "shared_staff_ids": [int],       // cross-branch eligible staff
+    "inter_branch_cost_multiplier": 1.2,
+    "cross_branch_requires_approval": true,
+    "prioritize_home_branch": true
+  }
+}
+
+───────────────────────────────────────────────────────────────────
+OUTPUT SCHEMA (RosterSolution):
+───────────────────────────────────────────────────────────────────
+
+{
+  "run_id": "uuid",
+  "solver_used": "ortools|pulp|optaplanner",
+  "solver_selection_reason": "Multi-branch with 600 staff",
+  "status": "OPTIMAL|FEASIBLE|INFEASIBLE|TIMEOUT",
+  "duration_ms": 4500,
+  
+  "scores": {
+    "hard_score": 0,           // 0 = no hard constraint violations
+    "soft_score": -1250,       // less negative = better quality
+    "feasible": true,
+    "solution_quality_percent": 87.5
+  },
+  
+  "assignments": [
+    {
+      "staff_id": int,
+      "branch_id": int,
+      "department_id": int,
+      "date": "2026-01-01",
+      "shift_code": "M",
+      "is_cross_branch": false,
+      "is_ot": false,
+      "assignment_reason": "auto_generated"
+    }
+  ],
+  
+  "conflicts": [
+    {
+      "type": "SKILL_MIX_VIOLATION",
+      "severity": "red|amber",
+      "department_id": int,
+      "date": "2026-01-05",
+      "shift_code": "N",
+      "description": "ICU night shift missing 1 ACLS-certified nurse",
+      "suggestion": "Staff IDs [12, 45] are ACLS certified and available"
+    }
+  ],
+  
+  "statistics": {
+    "total_assignments": 450,
+    "total_off_days": 120,
+    "ot_shifts": 8,
+    "cross_branch_assignments": 3,
+    "preference_fulfillment_percent": 74.2,
+    "night_shift_std_deviation": 1.2,
+    "weekend_shift_std_deviation": 0.8,
+    "estimated_roster_cost": 285000.00,
+    "estimated_ot_cost": 12500.00,
+    "fairness_index": 92.3
+  },
+  
+  "per_staff_summary": [
+    {
+      "staff_id": int,
+      "total_shifts": 22,
+      "morning_shifts": 10,
+      "afternoon_shifts": 8,
+      "night_shifts": 4,
+      "off_days": 9,
+      "ot_hours": 0,
+      "estimated_allowances": 600.00,
+      "preferences_met": 2,
+      "preferences_total": 3,
+      "fatigue_score_end_of_period": 38
+    }
+  ]
+}
+
+───────────────────────────────────────────────────────────────────
+SOLVER IMPLEMENTATIONS:
+───────────────────────────────────────────────────────────────────
+
+### A: PuLP Solver (pulp_solver.py)
+USE CASE: Small independent hospital 
+          (<100 staff, <5 departments, single branch)
+APPROACH: Mixed Integer Linear Programming (MILP)
+
+```python
+# Core logic (pulp_solver.py)
+import pulp
+from models.roster_input import RosterSolveRequest
+from models.roster_output import RosterSolution
+
+def solve_with_pulp(request: RosterSolveRequest) -> RosterSolution:
+    
+    prob = pulp.LpProblem("HospitalRoster", pulp.LpMinimize)
+    
+    # Decision variables
+    # x[staff][date][shift] = 1 if staff works that shift
+    x = {}
+    for staff in request.staff:
+        for date in date_range:
+            for shift in eligible_shifts(staff):
+                x[staff.id, date, shift.code] = pulp.LpVariable(
+                    f"x_{staff.id}_{date}_{shift.code}", 
+                    cat='Binary'
+                )
+    
+    # OBJECTIVE: minimize weighted cost
+    prob += (
+        # Minimize OT
+        weight_ot * pulp.lpSum(ot_vars) +
+        # Maximize preference fulfillment (minimize negative)
+        -weight_pref * pulp.lpSum(pref_vars) +
+        # Minimize night shift imbalance
+        weight_night_fairness * pulp.lpSum(night_deviation_vars) +
+        # Minimize weekend imbalance
+        weight_weekend * pulp.lpSum(weekend_deviation_vars)
+    )
+    
+    # HARD CONSTRAINTS:
+    
+    # 1. Minimum staffing per shift
+    for dept, date, shift in dept_shift_combos:
+        prob += (
+            pulp.lpSum(x[s.id, date, shift] 
+                      for s in eligible_staff(dept, shift))
+            >= dept.get_min_staff(shift)
+        )
+    
+    # 2. Maximum one shift per staff per day
+    for staff in request.staff:
+        for date in date_range:
+            prob += (
+                pulp.lpSum(x[staff.id, date, s] 
+                          for s in all_shifts)
+                <= 1
+            )
+    
+    # 3. Rest gap (12 hours)
+    for staff in request.staff:
+        for date in date_range[:-1]:
+            for night_shift in night_shifts:
+                for morning_shift in morning_shifts:
+                    prob += (
+                        x[staff.id, date, night_shift] +
+                        x[staff.id, date+1, morning_shift]
+                        <= 1
+                    )
+    
+    # 4. Leave blocks
+    for staff in request.staff:
+        for date in staff.unavailable_dates:
+            for shift in all_working_shifts:
+                prob += x[staff.id, date, shift] == 0
+    
+    # 5. Max consecutive nights
+    for staff in request.staff:
+        for window_start in date_range:
+            window = [window_start + i for i in range(4)]
+            prob += (
+                pulp.lpSum(x[staff.id, d, 'N'] 
+                          for d in window)
+                <= request.constraints.hard
+                         .max_consecutive_night_shifts
+            )
+    
+    # 6. Weekly off (at least 1 OFF per 7 days)
+    for staff in request.staff:
+        for week_start in weekly_windows:
+            week = [week_start + i for i in range(7)]
+            prob += (
+                pulp.lpSum(x[staff.id, d, s]
+                          for d in week 
+                          for s in working_shifts)
+                <= 6  # max 6 working days per 7
+            )
+    
+    # 7. Certification requirements
+    for dept, shift in cert_required_slots:
+        for cert_id in shift.required_certs:
+            prob += (
+                pulp.lpSum(x[s.id, date, shift.code]
+                          for s in certified_staff(cert_id)
+                          for date in date_range
+                          if dept_match(s, dept))
+                >= min_cert_staff_required
+            )
+    
+    # SOLVE
+    solver = pulp.getSolver(
+        request.solver_config.pulp_solver,  # CBC default
+        timeLimit=request.solver_config.pulp_time_limit_seconds,
+        msg=0
+    )
+    prob.solve(solver)
+    
+    return build_solution(x, prob.status, request)
+```
+
+### B: OR-Tools Solver (ortools_solver.py)
+USE CASE: Mid to large single hospital
+          (100-500 staff, 5+ departments, single branch)
+APPROACH: CP-SAT (Constraint Programming - Satisfiability)
+
+```python
+# Core logic (ortools_solver.py)
+from ortools.sat.python import cp_model
+from models.roster_input import RosterSolveRequest
+from models.roster_output import RosterSolution
+
+def solve_with_ortools(request: RosterSolveRequest) -> RosterSolution:
+    
+    model = cp_model.CpModel()
+    
+    # Decision variables
+    shifts = {}
+    for staff in request.staff:
+        for day_idx, date in enumerate(date_range):
+            for shift in request.shifts:
+                shifts[(staff.id, day_idx, shift.code)] = \
+                    model.NewBoolVar(
+                        f's_{staff.id}_{day_idx}_{shift.code}'
+                    )
+    
+    # ── HARD CONSTRAINTS ──────────────────────────────────────
+    
+    # 1. Each staff works at most one shift per day
+    for staff in request.staff:
+        for day_idx in range(num_days):
+            model.AddAtMostOne(
+                shifts[(staff.id, day_idx, s.code)]
+                for s in working_shifts
+            )
+    
+    # 2. Minimum staffing per department per shift
+    for dept in request.departments:
+        for shift_req in dept.shift_requirements:
+            for day_idx, date in enumerate(date_range):
+                if shift_req.applies_to_day(date):
+                    eligible = [
+                        s for s in request.staff
+                        if s.department_id == dept.department_id
+                        and shift_req.shift_code in s.eligible_shift_codes
+                    ]
+                    model.Add(
+                        sum(shifts[(s.id, day_idx, 
+                                   shift_req.shift_code)]
+                            for s in eligible)
+                        >= shift_req.minimum_staff
+                    )
+    
+    # 3. 12-hour rest gap constraint
+    for staff in request.staff:
+        for day_idx in range(num_days - 1):
+            # Night shift today → cannot work morning tomorrow
+            model.AddImplication(
+                shifts[(staff.id, day_idx, 'N')],
+                shifts[(staff.id, day_idx+1, 'M')].Not()
+            )
+            model.AddImplication(
+                shifts[(staff.id, day_idx, 'N')],
+                shifts[(staff.id, day_idx+1, 'A')].Not()
+            )
+            # Long night → cannot work anything next morning
+            model.AddImplication(
+                shifts[(staff.id, day_idx, 'LN')],
+                shifts[(staff.id, day_idx+1, 'M')].Not()
+            )
+    
+    # 4. Leave blocks
+    for staff in request.staff:
+        for unavail_date in staff.unavailable_dates:
+            day_idx = date_to_index(unavail_date)
+            for shift in working_shifts:
+                model.Add(
+                    shifts[(staff.id, day_idx, 
+                            shift.code)] == 0
+                )
+    
+    # 5. Max consecutive night shifts
+    for staff in request.staff:
+        max_consec = request.constraints.hard\
+                             .max_consecutive_night_shifts
+        for day_idx in range(num_days - max_consec):
+            window = range(day_idx, day_idx + max_consec + 1)
+            model.Add(
+                sum(shifts[(staff.id, d, 'N')] 
+                    for d in window)
+                <= max_consec
+            )
+    
+    # 6. Pregnancy restriction (night shifts)
+    for staff in request.staff:
+        if staff.is_pregnant or staff.night_shift_restricted:
+            for day_idx in range(num_days):
+                for night_code in ['N', 'LN']:
+                    model.Add(
+                        shifts[(staff.id, day_idx, night_code)]
+                        == 0
+                    )
+    
+    # 7. Certification requirements (skill mix)
+    for dept in request.departments:
+        for shift_req in dept.shift_requirements:
+            for mix in shift_req.skill_mix:
+                if mix.is_mandatory:
+                    for day_idx, date in enumerate(date_range):
+                        cert_eligible = [
+                            s for s in request.staff
+                            if s.department_id == dept.department_id
+                            and mix.role_type in s.role_types
+                            and all(c in s.certification_ids 
+                                   for c in mix.certification_ids)
+                        ]
+                        model.Add(
+                            sum(shifts[(s.id, day_idx, 
+                                       shift_req.shift_code)]
+                                for s in cert_eligible)
+                            >= mix.minimum_count
+                        )
+    
+    # 8. Weekly off (at least 1 day off per 7 days)
+    for staff in request.staff:
+        for week_start in range(0, num_days - 6):
+            model.Add(
+                sum(shifts[(staff.id, day_idx, s.code)]
+                    for day_idx in range(week_start, week_start+7)
+                    for s in working_shifts)
+                <= 6
+            )
+    
+    # ── SOFT CONSTRAINTS (minimize objective) ─────────────────
+    
+    penalties = []
+    
+    # Fairness: minimize std deviation of night shifts
+    for staff in request.staff:
+        night_count = sum(
+            shifts[(staff.id, d, 'N')]
+            for d in range(num_days)
+        )
+        deviation = model.NewIntVar(-20, 20, f'dev_night_{staff.id}')
+        model.Add(deviation == night_count - avg_night_shifts)
+        abs_dev = model.NewIntVar(0, 20, f'abs_dev_{staff.id}')
+        model.AddAbsEquality(abs_dev, deviation)
+        penalties.append(
+            request.constraints.soft.weight_night_fairness * abs_dev
+        )
+    
+    # Preferences
+    for staff in request.staff:
+        for pref_date in staff.preferred_off_dates:
+            day_idx = date_to_index(pref_date)
+            # Penalize if staff works on preferred off date
+            worked = sum(
+                shifts[(staff.id, day_idx, s.code)]
+                for s in working_shifts
+            )
+            penalties.append(
+                request.constraints.soft.weight_preference_fulfillment
+                * worked
+            )
+    
+    # Minimize OT
+    for staff in request.staff:
+        weekly_hours = []
+        for week_start in range(0, num_days, 7):
+            hours = sum(
+                shifts[(staff.id, d, s.code)] * s.duration_hours
+                for d in range(week_start, 
+                               min(week_start+7, num_days))
+                for s in request.shifts
+                if s.is_working_shift
+            )
+            ot_hours = model.NewIntVar(0, 50, 
+                                       f'ot_{staff.id}_{week_start}')
+            model.AddMaxEquality(ot_hours, [hours - 48, 0])
+            penalties.append(
+                request.constraints.soft.weight_minimize_ot * ot_hours
+            )
+    
+    # Fatigue score impact
+    for staff in request.staff:
+        if staff.current_fatigue_score > 60:
+            for day_idx in range(num_days):
+                for night_code in ['N', 'LN']:
+                    penalties.append(
+                        request.constraints.soft.weight_minimize_fatigue
+                        * shifts[(staff.id, day_idx, night_code)]
+                        * (staff.current_fatigue_score // 10)
+                    )
+    
+    model.Minimize(sum(penalties))
+    
+    # SOLVE
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = \
+        request.solver_config.ortools_time_limit_seconds
+    solver.parameters.num_workers = \
+        request.solver_config.ortools_num_workers
+    
+    status = solver.Solve(model)
+    
+    return build_solution(shifts, solver, status, request)
+```
+
+### C: OptaPlanner / OptaPy Solver (optaplanner_solver.py)
+USE CASE: Multi-branch hospital network
+          (500+ staff, multiple branches, cross-branch sharing)
+APPROACH: Metaheuristic (Tabu Search + Simulated Annealing)
+          via OptaPy (Python wrapper for OptaPlanner)
+
+```python
+# Core logic (optaplanner_solver.py)
+# Uses optapy library: pip install optapy
+
+import optapy
+from optapy import solver_factory_create
+from optapy.types import HardSoftScore
+from optapy.score import SimpleScore
+import optapy.config
+from models.roster_input import RosterSolveRequest
+
+@optapy.planning_entity
+class ShiftAssignment:
+    def __init__(self, staff_id, date, shift_code, branch_id):
+        self.staff_id = staff_id
+        self.date = date
+        self.shift_code = shift_code
+        self.branch_id = branch_id
+        self.is_cross_branch = False
+    
+    @optapy.planning_variable(
+        StaffMember, 
+        value_range_provider_refs=["staffRange"]
+    )
+    def get_staff(self):
+        return self.staff
+    
+    def set_staff(self, staff):
+        self.staff = staff
+
+@optapy.planning_solution
+class RosterSolution:
+    def __init__(self, staff_list, assignments, score=None):
+        self.staff_list = staff_list
+        self.assignments = assignments
+        self.score = score
+    
+    @optapy.planning_entity_collection_property(ShiftAssignment)
+    def get_assignments(self):
+        return self.assignments
+    
+    @optapy.value_range_provider("staffRange")
+    def get_staff_range(self):
+        return self.staff_list
+    
+    @optapy.planning_score(HardSoftScore)
+    def get_score(self):
+        return self.score
+    
+    def set_score(self, score):
+        self.score = score
+
+# Constraint provider
+@optapy.constraint_provider
+def define_constraints(constraint_factory):
+    return [
+        # ── HARD CONSTRAINTS ──────────────────────────────────
+        
+        # H1: Minimum staffing per shift per department per branch
+        constraint_factory
+            .for_each_including_null_vars(ShiftAssignment)
+            .group_by(lambda a: (a.branch_id, 
+                                  a.department_id, 
+                                  a.date, 
+                                  a.shift_code),
+                      count())
+            .filter(lambda key, count: 
+                    count < get_min_staff(key))
+            .penalize("Min staffing violated",
+                      HardSoftScore.ONE_HARD,
+                      lambda key, count: 
+                      get_min_staff(key) - count),
+        
+        # H2: No double-booking (staff in 2 shifts same day)
+        constraint_factory
+            .for_each_unique_pair(
+                ShiftAssignment,
+                Joiners.equal(lambda a: (a.staff_id, a.date))
+            )
+            .penalize("Double booked",
+                      HardSoftScore.ONE_HARD),
+        
+        # H3: 12-hour rest gap
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .join(ShiftAssignment,
+                  Joiners.equal(lambda a: a.staff_id),
+                  Joiners.filtering(
+                      lambda a, b: 
+                      end_time(a) + timedelta(hours=12) > 
+                      start_time(b) and a != b
+                  ))
+            .penalize("Rest gap violated",
+                      HardSoftScore.ONE_HARD),
+        
+        # H4: Certification requirement
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: 
+                    not has_required_cert(a.staff_id,
+                                          a.department_id,
+                                          a.shift_code))
+            .penalize("Certification missing",
+                      HardSoftScore.ONE_HARD),
+        
+        # H5: Multi-branch — staff cannot be at two branches 
+        #     on same day
+        constraint_factory
+            .for_each_unique_pair(
+                ShiftAssignment,
+                Joiners.equal(lambda a: (a.staff_id, a.date)),
+                Joiners.filtering(
+                    lambda a, b: a.branch_id != b.branch_id
+                )
+            )
+            .penalize("Cross-branch conflict",
+                      HardSoftScore.ONE_HARD),
+        
+        # H6: Leave blocks
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: 
+                    is_on_leave(a.staff_id, a.date))
+            .penalize("Scheduled on leave",
+                      HardSoftScore.ONE_HARD),
+        
+        # ── SOFT CONSTRAINTS ──────────────────────────────────
+        
+        # S1: Prefer home branch assignment
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: a.is_cross_branch)
+            .penalize("Cross-branch penalty",
+                      HardSoftScore.of_soft(
+                          config.inter_branch_cost_multiplier
+                      )),
+        
+        # S2: Night shift fairness across all branches
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: a.shift_code in ['N','LN'])
+            .group_by(lambda a: a.staff_id, count())
+            .filter(lambda staff_id, count:
+                    count > avg_nights + 2)
+            .penalize("Night shift imbalance",
+                      HardSoftScore.ONE_SOFT,
+                      lambda staff_id, count: count - avg_nights),
+        
+        # S3: Preference fulfillment
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: 
+                    a.date in get_preferred_off(a.staff_id)
+                    and a.shift_code != 'OFF')
+            .penalize("Preference violated",
+                      HardSoftScore.ONE_SOFT),
+        
+        # S4: Fatigue-aware (high fatigue staff → avoid nights)
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: 
+                    get_fatigue_score(a.staff_id) > 70
+                    and a.shift_code in ['N','LN'])
+            .penalize("Fatigued staff on night shift",
+                      HardSoftScore.ONE_SOFT,
+                      lambda a: 
+                      get_fatigue_score(a.staff_id) // 10),
+        
+        # S5: OT minimization
+        constraint_factory
+            .for_each(ShiftAssignment)
+            .filter(lambda a: is_overtime(a.staff_id, a.date))
+            .penalize("Overtime",
+                      HardSoftScore.ONE_SOFT,
+                      lambda a: get_ot_hours(a.staff_id, a.date)),
+    ]
+
+def solve_with_optaplanner(request: RosterSolveRequest):
+    config = optapy.config.SolverConfig()\
+        .withEntityClasses(ShiftAssignment)\
+        .withSolutionClass(RosterSolution)\
+        .withConstraintProviderClass(define_constraints)\
+        .withTerminationSpentLimit(
+            timedelta(seconds=
+                request.solver_config.optaplanner_time_limit_seconds)
+        )
+    
+    # Enable nearby selection for large multi-branch problems
+    if request.solver_config.optaplanner_nearby_selection_enabled:
+        config = config.withNearbySelectionEnabled()
+    
+    # Multi-thread solving
+    if request.solver_config.optaplanner_move_thread_count != 1:
+        config = config.withMoveThreadCount("AUTO")
+    
+    solver_factory = solver_factory_create(config)
+    solver = solver_factory.buildSolver()
+    
+    problem = build_problem(request)
+    solution = solver.solve(problem)
+    
+    return build_output(solution, request)
+```
+
+───────────────────────────────────────────────────────────────────
+SOLVER AUTO-SELECTOR (solver_selector.py):
+───────────────────────────────────────────────────────────────────
+
+```python
+from enum import Enum
+
+class SolverType(Enum):
+    PULP = "pulp"
+    ORTOOLS = "ortools"
+    OPTAPLANNER = "optaplanner"
+
+def auto_select_solver(request: RosterSolveRequest,
+                       config: OptimizationEngineConfig) -> SolverType:
+    
+    # Manual override takes priority
+    if config.solver_override != "auto":
+        return SolverType(config.solver_override)
+    
+    staff_count = len(request.staff)
+    branch_count = len(set(s.branch_id for s in request.staff))
+    dept_count = len(request.departments)
+    is_multi_branch = request.multi_branch_config.enabled
+    
+    # RULE 1: Multi-branch + large scale → OptaPlanner
+    if (is_multi_branch 
+        and branch_count >= 3 
+        and staff_count >= 500):
+        return SolverType.OPTAPLANNER, (
+            f"Multi-branch ({branch_count} branches) with "
+            f"{staff_count} staff — using OptaPlanner "
+            f"(enterprise metaheuristic solver)"
+        )
+    
+    # RULE 2: Multi-branch smaller OR large single → OR-Tools
+    if (is_multi_branch 
+        or staff_count >= 100 
+        or dept_count >= 5):
+        return SolverType.ORTOOLS, (
+            f"{staff_count} staff across {dept_count} departments"
+            f"{'(multi-branch)' if is_multi_branch else ''}"
+            f" — using OR-Tools CP-SAT solver"
+        )
+    
+    # RULE 3: Small independent hospital → PuLP
+    return SolverType.PULP, (
+        f"Small hospital: {staff_count} staff, "
+        f"{dept_count} departments, single branch "
+        f"— using PuLP MILP solver"
+    )
+
+def get_solver_capabilities():
+    return {
+        "pulp": {
+            "max_staff_recommended": 100,
+            "max_branches": 1,
+            "avg_solve_time": "10-30 seconds",
+            "solution_type": "Optimal (MILP)",
+            "complexity": "Low",
+            "python_package": "pulp",
+            "pros": "Exact optimal solution, simple setup",
+            "cons": "Slow for large problems"
+        },
+        "ortools": {
+            "max_staff_recommended": 500,
+            "max_branches": 3,
+            "avg_solve_time": "15-60 seconds",
+            "solution_type": "Near-optimal (CP-SAT)",
+            "complexity": "Medium",
+            "python_package": "ortools",
+            "pros": "Fast, highly scalable, great for complex constraints",
+            "cons": "May not be globally optimal (time-limited)"
+        },
+        "optaplanner": {
+            "max_staff_recommended": 10000,
+            "max_branches": "unlimited",
+            "avg_solve_time": "60-300 seconds",
+            "solution_type": "Best-found (metaheuristic)",
+            "complexity": "High",
+            "python_package": "optapy",
+            "pros": "Best for very large multi-branch, highly configurable",
+            "cons": "Longer setup, longer solve time, needs more memory"
+        }
+    }
+```
+
+───────────────────────────────────────────────────────────────────
+NODE.JS INTEGRATION:
+───────────────────────────────────────────────────────────────────
+
+// In roster generation service (Node.js)
+async function generateRoster(periodId, departmentId, triggeredBy) {
+  
+  // 1. Build input payload from DB
+  const input = await buildRosterSolveRequest(
+    periodId, departmentId
+  );
+  
+  // 2. Call Python optimizer microservice
+  const response = await axios.post(
+    'http://localhost:8001/optimizer/solve',
+    input,
+    { timeout: 300000 } // 5 min timeout
+  );
+  
+  const solution = response.data;
+  
+  // 3. Log which solver was used
+  await OptimizationRunHistory.create({
+    period_id: periodId,
+    solver_selected: solution.solver_used,
+    solver_selection_reason: solution.solver_selection_reason,
+    hard_score: solution.scores.hard_score,
+    soft_score: solution.scores.soft_score,
+    duration_ms: solution.duration_ms,
+    red_conflicts_in_solution: 
+      solution.conflicts.filter(c => c.severity === 'red').length,
+    triggered_by: triggeredBy
+  });
+  
+  // 4. Save assignments to roster_assignments table
+  await saveRosterAssignments(solution.assignments, periodId);
+  
+  // 5. Save conflicts to roster_conflicts table
+  await saveRosterConflicts(solution.conflicts, periodId);
+  
+  // 6. Return to frontend with solver info
+  return {
+    success: true,
+    solver_used: solution.solver_used,
+    solver_reason: solution.solver_selection_reason,
+    quality_score: solution.scores.solution_quality_percent,
+    conflicts: solution.conflicts,
+    statistics: solution.statistics
+  };
+}
+
+UI — SOLVER SELECTION DISPLAY:
+  After generation completes:
+  Shows info card:
+  ┌─────────────────────────────────────────────┐
+  │ 🧠 Optimization Engine                      │
+  │ Solver Used: OR-Tools CP-SAT                │
+  │ Reason: 340 staff, 8 departments            │
+  │ Solve Time: 18.4 seconds                    │
+  │ Solution Quality: 91.2%                     │
+  │ Hard Constraints Violated: 0 ✅             │
+  │ Soft Score: -842 (lower = more optimized)   │
+  │ OT Shifts: 3 | Cross-Branch: 0              │
+  │ [View Details] [Re-run with different solver]│
+  └─────────────────────────────────────────────┘
+  
+  "Re-run with different solver" button:
+  Dropdown: OR-Tools | PuLP | OptaPlanner
+  Shows side-by-side comparison of results
+  Manager selects which solution to use
+
+REQUIREMENTS:
+  Python packages: pip install ortools pulp optapy fastapi uvicorn
+  Node.js: npm install axios
+  Start optimizer service: uvicorn main:app --port 8001
+  Auto-start with Node.js server (use concurrently or PM2)
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 12: Locum / Bank Staff Management
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- locum_pool_types (id, org_id,
+  pool_type: internal_bank | agency | freelance | retired_rehire,
+  pool_name varchar,
+  billing_model: hourly | daily | per_shift | agency_invoice,
+  standard_hourly_rate: decimal nullable,
+  standard_shift_rate: decimal nullable,
+  markup_percent: decimal nullable (agency markup),
+  is_active: bool)
+
+- locum_staff (id, org_id,
+  locum_number AUTO (format: LOC/BRANCH/NNNN),
+  pool_type_id FK → locum_pool_types,
+  agency_id FK → locum_agencies nullable,
+  
+  first_name, last_name,
+  date_of_birth, gender,
+  phone, alternate_phone, email,
+  address, city, state, pincode,
+  
+  role_type: same enum as staff_roster_profile.role_type,
+  grade varchar,
+  speciality varchar nullable,
+  years_experience: int,
+  
+  -- Credentials (hard block if not verified)
+  registration_number varchar,
+  registration_body: NMC | MCI | INC | state_council | other,
+  registration_valid_upto date,
+  registration_document_url varchar,
+  
+  license_number varchar nullable,
+  license_valid_upto date nullable,
+  
+  -- Certifications (same as permanent staff)
+  certification_ids JSON,
+  
+  -- Induction
+  induction_completed: bool,
+  induction_date date nullable,
+  induction_completed_by FK → users nullable,
+  induction_document_url nullable,
+  
+  -- Competency assessment
+  competency_assessed: bool,
+  competency_assessment_date date nullable,
+  competency_score: decimal nullable,
+  competency_assessor FK → users nullable,
+  competency_document_url nullable,
+  
+  -- Verification gate (hard block)
+  credentials_verified: bool,
+  credentials_verified_by FK → users nullable,
+  credentials_verified_at nullable,
+  
+  -- Eligible departments
+  eligible_department_ids JSON,
+  eligible_branch_ids JSON,
+  eligible_shift_codes JSON,
+  
+  -- Availability
+  availability_type: 
+    always_available | on_request | specific_days,
+  available_days JSON nullable,
+  notice_required_hours: int (default 2),
+  max_shifts_per_month: int nullable,
+  
+  -- Performance
+  total_shifts_completed: int,
+  total_no_shows: int,
+  avg_rating: decimal nullable,
+  blacklisted: bool,
+  blacklist_reason text nullable,
+  
+  -- Rates
+  agreed_hourly_rate: decimal nullable,
+  agreed_shift_rate: decimal nullable,
+  
+  is_active: bool, created_by, created_at)
+
+- locum_agencies (id, org_id,
+  agency_name,
+  contact_person, phone, email,
+  address, city,
+  empanelment_date date,
+  empanelment_document_url,
+  
+  specialities_supplied JSON,
+  sla_response_hours: int (how fast they fill request),
+  
+  standard_markup_percent: decimal,
+  payment_terms_days: int,
+  
+  performance_rating: decimal,
+  total_requests_sent: int,
+  total_requests_fulfilled: int,
+  fulfillment_rate_percent: decimal,
+  
+  is_active: bool)
+
+- locum_requests (id, org_id, branch_id,
+  request_number AUTO (format: LRQ/YYYY/BRANCH/NNNN),
+  
+  trigger_type: absent_replacement | planned_shortage |
+                extra_coverage | special_event | other,
+  
+  -- Linked to absence
+  absent_staff_id FK nullable,
+  absence_record_id FK nullable,
+  
+  -- Requirement
+  department_id FK,
+  role_type required,
+  grade_minimum varchar nullable,
+  certification_ids_required JSON,
+  shift_id FK → shift_master,
+  required_date date,
+  
+  -- Escalation cascade
+  step1_internal_bank_sent_at nullable,
+  step1_response_deadline nullable,
+  step1_filled: bool,
+  
+  step2_agency_sent_at nullable,
+  step2_agency_id FK nullable,
+  step2_response_deadline nullable,
+  step2_filled: bool,
+  
+  step3_alternate_agency_sent_at nullable,
+  step3_alternate_agency_id FK nullable,
+  step3_filled: bool,
+  
+  -- Assignment
+  assigned_locum_id FK → locum_staff nullable,
+  assigned_at nullable,
+  assigned_by FK → users nullable,
+  
+  roster_assignment_id FK nullable,
+  
+  -- Cost
+  shift_rate: decimal nullable,
+  agency_invoice_id FK nullable,
+  
+  urgency: routine | urgent | emergency,
+  status: open | sent_to_bank | sent_to_agency |
+          filled | unfilled | cancelled,
+  
+  unfilled_reason text nullable,
+  escalation_level: 0 | 1 | 2 | 3,
+  
+  created_by, created_at)
+
+- open_shift_board (id, org_id, branch_id,
+  shift_id FK → shift_master,
+  department_id FK,
+  required_date date,
+  
+  role_type_required varchar,
+  certification_ids_required JSON,
+  minimum_grade varchar nullable,
+  
+  posted_at,
+  posted_by FK → users,
+  expiry_at,
+  
+  -- Responses
+  responses JSON: [
+    {locum_id, responded_at, 
+     status: interested | declined | selected | rejected}
+  ],
+  
+  filled_by_locum_id FK → locum_staff nullable,
+  filled_at nullable,
+  
+  broadcast_channels JSON: [internal_bank | agency_A | agency_B],
+  
+  status: open | filled | expired | cancelled)
+
+- locum_shift_ratings (id, locum_id FK,
+  roster_assignment_id FK,
+  rated_by FK → users,
+  rating: 1 | 2 | 3 | 4 | 5,
+  punctuality: 1|2|3|4|5,
+  clinical_competency: 1|2|3|4|5,
+  team_communication: 1|2|3|4|5,
+  comments text nullable,
+  would_rebook: bool,
+  created_at)
+
+WORKFLOW:
+
+LOCUM BOOKING CASCADE:
+
+TRIGGER: Staff absent (from Stage 5 absent detection)
+         OR planned gap identified in roster
+
+STEP 1 — INTERNAL BANK BROADCAST (0 mins):
+  System immediately posts to open_shift_board:
+  
+  All internal bank staff who:
+    Match role + certification requirements
+    Are available on required date
+    Not at their max_shifts_per_month
+    Not blacklisted
+    Credentials verified + induction done
+  
+  Receive notification:
+  "📢 OPEN SHIFT AVAILABLE
+   Department: [ICU] | Date: [Today/Tomorrow]
+   Shift: [Night 22:00–06:00]
+   Rate: ₹[amount]
+   Respond by: [time — 30 mins from now]
+   [I'm Available] [Not Available]"
+  
+  First available internal bank staff who accepts → assigned
+  roster_assignment created (locum type)
+  
+STEP 2 — AGENCY ESCALATION (30 mins, if no internal response):
+  step1_filled = false AND deadline passed:
+  
+  Auto-escalate to empanelled agency:
+  POST agency's API or email/WhatsApp:
+  "URGENT STAFFING REQUEST
+   Role: Staff Nurse (BLS certified)
+   Department: ICU, [Hospital Name]
+   Shift: Night, [Date]
+   Credential requirements: [list]
+   Please confirm within 30 minutes
+   Reference: LRQ/2026/01/0042"
+  
+  Agency responds with locum name + credentials
+  HR verifies credentials on file
+  Assigns to roster
+
+STEP 3 — ALTERNATE AGENCY (60 mins, if primary agency fails):
+  Escalate to backup agency
+  Alert to: dept head + HR manager
+  "Unable to find locum cover after 60 minutes.
+   Department head intervention required."
+
+UNFILLED SHIFT:
+  If all steps exhausted with no locum:
+  Alert to: dept head + nursing superintendent + medical director
+  "CRITICAL: [ICU Night Shift] on [date] UNFILLED.
+   Manual escalation required immediately."
+  
+  Options shown:
+  1. Extend current shift staff (voluntary OT)
+  2. Recall off-duty permanent staff (Stage 5 replacement)
+  3. Temporary skeleton staffing with cross-dept redeployment
+
+CREDENTIAL VERIFICATION GATE (hard block):
+  Before any locum assignment:
+  credentials_verified = true AND
+  induction_completed = true AND
+  registration_valid = true
+  
+  If ANY false → locum CANNOT be rostered
+  System shows: "Cannot assign [Locum Name]:
+  Credentials not verified. Contact HR to verify."
+
+LOCUM COST TRACKING:
+  Each locum shift: cost logged
+  Monthly locum spend report:
+  
+  Per department:
+    Locum shifts count | Total locum cost
+    Locum cost as % of total staff cost
+    
+  ALERT: if locum_cost > X% of total roster cost:
+  "⚠️ [Department] locum spend is [X]% of total cost.
+   Investigate: chronic understaffing or high absenteeism?"
+
+PERFORMANCE RATING:
+  After each locum shift completion:
+  Supervisor rates locum (1–5 per dimension)
+  avg_rating updated
+  
+  If rating < 3 on any shift:
+    HR flagged for review
+  
+  If no_shows >= 2:
+    blacklisted: true
+    Cannot be assigned until HR reviews + unblacklists
+
+UI:
+- Locum pool directory:
+  Filterable list: role | grade | cert | availability
+  Credential status badges: 
+  VERIFIED (green) | PENDING (amber) | EXPIRED (red)
+  Star rating shown per locum
+  
+- Open shift board:
+  All open shifts with response count
+  Clock showing time remaining
+  Escalation stage indicator: 
+  Bank (step 1) → Agency (step 2) → Critical (step 3)
+  
+- Locum cost dashboard:
+  Monthly trend: permanent vs locum cost split
+  Department-wise locum spend
+  Top locums by shifts worked + ratings
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 13: Fatigue Scoring, Burnout Prevention & Wellbeing
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- fatigue_scores (id, org_id, staff_id FK,
+  score_date date,
+  
+  -- Component scores (each 0–100)
+  consecutive_shifts_score: decimal,
+  night_frequency_score: decimal,
+  hours_last_7_days_score: decimal,
+  hours_last_14_days_score: decimal,
+  shift_intensity_score: decimal,
+  rest_adequacy_score: decimal,
+  days_since_adequate_rest_score: decimal,
+  
+  -- Composite
+  total_fatigue_score: decimal,
+  fatigue_level: LOW | MODERATE | HIGH | CRITICAL,
+  
+  -- Thresholds used
+  low_threshold: int (default 30),
+  moderate_threshold: int (default 50),
+  high_threshold: int (default 70),
+  critical_threshold: int (default 85),
+  
+  -- Action taken
+  alert_sent: bool,
+  alert_sent_to JSON,
+  roster_adjustment_triggered: bool,
+  
+  calculated_at)
+
+- shift_intensity_master (id, org_id,
+  department_id FK,
+  shift_code varchar,
+  intensity_score: int (1–10),
+  intensity_reason text nullable)
+  -- e.g., ICU Night = 9, General Ward Morning = 4
+
+- wellbeing_surveys (id, org_id, staff_id FK,
+  survey_period varchar,
+  sent_at,
+  completed_at nullable,
+  
+  -- Responses (1–5 scale)
+  roster_satisfaction: int nullable,
+  rest_adequacy: int nullable,
+  workload_fairness: int nullable,
+  preferences_considered: int nullable,
+  overall_wellbeing: int nullable,
+  
+  -- Open responses
+  concerns_text text nullable,
+  suggestions_text nullable,
+  
+  -- Calculated
+  wellbeing_score: decimal nullable,
+  
+  is_anonymous: bool)
+
+- burnout_risk_register (id, org_id, branch_id,
+  staff_id FK,
+  flagged_date date,
+  
+  -- Contributing factors
+  avg_fatigue_score_last_30_days: decimal,
+  wellbeing_survey_score: decimal nullable,
+  involuntary_ot_hours_last_month: decimal,
+  swap_requests_initiated: int,
+  absence_days_last_month: int,
+  preference_fulfillment_rate: decimal,
+  
+  -- Risk level
+  risk_level: LOW | MEDIUM | HIGH | CRITICAL,
+  
+  -- Action
+  hr_notified: bool,
+  supervisor_notified: bool,
+  welfare_check_scheduled: bool,
+  welfare_check_date date nullable,
+  welfare_check_completed: bool,
+  action_taken text nullable,
+  
+  status: open | in_review | actioned | resolved,
+  resolved_at nullable)
+
+FATIGUE SCORE ALGORITHM:
+
+Calculate daily fatigue score per staff:
+
+```python
+def calculate_fatigue_score(staff_id, as_of_date, assignments, 
+                             intensity_master):
+    scores = {}
+    
+    # 1. Consecutive shifts score (0-100)
+    consec = count_consecutive_working_days(staff_id, as_of_date)
+    scores['consecutive'] = min(consec * 12, 100)
+    # 7 days = 84 (HIGH), 6 days = 72, 5 days = 60
+    
+    # 2. Night frequency score (0-100)
+    nights_last_14 = count_night_shifts(staff_id, 
+                                         as_of_date, days=14)
+    scores['night_frequency'] = min(nights_last_14 * 14, 100)
+    # 7 nights in 14 days = 98 (CRITICAL)
+    
+    # 3. Hours last 7 days (0-100)
+    hours_7 = sum_working_hours(staff_id, as_of_date, days=7)
+    excess_7 = max(hours_7 - 48, 0)  # over 48hrs
+    scores['hours_7'] = min(excess_7 * 5, 100)
+    # 20 excess hours = 100 (CRITICAL)
+    
+    # 4. Hours last 14 days (0-100)
+    hours_14 = sum_working_hours(staff_id, as_of_date, days=14)
+    excess_14 = max(hours_14 - 96, 0)  # over 96hrs
+    scores['hours_14'] = min(excess_14 * 3, 100)
+    
+    # 5. Shift intensity (0-100)
+    recent_shifts = get_recent_shifts(staff_id, as_of_date, days=7)
+    avg_intensity = average(
+        intensity_master.get(s.dept_id, s.shift_code, default=5)
+        for s in recent_shifts
+    )
+    scores['intensity'] = avg_intensity * 10
+    
+    # 6. Rest adequacy (0-100)
+    rest_gaps = get_rest_gaps_between_shifts(staff_id, as_of_date,
+                                              days=7)
+    min_rest = min(rest_gaps) if rest_gaps else 24
+    scores['rest'] = max(0, (12 - min_rest) * 8)
+    # less than 12 hrs rest → penalized
+    
+    # 7. Days since adequate rest (0-100)
+    days_since_2_consecutive_off = \
+        days_since_last_adequate_rest(staff_id, as_of_date)
+    scores['rest_days'] = min(days_since_2_consecutive_off * 7, 100)
+    
+    # WEIGHTED COMPOSITE
+    weights = {
+        'consecutive': 0.20,
+        'night_frequency': 0.25,
+        'hours_7': 0.20,
+        'hours_14': 0.10,
+        'intensity': 0.10,
+        'rest': 0.10,
+        'rest_days': 0.05
+    }
+    
+    total = sum(scores[k] * weights[k] for k in weights)
+    
+    level = (
+        'CRITICAL' if total >= 85 else
+        'HIGH'     if total >= 70 else
+        'MODERATE' if total >= 50 else
+        'LOW'
+    )
+    
+    return {
+        'total_fatigue_score': round(total, 1),
+        'fatigue_level': level,
+        'component_scores': scores
+    }
+```
+
+FATIGUE ENFORCEMENT IN ROSTER:
+
+WHEN OPTIMIZER RUNS:
+  Each staff has current_fatigue_score passed as input
+  Optimizer soft constraint: penalize night/intensive shifts
+  for HIGH/CRITICAL fatigue staff
+  
+  HARD BLOCK in roster:
+  If fatigue_level = CRITICAL (score >= 85):
+    → Cannot be assigned night shift without dept head override
+    → Override requires: mandatory reason + medical clearance
+    → Alert to HR immediately
+
+WHEN FATIGUE CHANGES MID-PERIOD:
+  Recalculate fatigue daily (batch job)
+  If score crosses HIGH threshold mid-period:
+  Alert to supervisor:
+  "⚠️ [Staff Name]'s fatigue score is now HIGH (72).
+   Consider rescheduling upcoming night shifts.
+   [View Roster] [Adjust Shifts]"
+
+POST-NIGHT SHIFT PROTECTION:
+  After max_consecutive_night_shifts nights:
+  System enforces minimum 2 consecutive OFF days
+  (Not just 1 — actual physiological recovery needed)
+  This is a HARD BLOCK in the optimizer constraint
+
+WELLBEING SURVEY:
+  Auto-sent to all staff on last day of each roster period:
+  
+  WhatsApp / in-app survey (5 questions, takes 2 minutes):
+  "Rate this month's roster (1–5):
+   ⭐ How satisfied were you with your schedule?
+   🌙 Did you feel adequately rested between shifts?
+   ⚖️ Was your workload fairly distributed?
+   📋 Were your shift preferences considered?
+   💚 Overall wellbeing this month?"
+  
+  Anonymous option available
+  Responses → wellbeing_score calculated
+  
+  Responses visible to:
+  HR (aggregated per department) + 
+  Dept head (their team, anonymized if anonymous)
+  Individual: only if not anonymous
+
+BURNOUT RISK DETECTION:
+  Weekly batch job evaluates each staff:
+  
+  Burnout risk = HIGH if ANY of:
+    avg_fatigue_score_last_30_days >= 70
+    wellbeing_survey_score <= 2 (last survey)
+    involuntary_ot_hours_last_month >= 30
+    swap_requests_initiated >= 5 (frequent = unhappy with roster)
+    absence_days_last_month >= 4
+    preference_fulfillment_rate <= 30% (3 months running)
+  
+  HIGH/CRITICAL burnout risk:
+    burnout_risk_register entry created
+    Alert to HR + supervisor:
+    "🔴 Burnout Risk: [Staff Name] ([Dept])
+     Contributing factors: [list]
+     Please schedule welfare check within 3 days."
+    
+    welfare_check_scheduled: true
+    Calendar entry created for supervisor + HR
+
+WELLBEING ANALYTICS DASHBOARD:
+  Department-level:
+    Average wellbeing score per dept (monthly trend)
+    Burnout risk register: open cases per dept
+    Fatigue distribution: % LOW | MODERATE | HIGH | CRITICAL
+  
+  Individual staff:
+    Fatigue score trend (12 weeks chart)
+    Wellbeing survey history
+    Night/weekend/OT burden over time
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 14: Roster Templates, Emergency Staffing, 
+##            Training Integration & Advanced Analytics
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+--- A: ROSTER TEMPLATES ---
+
+- roster_templates (id, org_id, branch_id,
+  template_name varchar,
+  department_id FK nullable (null = cross-dept template),
+  template_type: rotation_pattern | department_standard |
+                 emergency_surge | seasonal,
+  
+  description text,
+  
+  -- Rotation pattern
+  pattern_length_days: int,
+  pattern JSON: [
+    {
+      day_offset: int,
+      shift_code: varchar,
+      role_type: varchar nullable,
+      notes: varchar nullable
+    }
+  ],
+  
+  -- Usage
+  times_applied: int,
+  last_applied_at nullable,
+  last_applied_by FK nullable,
+  
+  created_by, created_at, is_active: bool)
+
+- roster_copy_jobs (id, org_id, branch_id,
+  source_period_id FK,
+  target_period_id FK,
+  department_id FK,
+  
+  -- Copy options
+  copy_shifts: bool,
+  adjust_for_leaves: bool,
+  adjust_for_date_shift: bool,
+  preserve_staff_assignments: bool,
+  
+  -- Results
+  assignments_copied: int,
+  assignments_skipped: int,
+  conflicts_introduced: int,
+  
+  status: pending | processing | completed | failed,
+  completed_at nullable,
+  
+  created_by, created_at)
+
+- roster_versions (id, period_id FK,
+  version_number: int,
+  version_label varchar,
+  snapshot JSON,
+  changes_from_previous JSON nullable,
+  saved_by FK, saved_at,
+  is_current: bool)
+
+--- B: EMERGENCY / MCI STAFFING ---
+
+- emergency_staffing_plans (id, org_id, branch_id,
+  plan_name varchar,
+  plan_type: MCI | fire | flood | power_failure |
+             pandemic_surge | strike_cover | other,
+  
+  -- Trigger criteria
+  trigger_threshold varchar,
+  
+  -- Minimum critical staffing (skeleton)
+  skeleton_staff_requirements JSON: [
+    {dept, role_type, min_count, cert_required}
+  ],
+  
+  -- Call-back list (priority order)
+  callback_priority_criteria JSON:
+  {
+    sort_by: [proximity | role_criticality | fatigue_score_asc],
+    max_travel_time_mins: 45,
+    critical_roles_first: [surgeon, anaesthetist, intensivist]
+  },
+  
+  -- Notifications
+  notify_roles JSON,
+  notify_channels JSON,
+  activation_message_template text,
+  
+  is_active: bool, last_activated_at nullable,
+  total_activations: int,
+  created_by)
+
+- mci_activations (id, org_id, branch_id,
+  plan_id FK,
+  activated_by FK → users,
+  activated_at,
+  activation_reason text,
+  
+  -- Staff notified
+  staff_notified JSON: [
+    {staff_id, notified_at, response: 
+     reporting | declined | no_response, responded_at}
+  ],
+  
+  -- Response tracking
+  target_minimum_staff: int,
+  staff_responded_reporting: int,
+  minimum_achieved_at nullable,
+  
+  deactivated_at nullable,
+  deactivated_by FK nullable,
+  
+  -- Post-incident
+  after_action_notes text nullable,
+  
+  status: active | deactivated | completed)
+
+--- C: TRAINING INTEGRATION ---
+
+- training_records (id, org_id, branch_id,
+  staff_id FK,
+  training_type: mandatory_annual | CME | external_conference |
+                 induction | competency_update | NABH_required |
+                 departmental | online,
+  training_name varchar,
+  provider varchar,
+  training_date date,
+  training_end_date date nullable,
+  
+  -- Hours
+  credit_hours: decimal,
+  cme_credits: decimal nullable,
+  
+  -- Evidence
+  certificate_url nullable,
+  attendance_proof_url nullable,
+  
+  -- Roster impact
+  roster_blocked: bool,
+  blocked_dates JSON,
+  travel_days: int (default 0),
+  
+  verified_by FK nullable,
+  verified_at nullable,
+  status: scheduled | completed | cancelled,
+  
+  created_by)
+
+- mandatory_training_master (id, org_id,
+  training_name,
+  applicable_roles JSON,
+  frequency: annual | biannual | one_time | every_3_years,
+  credit_hours: decimal,
+  renewal_alert_days: int (default 30),
+  nabh_required: bool,
+  is_active: bool)
+
+- staff_training_compliance (id, org_id, staff_id FK,
+  training_master_id FK,
+  last_completed_date date nullable,
+  next_due_date date nullable,
+  status: compliant | due_soon | overdue | not_done,
+  days_overdue: int nullable)
+
+- new_joiner_induction_checklist (id, org_id, branch_id,
+  staff_id FK,
+  joining_date date,
+  induction_end_date date,
+  
+  checklist_items JSON: [
+    {item_name, category: orientation|clinical|safety|policy,
+     completed: bool, completed_date nullable, 
+     signed_by nullable, is_mandatory: bool}
+  ],
+  
+  buddy_staff_id FK nullable,
+  induction_supervisor_id FK nullable,
+  
+  can_work_independently: bool,
+  independence_cleared_by FK nullable,
+  independence_cleared_date nullable,
+  
+  status: in_progress | completed | extended | failed)
+
+WORKFLOWS:
+
+--- ROSTER TEMPLATES ---
+
+APPLY ROTATION PATTERN:
+  Manager selects template:
+  "Apply [ICU Standard Rotation] to [November]"
+  
+  System maps pattern to actual dates:
+  pattern_length = 28 days (4-week rotation)
+  Each staff: starts at different offset (phase shift)
+  for fair distribution
+  
+  Preview shown: full roster grid
+  Conflicts highlighted: 
+  "3 staff on leave during this pattern → 
+   auto-substituted"
+  
+  Approve → auto-generate + run conflict checker
+
+COPY PREVIOUS ROSTER:
+  Manager clicks: "Copy from October"
+  
+  Options:
+  ✓ Preserve staff assignments
+  ✓ Adjust for approved leave (auto-remove rostered leave days)
+  ✓ Adjust for new joiners/leavers
+  
+  System copies all assignments
+  Adjusts leave conflicts automatically
+  Runs conflict checker
+  
+  "Copied 340 assignments. 
+   12 adjusted for leave. 3 conflicts found."
+  
+  Manager reviews only the 3 conflicts
+  (vs rebuilding entire roster from scratch)
+
+ROSTER VERSION CONTROL:
+  Every time manager saves changes:
+  Auto-save as new version
+  Versions list: v1 (generated) → v2 (edited) → 
+               v3 (after swap) → v4 (published)
+  
+  Rollback: "Restore to v2"
+  Compare: "Show differences between v2 and v4"
+  Diff view: changed cells highlighted
+
+--- EMERGENCY / MCI STAFFING ---
+
+MCI PLAN ACTIVATION (one-click):
+  Medical Director / Admin Manager opens:
+  EMERGENCY STAFFING panel
+  
+  Selects plan type: MCI | Fire | etc.
+  
+  ONE CLICK ACTIVATION:
+  System immediately:
+  
+  1. Calculates callback priority list:
+     All off-duty staff ranked by:
+     → Role criticality (surgeons first)
+     → Estimated travel time (GPS-based from home address)
+     → Current fatigue score (fresh staff preferred)
+  
+  2. Mass notification sent to ALL callback list:
+  "🚨 HOSPITAL EMERGENCY — STAFF RECALL
+   [Hospital Name] has declared [MCI/Emergency]
+   All available [role] staff please report immediately.
+   ETA confirmation: [link]
+   Security will be at entrance to facilitate entry."
+  
+  3. Response tracking dashboard LIVE:
+  Staff responding: X / target Y
+  ETA countdown per staff
+  "Minimum staffing achieved" alert when threshold met
+  
+  4. Skeleton staffing alert to all departments:
+  "Emergency mode active. Minimum staffing protocols apply."
+
+POST-INCIDENT:
+  After deactivation:
+  All callback staff who attended → 
+  emergency_duty_allowance calculated
+  Posted to payroll
+  
+  After-action report: time to minimum staffing | 
+  staff who declined | gaps identified
+
+--- TRAINING INTEGRATION ---
+
+NEW JOINER INDUCTION:
+  HR creates new joiner record → triggers induction checklist
+  System creates induction_period in roster:
+  
+  Days 1–7: ORIENTATION (cannot be rostered for clinical work)
+  Days 8–14: BUDDY SHIFT (must be paired with senior staff)
+  Day 15+: SUPERVISED INDEPENDENT (can work with supervision)
+  Day 30: Independence assessment → clearance for solo shifts
+  
+  Roster module HARD BLOCKS:
+  Solo clinical shifts before induction completed
+  System enforces: "Cannot assign solo ICU shift — 
+  [Staff] induction not completed until [date]"
+
+TRAINING SCHEDULE → ROSTER BLOCK:
+  When training record created (future date):
+  Roster for those dates: auto-marked TRG
+  Cannot be assigned clinical shifts
+  
+  Travel day buffer: +1 day before + 1 day after 
+  (for external conferences)
+  
+  Training clash with existing roster:
+  Alert to dept head + training coordinator:
+  "[Staff] has [Night Shift] on training day [date].
+   Roster adjustment needed.
+   Options: [Reassign shift] [Reschedule training]"
+
+CME TRACKING:
+  Per doctor: annual CME target hours (configurable)
+  Current CME hours (from training_records)
+  Progress bar: 18 / 30 hours (60%)
+  
+  End of year alert (Oct 1st):
+  "Dr. X needs 12 more CME hours by Dec 31.
+   Upcoming approved conferences: [list]"
+  
+  NABH audit pack:
+  Export all CME records for all doctors
+  (NABH requires evidence of continuing education)
+
+MANDATORY TRAINING COMPLIANCE:
+  Monthly check per staff:
+  Overdue mandatory training → alert to HR
+  NABH inspection: one-click compliance report
+  
+  "All staff mandatory training status:
+   ✅ BLS: 142/145 staff compliant (3 overdue)
+   ✅ Fire Safety: 145/145 compliant
+   ⚠️ Infection Control: 138/145 (7 overdue)
+   ❌ POSH: 120/145 (25 overdue — CRITICAL)"
+
+--- ADVANCED ANALYTICS ---
+
+ADDITIONAL REPORTS (on top of Stage 10):
+
+11. FATIGUE HEAT MAP:
+    Calendar heat map per department
+    Color intensity = avg fatigue score per day
+    Identifies: high-fatigue days / periods
+    Actionable: add buffer staffing on high-fatigue days
+
+12. ROSTER COST BENCHMARK:
+    Roster cost per patient-day
+    Split: regular | OT | locum | cross-branch
+    Month-over-month trend
+    Alert: cost per patient day > benchmark ₹X
+
+13. SOLVER PERFORMANCE REPORT:
+    Per roster period:
+    Solver used | Time taken | Quality score
+    Trend: is solution quality improving over time?
+    Comparison: OR-Tools vs OptaPlanner quality scores
+
+14. WELLBEING TREND REPORT (quarterly):
+    Dept-wise wellbeing scores (last 4 quarters)
+    Burnout risk register: cases opened vs closed
+    Correlation: high fatigue → higher absenteeism?
+    (scatter plot: fatigue score vs absence days)
+
+15. TRAINING COMPLIANCE DASHBOARD:
+    All departments × mandatory training matrix
+    Red/amber/green per training × dept
+    NABH-ready export button
+
+16. LOCUM DEPENDENCY ANALYSIS:
+    Per department: % shifts covered by locum
+    Trend: increasing dependency = structural problem
+    Cost: locum premium vs permanent staff cost
+    "Department X spends ₹45,000/month extra on locums
+     vs hiring 1 permanent nurse (₹28,000/month)"
+
+17. ROSTER-INCIDENT CORRELATION:
+    (Requires incident module)
+    Incidents plotted by: shift type | staffing level |
+    fatigue score | locum vs permanent
+    Identifies unsafe patterns:
+    "87% of medication errors occurred on night shifts
+     with minimum staffing"
+
+18. PREFERENCE FULFILLMENT EQUITY REPORT:
+    Is preference fulfillment fair?
+    Senior staff vs junior staff comparison
+    Male vs female staff comparison
+    Identifies bias in roster management
+
+ADVANCED ANALYTICS API ENDPOINTS:
+  GET /api/roster/analytics/fatigue-heatmap/{dept}/{period}
+  GET /api/roster/analytics/cost-benchmark/{branch}/{period}
+  GET /api/roster/analytics/solver-performance/{period}
+  GET /api/roster/analytics/wellbeing-trend/{branch}/{quarters}
+  GET /api/roster/analytics/locum-dependency/{branch}/{months}
+  GET /api/roster/analytics/training-compliance/{branch}
+  POST /api/roster/analytics/incident-correlation
+  GET /api/roster/analytics/preference-equity/{dept}/{period}
+
+═══════════════════════════════════════════════════════════════════
+## INTEGRATION CONNECTIONS (all 4 new stages)
+═══════════════════════════════════════════════════════════════════
+
+→ AMBULANCE/FLEET MODULE (Stage 11 → Fleet):
+  Driver fatigue scores fed to fleet module
+  Driver cannot be dispatched if fatigue = CRITICAL
+  GET /api/roster/staff/{driver_id}/fatigue
+  Fleet dispatch checks: {can_drive: bool, fatigue_level: varchar}
+
+→ FLEET MODULE (Stage 12 → Fleet):
+  Night shift staff list → fleet module
+  Auto-request transport booking for night shift staff
+  POST /api/fleet/transport/staff-night-booking
+  {shift_date, night_staff_ids, pickup_times}
+
+→ PAYROLL MODULE (Stage 12, 13 → Payroll):
+  Locum shift rates → separate payroll line (agency invoices)
+  Emergency duty allowance → payroll on MCI activation
+  POST /api/payroll/locum-invoice/{agency_id}
+  POST /api/payroll/emergency-duty-allowance/{activation_id}
+
+→ NABH COMPLIANCE MODULE (Stage 13, 14 → NABH):
+  Mandatory training compliance → NABH evidence pack
+  Fatigue incidents → incident register
+  MCI activation records
