@@ -75,6 +75,7 @@ import rosterTemplatesRouter from "./roster-templates";
 import rosterEmergencyRouter from "./roster-emergency";
 import rosterTrainingRouter from "./roster-training";
 import opdPatientsRouter from "./opd-patients";
+import opdAppointmentsRouter from "./opd-appointments";
 
 const router: IRouter = Router();
 
@@ -154,5 +155,6 @@ router.use(rosterTemplatesRouter);
 router.use(rosterEmergencyRouter);
 router.use(rosterTrainingRouter);
 router.use(opdPatientsRouter);
+router.use(opdAppointmentsRouter);
 
 export default router;

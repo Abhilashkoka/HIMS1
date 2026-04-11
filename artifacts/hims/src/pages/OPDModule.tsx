@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
+import OPDAppointments from "./OPDAppointments";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "registration" | "patient-list" | "duplicates";
+type MainTab = "registration" | "patient-list" | "duplicates" | "appointments";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -66,6 +67,7 @@ export default function OPDModule() {
 
   const tabs: { id: MainTab; label: string }[] = [
     { id: "registration", label: "Patient Registration" },
+    { id: "appointments", label: "Appointments" },
     { id: "patient-list", label: "Patient Directory" },
     { id: "duplicates", label: "Duplicate Review" },
   ];
@@ -74,7 +76,7 @@ export default function OPDModule() {
     <div className="min-h-screen bg-gray-50">
       <div className="border-b bg-white px-6 py-4">
         <h1 className="text-xl font-semibold text-gray-900 tracking-tight">OPD Module</h1>
-        <p className="text-sm text-gray-500 mt-1">Patient Master & Registration</p>
+        <p className="text-sm text-gray-500 mt-1">Patient Master, Registration & Appointments</p>
       </div>
 
       <div className="border-b bg-white px-6">
@@ -107,6 +109,9 @@ export default function OPDModule() {
             onSearch={loadPatients}
             loading={loading}
           />
+        )}
+        {mainTab === "appointments" && (
+          <OPDAppointments />
         )}
         {mainTab === "duplicates" && (
           <DuplicateReview duplicates={duplicates} onResolve={loadDuplicates} />
