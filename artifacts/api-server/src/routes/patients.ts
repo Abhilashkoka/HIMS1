@@ -49,7 +49,13 @@ router.get("/patients", async (req, res): Promise<void> => {
   }
 
   const patients = await query.limit(limit ?? 50).offset(offset ?? 0);
-  res.json(ListPatientsResponse.parse(patients));
+  const genderMap: Record<string, string> = { M: "male", F: "female", O: "other" };
+  const mapped = patients.map((p: any) => ({
+    ...p,
+    gender: genderMap[p.gender] || p.gender,
+  }));
+  const parsed = ListPatientsResponse.safeParse(mapped);
+  res.json(parsed.success ? parsed.data : mapped);
 });
 
 router.post("/patients", async (req, res): Promise<void> => {

@@ -169,8 +169,14 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
   const [searchPhone, setSearchPhone] = useState("");
   const [searchResult, setSearchResult] = useState<any>(null);
   const [returnPatient, setReturnPatient] = useState<any>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({});
 
-  const set = (k: keyof PatientForm, v: any) => setForm(prev => ({ ...prev, [k]: v }));
+  const set = (k: keyof PatientForm, v: any) => {
+    setForm(prev => ({ ...prev, [k]: v }));
+    if (fieldErrors[k]) setFieldErrors(prev => ({ ...prev, [k]: false }));
+    if (formError) setFormError(null);
+  };
   const pct = completeness(form);
 
   async function searchReturning() {
@@ -223,10 +229,27 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
   }
 
   async function handleSubmit() {
-    if (!form.first_name || !form.last_name || !form.date_of_birth || !form.gender || !form.phone) {
-      alert("Please fill all mandatory fields: First Name, Last Name, Date of Birth, Gender, Phone");
+    const required: { key: keyof PatientForm; label: string }[] = [
+      { key: "first_name", label: "First Name" },
+      { key: "last_name", label: "Last Name" },
+      { key: "date_of_birth", label: "Date of Birth" },
+      { key: "gender", label: "Gender" },
+      { key: "phone", label: "Phone" },
+    ];
+    const missing = required.filter(f => !form[f.key] || !String(form[f.key]).trim());
+    if (missing.length > 0) {
+      const errs: Record<string, boolean> = {};
+      missing.forEach(f => { errs[f.key] = true; });
+      setFieldErrors(errs);
+      setFormError(`Please fill mandatory fields: ${missing.map(f => f.label).join(", ")}`);
+      const firstMissingTab = missing[0].key;
+      if (["first_name", "last_name", "date_of_birth", "gender", "phone"].includes(firstMissingTab)) {
+        setFormTab("demographics");
+      }
       return;
     }
+    setFormError(null);
+    setFieldErrors({});
     setSaving(true);
     try {
       const r = await fetch(`${API}/api/opd/patients/register`, {
@@ -240,9 +263,9 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
         setDupWarning(null);
         setDupMatches([]);
       } else {
-        alert(data.error || "Registration failed");
+        setFormError(data.error || "Registration failed. Please check your inputs and try again.");
       }
-    } catch (err: any) { alert(err.message); }
+    } catch (err: any) { setFormError(err.message || "Network error. Please try again."); }
     finally { setSaving(false); }
   }
 
@@ -403,13 +426,13 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
         <div className="p-6">
           {formTab === "demographics" && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Field label="First Name *" value={form.first_name} onChange={v => set("first_name", v)} />
-              <Field label="Last Name *" value={form.last_name} onChange={v => set("last_name", v)} />
-              <Field label="Date of Birth *" type="date" value={form.date_of_birth} onChange={v => set("date_of_birth", v)} />
-              <SelectField label="Gender *" value={form.gender} onChange={v => set("gender", v)} options={[
+              <Field label="First Name *" value={form.first_name} onChange={v => set("first_name", v)} error={fieldErrors.first_name} />
+              <Field label="Last Name *" value={form.last_name} onChange={v => set("last_name", v)} error={fieldErrors.last_name} />
+              <Field label="Date of Birth *" type="date" value={form.date_of_birth} onChange={v => set("date_of_birth", v)} error={fieldErrors.date_of_birth} />
+              <SelectField label="Gender *" value={form.gender} onChange={v => set("gender", v)} error={fieldErrors.gender} options={[
                 { value: "", label: "Select" }, { value: "M", label: "Male" }, { value: "F", label: "Female" }, { value: "O", label: "Other" }
               ]} />
-              <Field label="Phone *" value={form.phone} onChange={v => set("phone", v)} onBlur={checkDuplicates} />
+              <Field label="Phone *" value={form.phone} onChange={v => set("phone", v)} onBlur={checkDuplicates} error={fieldErrors.phone} />
               <Field label="Alternate Phone" value={form.alternate_phone} onChange={v => set("alternate_phone", v)} />
               <SelectField label="Blood Group" value={form.blood_group} onChange={v => set("blood_group", v)} options={[
                 { value: "", label: "Select" }, { value: "A+", label: "A+" }, { value: "A-", label: "A-" },
@@ -544,8 +567,14 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
           )}
         </div>
 
+        {formError && (
+          <div className="mx-6 mb-0 mt-2 p-3 bg-red-50 border border-red-200 rounded-lg">
+            <p className="text-sm text-red-700 font-medium">{formError}</p>
+          </div>
+        )}
+
         <div className="px-6 py-4 border-t bg-gray-50 rounded-b-lg flex items-center justify-between">
-          <button onClick={() => { setForm({ ...emptyForm }); setSearchMode(true); setSearchPhone(""); }} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Cancel</button>
+          <button onClick={() => { setForm({ ...emptyForm }); setSearchMode(true); setSearchPhone(""); setFormError(null); setFieldErrors({}); }} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Cancel</button>
           <div className="flex gap-3">
             {formTab !== "demographics" && (
               <button onClick={() => {
@@ -554,17 +583,16 @@ function RegistrationForm({ onComplete }: { onComplete: () => void }) {
                 if (idx > 0) setFormTab(order[idx - 1]);
               }} className="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50">Previous</button>
             )}
-            {formTab !== "insurance" ? (
+            {formTab !== "insurance" && (
               <button onClick={() => {
                 const order: typeof formTab[] = ["demographics", "contact", "medical", "insurance"];
                 const idx = order.indexOf(formTab);
                 if (idx < order.length - 1) setFormTab(order[idx + 1]);
               }} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700">Next</button>
-            ) : (
-              <button onClick={handleSubmit} disabled={saving} className="px-6 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-50">
-                {saving ? "Registering..." : "Register Patient"}
-              </button>
             )}
+            <button onClick={handleSubmit} disabled={saving} className="px-6 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-50">
+              {saving ? "Registering..." : "Register Patient"}
+            </button>
           </div>
         </div>
       </div>
@@ -669,34 +697,34 @@ function DuplicateReview({ duplicates, onResolve }: { duplicates: any[]; onResol
   );
 }
 
-function Field({ label, value, onChange, type = "text", placeholder, onBlur }: {
-  label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string; onBlur?: () => void;
+function Field({ label, value, onChange, type = "text", placeholder, onBlur, error }: {
+  label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string; onBlur?: () => void; error?: boolean;
 }) {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      <label className={`block text-sm font-medium mb-1 ${error ? "text-red-600" : "text-gray-700"}`}>{label}</label>
       <input
         type={type}
         value={value}
         onChange={e => onChange(e.target.value)}
         onBlur={onBlur}
         placeholder={placeholder}
-        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+        className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${error ? "border-red-400 bg-red-50" : "border-gray-300"}`}
       />
     </div>
   );
 }
 
-function SelectField({ label, value, onChange, options }: {
-  label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[];
+function SelectField({ label, value, onChange, options, error }: {
+  label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; error?: boolean;
 }) {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      <label className={`block text-sm font-medium mb-1 ${error ? "text-red-600" : "text-gray-700"}`}>{label}</label>
       <select
         value={value}
         onChange={e => onChange(e.target.value)}
-        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white"
+        className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white ${error ? "border-red-400 bg-red-50" : "border-gray-300"}`}
       >
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
