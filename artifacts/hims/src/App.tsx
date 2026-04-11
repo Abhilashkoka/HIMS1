@@ -35,6 +35,7 @@ import FinancialReports from "@/pages/FinancialReports";
 import BloodBank from "@/pages/BloodBank";
 import Fleet from "@/pages/Fleet";
 import DutyRoster from "@/pages/DutyRoster";
+import OPDModule from "@/pages/OPDModule";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -71,10 +72,11 @@ function ProtectedRoutes() {
             <Route path="/" component={Dashboard} />
             <Route path="/patients" component={Patients} />
             <Route path="/patients/:id" component={PatientDetail} />
-            <Route path="/opd" component={OpdQueue} />
+            <Route path="/opd/module" component={OPDModule} />
             <Route path="/opd/consultation/:queueId" component={Consultation} />
             <Route path="/opd/visits" component={VisitHistory} />
             <Route path="/opd/prescriptions" component={Prescriptions} />
+            <Route path="/opd" component={OpdQueue} />
             <Route path="/doctors" component={Doctors} />
             <Route path="/pathology" component={Pathology} />
             <Route path="/radiology" component={Radiology} />

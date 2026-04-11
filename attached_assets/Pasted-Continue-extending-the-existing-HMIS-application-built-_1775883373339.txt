@@ -1,0 +1,1950 @@
+Continue extending the existing HMIS application built in Node.js + 
+Express + React + PostgreSQL + Sequelize. Do NOT rebuild any existing 
+modules. This prompt builds:
+
+  1. Complete OPD Module (patient registration → consultation → 
+     billing gate → clinical workflow → downstream actions)
+  2. Google MedASR local voice integration (zero data leaves server)
+  3. All integrations with existing: Billing, Lab, Radiology, 
+     Pharmacy, Roster/Duty modules already built
+
+CRITICAL RULES:
+1. Payment = HARD GATE. Zero clinical functionality unlocks 
+   before consultation fee is paid. No exceptions.
+2. MedASR runs 100% locally. model loaded from local cache.
+   TRANSFORMERS_OFFLINE=1 enforced at all times.
+   No external API calls from ASR or NLP services.
+3. All ASR-filled fields = DRAFT until doctor confirms.
+   Doctor must review + accept before any field is saved.
+4. Drug safety checks run locally against HMIS drug master DB.
+5. All amounts INR. All timestamps IST (Asia/Kolkata).
+6. UHID format: HH/YYYY/BRANCH/NNNNNNN (auto-generated).
+7. All patient audio files stored on local server ONLY.
+   Never transmitted externally under any circumstance.
+8. Multi-branch: all tables have org_id + branch_id.
+
+Build stage by stage. Confirm each stage complete before 
+proceeding to next.
+
+═══════════════════════════════════════════════════════════════
+## STAGE 1: Patient Master & Registration
+═══════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- patients (
+    id SERIAL PRIMARY KEY,
+    org_id INT NOT NULL,
+    uhid VARCHAR UNIQUE NOT NULL,
+    -- format: HH/YYYY/BRANCH_CODE/NNNNNNN
+    -- auto-generated on creation
+    
+    abha_id VARCHAR UNIQUE NULLABLE,
+    abha_address VARCHAR NULLABLE,
+    -- abha_address format: name@abdm
+    
+    -- Core demographics
+    first_name VARCHAR NOT NULL,
+    last_name VARCHAR NOT NULL,
+    date_of_birth DATE NOT NULL,
+    age_years INT,          -- computed from DOB
+    age_months INT NULLABLE, -- for paediatric
+    gender VARCHAR NOT NULL, -- M | F | O
+    blood_group VARCHAR NULLABLE,
+    
+    -- Contact
+    phone VARCHAR NOT NULL,     -- primary, used for all comms
+    alternate_phone VARCHAR NULLABLE,
+    email VARCHAR NULLABLE,
+    
+    -- Address
+    address_line1 VARCHAR,
+    address_line2 VARCHAR NULLABLE,
+    city VARCHAR,
+    district VARCHAR,
+    state VARCHAR DEFAULT 'Andhra Pradesh',
+    pincode VARCHAR,
+    
+    -- Identification
+    aadhaar_number VARCHAR NULLABLE, -- masked: XXXX-XXXX-1234
+    aadhaar_verified BOOLEAN DEFAULT FALSE,
+    
+    -- Social
+    marital_status VARCHAR NULLABLE,
+    occupation VARCHAR NULLABLE,
+    religion VARCHAR NULLABLE,
+    nationality VARCHAR DEFAULT 'Indian',
+    
+    -- Emergency contact
+    emergency_contact_name VARCHAR,
+    emergency_contact_phone VARCHAR,
+    emergency_contact_relation VARCHAR,
+    
+    -- Insurance (primary active policy)
+    has_insurance BOOLEAN DEFAULT FALSE,
+    tpa_id INT REFERENCES tpa_master(id) NULLABLE,
+    policy_number VARCHAR NULLABLE,
+    policy_valid_from DATE NULLABLE,
+    policy_valid_to DATE NULLABLE,
+    corporate_id INT REFERENCES corporates(id) NULLABLE,
+    employee_id VARCHAR NULLABLE,
+    
+    -- Medical alerts (always visible)
+    known_allergies JSON DEFAULT '[]',
+    -- [{allergen, reaction_type, severity: mild|moderate|severe}]
+    chronic_conditions JSON DEFAULT '[]',
+    -- [{condition, icd10_code, since_date, status: active|controlled}]
+    current_medications JSON DEFAULT '[]',
+    -- [{drug_name, dose, frequency, prescribed_by, since}]
+    
+    -- Registration meta
+    registration_branch_id INT NOT NULL,
+    registered_by INT REFERENCES users(id),
+    registration_source VARCHAR DEFAULT 'walk_in',
+    -- walk_in | online | phone | referral | emergency
+    
+    -- ABHA integration
+    abha_linked BOOLEAN DEFAULT FALSE,
+    abha_linked_at TIMESTAMP NULLABLE,
+    
+    -- Preferences
+    preferred_language VARCHAR DEFAULT 'en',
+    -- en | te | hi
+    sms_consent BOOLEAN DEFAULT TRUE,
+    whatsapp_consent BOOLEAN DEFAULT TRUE,
+    email_consent BOOLEAN DEFAULT FALSE,
+    
+    -- Stats (updated by system)
+    total_visits INT DEFAULT 0,
+    last_visit_date DATE NULLABLE,
+    last_visit_branch_id INT NULLABLE,
+    
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )
+
+- patient_visit_history (
+    id SERIAL PRIMARY KEY,
+    patient_id INT REFERENCES patients(id),
+    visit_date DATE,
+    visit_type VARCHAR,
+    department VARCHAR,
+    doctor_name VARCHAR,
+    diagnosis_summary VARCHAR,
+    branch_id INT,
+    visit_id INT  -- reference to opd_visits or ipd_admissions
+  )
+  -- Denormalized summary table for fast history lookup
+
+- duplicate_patient_flags (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    patient_id_1 INT REFERENCES patients(id),
+    patient_id_2 INT REFERENCES patients(id),
+    match_score DECIMAL,
+    match_fields JSON,
+    -- which fields matched: [phone, name+dob, aadhaar]
+    status VARCHAR DEFAULT 'pending',
+    -- pending | reviewed | merged | dismissed
+    reviewed_by INT REFERENCES users(id) NULLABLE,
+    reviewed_at TIMESTAMP NULLABLE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+REGISTRATION WORKFLOW:
+
+STEP 1 — DUPLICATE DETECTION (mandatory before new registration):
+  Search by phone number:
+    EXACT match → show existing patient → confirm identity
+    If confirmed → proceed as returning patient
+    
+  Search by name + DOB:
+    Fuzzy match (Levenshtein distance < 3):
+    Show all matches with similarity score
+    
+  Search by UHID / Aadhaar / ABHA:
+    Exact match only
+    
+  If NO match found → proceed with new registration
+  
+  DUPLICATE PREVENTION RULES:
+    Same phone number → BLOCK new registration
+    Show: "Phone registered to [Name]. Is this the same patient?"
+    Same name + same DOB → WARNING (may be different person)
+    Show: "Patient with similar details exists. Confirm different?"
+    
+STEP 2 — NEW PATIENT FORM:
+  MANDATORY: first_name, last_name, dob, gender, phone
+  
+  OPTIONAL BUT PROMPTED:
+    blood_group | email | aadhaar | address
+    emergency contact | insurance details
+  
+  ALLERGIES section (always asked):
+    "Any known drug allergies? Y / N"
+    If YES → drug name + reaction type entered immediately
+    
+  INSURANCE section:
+    "Is patient insured? Y / N"
+    If YES → TPA selector + policy number
+    System fetches: TPA fee schedule + pre-auth requirements
+    
+STEP 3 — UHID GENERATION:
+  Format: HH/2026/GEN/0001234
+  Branch code from branch_master
+  Sequential per branch per year
+  Printed on: registration card | wristband (for IPD) | receipt
+
+STEP 4 — ABHA INTEGRATION (if Aadhaar provided):
+  POST /api/abdm/abha/link
+  {aadhaar_number, name, dob, gender, phone}
+  
+  If ABHA exists for this Aadhaar:
+    Link ABHA ID to patient record
+    Fetch existing health records (with consent)
+    
+  If no ABHA:
+    Create new ABHA address
+    Link to patient UHID
+    
+  ALL ABDM API calls: 
+    Sandbox in development
+    Production endpoint when ABDM credentials configured
+    If ABDM unavailable: skip gracefully, register without ABHA
+    Retry ABHA linking can be done later from patient profile
+
+STEP 5 — REGISTRATION CONFIRMATION:
+  WhatsApp (if whatsapp_consent = true):
+  "🏥 Welcome to [Hospital Name]!
+   Patient ID: HH/2026/GEN/0001234
+   Name: [Name] | DOB: [DD/MM/YYYY]
+   
+   📞 For appointments: [phone]
+   🌐 Patient portal: [link]
+   
+   Keep your Patient ID handy for all visits."
+   
+  SMS (if sms_consent = true):
+    Same message, shorter format
+    
+  Registration receipt: printable A5 card
+    UHID (large, bold) | Name | DOB | Photo (if captured)
+    QR code encoding UHID for quick scan
+
+RETURNING PATIENT FLOW:
+  Scan QR from registration card → auto-lookup
+  OR: search phone → confirm name → proceed
+  
+  UPDATE PROMPT on each return visit:
+    "Is your phone number still [XXXX]? Y/N"
+    "Any change in address? Y/N"  
+    "Any new allergies discovered? Y/N"
+    "Any changes to insurance? Y/N"
+  
+  Last visit summary shown to receptionist:
+  "Last visit: 15-Jan-2026 | Dr. Reddy | Hypertension follow-up"
+
+ADMIN FEATURES:
+  Patient list: searchable, filterable by branch
+  Duplicate merge tool: 
+    Select 2 records → merge (keeps higher UHID, 
+    transfers all visits to primary)
+  Patient edit: full edit with change log
+  Patient deactivate: soft delete only
+  Export patient list: CSV (org admin only)
+
+UI:
+  Registration form: single page, tabbed
+  Tab 1: Demographics | Tab 2: Contact | 
+  Tab 3: Medical Alerts | Tab 4: Insurance
+  
+  Progress bar: shows completeness %
+  "Profile 60% complete — add emergency contact"
+  
+  Duplicate alert: prominent yellow banner
+  "⚠️ Existing patient found with same phone. 
+  Please verify before creating new record."
+
+═══════════════════════════════════════════════════════════════
+## STAGE 2: Appointment Management
+═══════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- doctor_opd_schedules (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    branch_id INT,
+    doctor_id INT REFERENCES users(id),
+    department_id INT,
+    
+    -- Weekly schedule template
+    schedule_day INT, -- 0=Sun to 6=Sat
+    session_type VARCHAR, -- morning | afternoon | evening | both
+    session_start TIME,
+    session_end TIME,
+    
+    -- Slot configuration
+    slot_duration_minutes INT DEFAULT 15,
+    max_patients_per_session INT DEFAULT 20,
+    buffer_slots INT DEFAULT 2,
+    -- buffer = reserved for urgent/walk-in
+    
+    -- Consultation fees per doctor
+    new_consultation_fee DECIMAL(10,2),
+    follow_up_fee DECIMAL(10,2),
+    review_fee DECIMAL(10,2) DEFAULT 0,
+    emergency_surcharge DECIMAL(10,2) DEFAULT 0,
+    teleconsult_fee DECIMAL(10,2),
+    
+    -- Linked to Roster module
+    roster_sync_enabled BOOLEAN DEFAULT TRUE,
+    -- If TRUE: schedule auto-derived from duty roster
+    -- Doctor on leave in roster → slots auto-blocked
+    
+    effective_from DATE,
+    effective_to DATE NULLABLE,
+    is_active BOOLEAN DEFAULT TRUE
+  )
+
+- doctor_leaves_blocks (
+    id SERIAL PRIMARY KEY,
+    doctor_id INT REFERENCES users(id),
+    branch_id INT,
+    block_date DATE,
+    block_type VARCHAR,
+    -- roster_leave | manual_block | holiday | conference
+    reason VARCHAR NULLABLE,
+    created_by INT REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+  -- Auto-populated from duty roster when doctor on leave
+
+- appointments (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    branch_id INT,
+    appointment_number VARCHAR UNIQUE,
+    -- format: APT/YYYY/BRANCH/NNNNNNN
+    
+    patient_id INT REFERENCES patients(id),
+    doctor_id INT REFERENCES users(id),
+    department_id INT,
+    
+    appointment_date DATE NOT NULL,
+    appointment_time TIME NOT NULL,
+    slot_end_time TIME,
+    
+    appointment_type VARCHAR NOT NULL,
+    -- new_consultation | follow_up | review | 
+    -- procedure | teleconsult | second_opinion
+    
+    booking_source VARCHAR DEFAULT 'walk_in',
+    -- walk_in | phone | portal | app | staff | 
+    -- referral | follow_up_booking
+    
+    -- Linked follow-up
+    previous_visit_id INT NULLABLE,
+    -- if follow_up → links to originating visit
+    
+    -- Reminders
+    reminder_1day_sent BOOLEAN DEFAULT FALSE,
+    reminder_2hr_sent BOOLEAN DEFAULT FALSE,
+    reminder_1day_sent_at TIMESTAMP NULLABLE,
+    reminder_2hr_sent_at TIMESTAMP NULLABLE,
+    
+    -- Payment (pre-paid online or pay at counter)
+    prepaid BOOLEAN DEFAULT FALSE,
+    prepaid_bill_id INT NULLABLE,
+    prepaid_amount DECIMAL(10,2) DEFAULT 0,
+    
+    -- Visit link (created when patient checks in)
+    visit_id INT NULLABLE,
+    
+    notes VARCHAR NULLABLE,
+    cancellation_reason VARCHAR NULLABLE,
+    reschedule_count INT DEFAULT 0,
+    
+    status VARCHAR DEFAULT 'booked',
+    -- booked | confirmed | checked_in | in_consultation |
+    -- completed | cancelled | no_show | rescheduled
+    
+    created_by INT REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )
+
+APPOINTMENT WORKFLOW:
+
+SLOT AVAILABILITY CALCULATION:
+  For any doctor + date:
+  1. Check doctor_opd_schedules for that day
+  2. Check doctor_leaves_blocks (includes roster leaves)
+  3. Count existing appointments
+  4. Available slots = max_patients - booked - buffer
+  
+  ROSTER INTEGRATION:
+    When doctor roster published (from Roster Module):
+    POST /api/opd/roster-sync
+    {doctor_id, leave_dates: [...], working_dates: [...]}
+    → doctor_leaves_blocks auto-created for leave dates
+    → Existing appointments on leave dates: 
+      auto-cancelled + patients notified
+    → "Dr. [Name] is on leave on [date]. 
+       Your appointment has been rescheduled to [date+1]. 
+       Confirm? [Yes] [Choose different date]"
+
+BOOKING FLOW (reception counter):
+  Select: department → doctor → date → available slot
+  Patient UHID linked
+  Appointment number generated
+  
+  If follow-up booking from consultation:
+    Previous visit linked
+    Fee type: follow_up (reduced fee)
+    Doctor's preferred slot pre-selected
+    
+APPOINTMENT REMINDERS (automated):
+  T-24 hours WhatsApp:
+  "📅 Reminder: Appointment tomorrow
+   Doctor: Dr. [Name] | Dept: [Dept]
+   Time: [HH:MM] | Hospital: [Name]
+   
+   [Confirm] [Reschedule] [Cancel]"
+  
+  T-2 hours WhatsApp:
+  "⏰ Your appointment is in 2 hours!
+   Please arrive 15 minutes early.
+   Bring: previous reports + medicines
+   Token will be issued at billing counter."
+
+NO-SHOW MANAGEMENT:
+  Appointment time + 30 mins → no check-in detected:
+  Status: no_show
+  Slot freed for walk-in
+  Notification to patient:
+  "You missed your appointment at [time].
+   Book new: [link]"
+
+WALK-IN MANAGEMENT:
+  Walk-ins fill buffer slots first
+  If buffer full → add to waitlist
+  Waitlist: notified when slot opens
+  Priority: appointment > walk-in > waitlist
+
+UI:
+  Calendar view per doctor: 
+    Each slot: color coded
+    Green: available | Blue: booked | 
+    Red: blocked/leave | Grey: past
+  
+  Day view: slot grid for 1 doctor
+  Week view: all slots across 7 days
+  Department view: all doctors in dept side by side
+  
+  Appointment card: click to see patient details
+  Drag to reschedule: drag appointment to new slot
+
+═══════════════════════════════════════════════════════════════
+## STAGE 3: OPD Visit & Consultation Billing Gate
+═══════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- opd_visits (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    branch_id INT,
+    
+    visit_number VARCHAR UNIQUE NOT NULL,
+    -- format: OPD/YYYY/BRANCH/NNNNNNN
+    
+    patient_id INT REFERENCES patients(id),
+    appointment_id INT REFERENCES appointments(id) NULLABLE,
+    
+    visit_date DATE NOT NULL,
+    visit_type VARCHAR NOT NULL,
+    -- new_consultation | follow_up | review | 
+    -- emergency | second_opinion | teleconsult
+    
+    department_id INT NOT NULL,
+    doctor_id INT REFERENCES users(id) NOT NULL,
+    
+    -- ═══════════════════════════════════════════
+    -- BILLING GATE (THE CORE LOCK)
+    -- ═══════════════════════════════════════════
+    bill_id INT REFERENCES bills(id) NULLABLE,
+    consultation_fee DECIMAL(10,2),
+    payment_status VARCHAR DEFAULT 'unpaid',
+    -- unpaid | paid | tpa_cashless | corporate_credit | 
+    -- waived | partial
+    payment_confirmed_at TIMESTAMP NULLABLE,
+    payment_mode VARCHAR NULLABLE,
+    payment_reference VARCHAR NULLABLE,
+    
+    -- TOKEN (issued ONLY after payment)
+    token_number VARCHAR NULLABLE,
+    token_type VARCHAR DEFAULT 'regular',
+    -- regular | priority | urgent | emergency
+    token_issued_at TIMESTAMP NULLABLE,
+    
+    -- Visit status progression
+    -- LOCKED until payment_status IN (paid, tpa_cashless, 
+    --   corporate_credit, waived)
+    status VARCHAR DEFAULT 'registered_unpaid',
+    -- registered_unpaid → registered_paid → nurse_assessed 
+    -- → in_consultation → consultation_complete 
+    -- → investigations_pending → prescription_collected 
+    -- → visit_complete | cancelled
+    
+    -- ═══════════════════════════════════════════
+    -- CLINICAL DATA (unlocked after payment)
+    -- ═══════════════════════════════════════════
+    
+    -- Nurse assessment
+    chief_complaint TEXT NULLABLE,
+    complaint_duration VARCHAR NULLABLE,
+    triage_priority VARCHAR DEFAULT 'P3',
+    -- P1_critical | P2_urgent | P3_routine
+    nurse_notes TEXT NULLABLE,
+    nurse_assessed_by INT REFERENCES users(id) NULLABLE,
+    nurse_assessed_at TIMESTAMP NULLABLE,
+    
+    -- Doctor consultation
+    hpi TEXT NULLABLE,
+    past_medical_history TEXT NULLABLE,
+    drug_history TEXT NULLABLE,
+    family_history TEXT NULLABLE,
+    social_history TEXT NULLABLE,
+    examination_findings JSON NULLABLE,
+    -- {general, systemic, specialty_specific}
+    
+    -- Diagnosis
+    provisional_diagnosis JSON DEFAULT '[]',
+    -- [{text, icd10_code, icd10_description, is_primary}]
+    final_diagnosis JSON DEFAULT '[]',
+    differential_diagnosis JSON DEFAULT '[]',
+    
+    -- Management
+    management_plan TEXT NULLABLE,
+    patient_education_notes TEXT NULLABLE,
+    advice_on_return TEXT NULLABLE,
+    
+    -- Follow-up
+    follow_up_required BOOLEAN DEFAULT FALSE,
+    follow_up_days INT NULLABLE,
+    follow_up_appointment_id INT NULLABLE,
+    
+    -- Referral
+    referred_internally BOOLEAN DEFAULT FALSE,
+    referral_department_id INT NULLABLE,
+    referral_doctor_id INT NULLABLE,
+    referral_urgency VARCHAR NULLABLE,
+    referral_reason TEXT NULLABLE,
+    referred_externally BOOLEAN DEFAULT FALSE,
+    referral_letter_url VARCHAR NULLABLE,
+    
+    -- Admission
+    admitted BOOLEAN DEFAULT FALSE,
+    admission_id INT NULLABLE,
+    
+    -- Timestamps
+    registered_at TIMESTAMP DEFAULT NOW(),
+    consultation_start_at TIMESTAMP NULLABLE,
+    consultation_end_at TIMESTAMP NULLABLE,
+    consultation_duration_minutes INT NULLABLE,
+    visit_closed_at TIMESTAMP NULLABLE,
+    
+    -- ASR integration fields
+    asr_transcript TEXT NULLABLE,
+    asr_processed_at TIMESTAMP NULLABLE,
+    asr_confidence DECIMAL(5,2) NULLABLE,
+    asr_language_detected VARCHAR NULLABLE,
+    asr_fields_accepted JSON DEFAULT '[]',
+    asr_fields_rejected JSON DEFAULT '[]',
+    asr_reviewed_by INT REFERENCES users(id) NULLABLE,
+    asr_reviewed_at TIMESTAMP NULLABLE,
+    
+    created_by INT REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )
+
+- opd_vitals (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    
+    bp_systolic INT NULLABLE,
+    bp_diastolic INT NULLABLE,
+    pulse_rate INT NULLABLE,
+    pulse_rhythm VARCHAR NULLABLE,  -- regular | irregular
+    temperature DECIMAL(4,1) NULLABLE,
+    temperature_method VARCHAR NULLABLE, -- oral|axillary|tympanic
+    respiratory_rate INT NULLABLE,
+    spo2 INT NULLABLE,
+    height_cm DECIMAL(5,1) NULLABLE,
+    weight_kg DECIMAL(5,2) NULLABLE,
+    bmi DECIMAL(4,1) NULLABLE,  -- auto-calculated
+    pain_score INT NULLABLE,    -- 0-10
+    pain_scale_type VARCHAR DEFAULT 'NRS',
+    -- NRS | FACES | VAS
+    lmp_date DATE NULLABLE,     -- female patients
+    blood_glucose DECIMAL(5,1) NULLABLE,
+    
+    -- Paediatric
+    head_circumference_cm DECIMAL(4,1) NULLABLE,
+    muac_cm DECIMAL(4,1) NULLABLE,
+    growth_percentile DECIMAL(4,1) NULLABLE,
+    
+    -- ASR source flag
+    asr_filled BOOLEAN DEFAULT FALSE,
+    asr_accepted_by_doctor BOOLEAN DEFAULT FALSE,
+    
+    recorded_by INT REFERENCES users(id),
+    recorded_at TIMESTAMP DEFAULT NOW()
+  )
+
+- asr_field_audit (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id),
+    field_name VARCHAR NOT NULL,
+    asr_suggested_value TEXT,
+    final_saved_value TEXT,
+    doctor_accepted BOOLEAN,
+    doctor_edited BOOLEAN,
+    edit_reason TEXT NULLABLE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- asr_recordings (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id),
+    recording_file_path VARCHAR NOT NULL,
+    -- absolute path on LOCAL server only
+    -- format: /opt/hmis/recordings/YYYY/MM/visit_id.webm
+    duration_seconds INT,
+    file_size_bytes BIGINT,
+    recording_mode VARCHAR,
+    -- dictation | conversation | field_specific
+    language_detected VARCHAR,
+    recorded_at TIMESTAMP DEFAULT NOW(),
+    deleted_at TIMESTAMP NULLABLE,
+    retention_days INT DEFAULT 30
+    -- auto-deleted after retention period
+  )
+
+BILLING GATE IMPLEMENTATION:
+
+GATE RULE (enforce in backend middleware):
+  Middleware: requireOPDPayment(visitId)
+  
+  Checks:
+    opd_visits.payment_status IN 
+    ('paid', 'tpa_cashless', 'corporate_credit', 'waived')
+    
+  If NOT:
+    Return 403: {
+      error: "PAYMENT_REQUIRED",
+      message: "Consultation fee must be paid before 
+                clinical functions can be accessed",
+      visit_id: visitId,
+      amount_due: consultation_fee
+    }
+  
+  ROUTES PROTECTED BY GATE:
+    POST /api/opd/vitals              ← requires payment
+    PUT  /api/opd/visits/:id/clinical ← requires payment
+    POST /api/opd/investigations      ← requires payment
+    POST /api/opd/prescriptions       ← requires payment
+    POST /api/opd/asr/start           ← requires payment
+    GET  /api/opd/queue/:deptId       ← requires payment
+    POST /api/opd/token/issue         ← requires payment
+  
+  ROUTES NOT PROTECTED (pre-payment):
+    POST /api/patients/register       ← free
+    POST /api/opd/visits/create       ← creates unpaid visit
+    POST /api/billing/opd/invoice     ← creates invoice
+    POST /api/billing/payment/confirm ← confirms payment
+    GET  /api/patients/search         ← free
+    GET  /api/appointments            ← free
+
+CONSULTATION FEE CALCULATION:
+
+  Base fee: from doctor_opd_schedules per visit_type
+  
+  MODIFIERS:
+    TPA cashless: 
+      Check TPA fee schedule for this doctor + department
+      If covered: cashless (patient pays nothing)
+      If partially covered: patient pays difference
+      If not covered: full fee from patient
+    
+    Corporate credit:
+      Check corporate empanelment
+      Post to corporate running account
+      Patient signs bill only
+    
+    Concession:
+      Staff patient: X% discount (from org config)
+      BPL card holder: configurable discount
+      Senior citizen: configurable
+      Doctor's discretion: requires HOD/admin approval
+      Reason mandatory for all concessions
+    
+    Follow-up within N days (configurable):
+      Reduced follow-up fee
+      System auto-detects: 
+      "Last visit: 12 days ago with Dr. [Name]. 
+       Apply follow-up rate? Y/N"
+
+PAYMENT CONFIRMATION → TRIGGERS:
+  1. opd_visits.payment_status = 'paid'
+  2. opd_visits.payment_confirmed_at = NOW()
+  3. Token issued:
+     token_number = [DEPT_CODE]-[SEQUENTIAL_TODAY]
+     e.g., CARD-014, GEN-042, ORT-007
+  4. Patient appears in nurse queue
+  5. Patient appears in doctor queue (status: waiting_nurse)
+  6. WhatsApp to patient:
+     "✅ Payment confirmed ₹[amount]
+      Token: CARD-014 | Doctor: Dr. [Name]
+      Current serving: CARD-011
+      Estimated wait: ~15 mins
+      Track your token: [link]"
+
+TOKEN DISPLAY SYSTEM:
+  
+  WebSocket broadcast on token events:
+  
+  Table: opd_token_display
+  (id, branch_id, department_id, doctor_id,
+   display_date, current_token, 
+   next_tokens JSON,    -- next 3 tokens
+   tokens_waiting INT,
+   avg_wait_mins DECIMAL,
+   last_updated TIMESTAMP)
+  
+  TV Display Screen (/display/tokens/:branchId/:deptId):
+    Full-screen React page (no login required)
+    Auto-refresh via WebSocket
+    Shows per doctor room:
+      "NOW SERVING: CARD-014 — Dr. [Name] — Room 3"
+      "NEXT: CARD-015, CARD-016"
+      "Waiting: 4 patients"
+    
+    Text-to-speech audio:
+    "Token CARD-014, [First Name], please proceed to Room 3"
+    Languages: en | te | hi (configurable per branch)
+    
+    Priority display:
+    🔴 P1_CRITICAL — name — "Please proceed immediately"
+    ⭐ PRIORITY — name — Room X
+    Regular — name — Room X
+
+DOCTOR QUEUE CONTROLS:
+  Endpoint: POST /api/opd/queue/action
+  Actions:
+    call_next    → issues next token, updates display
+    recall       → re-announces current token (no-show)
+    skip         → moves current to end, calls next
+    mark_no_show → after 3 recalls, marks no-show
+    hold         → pause queue (doctor in emergency)
+    resume       → resume queue
+
+TRIAGE FAST-TRACK:
+  P1_CRITICAL detected by nurse:
+    → BYPASS QUEUE: patient goes directly to doctor
+    → Doctor alerted via in-app popup + sound:
+    "🚨 CRITICAL PATIENT: [Name] | SpO2 [XX]% | 
+     Room [X] immediately"
+    → If OPD cannot handle: direct to Emergency
+    → Billing done AFTER stabilization (retrospective)
+
+═══════════════════════════════════════════════════════════════
+## STAGE 4: Nurse Assessment Module
+═══════════════════════════════════════════════════════════════
+
+NURSE WORKSTATION (/opd/nurse-station):
+
+LAYOUT:
+  Left panel: Queue list (patients waiting for assessment)
+    Sorted by: triage priority (P1 first) then token order
+    Each card:
+      Token | Patient name | Age/Gender | Wait time
+      Chief complaint (if pre-filled from appointment)
+      Tap → opens assessment form
+  
+  Right panel: Assessment form for selected patient
+
+VITALS ENTRY FORM:
+  All fields from opd_vitals table
+  
+  SMART INPUTS:
+    BP field: two boxes (systolic/diastolic) with /  separator
+    BMI: auto-calculated when height + weight entered
+    LMP field: shown only for female patients 12–55 years
+    
+  PAEDIATRIC MODE (auto-activate if age < 12):
+    Weight: kg with one decimal
+    Height: cm
+    WHO growth chart: percentile auto-calculated
+    Head circumference: shown for age < 2 years
+    MUAC: shown for 6 months – 5 years
+    Paediatric pain scale: FACES scale shown
+
+ALLERGY CHECK ON EVERY VISIT:
+  Banner always shown:
+  Known allergies: [Penicillin — Anaphylaxis] [NSAID — Rash]
+  
+  Prompt: "Any new allergies since last visit? Y / N"
+  If YES → quick add to patient master immediately
+
+TRIAGE SCORING (auto-calculated):
+
+  TRIAGE LOGIC:
+    P1_CRITICAL (immediate action):
+      SpO2 < 90%
+      OR BP systolic < 80
+      OR Pulse < 40 OR > 150
+      OR Temperature > 41°C
+      OR Unresponsive / GCS < 12
+      OR Active chest pain + diaphoresis
+      
+    P2_URGENT (within 20 mins):
+      SpO2 90-94%
+      OR BP systolic > 180
+      OR Temperature 39-41°C
+      OR Pain score >= 8
+      OR Acute abdominal pain
+      
+    P3_ROUTINE (regular queue):
+      All stable vitals
+      
+  IF P1 DETECTED:
+    LOUD ALERT on nurse screen
+    Auto-alert to doctor:
+    "🚨 P1 CRITICAL: [Patient] — [Reason]"
+    Token moved to front
+    Direct escorted to doctor room
+
+CHIEF COMPLAINT:
+  Structured: what → how long → severity
+  Free text nurse notes
+  
+NEWS SCORE (National Early Warning Score):
+  Auto-calculated from vitals:
+  Parameter | Value | Score
+  RR: <9=3, 9-11=1, 12-20=0, 21-24=2, >24=3
+  SpO2: >95=0, 93-94=1, 91-92=2, <91=3
+  Temp: <35=3, 35-36=1, 36-38=0, 38.1-39=1, >39=2
+  BP(sys): <90=3, 91-100=2, 101-110=1, 111-219=0, >219=3
+  Pulse: <40=3, 41-50=1, 51-90=0, 91-110=1, 111-130=2, >130=3
+  
+  NEWS Score Total:
+  0-4: Low risk → green
+  5-6: Medium risk → amber → alert nurse in charge
+  7+:  High risk → red → alert doctor + nurse supervisor
+  
+  NEWS alert sent to doctor BEFORE they call the patient:
+  "Next patient: NEWS Score 7 — High risk
+   BP 185/110 | SpO2 91% | Pulse 118
+   Review immediately on call"
+
+ON NURSE ASSESSMENT COMPLETE:
+  Status: nurse_assessed
+  Patient visible to doctor with all vitals
+  Doctor preview card:
+  "CARD-014 | Ravi K | 45M | 
+   CC: Chest pain × 2 days | P2 Urgent
+   BP: 160/100 | Pulse: 88 | SpO2: 97%"
+
+═══════════════════════════════════════════════════════════════
+## STAGE 5: MedASR Service (Local — Zero External Calls)
+═══════════════════════════════════════════════════════════════
+
+BUILD A SEPARATE PYTHON SERVICE:
+File: /medasr_service/main.py
+Port: 8002
+Framework: FastAPI + WebSockets
+
+INSTALL DEPENDENCIES:
+  pip install fastapi uvicorn websockets
+  pip install transformers>=5.0.0 torch torchaudio
+  pip install librosa soundfile numpy
+  pip install spacy scispacy
+  pip install python-Levenshtein fuzzywuzzy
+  python -m spacy download en_core_sci_lg
+  
+  # Download scispaCy model locally:
+  pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/
+  releases/v0.5.3/en_core_sci_lg-0.5.3.tar.gz
+
+MODEL DOWNLOAD SCRIPT (/medasr_service/setup/download_models.py):
+  Run ONCE during server setup:
+  
+  import os
+  os.environ["TRANSFORMERS_OFFLINE"] = "0"  # allow download once
+  
+  from transformers import AutoModelForCTC, AutoProcessor
+  
+  MODEL_CACHE = "/opt/hmis/models/medasr"
+  os.makedirs(MODEL_CACHE, exist_ok=True)
+  
+  print("Downloading google/medasr model weights...")
+  processor = AutoProcessor.from_pretrained(
+      "google/medasr",
+      cache_dir=MODEL_CACHE
+  )
+  model = AutoModelForCTC.from_pretrained(
+      "google/medasr",
+      cache_dir=MODEL_CACHE
+  )
+  print(f"✅ Model downloaded to {MODEL_CACHE}")
+  print("Set TRANSFORMERS_OFFLINE=1 in production environment")
+  
+  # After this script runs:
+  # Model weights: /opt/hmis/models/medasr/
+  # Internet: NEVER needed again
+
+ENVIRONMENT VARIABLES (production .env):
+  TRANSFORMERS_OFFLINE=1
+  HF_DATASETS_OFFLINE=1
+  MEDASR_MODEL_PATH=/opt/hmis/models/medasr
+  ASR_RECORDINGS_PATH=/opt/hmis/recordings
+  ASR_RETENTION_DAYS=30
+  ASR_DEVICE=cpu   # or cuda if GPU available
+  NLP_ENABLE_DRUG_FUZZY=true
+  NLP_DRUG_MATCH_THRESHOLD=85
+
+MEDASR SERVICE CODE (/medasr_service/main.py):
+
+```python
+import os, json, re, uuid, asyncio
+from pathlib import Path
+from datetime import datetime
+import numpy as np
+import torch
+import librosa
+import soundfile as sf
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, 
+                    UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from transformers import AutoModelForCTC, AutoProcessor
+import spacy
+from fuzzywuzzy import fuzz
+import psycopg2  # local DB connection for drug master lookup
+
+# ── ENFORCE OFFLINE MODE ──────────────────────────────────────
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+os.environ["HF_DATASETS_OFFLINE"] = "1"
+
+app = FastAPI(title="HMIS MedASR Service — Local Only")
+
+# CORS: allow ONLY localhost (no external origins)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000",
+                   "http://localhost:5000",
+                   "http://127.0.0.1:3000"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"]
+)
+
+MODEL_PATH = os.getenv("MEDASR_MODEL_PATH", "/opt/hmis/models/medasr")
+RECORDINGS_PATH = os.getenv("ASR_RECORDINGS_PATH",
+                             "/opt/hmis/recordings")
+DEVICE = os.getenv("ASR_DEVICE", "cpu")
+
+# ── LOAD MODELS AT STARTUP ────────────────────────────────────
+print(f"Loading MedASR from {MODEL_PATH}...")
+processor = AutoProcessor.from_pretrained(
+    MODEL_PATH, local_files_only=True
+)
+medasr_model = AutoModelForCTC.from_pretrained(
+    MODEL_PATH, local_files_only=True
+).to(DEVICE)
+medasr_model.eval()
+
+print("Loading scispaCy medical NLP model...")
+nlp = spacy.load("en_core_sci_lg")
+
+print(f"✅ All models loaded on {DEVICE}. "
+      f"Zero internet connectivity required.")
+
+# ── DRUG MASTER CACHE (from local PostgreSQL) ─────────────────
+DRUG_MASTER_CACHE = []
+
+def load_drug_master():
+    """Load all drug names from local HMIS DB at startup"""
+    try:
+        conn = psycopg2.connect(
+            os.getenv("DATABASE_URL",
+                      "postgresql://localhost/hmis_db")
+        )
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT drug_name, generic_name, brand_names, 
+                   drug_id, schedules
+            FROM drug_master WHERE is_active = true
+        """)
+        rows = cur.fetchall()
+        for row in rows:
+            DRUG_MASTER_CACHE.append({
+                "drug_id": row,
+                "drug_name": row,
+                "generic_name": row,
+                "brand_names": row or [],
+                "drug_id_num": row,
+                "schedules": row or []
+            })
+        print(f"✅ Drug master loaded: {len(DRUG_MASTER_CACHE)} drugs")
+        conn.close()
+    except Exception as e:
+        print(f"⚠️ Drug master load failed: {e}. "
+              f"Using empty cache.")
+
+# ── CORE ASR FUNCTION ─────────────────────────────────────────
+def run_medasr(audio_array: np.ndarray) -> dict:
+    """
+    Run MedASR inference on audio array.
+    Pure local computation — no network calls.
+    """
+    inputs = processor(
+        audio_array,
+        sampling_rate=16000,
+        return_tensors="pt",
+        padding=True
+    )
+    inputs = {k: v.to(DEVICE) for k, v in inputs.items()}
+    
+    with torch.no_grad():
+        logits = medasr_model(**inputs).logits
+    
+    predicted_ids = torch.argmax(logits, dim=-1)
+    transcription = processor.batch_decode(predicted_ids)
+    
+    # Compute confidence from logit probabilities
+    probs = torch.nn.functional.softmax(logits, dim=-1)
+    confidence = float(probs.max(dim=-1).values.mean())
+    
+    return {
+        "transcript": transcription.lower().strip(),
+        "confidence": round(confidence * 100, 1)
+    }
+
+def convert_audio(audio_bytes: bytes) -> np.ndarray:
+    """Convert any audio format to 16kHz mono float32"""
+    import io
+    audio_io = io.BytesIO(audio_bytes)
+    audio_array, sr = librosa.load(
+        audio_io, sr=16000, mono=True
+    )
+    return audio_array.astype(np.float32)
+
+# ── WEBSOCKET: STREAMING ASR ──────────────────────────────────
+@app.websocket("/asr/stream/{visit_id}")
+async def stream_asr(websocket: WebSocket, visit_id: int):
+    await websocket.accept()
+    audio_chunks = []
+    session_id = str(uuid.uuid4())
+    
+    try:
+        await websocket.send_json({
+            "type": "connected",
+            "session_id": session_id,
+            "message": "MedASR local service ready",
+            "model": "google/medasr",
+            "privacy": "all_processing_local"
+        })
+        
+        while True:
+            audio_bytes = await websocket.receive_bytes()
+            audio_chunks.append(audio_bytes)
+            
+            # Send partial transcript every chunk
+            if len(audio_bytes) > 0:
+                chunk_audio = convert_audio(audio_bytes)
+                partial = run_medasr(chunk_audio)
+                await websocket.send_json({
+                    "type": "partial",
+                    "text": partial["transcript"]
+                })
+    
+    except WebSocketDisconnect:
+        # Doctor stopped recording — process full audio
+        if audio_chunks:
+            full_audio_bytes = b"".join(audio_chunks)
+            full_audio = convert_audio(full_audio_bytes)
+            
+            # Save recording locally
+            recording_path = save_recording_local(
+                full_audio_bytes, visit_id, session_id
+            )
+            
+            # Full transcription
+            result = run_medasr(full_audio)
+            
+            # Extract medical entities
+            entities = extract_medical_entities(
+                result["transcript"]
+            )
+            
+            # Save session record
+            save_asr_session(visit_id, recording_path,
+                           result, entities)
+            
+            # Send final result
+            await websocket.send_json({
+                "type": "final",
+                "transcript": result["transcript"],
+                "confidence": result["confidence"],
+                "entities": entities,
+                "recording_saved": recording_path is not None,
+                "model_used": "google/medasr",
+                "processed_locally": True
+            })
+
+# ── BATCH TRANSCRIPTION ENDPOINT ─────────────────────────────
+@app.post("/asr/transcribe/{visit_id}")
+async def transcribe_upload(
+    visit_id: int,
+    audio: UploadFile = File(...)
+):
+    audio_bytes = await audio.read()
+    audio_array = convert_audio(audio_bytes)
+    result = run_medasr(audio_array)
+    entities = extract_medical_entities(result["transcript"])
+    
+    recording_path = save_recording_local(
+        audio_bytes, visit_id, str(uuid.uuid4())
+    )
+    
+    return {
+        "transcript": result["transcript"],
+        "confidence": result["confidence"],
+        "entities": entities,
+        "visit_id": visit_id,
+        "processed_locally": True,
+        "external_calls_made": 0
+    }
+
+# ── MEDICAL ENTITY EXTRACTION ─────────────────────────────────
+def extract_medical_entities(transcript: str) -> dict:
+    text = transcript.lower()
+    doc = nlp(transcript)
+    
+    entities = {
+        "patient_age": None,
+        "patient_gender": None,
+        "chief_complaint": None,
+        "complaint_duration": None,
+        "vitals": {},
+        "symptoms": [],
+        "diagnoses": [],
+        "differential_diagnoses": [],
+        "lab_orders": [],
+        "radiology_orders": [],
+        "medications": [],
+        "follow_up": None,
+        "admission_decision": False,
+        "referral": None,
+        "examination_findings": {}
+    }
+    
+    # ── AGE ──────────────────────────────────────────────────
+    age = re.search(r'(\d+)[- ](year|yr|years)[- ](old)?', text)
+    if age: entities["patient_age"] = int(age.group(1))
+    
+    # ── GENDER ───────────────────────────────────────────────
+    if re.search(r'\bmale\b', text):
+        entities["patient_gender"] = "M"
+    elif re.search(r'\bfemale\b|\bwoman\b|\blady\b|\bgirl\b', text):
+        entities["patient_gender"] = "F"
+    
+    # ── VITALS ───────────────────────────────────────────────
+    bp = re.search(
+        r'(?:bp|blood pressure)[^\d]*(\d{2,3})\s*(?:/|over)\s*(\d{2,3})',
+        text)
+    if bp:
+        entities["vitals"]["bp_systolic"] = int(bp.group(1))
+        entities["vitals"]["bp_diastolic"] = int(bp.group(2))
+    
+    pulse = re.search(
+        r'(?:pulse|heart rate|hr)[^\d]*(\d{2,3})'
+        r'(?:\s*(regular|irregular))?', text)
+    if pulse:
+        entities["vitals"]["pulse_rate"] = int(pulse.group(1))
+        entities["vitals"]["pulse_rhythm"] = (
+            pulse.group(2) or "regular"
+        )
+    
+    temp = re.search(
+        r'(?:temp(?:erature)?)[^\d]*(\d{2}(?:\.\d)?)', text)
+    if temp:
+        entities["vitals"]["temperature"] = float(temp.group(1))
+    
+    spo2 = re.search(
+        r'(?:spo2|spo 2|oxygen|saturation)[^\d]*(\d{2,3})', text)
+    if spo2:
+        entities["vitals"]["spo2"] = int(spo2.group(1))
+    
+    rr = re.search(
+        r'(?:respiratory rate|rr|breathing rate)[^\d]*(\d{1,2})', text)
+    if rr:
+        entities["vitals"]["respiratory_rate"] = int(rr.group(1))
+    
+    # ── SYMPTOMS (via scispaCy NER) ───────────────────────────
+    for ent in doc.ents:
+        if ent.label_ in ["DISEASE", "SIGN_SYMPTOM"]:
+            entities["symptoms"].append(ent.text)
+    
+    # ── CHIEF COMPLAINT ──────────────────────────────────────
+    cc = re.search(
+        r'presenting with\s+(.+?)(?:\.|since|for \d+|,)', text)
+    if cc:
+        entities["chief_complaint"] = cc.group(1).strip()
+    
+    # ── DURATION ─────────────────────────────────────────────
+    dur = re.search(
+        r'(?:since|for)[^\d]*(\d+)\s*(day|hour|week|month|year)s?',
+        text)
+    if dur:
+        entities["complaint_duration"] = (
+            f"{dur.group(1)} {dur.group(2)}(s)"
+        )
+    
+    # ── DIAGNOSIS ────────────────────────────────────────────
+    diag = re.search(
+        r'(?:diagnosis|impression|assessment|diagnosed)[:\s]+'
+        r'(.+?)(?:\.|plan|order|follow)', text)
+    if diag:
+        diag_text = diag.group(1).strip()
+        entities["diagnoses"].append({
+            "text": diag_text,
+            "icd10_suggestion": lookup_icd10_local(diag_text),
+            "source": "ASR"
+        })
+    
+    # ── RULE OUT (DIFFERENTIALS) ─────────────────────────────
+    rule_out = re.findall(
+        r'rule\s?out\s+([a-zA-Z ]+?)(?:\.|,|and|$)', text)
+    entities["differential_diagnoses"] = rule_out
+    
+    # ── LAB ORDERS ───────────────────────────────────────────
+    LAB_MAP = {
+        "cbc": "Complete Blood Count",
+        "complete blood count": "Complete Blood Count",
+        "lft": "Liver Function Test",
+        "liver function test": "Liver Function Test",
+        "kft": "Kidney Function Test",
+        "kidney function": "Kidney Function Test",
+        "troponin": "Troponin I",
+        "troponin i": "Troponin I",
+        "hba1c": "HbA1c",
+        "fasting blood sugar": "Fasting Blood Sugar",
+        "fbs": "Fasting Blood Sugar",
+        "rbs": "Random Blood Sugar",
+        "lipid profile": "Lipid Profile",
+        "urine routine": "Urine Routine and Microscopy",
+        "electrolytes": "Serum Electrolytes",
+        "creatinine": "Serum Creatinine",
+        "urea": "Blood Urea Nitrogen",
+        "thyroid": "Thyroid Function Test",
+        "tsh": "TSH",
+        "pt inr": "PT/INR",
+        "d dimer": "D-Dimer",
+        "procalcitonin": "Procalcitonin"
+    }
+    
+    for key, name in LAB_MAP.items():
+        if key in text:
+            urgency = ("stat" if re.search(
+                r'stat|urgent|immediately', text) else "routine")
+            entities["lab_orders"].append({
+                "test_name": name,
+                "urgency": urgency,
+                "source": "ASR"
+            })
+    
+    # ── RADIOLOGY ORDERS ─────────────────────────────────────
+    RADIOLOGY_MAP = {
+        "chest x.ray": "Chest X-Ray PA View",
+        "x.ray chest": "Chest X-Ray PA View",
+        "cxr": "Chest X-Ray PA View",
+        "ecg": "ECG 12-Lead",
+        "electrocardiogram": "ECG 12-Lead",
+        "echo": "2D Echocardiogram",
+        "echocardiogram": "2D Echocardiogram",
+        "ultrasound abdomen": "Ultrasound Abdomen",
+        "usg": "Ultrasound",
+        "ct scan": "CT Scan",
+        "mri": "MRI",
+        "doppler": "Doppler Study"
+    }
+    
+    for key, name in RADIOLOGY_MAP.items():
+        if key in text:
+            urgency = ("stat" if re.search(
+                r'stat|urgent|immediately', text) else "routine")
+            entities["radiology_orders"].append({
+                "investigation_name": name,
+                "urgency": urgency,
+                "source": "ASR"
+            })
+    
+    # ── MEDICATIONS ──────────────────────────────────────────
+    entities["medications"] = extract_medications_local(text)
+    
+    # ── FOLLOW-UP ────────────────────────────────────────────
+    fu = re.search(
+        r'follow.?up\s+(?:in\s+)?(\d+)\s*(day|week|month)s?'
+        r'|follow.?up\s+(tomorrow|next week|after 1 week)',
+        text)
+    if fu:
+        if fu.group(3):
+            word_map = {"tomorrow": 1,
+                        "next week": 7,
+                        "after 1 week": 7}
+            entities["follow_up"] = {
+                "days": word_map.get(fu.group(3), 7),
+                "text": fu.group(3)
+            }
+        else:
+            multiplier = {
+                "day": 1, "week": 7, "month": 30
+            }
+            entities["follow_up"] = {
+                "days": int(fu.group(1)) * multiplier.get(
+                    fu.group(2), 1),
+                "text": f"{fu.group(1)} {fu.group(2)}(s)"
+            }
+    
+    # ── ADMISSION ────────────────────────────────────────────
+    if re.search(r'\badmit\b|\badmission\b|\binpatient\b', text):
+        entities["admission_decision"] = True
+    
+    # ── REFERRAL ─────────────────────────────────────────────
+    ref = re.search(
+        r'refer(?:ral)?\s+(?:to\s+)?([a-zA-Z ]+?)'
+        r'(?:\.|,|urgently|$)', text)
+    if ref:
+        entities["referral"] = ref.group(1).strip()
+    
+    return entities
+
+# ── MEDICATION EXTRACTION (fuzzy local matching) ──────────────
+def extract_medications_local(text: str) -> list:
+    medications = []
+    
+    FREQ_MAP = {
+        "once daily": "OD", "od": "OD", "once a day": "OD",
+        "twice daily": "BD", "twice a day": "BD", "bd": "BD",
+        "thrice daily": "TID", "three times": "TID", "tid": "TID",
+        "four times": "QID", "qid": "QID",
+        "stat": "STAT", "immediately": "STAT",
+        "sos": "SOS", "as needed": "SOS", "prn": "SOS",
+        "at night": "HS", "at bedtime": "HS", "hs": "HS",
+        "every 8 hours": "Q8H", "every 6 hours": "Q6H"
+    }
+    
+    ROUTE_MAP = {
+        "oral": "PO", "by mouth": "PO",
+        "intravenous": "IV", "iv": "IV",
+        "intramuscular": "IM", "im": "IM",
+        "subcutaneous": "SC", "sc": "SC",
+        "topical": "TOP", "inhaled": "INH",
+        "sublingual": "SL", "nebulization": "NEB"
+    }
+    
+    # Fuzzy match against local drug master cache
+    for drug in DRUG_MASTER_CACHE:
+        all_names = (
+            [drug["drug_name"], drug["generic_name"]] +
+            (drug["brand_names"] or [])
+        )
+        
+        for name in all_names:
+            if not name: continue
+            ratio = fuzz.partial_ratio(
+                name.lower(), text
+            )
+            
+            if ratio >= int(os.getenv(
+                "NLP_DRUG_MATCH_THRESHOLD", "85")):
+                
+                # Find dose
+                dose_match = re.search(
+                    r'(\d+(?:\.\d+)?)\s*'
+                    r'(mg|mcg|ml|gram|g|unit|iu|meq)',
+                    text[max(0, text.find(name.lower())-5):
+                         text.find(name.lower())+50]
+                )
+                
+                # Find frequency
+                freq = "OD"
+                for freq_text, freq_code in FREQ_MAP.items():
+                    if freq_text in text: freq = freq_code; break
+                
+                # Find route
+                route = "PO"
+                for route_text, route_code in ROUTE_MAP.items():
+                    if route_text in text: route = route_code; break
+                
+                # Find duration
+                dur = re.search(
+                    r'for (\d+)\s*(day|week|month)s?', text)
+                duration_days = None
+                if dur:
+                    m = {"day":1,"week":7,"month":30}
+                    duration_days = int(dur.group(1)) * m.get(
+                        dur.group(2), 1)
+                
+                medications.append({
+                    "drug_id": drug["drug_id_num"],
+                    "drug_name": drug["drug_name"],
+                    "generic_name": drug["generic_name"],
+                    "dose": dose_match.group(0) if dose_match else None,
+                    "route": route,
+                    "frequency": freq,
+                    "duration_days": duration_days,
+                    "is_schedule_h": "H" in (drug["schedules"] or []),
+                    "is_schedule_x": "X" in (drug["schedules"] or []),
+                    "match_confidence": ratio,
+                    "source": "ASR"
+                })
+                break
+    
+    return medications
+
+# ── ICD-10 LOCAL LOOKUP ───────────────────────────────────────
+ICD10_CACHE = {}
+
+def lookup_icd10_local(diagnosis_text: str) -> dict:
+    """Fuzzy lookup in local ICD-10 table in PostgreSQL"""
+    if not diagnosis_text: return {}
+    
+    text_lower = diagnosis_text.lower()
+    
+    # Check cache first
+    if text_lower in ICD10_CACHE:
+        return ICD10_CACHE[text_lower]
+    
+    try:
+        conn = psycopg2.connect(os.getenv("DATABASE_URL"))
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT code, description 
+            FROM icd10_codes
+            WHERE LOWER(description) LIKE %s
+            LIMIT 3
+        """, (f"%{text_lower}%",))
+        results = cur.fetchall()
+        conn.close()
+        
+        if results:
+            match = {"code": results,
+                     "description": results,
+                     "alternatives": [
+                         {"code": r, "description": r}
+                         for r in results[1:]
+                     ]}
+            ICD10_CACHE[text_lower] = match
+            return match
+    except:
+        pass
+    
+    return {}
+
+# ── SAVE RECORDING (LOCAL ONLY) ───────────────────────────────
+def save_recording_local(
+    audio_bytes: bytes, visit_id: int, session_id: str
+) -> str:
+    """
+    Save audio to LOCAL server storage only.
+    Returns local file path.
+    NO cloud upload. NO external transmission.
+    """
+    now = datetime.now()
+    dir_path = Path(RECORDINGS_PATH) / str(now.year) / \
+               str(now.month).zfill(2)
+    dir_path.mkdir(parents=True, exist_ok=True)
+    
+    filename = f"visit_{visit_id}_{session_id}.webm"
+    file_path = dir_path / filename
+    
+    with open(file_path, "wb") as f:
+        f.write(audio_bytes)
+    
+    return str(file_path)
+
+# ── HEALTH CHECK ──────────────────────────────────────────────
+@app.get("/health")
+async def health():
+    return {
+        "status": "healthy",
+        "model": "google/medasr",
+        "model_path": MODEL_PATH,
+        "device": DEVICE,
+        "offline_mode": os.getenv("TRANSFORMERS_OFFLINE") == "1",
+        "external_calls_possible": False,
+        "drug_master_loaded": len(DRUG_MASTER_CACHE),
+        "recordings_path": RECORDINGS_PATH
+    }
+
+# ── STARTUP ───────────────────────────────────────────────────
+@app.on_event("startup")
+async def startup():
+    load_drug_master()
+    print("✅ MedASR service ready. "
+          "All processing local. Zero data egress.")
+```
+
+═══════════════════════════════════════════════════════════════
+## STAGE 6: Doctor Consultation Module (Full Clinical Screen)
+═══════════════════════════════════════════════════════════════
+
+CONSULTATION SCREEN LAYOUT (/opd/consultation/:visitId):
+
+  ┌──────────────────────────────────────────────────────────┐
+  │ PATIENT HEADER (sticky — always visible)                 │
+  │ [Photo] RAVI KUMAR | UHID: HH/2026/GEN/0001234          │
+  │ Age: 45Y | M | Blood: O+                                │
+  │ ⚠️ ALLERGY: Penicillin (Anaphylaxis)                    │
+  │ 🔴 CHRONIC: Hypertension, Diabetes                      │
+  │ Last visit: 12-Jan-2026 | Dr. Reddy | Hypertension F/U │
+  ├──────────────────────────────────────────────────────────┤
+  │ 🎙️ [● REC 00:42] ⏹ STOP  ⚡ PROCESS  ✅ MODE: DICTATION│
+  │ MedASR: LOCAL ✅ | Language: EN ▼ | EN/TE/HI           │
+  │ Live: "patient presenting with chest pain since two..."  │
+  ├──────────────────────────────────────────────────────────┤
+  │ TABS: [Vitals][History][Examination][Diagnosis]          │
+  │       [Investigations][Prescription][Plan/Referral]      │
+  └──────────────────────────────────────────────────────────┘
+
+RECORDING TOOLBAR COMPONENT:
+
+  3 modes (dropdown):
+  
+  DICTATION MODE (default):
+    Doctor dictates after examination
+    Full summary in one go
+    
+  CONVERSATION MODE:
+    Records doctor+patient conversation
+    Speaker diarization:
+      Doctor voice → clinical fields
+      Patient voice → chief complaint/history
+    Uses WebRTC VAD for speaker detection
+    
+  FIELD MODE:
+    Mic button on each individual field
+    Doctor clicks mic on "Examination" → 
+    dictates ONLY for that field → auto-fills
+
+  LANGUAGE SELECTOR:
+    EN (English) | TE (Telugu) | HI (Hindi)
+    AUTO (auto-detect per sentence)
+    
+    Auto mode useful for code-switching:
+    "Patient ki BP 160 over 100 undi,
+     pulse 88 regular, 
+     chest pain radiating to left arm"
+    Telugu sentence structure with English medical terms
+    MedASR handles this natively
+
+RECORDING FLOW (React):
+
+```javascript
+// OPDRecordingBar.jsx
+
+const [wsConnection, setWsConnection] = useState(null);
+const [isRecording, setIsRecording] = useState(false);
+const [liveTranscript, setLiveTranscript] = useState('');
+const [asrResult, setAsrResult] = useState(null);
+const [showReviewModal, setShowReviewModal] = useState(false);
+
+const startRecording = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      sampleRate: 16000,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true
+    }
+  });
+  
+  // LOCAL WebSocket only — never connects to internet
+  const ws = new WebSocket(
+    `ws://localhost:8002/asr/stream/${visitId}`
+  );
+  
+  ws.onmessage = (msg) => {
+    const data = JSON.parse(msg.data);
+    if (data.type === 'partial') {
+      setLiveTranscript(data.text);
+    }
+    if (data.type === 'final') {
+      setAsrResult(data);
+      setShowReviewModal(true);  // show review modal
+    }
+  };
+  
+  const mediaRecorder = new MediaRecorder(stream, {
+    mimeType: 'audio/webm;codecs=opus'
+  });
+  
+  mediaRecorder.ondataavailable = (e) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(e.data);
+    }
+  };
+  
+  mediaRecorder.start(3000);  // 3 second chunks
+  setWsConnection({ws, mediaRecorder, stream});
+  setIsRecording(true);
+};
+
+const stopRecording = () => {
+  if (wsConnection) {
+    wsConnection.mediaRecorder.stop();
+    wsConnection.stream.getTracks().forEach(t => t.stop());
+    wsConnection.ws.close();  // triggers final processing
+  }
+  setIsRecording(false);
+};
+```
+
+ASR REVIEW MODAL (shown after processing):
+
+```jsx
+// ASRReviewModal.jsx
+
+const ASRReviewModal = ({ asrResult, visitId, onAccept, onClose }) => {
+  const { transcript, confidence, entities } = asrResult;
+  const [acceptedFields, setAcceptedFields] = useState({});
+  
+  // Pre-accept all fields
+  useEffect(() => {
+    const initial = {};
+    Object.keys(entities).forEach(key => {
+      if (entities[key] !== null && entities[key] !== undefined) {
+        initial[key] = { accepted: true, edited: false };
+      }
+    });
+    setAcceptedFields(initial);
+  }, [entities]);
+  
+  return (
+    <Modal size="xl">
+      <Modal.Header>
+        🤖 MedASR Auto-Fill Review
+        <Badge color="green">
+          Confidence: {confidence}%
+        </Badge>
+        <Badge color="blue">Processed Locally ✅</Badge>
+      </Modal.Header>
+      
+      <Modal.Body>
+        {/* Original transcript */}
+        <Collapsible title="Original Transcript">
+          <p className="transcript-text">{transcript}</p>
+        </Collapsible>
+        
+        {/* Field-by-field review table */}
+        <ReviewTable>
+          {entities.vitals && (
+            <ReviewRow
+              field="Blood Pressure"
+              value={`${entities.vitals.bp_systolic}/
+                     ${entities.vitals.bp_diastolic} mmHg`}
+              accepted={acceptedFields.vitals?.accepted}
+              onToggle={() => toggleField('vitals')}
+              onEdit={(v) => editField('vitals', v)}
+            />
+          )}
+          
+          {entities.chief_complaint && (
+            <ReviewRow
+              field="Chief Complaint"
+              value={entities.chief_complaint}
+              accepted={acceptedFields.chief_complaint?.accepted}
+              onToggle={() => toggleField('chief_complaint')}
+              onEdit={(v) => editField('chief_complaint', v)}
+            />
+          )}
+          
+          {/* Diagnoses with ICD codes */}
+          {entities.diagnoses.map((diag, i) => (
+            <ReviewRow
+              key={i}
+              field={`Diagnosis ${i+1}`}
+              value={`${diag.text} [${diag.icd10_suggestion?.code}]`}
+              tag="ICD-10"
+              accepted={true}
+              onToggle={() => toggleDiagnosis(i)}
+              onEdit={(v) => editDiagnosis(i, v)}
+            />
+          ))}
+          
+          {/* Lab orders */}
+          {entities.lab_orders.map((test, i) => (
+            <ReviewRow
+              key={i}
+              field={`Lab: ${test.test_name}`}
+              value={test.urgency.toUpperCase()}
+              tag="ORDER"
+              accepted={true}
+              warning={test.urgency === 'stat' ? 
+                'STAT order — additional billing applies' : null}
+            />
+          ))}
+          
+          {/* Medications with safety flags */}
+          {entities.medications.map((med, i) => (
+            <ReviewRow
+              key={i}
+              field={`Drug: ${med.drug_name}`}
+              value={`${med.dose} ${med.frequency} ${med.route}`}
+              tag={med.is_schedule_x ? 'SCHEDULE X' : 
+                   med.is_schedule_h ? 'SCHEDULE H' : null}
+              safetyFlags={med.safety_flags || []}
+              accepted={true}
+            />
+          ))}
+          
+          {entities.follow_up && (
+            <ReviewRow
+              field="Follow-up"
+              value={`After ${entities.follow_up.days} day(s)`}
+              accepted={true}
+            />
+          )}
+          
+          {entities.admission_decision && (
+            <ReviewRow
+              field="⚠️ Admission Detected"
+              value="Patient admission mentioned in dictation"
+              type="warning"
+              accepted={acceptedFields.admission?.accepted}
+            />
+          )}
+        </ReviewTable>
+      </Modal.Body>
+      
+      <Modal.Footer>
+        <Button onClick={() => acceptAll()} color="green">
+          ✅ Accept All
+        </Button>
+        <Button onClick={() => acceptSelected()} color="blue">
+          Accept Selected
+        </Button>
+        <Button onClick={() => reRecord()} color="amber">
+          🎙️ Re-Record
+        </Button>
+        <Button onClick={onClose} color="red">
+          Discard All
+        </Button>
+      </Modal.Footer>
+    </Modal>
+  );
+};
+```
+
+AFTER DOCTOR ACCEPTS FIELDS:
+
+  PUT /api/opd/visits/:visitId/clinical
+  Body: { accepted_entities, field_audit_log }
+  
+  Node.js saves:
+  1. Clinical fields to opd_visits
+  2. Vitals to opd_vitals (with asr_filled = true)
+  3. asr_field_audit: per-field acceptance log
+  4. asr_transcript saved to opd_visits
+  
+  Each ASR-filled field shown with 🤖 badge in all tabs
+  Doctor can still edit any field after acceptance
+  All edits tracked in asr_field_audit
+
+CONSULTATION TABS:
+
+TAB 1 — VITALS:
+  Displays nurse-entered vitals
+  Doctor can add/correct
+  ASR-filled values shown with 🤖 badge
+  Trend graph: current vs last 3 visits
+  BMI classification shown with colour
+
+TAB 2 — HISTORY:
+  Chief complaint: text + duration
+  HPI: rich text editor
+  ASR-filled HPI = transcript text (starting point)
+  Past medical | Drug history | Family | Social
+  All pre-filled from patient master (editable)
+  Allergy alert banner (always visible)
+
+TAB 3 — EXAMINATION:
+  General examination: checkboxes + findings
+  Systemic: specialty-specific template
+    Medicine: CVS/RS/Abdomen/CNS
+    Ortho: joint-specific
+    Eye: vision/IOP/fundus
+    ENT: ear/nose/throat
+  ASR-filled examination shown with 🤖 badge
+  Doctor edits as needed
+
+TAB 4 — DIAGNOSIS:
+  ICD-10 search: type to search from local ICD-10 table
+  ASR-suggested diagnosis shown as orange chip: [ACS 🤖]
+  Click to confirm → turns green
+  Multiple diagnoses: primary + secondary
+  Differentials: separate section
+
+TAB 5 — INVESTIGATIONS:
+  (Uses existing Lab + Radiology module integration)
+  
+  BILLING GATE FOR EACH ORDER:
+    Each investigation added → billing item created
+    Status: PENDING_PAYMENT
+    
+    Patient gets SMS/WhatsApp:
+    "Dr. [Name] has ordered:
+     • ECG (STAT) — ₹200
+     • Troponin I — ₹450
+     • CBC — ₹250
+     Total: ₹900
+     Please pay at Billing Counter 2
+     to proceed with investigations."
+  
+  PAYMENT CONFIRMED:
+    Lab module: order visible in sample collection queue
+    Radiology module: order visible in scheduling queue
+  
+  RESULTS RETURN:
+    Lab results flow to this tab automatically
+    Radiology reports flow here
+    Doctor gets notification:
+    "Results ready for [Patient] — ECG + Troponin"
+    Results shown with previous values for comparison
+    Abnormal values: highlighted in red
+
+TAB 6 — PRESCRIPTION:
+  (Uses existing Pharmacy/Drug master integration)
+  
+  Drug search: generic OR brand name
+  ASR-filled medications shown as 🤖 suggestions
+  
+  SAFETY CHECKS (all local — no external API):
+  
+  Check 1 — ALLERGY:
+    Drug vs patient_master.known_allergies
+    Same drug/class → RED BLOCK
+    
+  Check 2 — INTERACTION:
+    New drug vs all current medications in drug_history
+    Severity from local drug_interactions table
+    MAJOR → RED WARNING + override required
+    MODERATE → AMBER warning
+    
+  Check 3 — DOSE (paediatric + renal):
+    If age < 12: validate vs weight-based limits
+    If CKD documented: flag nephrotoxic drugs
+    
+  Check 4 — DUPLICATE:
+    Same drug class already in list
+    
+  Check 5 — SCHEDULE COMPLIANCE:
+    Schedule H → doctor reg number logged
+    Schedule X → printed prescription mandatory
+                 Quantity control enforced
+                 Logged in controlled substance register
+  
+  SEND TO PHARMACY:
+    POST /api/pharmacy/prescriptions/receive
+    {visit_id, medications, doctor_id, patient_id}
+    Patient notified: 
+    "Your prescription is ready at Pharmacy Counter 3"
+
+TAB 7 — PLAN & REFERRAL:
+  Management plan: free text
+  Patient education: template-based or free text
+  Advice on return: when to seek emergency care
+  
+  FOLLOW-UP:
+    Required: Y/N
+    If Y: book appointment directly here
+    Calendar shows doctor's next available slots
+    Appointment booked + patient notified
+  
+  REFERRAL:
+    Internal:
+      Dept + doctor selected
+      Urgent → doctor immediately notified
+      Routine → patient goes to billing for specialist fee
+      
+    External:
+      AI-assisted referral letter (GPT-4o API
+      IF CONFIGURED — if not configured, free text)
+      Doctor fills: reason + summary
+      Print/WhatsApp letter
+  
+  ADMISSION:
+    If ASR detected admission OR doctor clicks [Admit Patient]:
+    Admission request form opens
+    POST /api/ipd/admissions/request
+    {patient_id, visit_id, department, urgency, reason}
+    
+  COMPLETE CONSULTATION:
+    [Mark Complete] button
+    
+    Pre-complete checklist:
+    ✓ Diagnosis entered
+    ✓ Prescription OR "No medication" marked
+    ✓ Follow-up decision
+    ✓ Patient education noted
+    ✓ If ASR used: review completed
+    
+    On complete:
+    visit.status = consultation_complete
+    consultation_duration = end - start
+    Next token auto-called
+
+═══════════════════════════════════════════════════════════════
+## STAGE 7: Queue Display & Real-Time Systems
+═══════════════════════════════════════════════════════════════
+
+WEBSOCKET EVENTS (Node.js WebSocket server):
+
+  Events emitted:
+  
+  opd:token_called
+    {branch_id, dept_id, doctor_id, token, patient_first_name,
+     room_number, priority}
+    → Token display screen updates
+    → Text-to-speech triggered
+    
+  opd:vitals_critical
+    {visit_id, patient_name, dept, vital, value, NEWS_score}
+    → Doctor workstation alert
+    → Nurse supervisor alert
+    
+  opd:result_ready
+    {visit_id, doctor_id, test_type, test_name}
+    → Doctor queue card updated: "Results ready"
+    → Doctor notification
+    
+  opd:payment_confirmed
+    {visit_id, patient_name, token, dept_id}
+    → Patient appears in nurse queue
+    → Doctor queue updated
+    
+  opd:prescription_ready
+    {visit_id, patient_id}
+    → Pharmacy queue updated
+    → Patient notification
+
+TOKEN DISPLAY SCREEN (/display/:branchId/:deptId):
+  Public route — no authentication required
+  Full-screen React component
+  Web

@@ -24,6 +24,7 @@ import {
   Droplets,
   Truck,
   CalendarDays,
+  ClipboardList,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -58,6 +59,7 @@ const MODULE_MAP: Record<string, string> = {
   "/": "dashboard",
   "/patients": "patients",
   "/opd": "opd",
+  "/opd/module": "opd",
   "/ipd": "ipd",
   "/ipd/advance-deposits": "ipd",
   "/operation-theater": "ot",
@@ -82,7 +84,8 @@ const MODULE_MAP: Record<string, string> = {
 const navigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard },
   { name: "Patients", href: "/patients", icon: Users },
-  { name: "OPD", href: "/opd", icon: Stethoscope },
+  { name: "OPD Queue", href: "/opd", icon: Stethoscope },
+  { name: "OPD Module", href: "/opd/module", icon: ClipboardList },
   { name: "IPD", href: "/ipd", icon: Bed },
   { name: "IPD Deposits", href: "/ipd/advance-deposits", icon: Wallet },
   { name: "Operation Theater", href: "/operation-theater", icon: Scissors },
