@@ -1,12 +1,13 @@
 import { useState, useEffect, useCallback } from "react";
 import OPDAppointments from "./OPDAppointments";
 import OPDVisits from "./OPDVisits";
+import OPDDashboard from "./OPDDashboard";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "registration" | "patient-list" | "duplicates" | "appointments" | "visits";
+type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "appointments" | "visits";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -41,7 +42,7 @@ function completeness(f: PatientForm): number {
 }
 
 export default function OPDModule() {
-  const [mainTab, setMainTab] = useState<MainTab>("registration");
+  const [mainTab, setMainTab] = useState<MainTab>("dashboard");
   const [patients, setPatients] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [duplicates, setDuplicates] = useState<any[]>([]);
@@ -67,6 +68,7 @@ export default function OPDModule() {
   }, [mainTab, loadPatients, loadDuplicates]);
 
   const tabs: { id: MainTab; label: string }[] = [
+    { id: "dashboard", label: "Dashboard" },
     { id: "registration", label: "Patient Registration" },
     { id: "appointments", label: "Appointments" },
     { id: "visits", label: "OPD Visits" },
@@ -100,6 +102,9 @@ export default function OPDModule() {
       </div>
 
       <div className="p-6">
+        {mainTab === "dashboard" && (
+          <OPDDashboard />
+        )}
         {mainTab === "registration" && (
           <RegistrationForm onComplete={() => { setMainTab("patient-list"); loadPatients(); }} />
         )}

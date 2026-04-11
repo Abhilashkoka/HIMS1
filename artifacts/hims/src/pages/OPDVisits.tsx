@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 import OPDNurseAssessment from "./OPDNurseAssessment";
 import OPDConsultation from "./OPDConsultation";
+import OPDInvestigations from "./OPDInvestigations";
+import OPDPharmacy from "./OPDPharmacy";
+import OPDDischarge from "./OPDDischarge";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -226,11 +229,10 @@ export default function OPDVisits() {
       nurse_assessed: [{ label: "Start Consultation", status: "in_consultation", variant: "bg-yellow-600 text-white" }],
       in_consultation: [{ label: "Complete Consultation", status: "consultation_complete", variant: "bg-green-600 text-white" }],
       consultation_complete: [
-        { label: "Mark Complete", status: "visit_complete", variant: "bg-gray-600 text-white" },
         { label: "Pending Investigations", status: "investigations_pending", variant: "bg-orange-500 text-white" },
       ],
-      investigations_pending: [{ label: "Mark Complete", status: "visit_complete", variant: "bg-gray-600 text-white" }],
-      prescription_collected: [{ label: "Mark Complete", status: "visit_complete", variant: "bg-gray-600 text-white" }],
+      investigations_pending: [],
+      prescription_collected: [],
     };
     return map[visit.visit_status] || [];
   };
@@ -553,6 +555,18 @@ export default function OPDVisits() {
 
               {["nurse_assessed", "in_consultation", "consultation_complete", "visit_complete"].includes(selectedVisit.visit_status) && (
                 <OPDConsultation visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} patientName={selectedVisit.patient_name} onConsultationSaved={() => loadVisitDetail(selectedVisit.id)} />
+              )}
+
+              {["consultation_complete", "investigations_pending", "prescription_collected", "visit_complete"].includes(selectedVisit.visit_status) && (
+                <OPDInvestigations visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} onUpdated={() => loadVisitDetail(selectedVisit.id)} />
+              )}
+
+              {["consultation_complete", "investigations_pending", "prescription_collected", "visit_complete"].includes(selectedVisit.visit_status) && (
+                <OPDPharmacy visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} onUpdated={() => loadVisitDetail(selectedVisit.id)} />
+              )}
+
+              {["consultation_complete", "investigations_pending", "prescription_collected", "visit_complete"].includes(selectedVisit.visit_status) && (
+                <OPDDischarge visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} patientName={selectedVisit.patient_name} onCompleted={() => loadVisitDetail(selectedVisit.id)} />
               )}
             </div>
 

@@ -716,4 +716,329 @@ router.post("/opd/medasr/summarize", requireAuth, requirePermission("opd"), asyn
   } catch (err: any) { res.status(502).json({ error: "AI service not reachable" }); }
 });
 
+// ── Stage 7: Investigation Tracking ──
+
+router.get("/opd/visits/:id/investigations", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const rows = await pool.query("SELECT * FROM opd_investigation_orders WHERE visit_id = $1 ORDER BY ordered_at DESC", [visitId]);
+    res.json(rows.rows);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/investigations", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, visit_status, branch_id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const vs = visit.rows[0].visit_status;
+    if (!["in_consultation", "consultation_complete", "investigations_pending"].includes(vs)) {
+      res.status(400).json({ error: "Cannot order investigations in current status" }); return;
+    }
+    const { tests } = req.body;
+    if (!tests || !Array.isArray(tests) || tests.length === 0) { res.status(400).json({ error: "tests array is required" }); return; }
+    const userId = (req as any).user?.id;
+    const branchId = visit.rows[0].branch_id;
+    const inserted = [];
+    for (const t of tests) {
+      const r = await pool.query(
+        `INSERT INTO opd_investigation_orders (visit_id, test_name, test_type, urgency, notes, ordered_by, branch_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [visitId, t.test_name, t.test_type || "laboratory", t.urgency || "routine", t.notes || null, userId, branchId]
+      );
+      inserted.push(r.rows[0]);
+    }
+    if (vs === "consultation_complete") {
+      await pool.query("UPDATE opd_visits SET visit_status = 'investigations_pending', updated_at = NOW() WHERE id = $1", [visitId]);
+    }
+    res.status(201).json(inserted);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const invId = parseInt(req.params.invId);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const { status, result_text, result_values, notes } = req.body;
+    const validStatuses = ["ordered", "sample_collected", "in_progress", "completed", "cancelled"];
+    if (status && !validStatuses.includes(status)) { res.status(400).json({ error: "Invalid status" }); return; }
+    const updates: string[] = [];
+    const params: any[] = [invId, visitId];
+    let pi = 3;
+    if (status) { updates.push(`status = $${pi++}`); params.push(status); }
+    if (result_text !== undefined) { updates.push(`result_text = $${pi++}`); params.push(result_text); }
+    if (result_values !== undefined) { updates.push(`result_values = $${pi++}`); params.push(JSON.stringify(result_values)); }
+    if (notes !== undefined) { updates.push(`notes = $${pi++}`); params.push(notes); }
+    if (status === "completed") {
+      updates.push(`reported_at = NOW()`);
+      updates.push(`reported_by = $${pi++}`);
+      params.push((req as any).user?.id);
+    }
+    updates.push("updated_at = NOW()");
+    const r = await pool.query(
+      `UPDATE opd_investigation_orders SET ${updates.join(", ")} WHERE id = $1 AND visit_id = $2 RETURNING *`,
+      params
+    );
+    if (!r.rows.length) { res.status(404).json({ error: "Investigation not found" }); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+// ── Stage 8: Pharmacy / Prescription Dispensing ──
+
+router.get("/opd/visits/:id/prescriptions", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const rows = await pool.query("SELECT * FROM opd_prescription_items WHERE visit_id = $1 ORDER BY id", [visitId]);
+    res.json(rows.rows);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, branch_id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const consult = await pool.query("SELECT prescriptions FROM opd_consultations WHERE visit_id = $1", [visitId]);
+    if (!consult.rows.length) { res.status(404).json({ error: "No consultation found" }); return; }
+    const rxItems = consult.rows[0].prescriptions || [];
+    if (!Array.isArray(rxItems) || rxItems.length === 0) { res.json([]); return; }
+    const existing = await pool.query("SELECT drug_name FROM opd_prescription_items WHERE visit_id = $1", [visitId]);
+    const existingNames = new Set(existing.rows.map((r: any) => r.drug_name.toLowerCase()));
+    const branchId = visit.rows[0].branch_id;
+    const inserted = [];
+    for (const rx of rxItems) {
+      if (existingNames.has((rx.drug_name || "").toLowerCase())) continue;
+      const r = await pool.query(
+        `INSERT INTO opd_prescription_items (visit_id, drug_name, dosage, frequency, duration, route, instructions, branch_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        [visitId, rx.drug_name, rx.dosage || null, rx.frequency || null, rx.duration || null, rx.route || "oral", rx.instructions || null, branchId]
+      );
+      inserted.push(r.rows[0]);
+    }
+    const all = await pool.query("SELECT * FROM opd_prescription_items WHERE visit_id = $1 ORDER BY id", [visitId]);
+    res.json(all.rows);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const rxId = parseInt(req.params.rxId);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const { quantity_dispensed } = req.body;
+    const userId = (req as any).user?.id;
+    const r = await pool.query(
+      `UPDATE opd_prescription_items
+       SET quantity_dispensed = $3, dispensed_by = $4, dispensed_at = NOW(), status = 'dispensed', updated_at = NOW()
+       WHERE id = $1 AND visit_id = $2 RETURNING *`,
+      [rxId, visitId, quantity_dispensed || 1, userId]
+    );
+    if (!r.rows.length) { res.status(404).json({ error: "Prescription item not found" }); return; }
+    const pending = await pool.query("SELECT COUNT(*) FROM opd_prescription_items WHERE visit_id = $1 AND status = 'pending'", [visitId]);
+    const allDone = parseInt(pending.rows[0].count) === 0;
+    if (allDone) {
+      const vs = visit.rows[0].visit_status;
+      if (["consultation_complete", "investigations_pending", "prescription_collected"].includes(vs) ||
+          (vs === "investigations_pending")) {
+        const pendingInv = await pool.query("SELECT COUNT(*) FROM opd_investigation_orders WHERE visit_id = $1 AND status NOT IN ('completed','cancelled')", [visitId]);
+        if (parseInt(pendingInv.rows[0].count) === 0) {
+          await pool.query("UPDATE opd_visits SET visit_status = 'prescription_collected', updated_at = NOW() WHERE id = $1", [visitId]);
+        }
+      }
+    }
+    res.json({ ...r.rows[0], all_dispensed: allDone });
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const userId = (req as any).user?.id;
+    await pool.query(
+      `UPDATE opd_prescription_items SET quantity_dispensed = quantity_prescribed, dispensed_by = $2, dispensed_at = NOW(), status = 'dispensed', updated_at = NOW() WHERE visit_id = $1 AND status = 'pending'`,
+      [visitId, userId]
+    );
+    const vs = visit.rows[0].visit_status;
+    if (["consultation_complete", "investigations_pending"].includes(vs)) {
+      const pendingInv = await pool.query("SELECT COUNT(*) FROM opd_investigation_orders WHERE visit_id = $1 AND status NOT IN ('completed','cancelled')", [visitId]);
+      if (parseInt(pendingInv.rows[0].count) === 0) {
+        await pool.query("UPDATE opd_visits SET visit_status = 'prescription_collected', updated_at = NOW() WHERE id = $1", [visitId]);
+      }
+    }
+    const all = await pool.query("SELECT * FROM opd_prescription_items WHERE visit_id = $1 ORDER BY id", [visitId]);
+    res.json(all.rows);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+// ── Stage 9: Visit Completion / Discharge Summary ──
+
+router.get("/opd/visits/:id/discharge-summary", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const r = await pool.query("SELECT * FROM opd_discharge_summaries WHERE visit_id = $1", [visitId]);
+    if (!r.rows.length) { res.json(null); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/discharge-summary", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const vs = visit.rows[0].visit_status;
+    if (["registered_unpaid", "registered_paid", "nurse_assessed", "in_consultation", "cancelled"].includes(vs)) {
+      res.status(400).json({ error: "Cannot create discharge summary in current status" }); return;
+    }
+    const { diagnosis_final, summary_text, advice_on_discharge, medications_on_discharge, follow_up_date, follow_up_notes } = req.body;
+    const userId = (req as any).user?.id;
+    const r = await pool.query(
+      `INSERT INTO opd_discharge_summaries (visit_id, diagnosis_final, summary_text, advice_on_discharge, medications_on_discharge, follow_up_date, follow_up_notes, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (visit_id) DO UPDATE SET
+         diagnosis_final = EXCLUDED.diagnosis_final, summary_text = EXCLUDED.summary_text,
+         advice_on_discharge = EXCLUDED.advice_on_discharge, medications_on_discharge = EXCLUDED.medications_on_discharge,
+         follow_up_date = EXCLUDED.follow_up_date, follow_up_notes = EXCLUDED.follow_up_notes, updated_at = NOW()
+       RETURNING *`,
+      [visitId, diagnosis_final || null, summary_text || null, advice_on_discharge || null,
+       JSON.stringify(medications_on_discharge || []), follow_up_date || null, follow_up_notes || null, userId]
+    );
+    res.status(201).json(r.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/complete", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "v", 2);
+    const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const vs = visit.rows[0].visit_status;
+    if (!["consultation_complete", "investigations_pending", "prescription_collected"].includes(vs)) {
+      res.status(400).json({ error: `Cannot complete visit from status: ${vs}` }); return;
+    }
+    const { force } = req.body;
+    if (!force) {
+      const pendingInv = await pool.query("SELECT COUNT(*) FROM opd_investigation_orders WHERE visit_id = $1 AND status NOT IN ('completed','cancelled')", [visitId]);
+      const pendingRx = await pool.query("SELECT COUNT(*) FROM opd_prescription_items WHERE visit_id = $1 AND status = 'pending'", [visitId]);
+      const warnings = [];
+      if (parseInt(pendingInv.rows[0].count) > 0) warnings.push(`${pendingInv.rows[0].count} investigations pending`);
+      if (parseInt(pendingRx.rows[0].count) > 0) warnings.push(`${pendingRx.rows[0].count} prescriptions not dispensed`);
+      if (warnings.length > 0) {
+        res.status(409).json({ error: "Pending items exist", warnings, requireForce: true }); return;
+      }
+    }
+    await pool.query("UPDATE opd_visits SET visit_status = 'visit_complete', updated_at = NOW() WHERE id = $1", [visitId]);
+    const updated = await pool.query("SELECT * FROM opd_visits WHERE id = $1", [visitId]);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+// ── Stage 10: OPD Dashboard ──
+
+router.get("/opd/dashboard", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const bf = branchFilter(req, "v", 2);
+    const bfNoDate = branchFilter(req, "v", 1);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const statusCounts = await pool.query(`
+      SELECT visit_status, COUNT(*) as count
+      FROM opd_visits v WHERE v.visit_date::date = $1::date AND ${bf.clause}
+      GROUP BY visit_status
+    `, [today, ...bf.params]);
+
+    const revenue = await pool.query(`
+      SELECT COALESCE(SUM(p.amount), 0) as total_collected, COUNT(DISTINCT p.visit_id) as paying_visits
+      FROM opd_visit_payments p JOIN opd_visits v ON v.id = p.visit_id
+      WHERE v.visit_date::date = $1::date AND ${bf.clause}
+    `, [today, ...bf.params]);
+
+    const doctorUtil = await pool.query(`
+      SELECT v.doctor_id, MIN(d.full_name) as doctor_name,
+        COUNT(*) as total_visits,
+        COUNT(*) FILTER (WHERE v.visit_status = 'visit_complete') as completed,
+        COUNT(*) FILTER (WHERE v.visit_status IN ('in_consultation','nurse_assessed','registered_paid')) as in_progress
+      FROM opd_visits v
+      LEFT JOIN (SELECT id, full_name FROM auth_users) d ON d.id = v.doctor_id
+      WHERE v.visit_date::date = $1::date AND ${bf.clause}
+      GROUP BY v.doctor_id ORDER BY total_visits DESC
+    `, [today, ...bf.params]);
+
+    const weekTrend = await pool.query(`
+      SELECT v.visit_date::date::text as date, COUNT(*) as visits,
+        COALESCE(SUM(vp.day_revenue), 0) as revenue
+      FROM opd_visits v
+      LEFT JOIN (
+        SELECT visit_id, SUM(amount) as day_revenue FROM opd_visit_payments GROUP BY visit_id
+      ) vp ON vp.visit_id = v.id
+      WHERE v.visit_date::date >= (CURRENT_DATE - INTERVAL '6 days') AND v.visit_date::date <= CURRENT_DATE AND ${bfNoDate.clause}
+      GROUP BY v.visit_date::date ORDER BY v.visit_date::date
+    `, [...bfNoDate.params]);
+
+    const avgWait = await pool.query(`
+      SELECT
+        ROUND(AVG(EXTRACT(EPOCH FROM (na.created_at - v.created_at)) / 60)) as avg_registration_to_nurse,
+        ROUND(AVG(EXTRACT(EPOCH FROM (c.created_at - na.created_at)) / 60)) as avg_nurse_to_consultation
+      FROM opd_visits v
+      LEFT JOIN opd_nurse_assessments na ON na.visit_id = v.id
+      LEFT JOIN opd_consultations c ON c.visit_id = v.id
+      WHERE v.visit_date::date = $1::date AND ${bf.clause}
+    `, [today, ...bf.params]);
+
+    const pendingInvestigations = await pool.query(`
+      SELECT COUNT(*) as count FROM opd_investigation_orders io
+      JOIN opd_visits v ON v.id = io.visit_id
+      WHERE v.visit_date::date = $1::date AND io.status NOT IN ('completed','cancelled') AND ${bf.clause}
+    `, [today, ...bf.params]);
+
+    const pendingPrescriptions = await pool.query(`
+      SELECT COUNT(*) as count FROM opd_prescription_items pi
+      JOIN opd_visits v ON v.id = pi.visit_id
+      WHERE v.visit_date::date = $1::date AND pi.status = 'pending' AND ${bf.clause}
+    `, [today, ...bf.params]);
+
+    const statusMap: Record<string, number> = {};
+    for (const row of statusCounts.rows) statusMap[row.visit_status] = parseInt(row.count);
+
+    res.json({
+      today: {
+        total_visits: Object.values(statusMap).reduce((a, b) => a + b, 0),
+        status_breakdown: statusMap,
+        total_collected: parseFloat(revenue.rows[0]?.total_collected || "0"),
+        paying_visits: parseInt(revenue.rows[0]?.paying_visits || "0"),
+        pending_investigations: parseInt(pendingInvestigations.rows[0]?.count || "0"),
+        pending_prescriptions: parseInt(pendingPrescriptions.rows[0]?.count || "0"),
+      },
+      wait_times: {
+        avg_registration_to_nurse_min: parseInt(avgWait.rows[0]?.avg_registration_to_nurse || "0"),
+        avg_nurse_to_consultation_min: parseInt(avgWait.rows[0]?.avg_nurse_to_consultation || "0"),
+      },
+      doctor_utilization: doctorUtil.rows,
+      week_trend: weekTrend.rows,
+    });
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
 export default router;
