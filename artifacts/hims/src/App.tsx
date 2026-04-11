@@ -11,7 +11,6 @@ import Dashboard from "@/pages/Dashboard";
 import Patients from "@/pages/Patients";
 import PatientDetail from "@/pages/PatientDetail";
 import Doctors from "@/pages/Doctors";
-import OpdQueue from "@/pages/OpdQueue";
 import VisitHistory from "@/pages/VisitHistory";
 import Prescriptions from "@/pages/Prescriptions";
 import IpdModule from "@/pages/IpdModule";
@@ -76,7 +75,7 @@ function ProtectedRoutes() {
             <Route path="/opd/consultation/:queueId" component={Consultation} />
             <Route path="/opd/visits" component={VisitHistory} />
             <Route path="/opd/prescriptions" component={Prescriptions} />
-            <Route path="/opd" component={OpdQueue} />
+            <Route path="/opd" component={OPDModule} />
             <Route path="/doctors" component={Doctors} />
             <Route path="/pathology" component={Pathology} />
             <Route path="/radiology" component={Radiology} />

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import OPDVisits from "./OPDVisits";
 import OPDDashboard from "./OPDDashboard";
+import OpdQueue from "./OpdQueue";
 
 const OPDConsent = lazy(() => import("./OPDConsent"));
 const OPDCDSS = lazy(() => import("./OPDCDSS"));
@@ -13,7 +14,7 @@ const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
+type MainTab = "dashboard" | "queue" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -75,6 +76,7 @@ export default function OPDModule() {
 
   const tabs: { id: MainTab; label: string; group?: string }[] = [
     { id: "dashboard", label: "Dashboard" },
+    { id: "queue", label: "Queue" },
     { id: "registration", label: "Registration" },
     { id: "visits", label: "Visits" },
     { id: "patient-list", label: "Directory" },
@@ -119,6 +121,9 @@ export default function OPDModule() {
       <div className="p-6">
         {mainTab === "dashboard" && (
           <OPDDashboard />
+        )}
+        {mainTab === "queue" && (
+          <OpdQueue />
         )}
         {mainTab === "registration" && (
           <RegistrationForm onComplete={() => { setMainTab("patient-list"); loadPatients(); }} />

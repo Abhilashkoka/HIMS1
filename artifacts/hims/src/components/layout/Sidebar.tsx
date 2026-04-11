@@ -2,7 +2,6 @@ import { Link, useLocation } from "wouter";
 import { 
   LayoutDashboard, 
   Users, 
-  Stethoscope, 
   Bed, 
   UserRound, 
   Settings,
@@ -58,7 +57,6 @@ const ROLE_LABELS: Record<string, string> = {
 const MODULE_MAP: Record<string, string> = {
   "/": "dashboard",
   "/patients": "patients",
-  "/opd": "opd",
   "/opd/module": "opd",
   "/ipd": "ipd",
   "/ipd/advance-deposits": "ipd",
@@ -84,7 +82,6 @@ const MODULE_MAP: Record<string, string> = {
 const navigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard },
   { name: "Patients", href: "/patients", icon: Users },
-  { name: "OPD Queue", href: "/opd", icon: Stethoscope },
   { name: "OPD Module", href: "/opd/module", icon: ClipboardList },
   { name: "IPD", href: "/ipd", icon: Bed },
   { name: "IPD Deposits", href: "/ipd/advance-deposits", icon: Wallet },
