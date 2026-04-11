@@ -1,6 +1,45 @@
 import { pgTable, serial, varchar, text, boolean, timestamp, integer } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 
+export const geoContinentsTable = pgTable("geo_continents", {
+  id: serial("id").primaryKey(),
+  name: varchar("name", { length: 100 }).notNull().unique(),
+  code: varchar("code", { length: 10 }).notNull().unique(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const geoCountriesTable = pgTable("geo_countries", {
+  id: serial("id").primaryKey(),
+  continentId: integer("continent_id").notNull().references(() => geoContinentsTable.id),
+  name: varchar("name", { length: 200 }).notNull(),
+  code: varchar("code", { length: 10 }).notNull().unique(),
+  dialCode: varchar("dial_code", { length: 10 }),
+  currency: varchar("currency", { length: 10 }),
+  currencySymbol: varchar("currency_symbol", { length: 5 }),
+  timezone: varchar("timezone", { length: 50 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const geoStatesTable = pgTable("geo_states", {
+  id: serial("id").primaryKey(),
+  countryId: integer("country_id").notNull().references(() => geoCountriesTable.id),
+  name: varchar("name", { length: 200 }).notNull(),
+  code: varchar("code", { length: 10 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const geoCitiesTable = pgTable("geo_cities", {
+  id: serial("id").primaryKey(),
+  stateId: integer("state_id").notNull().references(() => geoStatesTable.id),
+  name: varchar("name", { length: 200 }).notNull(),
+  pincode: varchar("pincode", { length: 20 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const orgSettingsTable = pgTable("org_settings", {
   id: serial("id").primaryKey(),
   orgName: varchar("org_name", { length: 300 }).notNull().default("MedCore Hospital"),
@@ -29,6 +68,7 @@ export const authBranchesTable = pgTable("auth_branches", {
   branchType: varchar("branch_type", { length: 30 }).default("branch"),
   isCentralWarehouse: boolean("is_central_warehouse").notNull().default(false),
   address: text("address"),
+  cityId: integer("city_id").references(() => geoCitiesTable.id),
   city: varchar("city", { length: 100 }),
   state: varchar("state", { length: 100 }),
   phone: varchar("phone", { length: 20 }),

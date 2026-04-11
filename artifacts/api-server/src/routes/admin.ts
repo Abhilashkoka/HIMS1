@@ -6,6 +6,7 @@ import { eq, sql } from "drizzle-orm";
 import {
   orgSettingsTable, authBranchesTable, authUsersTable,
   ROLES, ROLE_PERMISSIONS,
+  geoContinentsTable, geoCountriesTable, geoStatesTable, geoCitiesTable,
 } from "@workspace/db";
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -72,23 +73,25 @@ const branchCreateSchema = z.object({
   branchType: z.enum(["headquarters", "branch", "clinic", "health_center", "diagnostic_center", "warehouse"]).optional(),
   isCentralWarehouse: z.boolean().optional(),
   address: z.string().optional(),
+  cityId: z.number().int().positive().optional().nullable(),
   city: z.string().max(100).optional(),
   state: z.string().max(100).optional(),
   phone: z.string().max(20).optional(),
   email: z.string().max(200).optional(),
-}).strict();
+});
 
 const branchUpdateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   branchType: z.enum(["headquarters", "branch", "clinic", "health_center", "diagnostic_center", "warehouse"]).optional(),
   isCentralWarehouse: z.boolean().optional(),
   address: z.string().optional(),
+  cityId: z.number().int().positive().optional().nullable(),
   city: z.string().max(100).optional(),
   state: z.string().max(100).optional(),
   phone: z.string().max(20).optional(),
   email: z.string().max(200).optional(),
   isActive: z.boolean().optional(),
-}).strict();
+});
 
 router.post("/admin/branches", ...auth, async (req, res) => {
   const parsed = branchCreateSchema.safeParse(req.body);
@@ -229,6 +232,224 @@ router.patch("/admin/departments/:id", ...auth, async (req, res) => {
     const [row] = await db.update(departmentsTable).set(parsed.data).where(eq(departmentsTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ── Geography Hierarchy CRUD ──
+
+router.get("/admin/geo/continents", ...auth, async (_req, res) => {
+  try {
+    const rows = await db.select().from(geoContinentsTable).orderBy(geoContinentsTable.name);
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/admin/geo/continents", ...auth, async (req, res) => {
+  const parsed = z.object({ name: z.string().min(1).max(100), code: z.string().min(1).max(10) }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.insert(geoContinentsTable).values(parsed.data).returning();
+    res.status(201).json(row);
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "Continent name or code already exists" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.patch("/admin/geo/continents/:id", ...auth, async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = z.object({ name: z.string().min(1).max(100).optional(), code: z.string().min(1).max(10).optional(), isActive: z.boolean().optional() }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.update(geoContinentsTable).set(parsed.data).where(eq(geoContinentsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/geo/countries", ...auth, async (req, res) => {
+  try {
+    const continentId = req.query.continentId ? parseInt(req.query.continentId as string) : null;
+    let q = db.select({
+      id: geoCountriesTable.id,
+      continentId: geoCountriesTable.continentId,
+      name: geoCountriesTable.name,
+      code: geoCountriesTable.code,
+      dialCode: geoCountriesTable.dialCode,
+      currency: geoCountriesTable.currency,
+      currencySymbol: geoCountriesTable.currencySymbol,
+      timezone: geoCountriesTable.timezone,
+      isActive: geoCountriesTable.isActive,
+      createdAt: geoCountriesTable.createdAt,
+      continentName: geoContinentsTable.name,
+    }).from(geoCountriesTable)
+      .leftJoin(geoContinentsTable, eq(geoCountriesTable.continentId, geoContinentsTable.id))
+      .orderBy(geoCountriesTable.name);
+    if (continentId) {
+      const rows = await q.where(eq(geoCountriesTable.continentId, continentId));
+      res.json(rows);
+    } else {
+      const rows = await q;
+      res.json(rows);
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/admin/geo/countries", ...auth, async (req, res) => {
+  const parsed = z.object({
+    continentId: z.number().int().positive(),
+    name: z.string().min(1).max(200),
+    code: z.string().min(1).max(10),
+    dialCode: z.string().max(10).optional(),
+    currency: z.string().max(10).optional(),
+    currencySymbol: z.string().max(5).optional(),
+    timezone: z.string().max(50).optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.insert(geoCountriesTable).values(parsed.data).returning();
+    res.status(201).json(row);
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "Country code already exists" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.patch("/admin/geo/countries/:id", ...auth, async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = z.object({
+    name: z.string().min(1).max(200).optional(),
+    code: z.string().min(1).max(10).optional(),
+    dialCode: z.string().max(10).optional(),
+    currency: z.string().max(10).optional(),
+    currencySymbol: z.string().max(5).optional(),
+    timezone: z.string().max(50).optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.update(geoCountriesTable).set(parsed.data).where(eq(geoCountriesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/geo/states", ...auth, async (req, res) => {
+  try {
+    const countryId = req.query.countryId ? parseInt(req.query.countryId as string) : null;
+    let q = db.select({
+      id: geoStatesTable.id,
+      countryId: geoStatesTable.countryId,
+      name: geoStatesTable.name,
+      code: geoStatesTable.code,
+      isActive: geoStatesTable.isActive,
+      createdAt: geoStatesTable.createdAt,
+      countryName: geoCountriesTable.name,
+    }).from(geoStatesTable)
+      .leftJoin(geoCountriesTable, eq(geoStatesTable.countryId, geoCountriesTable.id))
+      .orderBy(geoStatesTable.name);
+    if (countryId) {
+      const rows = await q.where(eq(geoStatesTable.countryId, countryId));
+      res.json(rows);
+    } else {
+      const rows = await q;
+      res.json(rows);
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/admin/geo/states", ...auth, async (req, res) => {
+  const parsed = z.object({
+    countryId: z.number().int().positive(),
+    name: z.string().min(1).max(200),
+    code: z.string().max(10).optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.insert(geoStatesTable).values(parsed.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/admin/geo/states/:id", ...auth, async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = z.object({
+    name: z.string().min(1).max(200).optional(),
+    code: z.string().max(10).optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.update(geoStatesTable).set(parsed.data).where(eq(geoStatesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/geo/cities", ...auth, async (req, res) => {
+  try {
+    const stateId = req.query.stateId ? parseInt(req.query.stateId as string) : null;
+    let q = db.select({
+      id: geoCitiesTable.id,
+      stateId: geoCitiesTable.stateId,
+      name: geoCitiesTable.name,
+      pincode: geoCitiesTable.pincode,
+      isActive: geoCitiesTable.isActive,
+      createdAt: geoCitiesTable.createdAt,
+      stateName: geoStatesTable.name,
+    }).from(geoCitiesTable)
+      .leftJoin(geoStatesTable, eq(geoCitiesTable.stateId, geoStatesTable.id))
+      .orderBy(geoCitiesTable.name);
+    if (stateId) {
+      const rows = await q.where(eq(geoCitiesTable.stateId, stateId));
+      res.json(rows);
+    } else {
+      const rows = await q;
+      res.json(rows);
+    }
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/admin/geo/cities", ...auth, async (req, res) => {
+  const parsed = z.object({
+    stateId: z.number().int().positive(),
+    name: z.string().min(1).max(200),
+    pincode: z.string().max(20).optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.insert(geoCitiesTable).values(parsed.data).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/admin/geo/cities/:id", ...auth, async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = z.object({
+    name: z.string().min(1).max(200).optional(),
+    pincode: z.string().max(20).optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const [row] = await db.update(geoCitiesTable).set(parsed.data).where(eq(geoCitiesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/geo/hierarchy", ...auth, async (_req, res) => {
+  try {
+    const continents = await db.select().from(geoContinentsTable).orderBy(geoContinentsTable.name);
+    const countries = await db.select().from(geoCountriesTable).orderBy(geoCountriesTable.name);
+    const states = await db.select().from(geoStatesTable).orderBy(geoStatesTable.name);
+    const cities = await db.select().from(geoCitiesTable).orderBy(geoCitiesTable.name);
+    const branches = await db.select().from(authBranchesTable).orderBy(authBranchesTable.name);
+    res.json({ continents, countries, states, cities, branches });
   } catch (err) { dbError(res, err); }
 });
 

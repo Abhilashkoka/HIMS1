@@ -23,7 +23,9 @@ import {
   Calendar,
   CreditCard,
   Users,
+  Globe,
 } from "lucide-react";
+import SettingsOrganization from "./SettingsOrganization";
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -65,8 +67,12 @@ export default function Settings() {
         <p className="text-muted-foreground">Configure your hospital management system and individual modules.</p>
       </div>
 
-      <Tabs defaultValue="hospital" className="space-y-6">
+      <Tabs defaultValue="organization" className="space-y-6">
         <TabsList className="flex flex-wrap h-auto gap-1 bg-muted p-1" data-testid="settings-tabs">
+          <TabsTrigger value="organization" className="text-xs" data-testid="tab-organization">
+            <Globe className="h-3.5 w-3.5 mr-1.5" />
+            Organization
+          </TabsTrigger>
           <TabsTrigger value="hospital" className="text-xs" data-testid="tab-hospital">
             <Building2 className="h-3.5 w-3.5 mr-1.5" />
             Hospital
@@ -116,6 +122,18 @@ export default function Settings() {
             Billing
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="organization">
+          <Card>
+            <CardHeader>
+              <CardTitle>Organization Geography</CardTitle>
+              <CardDescription>Manage the enterprise hierarchy: Continents, Countries, States, Cities, and Branches for your multi-branch hospital network.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SettingsOrganization />
+            </CardContent>
+          </Card>
+        </TabsContent>
 
         <TabsContent value="hospital">
           <Card>

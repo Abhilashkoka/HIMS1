@@ -34,6 +34,7 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
 - **Inventory Management**: Manages item masters, vendors, indents, purchase orders, stock ledger, transfers, issuance, returns, expiry tracking, and narcotic/controlled substance registers.
 - **IPD Management**: Includes bed management and advance deposit management.
 - **Authentication & Authorization**: JWT-based authentication with a 22-role RBAC system, branch scoping, and server-side session management.
+- **Enterprise Multi-Branch Geography Hierarchy**: Full hierarchy: geo_continents -> geo_countries -> geo_states -> geo_cities -> auth_branches (with city_id FK). Managed through Settings > Organization tab with drill-down UI. CRUD endpoints at /api/admin/geo/{continents|countries|states|cities}. Pre-seeded with 7 continents, 10 countries, 10 Indian states, 14 cities.
 - **Administration / Master Setup**: Dedicated `/admin` page for Organization Profile, Branch Management, User Management, and Department Master.
 - **Pharmacy Module**: Encompasses drug database, interaction/allergy checking, dispensing workflow, OTC sales, billing, inventory, and specialized modules like Unit Dose Dispensing (UDD), Medication Reconciliation, and Pharmacovigilance.
 - **Patient Insurance & TPA Management**: Handles patient insurance registration, policy verification, pre-authorization, cashless billing, and claim submission.
