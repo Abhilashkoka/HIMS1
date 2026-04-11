@@ -1,13 +1,20 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import OPDAppointments from "./OPDAppointments";
 import OPDVisits from "./OPDVisits";
 import OPDDashboard from "./OPDDashboard";
+
+const OPDConsent = lazy(() => import("./OPDConsent"));
+const OPDCDSS = lazy(() => import("./OPDCDSS"));
+const OPDGrievance = lazy(() => import("./OPDGrievance"));
+const OPDProcedures = lazy(() => import("./OPDProcedures"));
+const OPDMedicalRecords = lazy(() => import("./OPDMedicalRecords"));
+const OPDPrescriptionAI = lazy(() => import("./OPDPrescriptionAI"));
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "appointments" | "visits";
+type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "appointments" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -67,13 +74,19 @@ export default function OPDModule() {
     if (mainTab === "duplicates") loadDuplicates();
   }, [mainTab, loadPatients, loadDuplicates]);
 
-  const tabs: { id: MainTab; label: string }[] = [
+  const tabs: { id: MainTab; label: string; group?: string }[] = [
     { id: "dashboard", label: "Dashboard" },
-    { id: "registration", label: "Patient Registration" },
+    { id: "registration", label: "Registration" },
     { id: "appointments", label: "Appointments" },
-    { id: "visits", label: "OPD Visits" },
-    { id: "patient-list", label: "Patient Directory" },
-    { id: "duplicates", label: "Duplicate Review" },
+    { id: "visits", label: "Visits" },
+    { id: "patient-list", label: "Directory" },
+    { id: "duplicates", label: "Duplicates" },
+    { id: "consent", label: "Consent", group: "ai" },
+    { id: "cdss", label: "CDSS", group: "ai" },
+    { id: "grievance", label: "Grievance", group: "ai" },
+    { id: "procedures", label: "Procedures", group: "ai" },
+    { id: "records", label: "Records", group: "ai" },
+    { id: "prescriptions", label: "Rx Intelligence", group: "ai" },
   ];
 
   return (
@@ -83,20 +96,24 @@ export default function OPDModule() {
         <p className="text-sm text-gray-500 mt-1">Patient Master, Registration, Appointments & Visits</p>
       </div>
 
-      <div className="border-b bg-white px-6">
-        <div className="flex gap-1">
-          {tabs.map(t => (
-            <button
-              key={t.id}
-              onClick={() => setMainTab(t.id)}
-              className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
-                mainTab === t.id
-                  ? "border-blue-600 text-blue-600"
-                  : "border-transparent text-gray-500 hover:text-gray-700"
-              }`}
-            >
-              {t.label}
-            </button>
+      <div className="border-b bg-white px-6 overflow-x-auto">
+        <div className="flex gap-0.5 min-w-max">
+          {tabs.map((t, i) => (
+            <span key={t.id} className="flex items-center">
+              {i > 0 && tabs[i - 1].group !== t.group && t.group === "ai" && (
+                <span className="mx-1 text-gray-300">|</span>
+              )}
+              <button
+                onClick={() => setMainTab(t.id)}
+                className={`px-3 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  mainTab === t.id
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-gray-500 hover:text-gray-700"
+                }`}
+              >
+                {t.label}
+              </button>
+            </span>
           ))}
         </div>
       </div>
@@ -126,6 +143,14 @@ export default function OPDModule() {
         {mainTab === "duplicates" && (
           <DuplicateReview duplicates={duplicates} onResolve={loadDuplicates} />
         )}
+        <Suspense fallback={<div className="text-sm text-gray-500 py-8 text-center">Loading module...</div>}>
+          {mainTab === "consent" && <OPDConsent />}
+          {mainTab === "cdss" && <OPDCDSS />}
+          {mainTab === "grievance" && <OPDGrievance />}
+          {mainTab === "procedures" && <OPDProcedures />}
+          {mainTab === "records" && <OPDMedicalRecords />}
+          {mainTab === "prescriptions" && <OPDPrescriptionAI />}
+        </Suspense>
       </div>
     </div>
   );

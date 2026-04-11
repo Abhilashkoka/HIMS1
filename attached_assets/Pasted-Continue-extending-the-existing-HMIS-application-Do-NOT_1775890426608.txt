@@ -1,0 +1,2233 @@
+Continue extending the existing HMIS application. Do NOT rebuild 
+anything from Stages 1–10 (OPD core) or the existing Billing, Lab, 
+Radiology, Pharmacy, Roster modules already built.
+
+This prompt adds Stages 8–15:
+  Stage 8:  MedGemma Central AI Service 
+            (shared brain for ALL modules)
+  Stage 9:  AI Consent Management
+  Stage 10: AI Clinical Decision Support (CDSS)
+  Stage 11: AI Patient Rights, Grievance & Satisfaction
+  Stage 12: AI Procedure Management
+  Stage 13: AI Medical Records, SOAP Notes & MLC
+  Stage 14: AI Prescription Intelligence & Adherence
+  Stage 15: AI Analytics, NABH Reports & Disease Surveillance
+
+CRITICAL RULES:
+1. MedGemma 1.5 4B = single shared AI service for ALL modules.
+   Every module (OPD, IPD, Lab, Pharmacy, Billing, Roster) 
+   calls it via internal REST API at localhost:8010.
+   TRANSFORMERS_OFFLINE=1 enforced. Zero external calls.
+
+2. AI = CO-PILOT ONLY. Every AI output is a DRAFT/SUGGESTION.
+   Doctor/staff must REVIEW + CONFIRM before anything saves.
+   All AI suggestions tagged: source:"medgemma_local"
+
+3. All models run on YOUR server hardware only.
+   No PHI (Protected Health Information) ever leaves the server.
+
+4. MedGemma runs as a singleton service — loaded ONCE at startup.
+   All modules share the same model instance via HTTP.
+   Never load the model multiple times (RAM/VRAM constraint).
+
+5. Graceful degradation: if AI service is down, all clinical 
+   functions continue without AI. AI is enhancement, not dependency.
+
+6. All AI interactions logged to ai_interaction_log table for 
+   audit, quality improvement, and NABH compliance.
+
+7. Multi-branch: all AI features respect org_id + branch_id.
+
+8. Language support: EN | TE | HI for all AI outputs.
+   Response language = patient.preferred_language.
+
+Build stage by stage. Confirm each stage complete before next.
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 8: MedGemma Central AI Service
+## THE SHARED AI BRAIN FOR ENTIRE HMIS
+═══════════════════════════════════════════════════════════════════
+
+ARCHITECTURE:
+
+  Every HMIS module → calls → MedGemma Service (port 8010)
+  
+  ┌─────────────────────────────────────────────────────────────┐
+  │                    HMIS MODULES                             │
+  │  OPD │ IPD │ Lab │ Pharmacy │ Billing │ Roster │ Radiology  │
+  └──────┬──────┬──────┬─────────┬─────────┬────────┬──────────┘
+         │      │      │         │         │        │
+         └──────┴──────┴────┬────┴─────────┴────────┘
+                            ↓
+              POST http://localhost:8010/ai/query
+              {task, context, patient_id, preferred_language}
+                            ↓
+  ┌─────────────────────────────────────────────────────────────┐
+  │         MedGemma Central AI Service (Port 8010)             │
+  │                                                             │
+  │  ┌─────────────────────────────────────────────────────┐   │
+  │  │  google/medgemma-1.5-4b (local weights — offline)   │   │
+  │  │  Loaded ONCE at startup | Shared across all modules  │   │
+  │  │  Device: CUDA if available, else CPU                 │   │
+  │  └─────────────────────────────────────────────────────┘   │
+  │                                                             │
+  │  TASK ROUTER:                                               │
+  │  diagnosis_assist    → CDSS prompt template                 │
+  │  soap_note           → clinical documentation template      │
+  │  consent_generate    → consent form template                │
+  │  plain_language      → patient-friendly translation         │
+  │  protocol_check      → guideline adherence template         │
+  │  drug_interaction    → pharmacology template                │
+  │  grievance_classify  → NLP classification template          │
+  │  report_summarize    → lab/radiology summary template       │
+  │  discharge_summary   → IPD discharge template               │
+  │  roster_suggest      → staffing recommendation template     │
+  │  billing_audit       → revenue leakage template             │
+  │  outbreak_detect     → epidemiology template                │
+  │  custom              → free-form prompt (any module)        │
+  └─────────────────────────────────────────────────────────────┘
+
+FILE STRUCTURE:
+/medgemma_service/
+  main.py              (FastAPI app — port 8010)
+  model_loader.py      (singleton model loader)
+  task_router.py       (routes tasks to prompt templates)
+  prompt_templates/
+    clinical.py        (diagnosis, SOAP, protocols)
+    patient.py         (consent, plain language, education)
+    pharmacy.py        (drug interactions, dosing)
+    analytics.py       (reports, surveillance, quality)
+    administrative.py  (billing, roster, grievance)
+  utils/
+    language.py        (EN/TE/HI response formatting)
+    context_builder.py (builds rich patient context)
+    safety_filter.py   (filters unsafe/hallucinated output)
+    logger.py          (AI interaction audit logger)
+  setup/
+    download_models.py (one-time model download)
+  tests/
+    test_endpoints.py
+
+DATABASE TABLE (shared across all modules):
+
+- ai_interaction_log (
+    id SERIAL PRIMARY KEY,
+    org_id INT NOT NULL,
+    branch_id INT NOT NULL,
+    
+    -- Caller context
+    module VARCHAR NOT NULL,
+    -- opd | ipd | lab | pharmacy | billing | roster | radiology
+    task VARCHAR NOT NULL,
+    -- diagnosis_assist | soap_note | consent_generate | etc.
+    entity_type VARCHAR NULLABLE,
+    -- visit | admission | prescription | report | order
+    entity_id INT NULLABLE,
+    -- ID of the entity this AI call was for
+    
+    -- Patient context
+    patient_id INT NULLABLE,
+    
+    -- Request
+    prompt_tokens INT,
+    context_summary TEXT,
+    -- summary of context sent (NOT full PHI — for audit only)
+    
+    -- Response
+    response_tokens INT,
+    latency_ms INT,
+    model_version VARCHAR DEFAULT 'medgemma-1.5-4b',
+    
+    -- Outcome
+    suggestion_shown BOOLEAN DEFAULT TRUE,
+    accepted_by_user BOOLEAN NULLABLE,
+    -- null = not yet reviewed | true = accepted | false = rejected
+    user_id INT REFERENCES users(id) NULLABLE,
+    reviewed_at TIMESTAMP NULLABLE,
+    edit_made BOOLEAN DEFAULT FALSE,
+    edit_summary TEXT NULLABLE,
+    
+    -- Quality tracking
+    doctor_rating INT NULLABLE,  -- 1-5 if doctor rates AI suggestion
+    was_correct BOOLEAN NULLABLE, -- retrospective quality check
+    
+    -- Safety
+    safety_filter_triggered BOOLEAN DEFAULT FALSE,
+    safety_filter_reason TEXT NULLABLE,
+    
+    -- Privacy
+    external_call_made BOOLEAN DEFAULT FALSE,
+    -- Always false — for audit proof
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+───────────────────────────────────────────────────────────────────
+ONE-TIME SETUP SCRIPT (/medgemma_service/setup/download_models.py)
+───────────────────────────────────────────────────────────────────
+
+Run this ONCE during server initial setup:
+
+```python
+import os
+os.environ["TRANSFORMERS_OFFLINE"] = "0"  # allow download once
+
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+MODEL_ID = "google/medgemma-1.5-4b"
+CACHE_DIR = "/opt/hmis/models/medgemma"
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+print(f"Downloading {MODEL_ID}...")
+print("This downloads ~8GB. Run only once during setup.")
+
+tokenizer = AutoTokenizer.from_pretrained(
+    MODEL_ID, cache_dir=CACHE_DIR
+)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL_ID,
+    cache_dir=CACHE_DIR,
+    torch_dtype="auto"
+)
+
+print(f"✅ Model saved to {CACHE_DIR}")
+print("Now set TRANSFORMERS_OFFLINE=1 in production .env")
+print("Model will NEVER contact internet again.")
+```
+
+───────────────────────────────────────────────────────────────────
+MEDGEMMA SERVICE CODE (/medgemma_service/main.py)
+───────────────────────────────────────────────────────────────────
+
+```python
+import os, time, json, asyncio
+from typing import Optional, Dict, Any
+from contextlib import asynccontextmanager
+import torch
+from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+# ── ENFORCE OFFLINE MODE ──────────────────────────────────────
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+os.environ["HF_DATASETS_OFFLINE"] = "1"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+MODEL_PATH = os.getenv(
+    "MEDGEMMA_MODEL_PATH", "/opt/hmis/models/medgemma"
+)
+DEVICE = os.getenv("MEDGEMMA_DEVICE", "auto")
+MAX_NEW_TOKENS = int(os.getenv("MEDGEMMA_MAX_TOKENS", "1024"))
+TEMPERATURE = float(os.getenv("MEDGEMMA_TEMPERATURE", "0.3"))
+# Low temperature = more deterministic = safer for clinical use
+
+# ── SINGLETON MODEL STATE ─────────────────────────────────────
+class ModelState:
+    tokenizer = None
+    model = None
+    loaded = False
+    device = None
+    load_time_seconds = None
+
+model_state = ModelState()
+
+# ── LOAD ON STARTUP ───────────────────────────────────────────
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Loading MedGemma 1.5 4B from local cache...")
+    print(f"Model path: {MODEL_PATH}")
+    start = time.time()
+    
+    model_state.tokenizer = AutoTokenizer.from_pretrained(
+        MODEL_PATH, local_files_only=True
+    )
+    
+    # Auto-select device
+    if DEVICE == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    else:
+        device = DEVICE
+    
+    model_state.model = AutoModelForCausalLM.from_pretrained(
+        MODEL_PATH,
+        local_files_only=True,
+        torch_dtype=torch.float16 if device == "cuda" \
+                    else torch.float32,
+        device_map=device
+    )
+    model_state.model.eval()
+    model_state.loaded = True
+    model_state.device = device
+    model_state.load_time_seconds = round(time.time() - start, 1)
+    
+    print(f"✅ MedGemma loaded on {device} "
+          f"in {model_state.load_time_seconds}s")
+    print("✅ All HMIS modules can now call AI via port 8010")
+    print("✅ Zero internet required — fully offline")
+    yield
+    
+    # Cleanup on shutdown
+    del model_state.model
+    torch.cuda.empty_cache() if torch.cuda.is_available() else None
+
+app = FastAPI(
+    title="HMIS MedGemma AI Service",
+    description="Central AI brain for all HMIS modules — local only",
+    lifespan=lifespan
+)
+
+# CORS: localhost ONLY
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:5000",
+        "http://localhost:8000",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:5000"
+    ],
+    allow_methods=["POST", "GET"],
+    allow_headers=["*"]
+)
+
+# ── REQUEST / RESPONSE SCHEMAS ────────────────────────────────
+class AIRequest(BaseModel):
+    # Caller identification
+    module: str          # opd | ipd | lab | pharmacy | billing
+    task: str            # diagnosis_assist | soap_note | etc.
+    
+    # Context
+    patient_context: Optional[Dict[str, Any]] = None
+    clinical_context: Optional[Dict[str, Any]] = None
+    custom_prompt: Optional[str] = None
+    
+    # Patient preferences
+    preferred_language: str = "en"  # en | te | hi
+    
+    # Entity linking (for audit log)
+    entity_type: Optional[str] = None
+    entity_id: Optional[int] = None
+    patient_id: Optional[int] = None
+    user_id: Optional[int] = None
+    
+    # Config
+    max_tokens: int = 512
+    temperature: float = 0.3
+
+class AIResponse(BaseModel):
+    success: bool
+    task: str
+    module: str
+    result: Dict[str, Any]
+    latency_ms: int
+    model: str = "medgemma-1.5-4b"
+    processed_locally: bool = True
+    external_calls_made: int = 0
+    interaction_log_id: Optional[int] = None
+
+# ── CORE INFERENCE FUNCTION ───────────────────────────────────
+def run_inference(
+    prompt: str,
+    max_tokens: int = 512,
+    temperature: float = 0.3
+) -> tuple[str, int]:
+    """
+    Core MedGemma inference.
+    Returns: (response_text, latency_ms)
+    Runs 100% locally — no network calls.
+    """
+    if not model_state.loaded:
+        raise RuntimeError("Model not loaded")
+    
+    start = time.time()
+    
+    inputs = model_state.tokenizer(
+        prompt,
+        return_tensors="pt",
+        truncation=True,
+        max_length=4096  # MedGemma context window
+    ).to(model_state.device)
+    
+    with torch.no_grad():
+        outputs = model_state.model.generate(
+            **inputs,
+            max_new_tokens=max_tokens,
+            temperature=temperature,
+            do_sample=temperature > 0,
+            pad_token_id=model_state.tokenizer.eos_token_id,
+            repetition_penalty=1.1
+        )
+    
+    # Decode only the NEW tokens (not the input prompt)
+    new_tokens = outputs[inputs["input_ids"].shape:]
+    response = model_state.tokenizer.decode(
+        new_tokens, skip_special_tokens=True
+    ).strip()
+    
+    latency_ms = int((time.time() - start) * 1000)
+    return response, latency_ms
+
+# ── SAFETY FILTER ─────────────────────────────────────────────
+UNSAFE_PATTERNS = [
+    "i am not a doctor",
+    "consult a professional",  # MedGemma trained to say this
+    # Override: we ARE using this in clinical context
+    "cannot provide medical advice",
+    "not medical advice"
+]
+
+HALLUCINATION_PATTERNS = [
+    "as of my knowledge cutoff",
+    "i don't have access to",
+    "i cannot access patient"
+]
+
+def safety_filter(response: str) -> tuple[str, bool, str]:
+    """
+    Filter AI responses for clinical safety.
+    Returns: (filtered_response, was_filtered, reason)
+    """
+    resp_lower = response.lower()
+    
+    for pattern in HALLUCINATION_PATTERNS:
+        if pattern in resp_lower:
+            return response, True, f"hallucination_pattern: {pattern}"
+    
+    # Check for confident medication dosing errors
+    # (Basic pattern — extend with drug master validation)
+    return response, False, ""
+
+# ── PROMPT TEMPLATES ─────────────────────────────────────────
+
+def build_system_prompt() -> str:
+    return """You are MedGemma, an AI clinical assistant integrated 
+into a Hospital Management Information System (HMIS) in India. 
+You assist doctors and clinical staff with:
+- Clinical decision support and differential diagnoses
+- Generating structured clinical documentation
+- Drug safety and protocol adherence
+- Patient-friendly health education
+
+IMPORTANT RULES:
+1. Always present suggestions as RECOMMENDATIONS, not commands
+2. Always include disclaimer: "Review and confirm before saving"
+3. Use Indian drug names and brands when relevant
+4. Follow Indian clinical guidelines (RSSDI, CSI, NMC standards)
+5. When generating Telugu or Hindi content, use clear simple language
+6. Never fabricate lab values or clinical findings not in context
+7. If context is insufficient, say so rather than guess"""
+
+def build_prompt(task: str, context: dict, 
+                 language: str = "en") -> str:
+    system = build_system_prompt()
+    lang_instruction = {
+        "en": "Respond in English.",
+        "te": "Respond in Telugu (తెలుగు). "
+              "Use simple everyday Telugu words.",
+        "hi": "Respond in Hindi (हिंदी). "
+              "Use simple everyday Hindi words."
+    }.get(language, "Respond in English.")
+    
+    patient_ctx = context.get("patient_context", {})
+    clinical_ctx = context.get("clinical_context", {})
+    
+    # Build patient summary line
+    patient_summary = ""
+    if patient_ctx:
+        age = patient_ctx.get("age", "Unknown age")
+        gender = patient_ctx.get("gender", "")
+        conditions = patient_ctx.get("chronic_conditions", [])
+        allergies = patient_ctx.get("known_allergies", [])
+        current_meds = patient_ctx.get("current_medications", [])
+        
+        patient_summary = f"""
+PATIENT CONTEXT:
+Age/Gender: {age} {gender}
+Chronic conditions: {', '.join(conditions) if conditions else 'None known'}
+Known allergies: {', '.join(allergies) if allergies else 'None known'}
+Current medications: {', '.join(current_meds) if current_meds else 'None'}
+"""
+    
+    # Task-specific prompt construction
+    task_prompts = {
+        
+        "diagnosis_assist": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+CLINICAL CONTEXT:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Provide differential diagnoses with probability estimates.
+Format your response as:
+1. Most likely diagnosis (XX% likelihood) — supporting evidence
+2. Second differential (XX%) — supporting evidence  
+3. Third differential (XX%) — supporting evidence
+
+Also list:
+RED FLAGS to rule out urgently:
+RECOMMENDED next steps:
+PROTOCOL: [relevant guideline if applicable]
+
+Keep response concise and clinically actionable.
+⚠️ Review and confirm before saving.
+""",
+
+        "soap_note": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+CONSULTATION DATA:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Generate a structured SOAP note from the consultation data.
+
+Format:
+SUBJECTIVE:
+[Chief complaint, HPI, relevant history in clinical language]
+
+OBJECTIVE:
+[Vitals, examination findings, relevant investigations]
+
+ASSESSMENT:
+[Primary diagnosis with ICD-10 code, differential diagnoses]
+
+PLAN:
+[Investigations ordered, medications prescribed, 
+referrals, follow-up, patient education]
+
+Write in professional clinical language suitable for 
+medical records. Be specific and factual.
+⚠️ Review and confirm before saving.
+""",
+
+        "consent_generate": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+PROCEDURE/TREATMENT:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Generate an informed consent document that:
+1. Explains the procedure in simple language
+2. Lists risks specific to THIS patient's conditions
+3. Lists alternatives
+4. Lists expected outcomes
+5. Explains what happens if patient refuses
+
+Use SIMPLE language (8th grade reading level).
+Avoid medical jargon.
+Be honest about risks without being frightening.
+⚠️ Review and confirm before using.
+""",
+
+        "plain_language": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+CLINICAL CONTENT TO TRANSLATE:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Convert this clinical information into simple, 
+patient-friendly language that:
+1. A person with basic education can understand
+2. Explains what the diagnosis means for daily life
+3. Explains what each medication does in simple words
+4. Explains warning signs to watch for
+5. Explains when to return to hospital
+
+Format as a friendly letter to the patient.
+⚠️ Review and confirm before sending to patient.
+""",
+
+        "protocol_check": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+CURRENT ORDERS AND DIAGNOSIS:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Check if the management follows standard clinical protocols.
+Reference: Indian clinical guidelines + WHO + ACC/AHA/ESC adapted 
+for Indian context.
+
+Format:
+DIAGNOSIS: [confirmed]
+PROTOCOL: [relevant protocol name]
+
+ADHERENCE CHECK:
+✅ Completed: [list completed steps]
+❌ Missing: [list missing steps with clinical importance]
+⚠️ Consider: [optional but recommended steps]
+
+CONTRAINDICATIONS FOR THIS PATIENT:
+[Any protocol steps contraindicated given patient's profile]
+
+⚠️ Review and confirm before acting.
+""",
+
+        "drug_analysis": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+NEW PRESCRIPTION:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Analyse this prescription for:
+1. Drug-drug interactions (list all, grade: Major/Moderate/Minor)
+2. Drug-disease contraindications (given patient's conditions)
+3. Dose appropriateness (standard adult dose or weight-based)
+4. Duplicate therapy
+5. Drug-allergy conflicts
+
+For each issue found:
+ISSUE TYPE | DRUGS INVOLVED | SEVERITY | RECOMMENDATION
+
+If no issues: "Prescription appears safe — standard checks passed"
+⚠️ Review and confirm. This supplements but does not replace 
+clinical pharmacist review.
+""",
+
+        "grievance_classify": f"""
+{system}
+COMPLAINT TEXT:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Classify this patient complaint and suggest response.
+Output JSON format:
+{{
+  "category": "waiting_time | billing_dispute | clinical_care | 
+               staff_behaviour | cleanliness | privacy | other",
+  "severity": "low | medium | high | critical",
+  "urgency": "same_day | 48_hours | 7_days",
+  "escalate_to": "reception | dept_head | cmo | legal",
+  "suggested_response": "[draft response to patient]",
+  "internal_action": "[what staff should investigate]",
+  "sentiment": "angry | frustrated | disappointed | neutral"
+}}
+""",
+
+        "lab_report_summary": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+LAB RESULTS:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Summarise these lab results for:
+1. DOCTOR SUMMARY: clinical interpretation + what to act on
+2. PATIENT SUMMARY: simple explanation of what results mean
+
+DOCTOR SUMMARY:
+[Abnormal values highlighted | Clinical significance | 
+Suggested follow-up actions]
+
+PATIENT SUMMARY (simple language):
+[What these results mean | What the doctor will likely discuss |
+Any immediate actions patient should take]
+
+⚠️ Review and confirm before sending to patient.
+""",
+
+        "discharge_summary": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+ADMISSION DATA:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Generate a structured hospital discharge summary including:
+1. Admission diagnosis and reason
+2. Hospital course (what happened during admission)
+3. Procedures performed
+4. Investigations and key results
+5. Final diagnosis
+6. Discharge medications (full list with instructions)
+7. Follow-up plan
+8. Warning signs — when to return to hospital immediately
+9. Activity and diet restrictions
+
+Write in professional clinical format suitable for medical records
+and for sharing with outpatient doctors.
+⚠️ Review and confirm before signing.
+""",
+
+        "roster_suggest": f"""
+{system}
+STAFFING DATA:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Analyse the staffing situation and suggest:
+1. Immediate gaps that must be filled (patient safety)
+2. Recommended staff reallocation
+3. Overtime risk alerts
+4. Recommendations for next roster period
+
+Consider:
+- Minimum staffing ratios per department
+- Consecutive shift rules
+- Staff fatigue scores
+- Leave patterns
+
+Format as actionable recommendations for roster manager.
+⚠️ Review and confirm before applying to roster.
+""",
+
+        "billing_audit": f"""
+{system}
+BILLING DATA:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Identify revenue leakage and billing anomalies:
+1. Services performed but not billed
+2. Duplicate billing
+3. Incorrect package grouping
+4. TPA claim discrepancies
+5. Unusual discount patterns
+
+Format each finding:
+ISSUE | PATIENT/INVOICE | AMOUNT | RECOMMENDED ACTION
+
+⚠️ Review with finance team before any action.
+""",
+
+        "outbreak_detect": f"""
+{system}
+DISEASE SURVEILLANCE DATA:
+{json.dumps(clinical_ctx, indent=2)}
+
+TASK: Analyse OPD diagnosis patterns for:
+1. Unusual disease clustering (time + geography)
+2. Seasonal pattern deviations
+3. Potential outbreak signals
+
+If outbreak signal detected:
+- Disease name + evidence
+- Geographic cluster
+- Recommended immediate actions
+- IDSP reporting required? (Y/N)
+- Contact tracing recommended? (Y/N)
+
+If no signal: "No unusual patterns detected this period"
+⚠️ Review with infection control officer before any action.
+""",
+
+        "custom": f"""
+{system}
+{lang_instruction}
+{patient_summary}
+CONTEXT:
+{json.dumps(clinical_ctx, indent=2)}
+
+{context.get('custom_prompt', 'Analyse the above context and provide 
+clinical recommendations.')}
+
+⚠️ Review and confirm before acting on suggestions.
+"""
+    }
+    
+    return task_prompts.get(task, task_prompts["custom"])
+
+# ── MAIN AI ENDPOINT ──────────────────────────────────────────
+@app.post("/ai/query", response_model=AIResponse)
+async def ai_query(
+    request: AIRequest,
+    background_tasks: BackgroundTasks
+):
+    if not model_state.loaded:
+        raise HTTPException(
+            status_code=503,
+            detail="AI service not ready. Model loading."
+        )
+    
+    context = {
+        "patient_context": request.patient_context or {},
+        "clinical_context": request.clinical_context or {},
+        "custom_prompt": request.custom_prompt
+    }
+    
+    # Build prompt
+    prompt = build_prompt(
+        request.task, context, request.preferred_language
+    )
+    
+    # Run inference
+    try:
+        raw_response, latency_ms = run_inference(
+            prompt,
+            max_tokens=min(request.max_tokens, MAX_NEW_TOKENS),
+            temperature=request.temperature
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Inference failed: {str(e)}"
+        )
+    
+    # Safety filter
+    filtered_response, was_filtered, filter_reason = \
+        safety_filter(raw_response)
+    
+    # Parse response based on task
+    result = parse_response(request.task, filtered_response)
+    
+    # Log interaction in background (non-blocking)
+    background_tasks.add_task(
+        log_interaction,
+        module=request.module,
+        task=request.task,
+        entity_type=request.entity_type,
+        entity_id=request.entity_id,
+        patient_id=request.patient_id,
+        user_id=request.user_id,
+        latency_ms=latency_ms,
+        safety_filtered=was_filtered,
+        filter_reason=filter_reason
+    )
+    
+    return AIResponse(
+        success=True,
+        task=request.task,
+        module=request.module,
+        result=result,
+        latency_ms=latency_ms,
+        processed_locally=True,
+        external_calls_made=0
+    )
+
+def parse_response(task: str, raw: str) -> dict:
+    """Parse raw model output into structured result"""
+    
+    if task == "grievance_classify":
+        # Try to extract JSON
+        try:
+            import re
+            json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+            if json_match:
+                return json.loads(json_match.group())
+        except:
+            pass
+    
+    if task in ["diagnosis_assist", "protocol_check",
+                "drug_analysis"]:
+        return {
+            "text": raw,
+            "structured": parse_clinical_sections(raw),
+            "disclaimer": "AI suggestion — review before acting"
+        }
+    
+    if task in ["soap_note", "discharge_summary",
+                "consent_generate", "plain_language"]:
+        return {
+            "document": raw,
+            "disclaimer": "AI draft — review and confirm before saving"
+        }
+    
+    return {"text": raw, 
+            "disclaimer": "AI suggestion — review before acting"}
+
+def parse_clinical_sections(text: str) -> dict:
+    """Extract structured sections from clinical text"""
+    sections = {}
+    current_section = "general"
+    current_lines = []
+    
+    for line in text.split('\n'):
+        line = line.strip()
+        if not line:
+            continue
+        
+        section_markers = {
+            "differential": ["differential", "diagnosis", "impression"],
+            "red_flags": ["red flag", "urgent", "emergency"],
+            "recommendations": ["recommend", "plan", "next step"],
+            "missing_items": ["missing", "❌", "not done"],
+            "completed_items": ["completed", "✅", "done"]
+        }
+        
+        matched_section = None
+        for section_key, markers in section_markers.items():
+            if any(m in line.lower() for m in markers):
+                matched_section = section_key
+                break
+        
+        if matched_section:
+            if current_lines:
+                sections[current_section] = ' '.join(current_lines)
+            current_section = matched_section
+            current_lines = []
+        else:
+            current_lines.append(line)
+    
+    if current_lines:
+        sections[current_section] = ' '.join(current_lines)
+    
+    return sections
+
+async def log_interaction(**kwargs):
+    """Background task: log AI interaction to DB"""
+    # Insert to ai_interaction_log table
+    # Implementation: use existing DB connection pool
+    pass
+
+# ── BATCH ENDPOINT (multiple queries at once) ─────────────────
+@app.post("/ai/batch")
+async def ai_batch(requests: list[AIRequest]):
+    """
+    Process multiple AI tasks in sequence.
+    Useful for: post-consultation (SOAP + plain language + 
+    protocol check all at once)
+    """
+    results = []
+    for req in requests[:5]:  # max 5 in batch
+        result = await ai_query(req, BackgroundTasks())
+        results.append(result)
+    return {"results": results, "count": len(results)}
+
+# ── FEEDBACK ENDPOINT (doctor rates AI suggestion) ────────────
+@app.post("/ai/feedback/{log_id}")
+async def ai_feedback(
+    log_id: int,
+    accepted: bool,
+    rating: Optional[int] = None,
+    edit_summary: Optional[str] = None
+):
+    """
+    Doctor rates AI suggestion quality.
+    Used for: continuous quality improvement of prompts.
+    """
+    # Update ai_interaction_log
+    return {"status": "feedback_recorded", "log_id": log_id}
+
+# ── HEALTH + STATUS ───────────────────────────────────────────
+@app.get("/ai/health")
+async def health():
+    return {
+        "status": "healthy" if model_state.loaded else "loading",
+        "model": "google/medgemma-1.5-4b",
+        "model_path": MODEL_PATH,
+        "device": model_state.device,
+        "offline_mode": True,
+        "external_calls_possible": False,
+        "load_time_seconds": model_state.load_time_seconds,
+        "available_tasks": [
+            "diagnosis_assist", "soap_note", "consent_generate",
+            "plain_language", "protocol_check", "drug_analysis",
+            "grievance_classify", "lab_report_summary",
+            "discharge_summary", "roster_suggest",
+            "billing_audit", "outbreak_detect", "custom"
+        ],
+        "calling_modules": [
+            "opd", "ipd", "lab", "pharmacy", 
+            "billing", "roster", "radiology"
+        ]
+    }
+
+@app.get("/ai/stats")
+async def ai_stats():
+    """Usage statistics for admin dashboard"""
+    # Query ai_interaction_log for aggregate stats
+    return {
+        "today_calls": 0,  # from DB
+        "acceptance_rate": 0,  # from DB
+        "avg_latency_ms": 0,  # from DB
+        "top_tasks": [],  # from DB
+        "top_modules": []  # from DB
+    }
+```
+
+───────────────────────────────────────────────────────────────────
+NODE.JS AI CLIENT (shared utility — used by ALL modules)
+File: /src/utils/aiClient.js
+───────────────────────────────────────────────────────────────────
+
+```javascript
+// aiClient.js — Universal AI client for all HMIS modules
+// Every module imports this and calls AI via one standard interface
+
+const axios = require('axios');
+
+const AI_SERVICE_URL = process.env.MEDGEMMA_SERVICE_URL || 
+                       'http://localhost:8010';
+
+const aiClient = {
+  
+  /**
+   * Universal AI query method.
+   * All HMIS modules use this single interface.
+   */
+  async query({
+    module,          // 'opd' | 'ipd' | 'lab' | 'pharmacy' | etc.
+    task,            // 'diagnosis_assist' | 'soap_note' | etc.
+    patientContext = null,
+    clinicalContext = {},
+    customPrompt = null,
+    preferredLanguage = 'en',
+    entityType = null,
+    entityId = null,
+    patientId = null,
+    userId = null,
+    maxTokens = 512,
+    temperature = 0.3
+  }) {
+    try {
+      const response = await axios.post(
+        `${AI_SERVICE_URL}/ai/query`,
+        {
+          module,
+          task,
+          patient_context: patientContext,
+          clinical_context: clinicalContext,
+          custom_prompt: customPrompt,
+          preferred_language: preferredLanguage,
+          entity_type: entityType,
+          entity_id: entityId,
+          patient_id: patientId,
+          user_id: userId,
+          max_tokens: maxTokens,
+          temperature
+        },
+        { timeout: 60000 }  // 60 second timeout for AI
+      );
+      
+      return {
+        success: true,
+        result: response.data.result,
+        latencyMs: response.data.latency_ms,
+        logId: response.data.interaction_log_id
+      };
+      
+    } catch (error) {
+      // GRACEFUL DEGRADATION:
+      // If AI service is down, clinical work continues
+      console.warn(`AI service unavailable: ${error.message}`);
+      return {
+        success: false,
+        result: null,
+        error: 'AI service temporarily unavailable',
+        fallback: true
+        // All clinical functions work without AI
+      };
+    }
+  },
+  
+  /**
+   * Submit feedback on AI suggestion quality
+   */
+  async submitFeedback(logId, accepted, rating = null, 
+                       editSummary = null) {
+    try {
+      await axios.post(
+        `${AI_SERVICE_URL}/ai/feedback/${logId}`,
+        { accepted, rating, edit_summary: editSummary }
+      );
+    } catch (e) {
+      // Non-critical — don't throw
+      console.warn('Failed to submit AI feedback:', e.message);
+    }
+  },
+  
+  /**
+   * Check if AI service is available
+   */
+  async isAvailable() {
+    try {
+      const r = await axios.get(
+        `${AI_SERVICE_URL}/ai/health`, 
+        { timeout: 3000 }
+      );
+      return r.data.status === 'healthy';
+    } catch {
+      return false;
+    }
+  },
+  
+  /**
+   * Batch query — multiple tasks at once
+   */
+  async batchQuery(requests) {
+    try {
+      const response = await axios.post(
+        `${AI_SERVICE_URL}/ai/batch`, requests,
+        { timeout: 120000 }
+      );
+      return response.data.results;
+    } catch (error) {
+      return requests.map(() => ({ 
+        success: false, result: null 
+      }));
+    }
+  }
+};
+
+module.exports = aiClient;
+
+// ── USAGE EXAMPLES FROM OTHER MODULES ────────────────────────
+//
+// FROM OPD MODULE:
+// const ai = require('../utils/aiClient');
+// const result = await ai.query({
+//   module: 'opd',
+//   task: 'diagnosis_assist',
+//   patientContext: { age: 45, gender: 'M', 
+//                     chronic_conditions: ['HTN', 'DM'] },
+//   clinicalContext: { 
+//     chief_complaint: 'chest pain 2 days',
+//     vitals: { bp: '160/100', pulse: 88, spo2: 97 }
+//   },
+//   patientId: 1234, userId: 56
+// });
+//
+// FROM PHARMACY MODULE:
+// const result = await ai.query({
+//   module: 'pharmacy',
+//   task: 'drug_analysis',
+//   patientContext: { allergies: ['penicillin'], 
+//                     current_meds: ['warfarin'] },
+//   clinicalContext: { new_prescription: ['aspirin 75mg OD'] }
+// });
+//
+// FROM LAB MODULE:
+// const result = await ai.query({
+//   module: 'lab',
+//   task: 'lab_report_summary',
+//   patientContext: { age: 55, conditions: ['DM', 'CKD'] },
+//   clinicalContext: { results: labResultsObject },
+//   preferredLanguage: 'te'  // send Telugu summary to patient
+// });
+//
+// FROM ROSTER MODULE:
+// const result = await ai.query({
+//   module: 'roster',
+//   task: 'roster_suggest',
+//   clinicalContext: { staffing_gaps: gapsObject,
+//                      dept_requirements: requirementsObject }
+// });
+//
+// FROM BILLING MODULE:
+// const result = await ai.query({
+//   module: 'billing',
+//   task: 'billing_audit',
+//   clinicalContext: { invoices: invoiceList,
+//                      services_rendered: servicesList }
+// });
+```
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 9: AI Consent Management
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- consent_form_templates (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    template_code VARCHAR UNIQUE,
+    -- general_opd | procedure_biopsy | procedure_injection |
+    -- contrast_ct | mri_safety | anaesthesia | surgery |
+    -- blood_transfusion | telemedicine | data_sharing
+    template_name VARCHAR,
+    procedure_category VARCHAR,
+    base_content TEXT,
+    -- base template before AI personalisation
+    risk_factors JSON,
+    -- [{condition, risk_description, severity}]
+    alternatives JSON,
+    required_signatures JSON,
+    -- [patient, guardian, witness, doctor]
+    language_versions JSON,
+    -- {en: content, te: content, hi: content}
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- patient_consents (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    branch_id INT,
+    patient_id INT REFERENCES patients(id),
+    visit_id INT NULLABLE,
+    admission_id INT NULLABLE,
+    
+    template_id INT REFERENCES consent_form_templates(id),
+    consent_type VARCHAR,
+    
+    -- AI generation
+    ai_generated BOOLEAN DEFAULT FALSE,
+    ai_personalised_content TEXT NULLABLE,
+    ai_interaction_log_id INT NULLABLE,
+    
+    -- Final signed content
+    final_content TEXT NOT NULL,
+    language_used VARCHAR DEFAULT 'en',
+    
+    -- Comprehension check
+    comprehension_check_done BOOLEAN DEFAULT FALSE,
+    comprehension_score INT NULLABLE,  -- 0-100
+    comprehension_questions JSON NULLABLE,
+    comprehension_answers JSON NULLABLE,
+    
+    -- Signatures
+    patient_signature TEXT NULLABLE,  -- base64 SVG
+    patient_signed_at TIMESTAMP NULLABLE,
+    guardian_signature TEXT NULLABLE,
+    guardian_name VARCHAR NULLABLE,
+    guardian_relation VARCHAR NULLABLE,
+    guardian_signed_at TIMESTAMP NULLABLE,
+    witness_user_id INT REFERENCES users(id) NULLABLE,
+    witness_signed_at TIMESTAMP NULLABLE,
+    doctor_user_id INT REFERENCES users(id) NULLABLE,
+    doctor_signed_at TIMESTAMP NULLABLE,
+    
+    -- Consent decision
+    consent_given BOOLEAN NOT NULL,
+    consent_given_at TIMESTAMP NOT NULL,
+    
+    -- Withdrawal
+    withdrawal_requested BOOLEAN DEFAULT FALSE,
+    withdrawal_at TIMESTAMP NULLABLE,
+    withdrawal_reason TEXT NULLABLE,
+    
+    -- For minors
+    is_minor BOOLEAN DEFAULT FALSE,
+    guardian_required BOOLEAN DEFAULT FALSE,
+    
+    -- Emergency override
+    emergency_override BOOLEAN DEFAULT FALSE,
+    emergency_override_reason TEXT NULLABLE,
+    emergency_override_by INT REFERENCES users(id) NULLABLE,
+    
+    -- Document
+    consent_pdf_url VARCHAR NULLABLE,
+    
+    created_by INT REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- consent_compliance_log (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    branch_id INT,
+    check_date DATE DEFAULT CURRENT_DATE,
+    total_procedures INT,
+    consents_obtained INT,
+    consents_missing INT,
+    missing_details JSON,
+    -- [{patient_id, visit_id, procedure, reason_missing}]
+    compliance_percent DECIMAL(5,2),
+    generated_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND ROUTES (add to existing OPD router):
+
+POST /api/consent/generate
+  Uses: aiClient.query({
+    module: 'opd',
+    task: 'consent_generate',
+    patientContext: { age, gender, 
+                      chronic_conditions, allergies },
+    clinicalContext: { procedure, diagnosis, 
+                       specific_risks_for_patient },
+    preferredLanguage: patient.preferred_language
+  })
+  Returns: AI-personalised consent document
+  Doctor reviews → saves to patient_consents
+
+POST /api/consent/sign
+  Receives: consent_id + signature (base64)
+  Patient signs digitally (touch screen / mouse)
+  Stores signature + timestamp
+  Generates PDF → stores locally
+
+GET /api/consent/check/:visitId
+  Returns: list of required consents for this visit
+  + which are obtained vs pending
+
+POST /api/consent/comprehension-check
+  AI generates 3 simple Y/N questions about consent
+  Patient answers → score recorded
+  Ensures genuine informed consent
+
+GET /api/consent/compliance/report
+  For NABH: consent compliance % by department + date range
+
+FRONTEND COMPONENTS:
+
+ConsentManager component (shown on billing screen 
+after payment and before nurse assessment):
+
+  "CONSENT REQUIRED BEFORE PROCEEDING:
+   
+   ✅ General OPD Consent — Signed (today 10:23 AM)
+   ❌ Contrast CT Consent — PENDING
+      [Generate Consent Form] [Mark as Obtained]
+   ❌ Allergy to Contrast — UNCHECKED
+      [Check Allergy] → links to patient allergy section"
+
+Consent form display:
+  Two columns: clinical text | plain language
+  Patient can switch to Telugu/Hindi
+  Signature pad: draw or type name
+  Comprehension quiz: 3 simple questions
+  "Do you understand you are consenting to a CT scan? Y/N"
+
+TRIGGER LOGIC:
+  Consent auto-required when:
+  1. Any invasive investigation ordered (CT contrast, MRI, biopsy)
+  2. Any procedure performed in OPD (injection, suturing)
+  3. Any Schedule X drug prescribed
+  4. Any minor patient (guardian consent)
+  5. Telemedicine consultation
+  6. First visit (general OPD consent)
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 10: AI Clinical Decision Support (CDSS)
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- clinical_protocols (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    protocol_code VARCHAR,
+    protocol_name VARCHAR,
+    condition_icd10_codes JSON,
+    -- ICD-10 codes that trigger this protocol
+    trigger_keywords JSON,
+    -- keywords in diagnosis text that trigger this protocol
+    specialty VARCHAR,
+    -- general | cardiology | medicine | emergency
+    
+    protocol_steps JSON,
+    /* [
+      { step_id, step_name, step_type: investigation|medication|
+        referral|monitoring|advice, 
+        items: [{name, dose, route, urgency, is_mandatory}],
+        time_target_minutes: 30,
+        evidence_level: A|B|C
+      }
+    ] */
+    
+    reference_guidelines JSON,
+    -- [{guideline_name, year, url}]
+    
+    last_updated DATE,
+    is_active BOOLEAN DEFAULT TRUE
+  )
+
+- protocol_adherence_log (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    protocol_id INT REFERENCES clinical_protocols(id),
+    
+    steps_total INT,
+    steps_completed INT,
+    steps_missing INT,
+    missing_step_ids JSON,
+    override_reasons JSON,
+    -- [{step_id, reason, overridden_by}]
+    
+    adherence_percent DECIMAL(5,2),
+    
+    ai_diagnosis_suggestions JSON,
+    -- MedGemma differential diagnoses returned
+    ai_suggestions_accepted JSON,
+    -- Which AI suggestions doctor accepted
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- risk_scores (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    
+    score_type VARCHAR,
+    -- news | qsofa | chads2 | timi | grace | 
+    -- wells_pe | wells_dvt | phq9 | gad7 | audit
+    
+    score_value DECIMAL(5,1),
+    score_interpretation VARCHAR,
+    -- low | moderate | high | critical
+    inputs_used JSON,
+    alert_triggered BOOLEAN DEFAULT FALSE,
+    alert_response TEXT NULLABLE,
+    
+    calculated_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND IMPLEMENTATION:
+
+CDSS MIDDLEWARE (runs after vitals saved + after diagnosis entered):
+
+```javascript
+// cdssEngine.js — triggers AI analysis at key clinical moments
+
+const aiClient = require('../utils/aiClient');
+const io = require('../socket');  // existing WebSocket
+
+class CDSSEngine {
+  
+  // Triggered: after nurse saves vitals
+  async analyseVitals(visitId, vitals, patientContext) {
+    const newsScore = this.calculateNEWS(vitals);
+    const qSofaScore = this.calculateQSOFA(vitals);
+    
+    // Save scores to DB
+    await RiskScore.bulkCreate([
+      { visit_id: visitId, score_type: 'news', 
+        score_value: newsScore.total,
+        score_interpretation: newsScore.level,
+        inputs_used: vitals },
+      { visit_id: visitId, score_type: 'qsofa',
+        score_value: qSofaScore.total,
+        score_interpretation: qSofaScore.level }
+    ]);
+    
+    // Critical alerts
+    if (newsScore.total >= 7 || qSofaScore.total >= 2) {
+      // IMMEDIATE alert to doctor via WebSocket
+      io.to(`doctor_${visitId}`).emit('critical_alert', {
+        type: 'CRITICAL_VITALS',
+        news_score: newsScore.total,
+        qsofa: qSofaScore.total,
+        vitals_summary: this.summariseVitals(vitals),
+        immediate_actions: this.getCriticalActions(newsScore)
+      });
+    }
+    
+    return { newsScore, qSofaScore };
+  }
+  
+  // Triggered: when doctor enters diagnosis
+  async analyseDiagnosis(visitId, diagnosis, patientContext, 
+                          clinicalContext, userId) {
+    
+    // 1. Get AI differential diagnoses from MedGemma
+    const aiDiagnosis = await aiClient.query({
+      module: 'opd',
+      task: 'diagnosis_assist',
+      patientContext,
+      clinicalContext: {
+        ...clinicalContext,
+        entered_diagnosis: diagnosis
+      },
+      patientId: patientContext.patient_id,
+      userId
+    });
+    
+    // 2. Check if any protocol matches this diagnosis
+    const matchingProtocols = await this.findMatchingProtocols(
+      diagnosis
+    );
+    
+    // 3. If protocol found: check adherence vs current orders
+    let protocolAdherence = null;
+    if (matchingProtocols.length > 0) {
+      protocolAdherence = await this.checkProtocolAdherence(
+        visitId, matchingProtocols
+      );
+    }
+    
+    // 4. Specialty-specific risk scores
+    const riskScores = await this.calculateSpecialtyScores(
+      diagnosis, patientContext, clinicalContext
+    );
+    
+    // Send all to doctor's screen via WebSocket
+    io.to(`doctor_${visitId}`).emit('cdss_update', {
+      ai_differentials: aiDiagnosis.result,
+      protocol: protocolAdherence,
+      risk_scores: riskScores,
+      source: 'medgemma_local',
+      disclaimer: 'AI suggestions — review before acting'
+    });
+    
+    return { aiDiagnosis, protocolAdherence, riskScores };
+  }
+  
+  calculateNEWS(vitals) {
+    let total = 0;
+    
+    // Respiratory Rate
+    const rr = vitals.respiratory_rate;
+    if (rr <= 8) total += 3;
+    else if (rr <= 11) total += 1;
+    else if (rr <= 20) total += 0;
+    else if (rr <= 24) total += 2;
+    else total += 3;
+    
+    // SpO2
+    const spo2 = vitals.spo2;
+    if (spo2 <= 91) total += 3;
+    else if (spo2 <= 93) total += 2;
+    else if (spo2 <= 94) total += 1;
+    else total += 0;
+    
+    // Temperature
+    const temp = vitals.temperature;
+    if (temp < 35) total += 3;
+    else if (temp <= 36) total += 1;
+    else if (temp <= 38) total += 0;
+    else if (temp <= 39) total += 1;
+    else total += 2;
+    
+    // BP Systolic
+    const sbp = vitals.bp_systolic;
+    if (sbp <= 90) total += 3;
+    else if (sbp <= 100) total += 2;
+    else if (sbp <= 110) total += 1;
+    else if (sbp <= 219) total += 0;
+    else total += 3;
+    
+    // Pulse
+    const pulse = vitals.pulse_rate;
+    if (pulse <= 40) total += 3;
+    else if (pulse <= 50) total += 1;
+    else if (pulse <= 90) total += 0;
+    else if (pulse <= 110) total += 1;
+    else if (pulse <= 130) total += 2;
+    else total += 3;
+    
+    const level = total <= 4 ? 'low' :
+                  total <= 6 ? 'medium' : 'high';
+    
+    return { total, level, 
+             colour: level === 'low' ? 'green' :
+                     level === 'medium' ? 'amber' : 'red' };
+  }
+  
+  calculateQSOFA(vitals) {
+    let total = 0;
+    if (vitals.respiratory_rate > 22) total++;
+    if (vitals.bp_systolic < 100) total++;
+    // Altered mentation: added separately from nurse assessment
+    
+    return { total, 
+             level: total >= 2 ? 'sepsis_risk' : 'low' };
+  }
+  
+  async findMatchingProtocols(diagnosisText) {
+    const protocols = await ClinicalProtocol.findAll({
+      where: { is_active: true }
+    });
+    
+    return protocols.filter(p => {
+      const keywords = p.trigger_keywords || [];
+      return keywords.some(k => 
+        diagnosisText.toLowerCase().includes(k.toLowerCase())
+      );
+    });
+  }
+}
+
+module.exports = new CDSSEngine();
+```
+
+FRONTEND — CDSS PANEL:
+
+  Right side panel on doctor's consultation screen:
+  
+  ┌──────────────────────────────────────────────────────┐
+  │ 🤖 AI CLINICAL SUPPORT (MedGemma — Local)           │
+  ├──────────────────────────────────────────────────────┤
+  │ VITALS RISK SCORES:                                  │
+  │ NEWS Score: 5 🟡 MEDIUM RISK                        │
+  │ qSOFA: 1 (monitor)                                   │
+  ├──────────────────────────────────────────────────────┤
+  │ AI DIFFERENTIALS:                                    │
+  │ 1. ACS ██████████ 82% | Evidence: chest pain + ECG  │
+  │ 2. Hypertensive Emergency █████ 54%                  │
+  │ 3. GERD ███ 28% | Needs exam                        │
+  ├──────────────────────────────────────────────────────┤
+  │ 📋 ACS PROTOCOL (ACC/AHA adapted):                  │
+  │ ✅ ECG ordered | ✅ Troponin ordered                 │
+  │ ❌ Aspirin not yet prescribed                        │
+  │ ❌ Clopidogrel not yet prescribed                    │
+  │ [Add Missing Items] ← one-click                      │
+  ├──────────────────────────────────────────────────────┤
+  │ [Rate this suggestion: ⭐⭐⭐⭐⭐]                   │
+  │ Processed locally ✅ | No data sent externally ✅    │
+  └──────────────────────────────────────────────────────┘
+
+PREVENTIVE CARE ALERTS:
+  On every returning patient visit:
+  AI scans patient history → generates due list:
+  
+  "PREVENTIVE CARE DUE:
+   ⚠️ HbA1c — Last: 4 months ago (due: every 3 months)
+   ⚠️ Diabetic foot exam — Never recorded
+   ⚠️ Microalbuminuria — Last: 8 months ago
+   ✅ BP check — Done today"
+  
+  [Order Due Investigations] ← one-click
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 11: AI Patient Rights, Grievance & Satisfaction
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- grievances (
+    id SERIAL PRIMARY KEY,
+    org_id INT, branch_id INT,
+    grievance_number VARCHAR UNIQUE,
+    -- format: GR/YYYY/BRANCH/NNNNN
+    
+    patient_id INT REFERENCES patients(id),
+    visit_id INT NULLABLE,
+    
+    -- Submission
+    submission_channel VARCHAR,
+    -- whatsapp | portal | reception | phone | email
+    complaint_text TEXT NOT NULL,
+    complaint_language VARCHAR DEFAULT 'en',
+    
+    -- AI Classification
+    ai_category VARCHAR NULLABLE,
+    -- waiting_time | billing | clinical_care | staff_behaviour |
+    -- cleanliness | privacy | medication | other
+    ai_severity VARCHAR NULLABLE,
+    ai_urgency VARCHAR NULLABLE,
+    ai_suggested_response TEXT NULLABLE,
+    ai_internal_action TEXT NULLABLE,
+    ai_sentiment VARCHAR NULLABLE,
+    ai_interaction_log_id INT NULLABLE,
+    
+    -- Assignment
+    assigned_to INT REFERENCES users(id) NULLABLE,
+    assigned_at TIMESTAMP NULLABLE,
+    
+    -- Resolution
+    resolution_notes TEXT NULLABLE,
+    resolved_by INT REFERENCES users(id) NULLABLE,
+    resolved_at TIMESTAMP NULLABLE,
+    
+    -- SLA
+    sla_due_at TIMESTAMP,
+    sla_breached BOOLEAN DEFAULT FALSE,
+    
+    -- Patient notification
+    acknowledged_at TIMESTAMP NULLABLE,
+    resolution_communicated_at TIMESTAMP NULLABLE,
+    patient_satisfied BOOLEAN NULLABLE,
+    
+    status VARCHAR DEFAULT 'open',
+    -- open | acknowledged | investigating | 
+    -- resolved | escalated | closed
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- satisfaction_surveys (
+    id SERIAL PRIMARY KEY,
+    org_id INT, branch_id INT,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    doctor_id INT,
+    department_id INT,
+    
+    sent_at TIMESTAMP,
+    responded_at TIMESTAMP NULLABLE,
+    channel VARCHAR DEFAULT 'whatsapp',
+    
+    -- Scores (1-5)
+    score_waiting_time INT NULLABLE,
+    score_doctor_communication INT NULLABLE,
+    score_staff_behaviour INT NULLABLE,
+    score_cleanliness INT NULLABLE,
+    score_overall INT NULLABLE,
+    
+    -- Free text
+    positive_feedback TEXT NULLABLE,
+    improvement_feedback TEXT NULLABLE,
+    
+    -- AI Analysis
+    ai_topics JSON NULLABLE,
+    -- extracted topics from free text
+    ai_sentiment VARCHAR NULLABLE,
+    ai_priority_flag BOOLEAN DEFAULT FALSE,
+    -- true if response needs urgent attention
+    
+    avg_score DECIMAL(3,1) NULLABLE,
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND ROUTES:
+
+POST /api/grievance/submit
+  Input: {patient_id, complaint_text, channel, visit_id}
+  
+  FLOW:
+  1. Generate grievance number
+  2. Call MedGemma (task: grievance_classify)
+     Context: { complaint_text, patient_visit_summary }
+  3. Set SLA deadline based on ai_severity
+  4. Assign to department head
+  5. WhatsApp acknowledgement to patient immediately:
+     "Your complaint GR/2026/1234 has been registered.
+      We will contact you by [SLA date].
+      Patient care: [phone]"
+  6. Alert assigned staff via in-app notification
+
+POST /api/satisfaction/send/:visitId
+  Triggered: 2 hours after consultation_end_at
+  Sends WhatsApp survey to patient
+  
+POST /api/satisfaction/respond
+  Receives survey responses from WhatsApp webhook
+  AI analyses free text:
+  aiClient.query({ 
+    task: 'grievance_classify',
+    clinicalContext: { 
+      feedback_text, score_overall, doctor_id
+    }
+  })
+
+GET /api/satisfaction/dashboard
+  Returns: aggregated scores per doctor | dept | branch
+  AI-generated monthly insight summary:
+  aiClient.query({
+    task: 'custom',
+    clinicalContext: { monthly_scores, top_complaints },
+    customPrompt: 'Summarise patient satisfaction trends 
+    and top 3 actionable improvements for hospital management'
+  })
+
+FRONTEND:
+  Grievance dashboard: open | pending | resolved | SLA breached
+  Each grievance card: AI category + severity + suggested response
+  Manager reviews AI suggestion → sends to patient
+  Satisfaction dashboard: 
+    Overall score | Per doctor | Per dept | Trend chart
+    AI insight panel: "This month's key insight: 
+    Waiting time is primary driver of low scores on Tuesdays"
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 12: AI Procedure Management
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- opd_procedures (
+    id SERIAL PRIMARY KEY,
+    org_id INT, branch_id INT,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    
+    procedure_code VARCHAR,
+    procedure_name VARCHAR,
+    procedure_category VARCHAR,
+    -- minor_surgery | injection | dressing | nebulization |
+    -- biopsy | splinting | suturing | iv_cannula | ecg |
+    -- spirometry | other
+    
+    room_id INT NULLABLE,
+    performed_by INT REFERENCES users(id),
+    assisted_by INT REFERENCES users(id) NULLABLE,
+    
+    -- Consent
+    consent_id INT REFERENCES patient_consents(id) NULLABLE,
+    
+    -- AI Safety check
+    ai_safety_check_done BOOLEAN DEFAULT FALSE,
+    ai_safety_flags JSON DEFAULT '[]',
+    -- [{flag, severity, recommendation}]
+    ai_safety_cleared BOOLEAN DEFAULT FALSE,
+    ai_safety_override_reason TEXT NULLABLE,
+    
+    -- Pre-procedure
+    pre_vitals JSON NULLABLE,
+    pre_glucose DECIMAL NULLABLE,
+    
+    -- Procedure details
+    anaesthetic_used VARCHAR NULLABLE,
+    anaesthetic_dose VARCHAR NULLABLE,
+    drug_injected VARCHAR NULLABLE,
+    drug_dose VARCHAR NULLABLE,
+    procedure_site VARCHAR NULLABLE,
+    procedure_approach VARCHAR NULLABLE,
+    start_time TIMESTAMP,
+    end_time TIMESTAMP NULLABLE,
+    
+    -- Outcome
+    complications TEXT NULLABLE,
+    patient_response VARCHAR NULLABLE,
+    -- tolerated_well | mild_discomfort | adverse_reaction
+    
+    -- Post-procedure
+    post_vitals JSON NULLABLE,
+    observation_end_at TIMESTAMP NULLABLE,
+    observation_duration_minutes INT NULLABLE,
+    
+    -- AI-generated note
+    procedure_note TEXT NULLABLE,
+    ai_generated_note BOOLEAN DEFAULT FALSE,
+    note_approved_by INT REFERENCES users(id) NULLABLE,
+    
+    -- Wound healing (for dressings)
+    wound_photos JSON DEFAULT '[]',
+    -- [{photo_url_local, taken_at, ai_assessment}]
+    wound_size_cm2 DECIMAL NULLABLE,
+    wound_healing_score INT NULLABLE,
+    
+    -- Billing
+    bill_item_id INT NULLABLE,
+    
+    status VARCHAR DEFAULT 'ordered',
+    -- ordered | consent_pending | safety_checked |
+    -- in_progress | completed | cancelled
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- procedure_rooms (
+    id SERIAL PRIMARY KEY,
+    org_id INT, branch_id INT,
+    room_name VARCHAR,
+    room_type VARCHAR,
+    -- dressing | injection | minor_ot | nebulization |
+    -- ecg | spirometry
+    capacity INT DEFAULT 1,
+    current_status VARCHAR DEFAULT 'available',
+    -- available | occupied | cleaning | maintenance
+    last_cleaned_at TIMESTAMP NULLABLE,
+    min_cleaning_minutes INT DEFAULT 15,
+    next_available_at TIMESTAMP NULLABLE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND ROUTES:
+
+POST /api/procedures/safety-check
+  Runs BEFORE every OPD procedure:
+  
+  1. Fetch: patient allergies + current medications + 
+            procedure type + anaesthetic planned
+  2. Call AI:
+     aiClient.query({
+       module: 'opd',
+       task: 'protocol_check',
+       patientContext: patientData,
+       clinicalContext: { 
+         procedure: procedureName,
+         anaesthetic: anaestheticPlanned,
+         current_medications: patientMeds,
+         pre_procedure_vitals: vitals
+       }
+     })
+  3. Return: safety flags + checklist
+  4. If any RED flags: BLOCK procedure start
+     Staff must override with documented reason
+
+POST /api/procedures/generate-note
+  After procedure complete:
+  aiClient.query({
+    module: 'opd',
+    task: 'custom',
+    clinicalContext: {
+      procedure_name, site, approach,
+      anaesthetic, drugs_used,
+      complications, patient_response,
+      pre_vitals, post_vitals
+    },
+    customPrompt: 'Generate a professional procedure note 
+    in clinical format suitable for medical records.'
+  })
+  Doctor reviews → approves → locked in record
+
+POST /api/procedures/wound-assessment
+  Nurse uploads wound photo OR enters structured assessment
+  
+  If photo upload:
+  Pass to local image analysis (if GPU available):
+  -- Use MedGemma multimodal capability:
+  aiClient.query({
+    task: 'custom',
+    clinicalContext: {
+      wound_image: base64_image,  // only if multimodal
+      previous_assessment: lastWoundData,
+      days_since_last_dressing: N
+    },
+    customPrompt: 'Assess wound healing progress. 
+    Estimate wound area. Identify signs of infection. 
+    Recommend dressing protocol continuation or change.'
+  })
+
+NEBULIZATION TRACKER:
+  Pre-neb: SpO2 + RR recorded
+  Post-neb (20 mins later): SpO2 + RR recorded
+  
+  AI auto-comparison:
+  Response good (SpO2 improved ≥ 3%): 
+    → discharge with home neb instructions
+  Response poor (SpO2 improved < 2%):
+    → ALERT doctor: "Poor nebulization response"
+    → AI suggests: IV Hydrocortisone / Admission
+
+PROCEDURE ROOM MANAGEMENT:
+  Room booking: check next_available_at
+  After patient leaves: room status = cleaning
+  After min_cleaning_minutes: status = available
+  Alert if patient sent before cleaning done:
+  "⚠️ Room 2: Cleaning not completed (8 of 15 mins)"
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 13: AI Medical Records, SOAP Notes & MLC
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- opd_soap_notes (
+    id SERIAL PRIMARY KEY,
+    visit_id INT REFERENCES opd_visits(id) UNIQUE,
+    patient_id INT REFERENCES patients(id),
+    
+    -- AI generation
+    ai_generated BOOLEAN DEFAULT FALSE,
+    ai_draft_subjective TEXT,
+    ai_draft_objective TEXT,
+    ai_draft_assessment TEXT,
+    ai_draft_plan TEXT,
+    ai_interaction_log_id INT NULLABLE,
+    ai_generation_latency_ms INT NULLABLE,
+    
+    -- Final approved content (after doctor review)
+    final_subjective TEXT,
+    final_objective TEXT,
+    final_assessment TEXT,
+    final_plan TEXT,
+    
+    approved_by INT REFERENCES users(id) NULLABLE,
+    approved_at TIMESTAMP NULLABLE,
+    
+    -- Patient-friendly version
+    patient_summary_en TEXT NULLABLE,
+    patient_summary_te TEXT NULLABLE,
+    patient_summary_hi TEXT NULLABLE,
+    patient_summary_generated_at TIMESTAMP NULLABLE,
+    patient_summary_sent_at TIMESTAMP NULLABLE,
+    
+    -- PDF
+    soap_note_pdf_url VARCHAR NULLABLE,
+    
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )
+
+- mlc_records (
+    id SERIAL PRIMARY KEY,
+    org_id INT, branch_id INT,
+    visit_id INT REFERENCES opd_visits(id),
+    patient_id INT REFERENCES patients(id),
+    
+    mlc_number VARCHAR UNIQUE,
+    -- format: MLC/YYYY/BRANCH/NNNNN
+    
+    mlc_type VARCHAR,
+    -- rta | assault | poisoning | burns | fall |
+    -- sexual_assault | domestic_violence | 
+    -- unnatural_death | other
+    
+    -- Incident
+    incident_date TIMESTAMP NULLABLE,
+    incident_location VARCHAR NULLABLE,
+    incident_description TEXT,
+    brought_by VARCHAR NULLABLE,
+    
+    -- Consciousness on arrival
+    consciousness_on_arrival VARCHAR,
+    -- conscious | drowsy | unconscious
+    
+    -- Police
+    police_informed BOOLEAN DEFAULT FALSE,
+    police_informed_at TIMESTAMP NULLABLE,
+    police_station VARCHAR NULLABLE,
+    fir_number VARCHAR NULLABLE,
+    
+    -- Clinical findings (legal format)
+    injury_description TEXT NULLABLE,
+    injury_diagram_url VARCHAR NULLABLE,
+    vital_signs_on_arrival JSON,
+    
+    -- AI assistance
+    ai_generated_report TEXT NULLABLE,
+    ai_interaction_log_id INT NULLABLE,
+    
+    -- Signatures
+    examining_doctor_id INT REFERENCES users(id),
+    examining_doctor_signed_at TIMESTAMP NULLABLE,
+    
+    -- Referrals for MLC
+    forensic_referral BOOLEAN DEFAULT FALSE,
+    social_worker_notified BOOLEAN DEFAULT FALSE,
+    
+    -- Special cases
+    sexual_assault BOOLEAN DEFAULT FALSE,
+    forensic_kit_used BOOLEAN DEFAULT FALSE,
+    
+    -- Document
+    mlc_report_pdf_url VARCHAR NULLABLE,
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- document_retention_policy (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    document_type VARCHAR,
+    retention_years INT,
+    -- OPD records: 5 years (NABH) | MLC: 10 years | 
+    -- Prescription: 3 years | Audio recordings: 30 days
+    auto_archive_after_years INT,
+    auto_delete_after_years INT NULLABLE,
+    -- null = never delete (MLC, medico-legal)
+    legal_hold_enabled BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND ROUTES:
+
+POST /api/soap-notes/generate/:visitId
+  Trigger: when doctor clicks [Mark Consultation Complete]
+  
+  FLOW:
+  1. Collect all visit data:
+     patient_demographics + vitals + chief_complaint +
+     hpi + examination + diagnosis + investigations + 
+     prescription + plan + ASR transcript (if available)
+  
+  2. Call MedGemma:
+     aiClient.query({
+       module: 'opd',
+       task: 'soap_note',
+       patientContext: patientData,
+       clinicalContext: allVisitData,
+       entityType: 'visit',
+       entityId: visitId
+     })
+  
+  3. Display SOAP note for doctor review:
+     Editable text areas per section
+     Track: what doctor changed vs AI draft
+     
+  4. [Approve SOAP Note] → locked in DB
+  
+  5. Immediately generate plain language version:
+     aiClient.query({
+       task: 'plain_language',
+       clinicalContext: approvedSOAPNote,
+       preferredLanguage: patient.preferred_language
+     })
+  
+  6. Send patient summary via WhatsApp
+
+POST /api/mlc/create/:visitId
+  Trigger: staff clicks [Flag as MLC] on visit
+
+  FLOW:
+  1. MLC type selected (RTA | Assault | Poisoning etc.)
+  2. AI guides documentation:
+     aiClient.query({
+       task: 'custom',
+       clinicalContext: { 
+         mlc_type, patient_data, incident_description,
+         clinical_findings, consciousness_status
+       },
+       customPrompt: 'Generate a medicolegal report in the 
+       format required by Indian courts and police. 
+       Include all mandatory fields. Flag any missing 
+       information that must be documented.'
+     })
+  3. AI fills in template + highlights MISSING mandatory fields
+  4. Doctor completes + reviews + digital sign
+  5. PDF generated (tamper-evident) + locked
+  6. Police form (AP Form 46) auto-populated
+  
+  SPECIAL PROTOCOL — Sexual Assault:
+  Private consultation room enforced
+  AI reminder (discreet): 
+  "Mandatory actions for sexual assault cases:
+   ☐ Forensic kit collection (before patient washes)
+   ☐ Two-finger test: NOT to be performed (SC judgment 2022)
+   ☐ Medical Certificate of Examination
+   ☐ Social worker notification
+   ☐ One-stop crisis centre referral
+   ☐ Section 375 IPC documentation"
+
+DOCUMENT OCR (for old records):
+  POST /api/documents/ocr-extract
+  Upload scanned document
+  
+  Process: 
+  Tesseract OCR (local) → raw text
+  Then: aiClient.query({
+    task: 'custom',
+    clinicalContext: { ocr_text: rawText },
+    customPrompt: 'Extract structured medical information: 
+    diagnoses, medications, allergies, procedures, dates, 
+    doctors. Return as JSON.'
+  })
+  
+  Pre-fills patient history from old records
+
+RETENTION POLICY ENFORCEMENT:
+  Nightly cron job:
+  Checks document_retention_policy per document type
+  Flags records approaching retention deadline
+  Alert to medical records department
+  Cannot delete: MLC records | Records under legal hold
+
+═══════════════════════════════════════════════════════════════════
+## STAGE 14: AI Prescription Intelligence & Adherence
+═══════════════════════════════════════════════════════════════════
+
+DATABASE TABLES:
+
+- prescription_templates (
+    id SERIAL PRIMARY KEY,
+    org_id INT,
+    doctor_id INT REFERENCES users(id),
+    -- null = hospital-wide template
+    
+    template_name VARCHAR,
+    condition_tags JSON,
+    -- ['hypertension', 'diabetes', 'acs'] — for smart matching
+    
+    medications JSON,
+    /* [{
+      drug_id, drug_name, generic_name, dose, route,
+      frequency, duration_days, instructions
+    }] */
+    
+    usage_count INT DEFAULT 0,
+    -- incremented each time this template is used
+    
+    is_ai_learned BOOLEAN DEFAULT FALSE,
+    -- true if AI generated from usage patterns
+    
+    shared_to_department BOOLEAN DEFAULT FALSE,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- medication_adherence (
+    id SERIAL PRIMARY KEY,
+    patient_id INT REFERENCES patients(id),
+    prescription_id INT REFERENCES opd_prescriptions(id),
+    drug_id INT,
+    drug_name VARCHAR,
+    
+    -- Reminder schedule
+    reminder_times JSON,
+    -- ['08:00', '14:00', '22:00']
+    reminder_active BOOLEAN DEFAULT TRUE,
+    
+    -- Adherence tracking
+    doses_scheduled INT,
+    doses_taken INT DEFAULT 0,
+    doses_missed INT DEFAULT 0,
+    adherence_percent DECIMAL(5,2) DEFAULT 0,
+    
+    -- Side effects reported
+    side_effects_reported JSON DEFAULT '[]',
+    -- [{symptom, severity, reported_at, resolved}]
+    
+    -- Adherence records
+    adherence_log JSON DEFAULT '[]',
+    -- [{date, time, status: taken|missed|side_effect, 
+    --   patient_note}]
+    
+    last_reminder_sent_at TIMESTAMP NULLABLE,
+    last_response_at TIMESTAMP NULLABLE,
+    
+    ai_coaching_messages JSON DEFAULT '[]',
+    -- AI-generated motivational/educational messages sent
+    
+    prescription_end_date DATE,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+- antibiotic_stewardship_log (
+    id SERIAL PRIMARY KEY,
+    prescription_id INT,
+    visit_id INT,
+    patient_id INT,
+    doctor_id INT,
+    
+    antibiotic_name VARCHAR,
+    diagnosis VARCHAR,
+    
+    -- AI assessment
+    ai_appropriate BOOLEAN NULLABLE,
+    ai_reasoning TEXT NULLABLE,
+    ai_alternative_suggested TEXT NULLABLE,
+    
+    -- Doctor decision
+    prescribing_justified BOOLEAN NULLABLE,
+    justification_reason TEXT NULLABLE,
+    -- secondary_bacterial | culture_guided | prophylaxis |
+    -- clinical_judgment | override
+    
+    created_at TIMESTAMP DEFAULT NOW()
+  )
+
+BACKEND ROUTES:
+
+POST /api/prescriptions/ai-check
+  Before prescription is saved:
+  
+  FLOW:
+  1. Run local rule-based checks (existing):
+     allergy | interaction | duplicate | dose
+  
+  2. Send to AI for deeper analysis:
+     aiClient.query({
+       module: 'pharmacy',
+       task: 'drug_analysis',
+       patientContext: {
+         age, gender, weight,
+         allergies: patient.known_allergies,
+         current_medications: patient.current_medications,
+         conditions: patient.chronic_conditions,
+         renal_function: latest_creatinine,
+         hepatic_function: latest_lft
+       },
+       clinicalContext: { 
+         new_prescription: medications,
+         diagnosis: visit.provisional_diagnosis
+       }
+     })
+  
+  3. Combine: rule engine results + AI analysis
+  4. Return: combined safety report
+  5. Show to doctor before confirming
+
+POST /api/prescriptions/template/learn
+  After doctor saves prescription:
+  Check: similar prescription patterns for same diagnosis
+  
+  If doctor has prescribed same combination 3+ times:
+  AI auto-learns template:
+  
+  aiClient.query({
+    task: 'custom',
+    clinicalContext: { prescriptions_for_condition },
+    customPrompt: 'Based on these repeated prescription 
+    patterns for this condition, suggest a prescription 
+    template name and summarise the common elements.'
+  })
+  
+  Suggest to doctor: "Save as template for [condition]?"
+
+POST /api/prescriptions/generic-suggest
+  For each drug in prescription:
+  Check: generic_available IN drug_master
+  Calculate: brand_price vs generic_price
+  
+  If patient is PMJAY / BPL / senior:
+  Auto-flag: "Generic recommended for this

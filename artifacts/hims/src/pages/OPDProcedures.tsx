@@ -1,0 +1,304 @@
+import { useState, useEffect, useCallback } from "react";
+
+const API = import.meta.env.VITE_API_URL || "";
+const token = () => localStorage.getItem("hims_access_token") || "";
+const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
+
+const CATEGORIES = ["minor_surgery","injection","dressing","nebulization","biopsy","splinting","suturing","iv_cannula","ecg","spirometry","other"];
+
+export default function OPDProcedures() {
+  const [procedures, setProcedures] = useState<any[]>([]);
+  const [rooms, setRooms] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [safetyCheck, setSafetyCheck] = useState<any>(null);
+  const [generatedNote, setGeneratedNote] = useState<string>("");
+  const [noteForProcedureId, setNoteForProcedureId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState("");
+
+  const [form, setForm] = useState({
+    visit_id: "", patient_id: "", procedure_name: "", procedure_code: "",
+    procedure_category: "other", room_id: "", performed_by: "",
+    assisted_by: "", anaesthetic_used: "", anaesthetic_dose: "",
+    drug_injected: "", drug_dose: "", procedure_site: "", procedure_approach: ""
+  });
+
+  const loadProcedures = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = statusFilter ? `?status=${statusFilter}` : "";
+      const r = await fetch(`${API}/api/opd/procedures${qs}`, { headers: headers() });
+      if (r.ok) setProcedures(await r.json());
+    } catch {}
+    setLoading(false);
+  }, [statusFilter]);
+
+  const loadRooms = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/api/opd/procedure-rooms`, { headers: headers() });
+      if (r.ok) setRooms(await r.json());
+    } catch {}
+  }, []);
+
+  useEffect(() => { loadProcedures(); loadRooms(); }, [loadProcedures, loadRooms]);
+
+  const runSafetyCheck = async () => {
+    if (!form.patient_id || !form.procedure_name) return;
+    try {
+      const r = await fetch(`${API}/api/opd/procedures/safety-check`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({
+          patient_id: parseInt(form.patient_id),
+          procedure_name: form.procedure_name,
+          anaesthetic_planned: form.anaesthetic_used || null,
+          visit_id: form.visit_id ? parseInt(form.visit_id) : null
+        })
+      });
+      if (r.ok) setSafetyCheck(await r.json());
+    } catch {}
+  };
+
+  const createProcedure = async () => {
+    try {
+      const body: any = { ...form };
+      body.visit_id = parseInt(form.visit_id);
+      body.patient_id = parseInt(form.patient_id);
+      if (form.room_id) body.room_id = parseInt(form.room_id);
+      if (form.performed_by) body.performed_by = parseInt(form.performed_by);
+      if (form.assisted_by) body.assisted_by = parseInt(form.assisted_by);
+
+      const r = await fetch(`${API}/api/opd/procedures`, {
+        method: "POST", headers: headers(), body: JSON.stringify(body)
+      });
+      if (r.ok) {
+        setShowCreate(false);
+        setForm({ visit_id: "", patient_id: "", procedure_name: "", procedure_code: "",
+          procedure_category: "other", room_id: "", performed_by: "", assisted_by: "",
+          anaesthetic_used: "", anaesthetic_dose: "", drug_injected: "", drug_dose: "",
+          procedure_site: "", procedure_approach: "" });
+        setSafetyCheck(null);
+        loadProcedures();
+      }
+    } catch {}
+  };
+
+  const updateStatus = async (id: number, status: string, extra: any = {}) => {
+    try {
+      await fetch(`${API}/api/opd/procedures/${id}/status`, {
+        method: "PATCH", headers: headers(),
+        body: JSON.stringify({ status, ...extra })
+      });
+      loadProcedures();
+    } catch {}
+  };
+
+  const generateNote = async (id: number) => {
+    try {
+      const r = await fetch(`${API}/api/opd/procedures/generate-note`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({ procedure_id: id })
+      });
+      if (r.ok) {
+        const data = await r.json();
+        setGeneratedNote(data.procedure_note || "");
+        setNoteForProcedureId(id);
+      }
+    } catch {}
+  };
+
+  const saveNote = async () => {
+    if (!generatedNote || !noteForProcedureId) return;
+    await updateStatus(noteForProcedureId, "completed", { procedure_note: generatedNote, ai_generated_note: true });
+    setGeneratedNote("");
+    setNoteForProcedureId(null);
+  };
+
+  const statusColor = (s: string) => {
+    const map: Record<string, string> = {
+      ordered: "bg-blue-100 text-blue-700", consent_pending: "bg-amber-100 text-amber-700",
+      safety_checked: "bg-cyan-100 text-cyan-700", in_progress: "bg-purple-100 text-purple-700",
+      completed: "bg-green-100 text-green-700", cancelled: "bg-gray-100 text-gray-500"
+    };
+    return map[s] || "bg-gray-100 text-gray-700";
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold text-gray-900">Procedure Management</h2>
+          <p className="text-sm text-gray-500 mt-1">OPD procedures with AI safety checks and note generation</p>
+        </div>
+        <button onClick={() => setShowCreate(true)} className="bg-blue-600 text-white px-4 py-2 text-sm rounded hover:bg-blue-700">
+          New Procedure
+        </button>
+      </div>
+
+      {showCreate && (
+        <div className="border rounded-lg p-4 bg-white space-y-4">
+          <h3 className="font-semibold text-gray-900">Order New Procedure</h3>
+          <div className="grid grid-cols-4 gap-3">
+            <input type="number" placeholder="Visit ID" value={form.visit_id}
+              onChange={e => setForm(p => ({...p, visit_id: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <input type="number" placeholder="Patient ID" value={form.patient_id}
+              onChange={e => setForm(p => ({...p, patient_id: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <input type="text" placeholder="Procedure Name" value={form.procedure_name}
+              onChange={e => setForm(p => ({...p, procedure_name: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <select value={form.procedure_category} onChange={e => setForm(p => ({...p, procedure_category: e.target.value}))}
+              className="border rounded px-3 py-2 text-sm">
+              {CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/_/g, " ")}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            <input type="text" placeholder="Procedure Site" value={form.procedure_site}
+              onChange={e => setForm(p => ({...p, procedure_site: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <input type="text" placeholder="Anaesthetic" value={form.anaesthetic_used}
+              onChange={e => setForm(p => ({...p, anaesthetic_used: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <input type="number" placeholder="Performed By (User ID)" value={form.performed_by}
+              onChange={e => setForm(p => ({...p, performed_by: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <select value={form.room_id} onChange={e => setForm(p => ({...p, room_id: e.target.value}))}
+              className="border rounded px-3 py-2 text-sm">
+              <option value="">Select Room...</option>
+              {rooms.map(r => <option key={r.id} value={r.id}>{r.room_name} ({r.current_status})</option>)}
+            </select>
+          </div>
+          <div className="flex gap-3">
+            <button onClick={runSafetyCheck} disabled={!form.patient_id || !form.procedure_name}
+              className="border border-amber-500 text-amber-700 px-4 py-2 text-sm rounded hover:bg-amber-50 disabled:opacity-50">
+              AI Safety Check
+            </button>
+            <button onClick={createProcedure}
+              disabled={!form.visit_id || !form.patient_id || !form.procedure_name}
+              className="bg-green-600 text-white px-4 py-2 text-sm rounded hover:bg-green-700 disabled:opacity-50">
+              Create Procedure
+            </button>
+            <button onClick={() => { setShowCreate(false); setSafetyCheck(null); }}
+              className="border px-4 py-2 text-sm rounded hover:bg-gray-50">Cancel</button>
+          </div>
+
+          {safetyCheck && (
+            <div className={`rounded p-3 ${safetyCheck.safety_cleared ? "bg-green-50 border border-green-200" : "bg-red-50 border border-red-200"}`}>
+              <div className="text-sm font-medium mb-2">
+                {safetyCheck.safety_cleared ? "Safety Check Passed" : "Safety Concerns Found"}
+              </div>
+              {safetyCheck.safety_flags?.map((f: any, i: number) => (
+                <div key={i} className={`text-xs py-1 ${f.severity === "critical" ? "text-red-700" : "text-amber-700"}`}>
+                  [{f.severity}] {f.flag} - {f.recommendation}
+                </div>
+              ))}
+              {safetyCheck.safety_flags?.length === 0 && (
+                <div className="text-xs text-green-600">No safety concerns identified</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex gap-2 mb-3">
+        {["", "ordered", "in_progress", "completed", "cancelled"].map(s => (
+          <button key={s} onClick={() => setStatusFilter(s)}
+            className={`px-3 py-1 text-xs rounded border ${statusFilter === s ? "bg-blue-50 border-blue-300 text-blue-700" : "hover:bg-gray-50"}`}>
+            {s || "All"}
+          </button>
+        ))}
+      </div>
+
+      {loading ? <div className="text-sm text-gray-500 text-center py-4">Loading...</div> :
+       procedures.length === 0 ? <div className="text-sm text-gray-500 text-center py-8 bg-gray-50 rounded border">No procedures found</div> : (
+        <div className="border rounded overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-b">
+              <tr>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">ID</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Patient</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Procedure</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Category</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Status</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Safety</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {procedures.map((p: any) => (
+                <tr key={p.id} className="hover:bg-gray-50">
+                  <td className="px-4 py-3 font-mono text-xs">{p.id}</td>
+                  <td className="px-4 py-3">{p.first_name} {p.last_name}</td>
+                  <td className="px-4 py-3 font-medium">{p.procedure_name}</td>
+                  <td className="px-4 py-3 text-gray-500">{p.procedure_category?.replace(/_/g, " ")}</td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${statusColor(p.status)}`}>{p.status}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    {p.ai_safety_check_done ? (
+                      p.ai_safety_cleared ? <span className="text-green-600 text-xs">Cleared</span> : <span className="text-red-600 text-xs">Flagged</span>
+                    ) : <span className="text-gray-400 text-xs">--</span>}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex gap-1">
+                      {p.status === "ordered" && (
+                        <button onClick={() => updateStatus(p.id, "in_progress")}
+                          className="text-xs border px-2 py-1 rounded hover:bg-gray-50">Start</button>
+                      )}
+                      {p.status === "in_progress" && (
+                        <>
+                          <button onClick={() => generateNote(p.id)}
+                            className="text-xs border border-purple-300 text-purple-700 px-2 py-1 rounded hover:bg-purple-50">AI Note</button>
+                          <button onClick={() => updateStatus(p.id, "completed")}
+                            className="text-xs bg-green-600 text-white px-2 py-1 rounded hover:bg-green-700">Complete</button>
+                        </>
+                      )}
+                      {p.status !== "cancelled" && p.status !== "completed" && (
+                        <button onClick={() => updateStatus(p.id, "cancelled")}
+                          className="text-xs text-red-600 px-2 py-1 rounded hover:bg-red-50">Cancel</button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {generatedNote && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
+          <div className="bg-white rounded-lg p-6 w-[600px] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold">AI-Generated Procedure Note</h3>
+              <span className="text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded">AI Draft</span>
+            </div>
+            <textarea value={generatedNote} onChange={e => setGeneratedNote(e.target.value)}
+              rows={10} className="w-full border rounded px-3 py-2 text-sm" />
+            <div className="flex gap-2">
+              <button onClick={saveNote}
+                className="bg-green-600 text-white px-4 py-2 text-sm rounded hover:bg-green-700">Approve & Save</button>
+              <button onClick={() => { setGeneratedNote(""); setNoteForProcedureId(null); }} className="border px-4 py-2 text-sm rounded hover:bg-gray-50">Discard</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rooms.length > 0 && (
+        <div>
+          <h3 className="text-sm font-semibold text-gray-700 mb-3">Procedure Rooms</h3>
+          <div className="grid grid-cols-4 gap-3">
+            {rooms.map(r => (
+              <div key={r.id} className={`border rounded p-3 ${
+                r.current_status === "available" ? "bg-green-50 border-green-200" :
+                r.current_status === "occupied" ? "bg-red-50 border-red-200" :
+                r.current_status === "cleaning" ? "bg-amber-50 border-amber-200" : "bg-gray-50"
+              }`}>
+                <div className="font-medium text-sm">{r.room_name}</div>
+                <div className="text-xs text-gray-500">{r.room_type}</div>
+                <div className={`text-xs font-medium mt-1 capitalize ${
+                  r.current_status === "available" ? "text-green-700" :
+                  r.current_status === "occupied" ? "text-red-700" : "text-amber-700"
+                }`}>{r.current_status}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

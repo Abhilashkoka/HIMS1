@@ -48,4 +48,22 @@ router.post("/ai/lab/interpret", (req, res) => proxyToAI(req, res, "/ai/lab/inte
 router.post("/ai/embeddings/store", (req, res) => proxyToAI(req, res, "/ai/embeddings/store"));
 router.post("/ai/embeddings/search", (req, res) => proxyToAI(req, res, "/ai/embeddings/search"));
 
+router.post("/ai/query", (req, res) => proxyToAI(req, res, "/ai/query"));
+router.post("/ai/batch", (req, res) => proxyToAI(req, res, "/ai/batch"));
+router.post("/ai/feedback/:logId", (req: Request, res: Response) => {
+  const { logId } = req.params;
+  const body = { ...req.body };
+  const targetUrl = `${AI_SERVICE_URL}/ai/feedback/${logId}`;
+  fetch(targetUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+    .then(r => r.json())
+    .then(data => res.json(data))
+    .catch(() => res.status(503).json({ error: "AI service unavailable" }));
+});
+router.get("/ai/health", (req, res) => proxyToAI(req, res, "/ai/health"));
+router.get("/ai/stats", (req, res) => proxyToAI(req, res, "/ai/stats"));
+
 export default router;

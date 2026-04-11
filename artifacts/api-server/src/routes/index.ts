@@ -76,6 +76,12 @@ import rosterEmergencyRouter from "./roster-emergency";
 import rosterTrainingRouter from "./roster-training";
 import opdPatientsRouter from "./opd-patients";
 import opdAppointmentsRouter from "./opd-appointments";
+import opdConsentRouter from "./opd-consent";
+import opdCdssRouter from "./opd-cdss";
+import opdGrievanceRouter from "./opd-grievance";
+import opdProceduresRouter from "./opd-procedures";
+import opdSoapMlcRouter from "./opd-soap-mlc";
+import opdPrescriptionAiRouter from "./opd-prescription-ai";
 
 const router: IRouter = Router();
 
@@ -156,5 +162,11 @@ router.use(rosterEmergencyRouter);
 router.use(rosterTrainingRouter);
 router.use(opdPatientsRouter);
 router.use(opdAppointmentsRouter);
+router.use(opdConsentRouter);
+router.use(opdCdssRouter);
+router.use(opdGrievanceRouter);
+router.use(opdProceduresRouter);
+router.use(opdSoapMlcRouter);
+router.use(opdPrescriptionAiRouter);
 
 export default router;
