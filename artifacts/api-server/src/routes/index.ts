@@ -62,6 +62,10 @@ import financialReportsRouter from "./financial-reports";
 import bloodBankRouter from "./blood-bank";
 import fleetRouter from "./fleet";
 import rosterRouter from "./roster";
+import rosterAttendanceRouter from "./roster-attendance";
+import rosterHandoverRouter from "./roster-handover";
+import rosterComplianceRouter from "./roster-compliance";
+import rosterPayrollRouter from "./roster-payroll";
 
 const router: IRouter = Router();
 
@@ -128,5 +132,9 @@ router.use(financialReportsRouter);
 router.use(bloodBankRouter);
 router.use(fleetRouter);
 router.use(rosterRouter);
+router.use(rosterAttendanceRouter);
+router.use(rosterHandoverRouter);
+router.use(rosterComplianceRouter);
+router.use(rosterPayrollRouter);
 
 export default router;

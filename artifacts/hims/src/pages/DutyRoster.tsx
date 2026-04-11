@@ -8,6 +8,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
+import AttendanceTab from "./duty-roster/AttendanceTab";
+import HandoverTab from "./duty-roster/HandoverTab";
+import ComplianceTab from "./duty-roster/ComplianceTab";
+import PayrollFeedTab from "./duty-roster/PayrollFeedTab";
 
 const API = "/api";
 const getToken = () => localStorage.getItem("hims_access_token") || "";
@@ -1610,6 +1614,10 @@ export default function DutyRoster() {
           <TabsTrigger value="roster-planning">Roster Planning</TabsTrigger>
           <TabsTrigger value="oncall">On-Call</TabsTrigger>
           <TabsTrigger value="self-service">Self-Service</TabsTrigger>
+          <TabsTrigger value="attendance">Attendance</TabsTrigger>
+          <TabsTrigger value="handover">Handover</TabsTrigger>
+          <TabsTrigger value="compliance">Compliance</TabsTrigger>
+          <TabsTrigger value="payroll-feed">Payroll Feed</TabsTrigger>
           <TabsTrigger value="shifts">Shift Master</TabsTrigger>
           <TabsTrigger value="dept-config">Dept Config</TabsTrigger>
           <TabsTrigger value="certifications">Certifications</TabsTrigger>
@@ -1621,6 +1629,10 @@ export default function DutyRoster() {
         <TabsContent value="roster-planning"><RosterPlanningTab /></TabsContent>
         <TabsContent value="oncall"><OnCallTab /></TabsContent>
         <TabsContent value="self-service"><SelfServiceTab /></TabsContent>
+        <TabsContent value="attendance"><AttendanceTab /></TabsContent>
+        <TabsContent value="handover"><HandoverTab /></TabsContent>
+        <TabsContent value="compliance"><ComplianceTab /></TabsContent>
+        <TabsContent value="payroll-feed"><PayrollFeedTab /></TabsContent>
         <TabsContent value="shifts"><ShiftMasterTab /></TabsContent>
         <TabsContent value="dept-config"><DeptConfigTab /></TabsContent>
         <TabsContent value="certifications"><CertificationsTab /></TabsContent>
