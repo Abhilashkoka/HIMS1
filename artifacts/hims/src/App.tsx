@@ -15,7 +15,6 @@ import OpdQueue from "@/pages/OpdQueue";
 import VisitHistory from "@/pages/VisitHistory";
 import Prescriptions from "@/pages/Prescriptions";
 import IpdModule from "@/pages/IpdModule";
-import Appointments from "@/pages/Appointments";
 import Settings from "@/pages/Settings";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
@@ -85,7 +84,6 @@ function ProtectedRoutes() {
             <Route path="/ipd/admissions" component={IpdModule} />
             <Route path="/ipd/advance-deposits" component={IpdAdvanceDeposits} />
             <Route path="/operation-theater" component={OperationTheater} />
-            <Route path="/appointments" component={Appointments} />
             <Route path="/inventory" component={Inventory} />
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
