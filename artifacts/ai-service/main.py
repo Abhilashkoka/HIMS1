@@ -10,6 +10,7 @@ from app.routes.summarize import router as summarize_router
 from app.routes.medications import router as medications_router
 from app.routes.lab_interpret import router as lab_interpret_router
 from app.routes.embeddings import router as embeddings_router
+from app.routes.medasr import router as medasr_router
 
 app = FastAPI(
     title="MedCore HIMS AI Service",
@@ -30,6 +31,7 @@ app.include_router(summarize_router)
 app.include_router(medications_router)
 app.include_router(lab_interpret_router)
 app.include_router(embeddings_router)
+app.include_router(medasr_router)
 
 
 @app.get("/health")

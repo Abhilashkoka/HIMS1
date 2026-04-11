@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
+import OPDNurseAssessment from "./OPDNurseAssessment";
+import OPDConsultation from "./OPDConsultation";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -544,6 +546,14 @@ export default function OPDVisits() {
                   </table>
                 )}
               </div>
+
+              {["registered_paid", "nurse_assessed", "in_consultation", "consultation_complete", "visit_complete"].includes(selectedVisit.visit_status) && (
+                <OPDNurseAssessment visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} onAssessmentSaved={() => loadVisitDetail(selectedVisit.id)} />
+              )}
+
+              {["nurse_assessed", "in_consultation", "consultation_complete", "visit_complete"].includes(selectedVisit.visit_status) && (
+                <OPDConsultation visitId={selectedVisit.id} visitStatus={selectedVisit.visit_status} patientName={selectedVisit.patient_name} onConsultationSaved={() => loadVisitDetail(selectedVisit.id)} />
+              )}
             </div>
 
             <div className="space-y-4">

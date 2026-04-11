@@ -516,4 +516,204 @@ router.get("/opd/visits/:id/billing-summary", requireAuth, requirePermission("op
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
+router.post("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const userId = (req as any).user?.id;
+    const bf = branchFilter(req, "", 2);
+    const visit = await pool.query(
+      `SELECT id, visit_status FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]
+    );
+    if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
+    if (!["registered_paid", "nurse_assessed"].includes(visit.rows[0].visit_status)) {
+      res.status(400).json({ error: `Cannot record assessment for visit with status: ${visit.rows[0].visit_status}` });
+      return;
+    }
+
+    const {
+      bp_systolic, bp_diastolic, pulse, temperature, spo2, respiratory_rate,
+      height_cm, weight_kg, blood_sugar_mg, pain_score,
+      chief_complaint, history_of_present_illness, allergies_noted,
+      current_medications, triage_category, nurse_notes
+    } = req.body;
+
+    const heightVal = height_cm ? parseFloat(height_cm) : null;
+    const weightVal = weight_kg ? parseFloat(weight_kg) : null;
+    const bmi = (heightVal && weightVal && heightVal > 0) ? parseFloat((weightVal / ((heightVal / 100) ** 2)).toFixed(1)) : null;
+
+    const existing = await pool.query("SELECT id FROM opd_nurse_assessments WHERE visit_id = $1", [visitId]);
+
+    let result;
+    if (existing.rows[0]) {
+      result = await pool.query(
+        `UPDATE opd_nurse_assessments SET
+          bp_systolic=$2, bp_diastolic=$3, pulse=$4, temperature=$5, spo2=$6, respiratory_rate=$7,
+          height_cm=$8, weight_kg=$9, bmi=$10, blood_sugar_mg=$11, pain_score=$12,
+          chief_complaint=$13, history_of_present_illness=$14, allergies_noted=$15,
+          current_medications=$16, triage_category=$17, nurse_notes=$18, assessed_by=$19, updated_at=NOW()
+         WHERE visit_id = $1 RETURNING *`,
+        [visitId, bp_systolic||null, bp_diastolic||null, pulse||null, temperature||null, spo2||null, respiratory_rate||null,
+         heightVal, weightVal, bmi, blood_sugar_mg||null, pain_score||null,
+         chief_complaint||null, history_of_present_illness||null, allergies_noted||null,
+         current_medications||null, triage_category||"routine", nurse_notes||null, userId]
+      );
+    } else {
+      result = await pool.query(
+        `INSERT INTO opd_nurse_assessments 
+         (visit_id, bp_systolic, bp_diastolic, pulse, temperature, spo2, respiratory_rate,
+          height_cm, weight_kg, bmi, blood_sugar_mg, pain_score,
+          chief_complaint, history_of_present_illness, allergies_noted,
+          current_medications, triage_category, nurse_notes, assessed_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         RETURNING *`,
+        [visitId, bp_systolic||null, bp_diastolic||null, pulse||null, temperature||null, spo2||null, respiratory_rate||null,
+         heightVal, weightVal, bmi, blood_sugar_mg||null, pain_score||null,
+         chief_complaint||null, history_of_present_illness||null, allergies_noted||null,
+         current_medications||null, triage_category||"routine", nurse_notes||null, userId]
+      );
+    }
+
+    if (visit.rows[0].visit_status === "registered_paid") {
+      await pool.query(
+        "UPDATE opd_visits SET visit_status = 'nurse_assessed', vitals_recorded_at = NOW(), updated_at = NOW() WHERE id = $1",
+        [visitId]
+      );
+    }
+
+    res.status(existing.rows[0] ? 200 : 201).json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.get("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
+    const r = await pool.query("SELECT * FROM opd_nurse_assessments WHERE visit_id = $1", [visitId]);
+    if (!r.rows[0]) { res.status(404).json({ error: "No assessment found" }); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/visits/:id/consultation", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const userId = (req as any).user?.id;
+    const bf = branchFilter(req, "", 2);
+    const visit = await pool.query(
+      `SELECT id, visit_status, doctor_id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]
+    );
+    if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
+    if (!["nurse_assessed", "in_consultation"].includes(visit.rows[0].visit_status)) {
+      res.status(400).json({ error: `Cannot start consultation for visit with status: ${visit.rows[0].visit_status}` });
+      return;
+    }
+
+    const {
+      subjective, objective, assessment, plan,
+      diagnosis_codes, prescriptions, investigations_ordered,
+      follow_up_date, follow_up_notes, doctor_notes,
+      consultation_duration_min, asr_transcript, asr_summary
+    } = req.body;
+
+    const existing = await pool.query("SELECT id FROM opd_consultations WHERE visit_id = $1", [visitId]);
+
+    let result;
+    if (existing.rows[0]) {
+      result = await pool.query(
+        `UPDATE opd_consultations SET
+          subjective=$2, objective=$3, assessment=$4, plan=$5,
+          diagnosis_codes=$6, prescriptions=$7, investigations_ordered=$8,
+          follow_up_date=$9, follow_up_notes=$10, doctor_notes=$11,
+          consultation_duration_min=$12, asr_transcript=$13, asr_summary=$14,
+          consulted_by=$15, updated_at=NOW()
+         WHERE visit_id = $1 RETURNING *`,
+        [visitId, subjective||null, objective||null, assessment||null, plan||null,
+         JSON.stringify(diagnosis_codes||[]), JSON.stringify(prescriptions||[]), JSON.stringify(investigations_ordered||[]),
+         follow_up_date||null, follow_up_notes||null, doctor_notes||null,
+         consultation_duration_min||null, asr_transcript||null, asr_summary||null, userId]
+      );
+    } else {
+      result = await pool.query(
+        `INSERT INTO opd_consultations 
+         (visit_id, subjective, objective, assessment, plan,
+          diagnosis_codes, prescriptions, investigations_ordered,
+          follow_up_date, follow_up_notes, doctor_notes,
+          consultation_duration_min, asr_transcript, asr_summary, consulted_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         RETURNING *`,
+        [visitId, subjective||null, objective||null, assessment||null, plan||null,
+         JSON.stringify(diagnosis_codes||[]), JSON.stringify(prescriptions||[]), JSON.stringify(investigations_ordered||[]),
+         follow_up_date||null, follow_up_notes||null, doctor_notes||null,
+         consultation_duration_min||null, asr_transcript||null, asr_summary||null, userId]
+      );
+      if (visit.rows[0].visit_status === "nurse_assessed") {
+        await pool.query(
+          "UPDATE opd_visits SET visit_status = 'in_consultation', consultation_started_at = NOW(), updated_at = NOW() WHERE id = $1",
+          [visitId]
+        );
+      }
+    }
+
+    res.status(existing.rows[0] ? 200 : 201).json(result.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.get("/opd/visits/:id/consultation", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "", 2);
+    const visit = await pool.query(`SELECT id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
+    if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
+    const r = await pool.query("SELECT * FROM opd_consultations WHERE visit_id = $1", [visitId]);
+    if (!r.rows[0]) { res.status(404).json({ error: "No consultation found" }); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.patch("/opd/visits/:id/consultation/complete", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    const bf = branchFilter(req, "", 2);
+    const visit = await pool.query(
+      `SELECT id, visit_status FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]
+    );
+    if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
+    if (visit.rows[0].visit_status !== "in_consultation") {
+      res.status(400).json({ error: "Visit is not currently in consultation" });
+      return;
+    }
+    const consultation = await pool.query("SELECT id FROM opd_consultations WHERE visit_id = $1", [visitId]);
+    if (!consultation.rows[0]) {
+      res.status(400).json({ error: "No consultation record found" });
+      return;
+    }
+    await pool.query(
+      "UPDATE opd_visits SET visit_status = 'consultation_complete', consultation_ended_at = NOW(), updated_at = NOW() WHERE id = $1",
+      [visitId]
+    );
+    const updated = await pool.query("SELECT * FROM opd_visits WHERE id = $1", [visitId]);
+    res.json(updated.rows[0]);
+  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+});
+
+router.post("/opd/medasr/summarize", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+  try {
+    const { transcript, patient_context } = req.body;
+    if (!transcript) { res.status(400).json({ error: "transcript is required" }); return; }
+    const aiPort = process.env.AI_SERVICE_PORT || "8000";
+    const resp = await fetch(`http://localhost:${aiPort}/medasr/summarize-consultation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript, patient_context }),
+    });
+    if (resp.ok) {
+      res.json(await resp.json());
+    } else {
+      res.status(502).json({ error: "AI service unavailable" });
+    }
+  } catch (err: any) { res.status(502).json({ error: "AI service not reachable" }); }
+});
+
 export default router;
