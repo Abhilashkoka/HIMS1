@@ -1,0 +1,1729 @@
+Extend the existing HMIS application built in Node.js + Express + React + 
+PostgreSQL + Sequelize. Do NOT rebuild any existing modules. Add a complete 
+Duty Roster Module covering ALL staff categories across ALL departments with 
+multi-branch support. This module manages shift configuration, auto-roster 
+generation, on-call management, staff self-service, attendance tracking, 
+handover, labour law compliance, and payroll feed.
+
+CORE RULES:
+1. Minimum staffing per shift per department = HARD BLOCK
+   Cannot publish roster with understaffed shift under any circumstance
+2. Skill mix rules = HARD BLOCK
+   Cannot schedule uncertified staff in certification-required slots
+3. Minimum 12-hour rest between consecutive shifts = HARD BLOCK
+   System blocks scheduling if rest gap < 12 hours
+4. Approved leave = HARD BLOCK on rostering
+   Cannot roster staff on approved leave dates
+5. 7 consecutive working days = HARD BLOCK
+   System forces minimum 1 day OFF per 7 days (AP Shops Act compliance)
+6. Pregnant staff (declared) = auto-removed from night shifts after 28 weeks
+7. Female staff CANNOT be scheduled as sole staff member on night shift
+8. Roster MUST be published minimum 7 days before period start
+   Alert to HR if not published in time
+9. All roster changes after publishing = logged in audit trail with reason
+10. Handover NOT submitted = soft block on check-out
+    Outgoing nurse cannot mark departure without handover submission
+    (can override with mandatory reason — not hard block)
+11. On-call response target = 30 minutes to acknowledge + 45 mins to arrive
+    Breach logged and reported
+12. All timestamps IST (Asia/Kolkata). All amounts INR.
+
+Build stage by stage. Confirm each stage complete before proceeding.
+
+---
+
+## STAGE 1: Master Configuration
+
+DATABASE TABLES:
+
+- roster_config (id, org_id, branch_id,
+  roster_admin_id FK → users,
+  nursing_superintendent_id FK → users nullable,
+  roster_period_type: weekly | fortnightly | monthly,
+  publish_before_days: int (default 7),
+  minimum_rest_hours: int (default 12),
+  max_consecutive_night_shifts: int (default 3),
+  max_consecutive_weekends: int (default 2),
+  max_consecutive_working_days: int (default 7),
+  grace_period_minutes: int (default 15),
+  absent_alert_after_minutes: int (default 30),
+  late_alert_after_minutes: int (default 30),
+  swap_self_approve_hours: int (default 24),
+  swap_supervisor_approve_hours: int (default 4),
+  preference_submission_days_before: int (default 10),
+  oncall_acknowledge_target_mins: int (default 30),
+  oncall_arrive_target_mins: int (default 45),
+  oncall_escalation_mins: int (default 15),
+  night_shift_start_time: time (default 22:00),
+  night_shift_end_time: time (default 06:00),
+  weekend_days JSON (default [0,6] for Sun,Sat),
+  payroll_feed_enabled: bool,
+  payroll_feed_day: int (day of month to send feed),
+  biometric_integration_enabled: bool,
+  biometric_device_type: fingerprint | face | rfid | manual nullable,
+  biometric_api_endpoint nullable,
+  staff_app_enabled: bool,
+  handover_module_enabled: bool,
+  is_active: bool)
+
+- shift_master (id, org_id, branch_id,
+  shift_code varchar (M | A | N | LD | LN | SP | OC | GD | OFF | AL | SL | 
+                      CO | ML | PL | TRG | HD | EX),
+  shift_name varchar,
+  shift_type: morning | afternoon | night | long_day | long_night |
+              split | on_call | general | off | leave | comp_off |
+              maternity | paternity | training | holiday | extra_duty,
+  start_time time nullable,
+  end_time time nullable,
+  duration_hours: decimal nullable,
+  crosses_midnight: bool,
+  
+  is_night_shift: bool,
+  is_weekend_applicable: bool,
+  is_holiday_applicable: bool,
+  is_working_shift: bool,
+  is_leave_type: bool,
+  is_oncall: bool,
+  
+  -- Allowances (linked to payroll)
+  night_allowance_amount: decimal (default 0),
+  weekend_allowance_amount: decimal (default 0),
+  holiday_allowance_amount: decimal (default 0),
+  oncall_standing_allowance: decimal (default 0),
+  extra_duty_rate_per_hour: decimal (default 0),
+  overtime_multiplier: decimal (default 1.5),
+  
+  color_code varchar (hex color for UI display),
+  display_order: int,
+  is_active: bool)
+
+- department_shift_config (id, org_id, branch_id,
+  department_id FK,
+  shift_id FK → shift_master,
+  
+  -- Staffing levels
+  minimum_staff: int,
+  optimal_staff: int,
+  maximum_staff: int,
+  
+  -- Skill mix (JSON array of required roles per shift)
+  skill_mix_requirements JSON: [
+    {
+      role_type: varchar,
+      minimum_count: int,
+      grade_minimum: varchar nullable,
+      certification_required JSON nullable (array of cert_ids),
+      designation_ids JSON nullable,
+      is_mandatory: bool
+    }
+  ],
+  
+  -- Effective days
+  applies_to_days JSON (0-6, all days by default),
+  applies_to_weekends: bool,
+  applies_to_holidays: bool,
+  
+  -- Special rules
+  never_leave_unstaffed: bool (ED, ICU, pharmacy always true),
+  require_senior_per_shift: bool,
+  senior_grade_minimum: varchar nullable,
+  
+  is_active: bool)
+
+- certification_master (id, org_id,
+  cert_code varchar,
+  cert_name varchar,
+  issuing_body varchar,
+  validity_years: int nullable (null = lifetime),
+  department_ids JSON (which depts require this cert),
+  mandatory_for_roles JSON (array of role types),
+  is_active: bool)
+
+- staff_certifications (id, staff_id FK → users,
+  cert_id FK → certification_master,
+  certificate_number varchar nullable,
+  issued_date date,
+  expiry_date date nullable,
+  document_url varchar nullable,
+  verified_by FK → users nullable,
+  verified_at nullable,
+  status: active | expired | pending_renewal | suspended)
+
+- holiday_calendar (id, org_id, branch_id,
+  holiday_date date,
+  holiday_name varchar,
+  holiday_type: national | state | regional | hospital_declared,
+  is_mandatory_off: bool,
+  applicable_departments JSON nullable (null = all),
+  created_by FK → users)
+
+- staff_roster_profile (id, org_id, branch_id,
+  staff_id FK → users,
+  department_id FK,
+  designation varchar,
+  grade varchar,
+  role_type: consultant | resident | senior_nurse | staff_nurse |
+             technician | pharmacist | receptionist | 
+             housekeeping | security | driver | admin | other,
+  employment_type: permanent | contractual | visiting | 
+                   part_time | locum | trainee,
+  
+  -- Shift eligibility
+  eligible_shift_types JSON (array of shift_codes),
+  max_shifts_per_week: int (default 5),
+  max_hours_per_week: int (default 48),
+  max_night_shifts_per_month: int (default 10),
+  max_ot_hours_per_month: int (default 50),
+  
+  -- Pregnancy flag
+  is_pregnant: bool,
+  expected_delivery_date date nullable,
+  pregnancy_declared_at nullable,
+  light_duty_from date nullable,
+  
+  -- Night shift restriction
+  night_shift_restricted: bool,
+  night_shift_restriction_reason varchar nullable,
+  
+  -- Cross-branch
+  can_be_cross_assigned: bool,
+  
+  -- Preferences (updated by staff)
+  preferred_shift_type varchar nullable,
+  preferred_off_days JSON nullable,
+  
+  -- Tracking (updated by system)
+  night_shifts_this_month: int,
+  night_shifts_last_3_months: int,
+  weekend_shifts_this_month: int,
+  weekend_shifts_last_3_months: int,
+  ot_hours_this_month: decimal,
+  comp_off_balance: decimal,
+  last_shift_end_datetime nullable,
+  
+  is_active: bool)
+
+FEATURES:
+- Shift master: all shift types with color codes for visual roster
+  Seeded with standard hospital shifts (M/A/N/LD/LN etc.)
+- Department shift config:
+  Each dept × shift combination has its own staffing rules
+  skill_mix_requirements: structured JSON with mandatory roles
+  never_leave_unstaffed: true for ED, ICU, pharmacy, OT
+- Certification master: seeded with standard hospital certifications:
+  BLS | ACLS | NRP | PALS | OT trained | ICU trained |
+  Infection control | Fire safety | AERB radiation | others
+- Staff certification tracker: per staff, per cert, with expiry alerts
+  60/30/15 days before expiry alerts to HR + dept head
+  Expired certification: staff blocked from certified-required shifts
+- Holiday calendar: national + AP state holidays pre-seeded
+  Hospital can add custom holidays
+  Holiday shifts auto-attract holiday allowance
+- Staff roster profile: extends existing users table
+  Employment type determines shift eligibility and OT rules
+  Pregnancy flag: auto-enforces night shift restrictions from 28 weeks
+  Tracking counters: updated after every roster publication
+
+UI:
+- Shift master: color-coded grid with shift code chips
+  Click to edit shift details + allowance amounts
+- Department config wizard:
+  Select dept → select shift → set staffing levels →
+  add skill mix rows → save
+  Visual: "For [ICU] [Night Shift]: min 3 nurses, 
+  must include 1 Senior Nurse (Grade 2+) + 1 ACLS certified"
+- Certification tracker:
+  Staff list with certification status matrix
+  Expiring soon: highlighted amber/red
+  Missing required cert: red badge on staff card
+- Holiday calendar: monthly calendar view
+  Click date to add holiday
+  Holidays shown in red on roster grid
+
+---
+
+## STAGE 2: Roster Planning & Auto-Generation
+
+DATABASE TABLES:
+
+- roster_periods (id, org_id, branch_id,
+  period_code AUTO (format: RST/BRANCH/YYYYMM),
+  period_name varchar,
+  period_from date,
+  period_to date,
+  department_id FK,
+  
+  -- Generation
+  generated_at nullable,
+  generated_by FK → users nullable,
+  algorithm_run_id varchar nullable,
+  
+  -- Approval workflow
+  status: draft | conflict_review | dept_head_review | 
+          hr_review | approved | published | closed,
+  
+  submitted_for_review_at nullable,
+  dept_head_reviewed_by FK nullable,
+  dept_head_reviewed_at nullable,
+  dept_head_comments text nullable,
+  
+  hr_reviewed_by FK nullable,
+  hr_reviewed_at nullable,
+  hr_comments text nullable,
+  
+  approved_by FK nullable,
+  approved_at nullable,
+  
+  published_at nullable,
+  published_by FK nullable,
+  
+  -- Stats
+  total_shifts_planned: int,
+  total_staff_rostered: int,
+  red_conflicts_count: int,
+  amber_warnings_count: int,
+  ot_shifts_count: int,
+  
+  -- Lock
+  is_locked: bool (true after published),
+  lock_override_requires: org_admin | hr_manager,
+  
+  created_by, created_at)
+
+- roster_assignments (id, org_id, branch_id,
+  period_id FK → roster_periods,
+  staff_id FK → users,
+  department_id FK,
+  assignment_date date,
+  shift_id FK → shift_master,
+  
+  -- Assignment metadata
+  assignment_type: auto_generated | manually_assigned | 
+                   swapped | extra_duty | cross_branch,
+  original_shift_id FK nullable (if swapped or changed),
+  
+  -- Cross branch
+  is_cross_branch: bool,
+  cross_branch_id FK → branches nullable,
+  
+  -- On-call
+  is_on_call: bool,
+  oncall_priority: 1 | 2 | 3 nullable,
+  
+  -- Swap tracking
+  swapped_with_staff_id FK nullable,
+  swap_request_id FK nullable,
+  
+  -- Override tracking
+  conflict_override: bool,
+  conflict_override_reason text nullable,
+  conflict_override_by FK nullable,
+  
+  -- Actual attendance (filled by attendance module)
+  checkin_time nullable,
+  checkout_time nullable,
+  actual_hours_worked: decimal nullable,
+  attendance_status: scheduled | present | absent | late | 
+                     half_day | left_early | on_leave | holiday,
+  absence_reason text nullable,
+  
+  -- Payroll computation
+  shift_allowance_amount: decimal (default 0),
+  ot_hours: decimal (default 0),
+  ot_amount: decimal (default 0),
+  oncall_amount: decimal (default 0),
+  
+  created_by, created_at, updated_at)
+
+- roster_conflicts (id, period_id FK,
+  conflict_type: understaffing | skill_mix_violation | 
+    rest_gap_violation | leave_conflict | cert_violation |
+    consecutive_night_limit | consecutive_weekend_limit |
+    weekly_off_violation | ot_cap_exceeded | 
+    single_coverage | night_imbalance | ot_imbalance,
+  severity: red | amber,
+  department_id FK,
+  conflict_date date,
+  shift_id FK nullable,
+  staff_id FK nullable,
+  description text,
+  
+  -- Resolution
+  status: open | resolved | overridden | ignored,
+  resolved_at nullable, resolved_by FK nullable,
+  resolution_notes text nullable,
+  override_reason text nullable)
+
+- roster_generation_log (id, period_id FK,
+  run_at, run_by FK → users,
+  algorithm_version varchar,
+  input_constraints JSON,
+  staff_count: int,
+  shifts_to_fill: int,
+  iterations_run: int,
+  solution_quality_score: decimal,
+  red_conflicts_initial: int,
+  amber_warnings_initial: int,
+  generation_time_ms: int,
+  notes text nullable)
+
+- staff_preferences (id, org_id, staff_id FK,
+  period_id FK → roster_periods,
+  preferred_off_dates JSON (array of dates),
+  preferred_shift_type varchar nullable,
+  avoid_shift_type varchar nullable,
+  avoid_dates JSON nullable,
+  special_request text nullable,
+  submitted_at,
+  considered_in_roster: bool,
+  fulfillment_percent: decimal nullable,
+  notes_from_manager text nullable)
+
+WORKFLOW — AUTO-ROSTER GENERATION:
+
+--- STEP 1: PRE-ROSTER DATA PULL ---
+System auto-collects before generation:
+
+A. From leave module:
+   GET /api/leave/approved/{department_id}/{period_from}/{period_to}
+   → Returns: [{staff_id, leave_from, leave_to, leave_type}]
+   All leave dates marked as UNAVAILABLE
+
+B. From staff_roster_profile:
+   All active staff in department
+   Employment restrictions + shift eligibility
+   Current tracking counters (nights, weekends, OT)
+   Pregnancy flags + certifications
+
+C. From previous roster (period - 1):
+   Last shift worked per staff
+   → Used for rest gap calculation on first days of new period
+
+D. From holiday_calendar:
+   All holidays in period → marked on calendar
+
+E. From staff_preferences:
+   All submitted preferences for this period
+
+--- STEP 2: CONSTRAINT MATRIX BUILD ---
+For each staff × date combination:
+Build availability matrix:
+  UNAVAILABLE: on approved leave
+  UNAVAILABLE: rest gap violation (< 12hrs after previous shift)
+  RESTRICTED: night shift (pregnant staff / restricted staff)
+  RESTRICTED: certification expired (for cert-required slots)
+  UNAVAILABLE: 8th consecutive day (weekly off enforcement)
+  AVAILABLE: all other cases
+
+--- STEP 3: SHIFT DEMAND CALCULATION ---
+For each date × shift combination:
+  Required headcount: from department_shift_config
+  Required skill mix: from skill_mix_requirements
+  Is holiday: from holiday_calendar → holiday allowance flag
+  Is weekend: from config.weekend_days
+
+--- STEP 4: AUTO-ASSIGNMENT ALGORITHM ---
+Constraint-satisfaction algorithm:
+
+PRIORITY ORDER:
+1. Fill critical/never-unstaffed departments first
+   (ED, ICU, pharmacy, OT)
+2. Night shifts assigned first (hardest to fill + fairness)
+3. Weekend shifts (fairness distribution)
+4. Holiday shifts (fairness distribution)
+5. Remaining regular shifts
+
+FAIRNESS OBJECTIVES:
+  Night shift distribution:
+    Sort staff by: night_shifts_last_3_months ASC
+    Assign nights to staff with fewer nights first
+    Max deviation: ±2 nights from average
+    
+  Weekend distribution:
+    Sort staff by: weekend_shifts_last_3_months ASC
+    Similar fair distribution logic
+    
+  Holiday distribution:
+    Sort by: holiday_shifts_last_year ASC
+    Fair rotation of holidays
+
+HARD CONSTRAINTS ENFORCED:
+  ✗ Never assign during approved leave
+  ✗ Never violate 12hr rest gap
+  ✗ Never exceed max_consecutive_night_shifts
+  ✗ Never assign uncertified staff to cert-required slot
+  ✗ Never exceed monthly_max_ot_hours
+  ✗ Never schedule pregnant staff (>28 wks) for night shift
+  ✗ Never leave critical department unstaffed
+
+SOFT CONSTRAINTS (optimize):
+  ↑ Match staff preferences where possible
+  ↑ Minimize OT (use regular shifts first)
+  ↑ Even distribution of shift types per staff
+  ↑ Staff with preferred shift type → assign that type first
+  ↑ Preferred off days → try to give OFF
+
+OFF DAYS:
+  After all shifts filled:
+  Remaining days for each staff = OFF
+  Verify: minimum 1 OFF per 7 days per staff
+
+--- STEP 5: CONFLICT DETECTION ---
+After generation, conflict checker runs:
+
+RED CONFLICTS (must fix):
+  For each shift × date:
+    staff_count < minimum_staff? → UNDERSTAFFING conflict
+    skill_mix not met? → SKILL_MIX_VIOLATION conflict
+    
+  For each assignment:
+    Staff on approved leave on this date? → LEAVE_CONFLICT
+    Rest gap < 12 hrs? → REST_GAP_VIOLATION
+    Consecutive nights > max? → CONSECUTIVE_NIGHT_LIMIT
+    Weekly off violated? → WEEKLY_OFF_VIOLATION
+    Cert expired for this slot? → CERT_VIOLATION
+
+AMBER WARNINGS (should fix):
+  Only 1 person covering critical role? → SINGLE_COVERAGE
+  Staff OT hours > 80% of monthly cap? → OT_CAP_WARNING
+  Night shift count deviation > 3 from average? → NIGHT_IMBALANCE
+  Weekend count deviation > 3 from average? → WEEKEND_IMBALANCE
+
+Conflict records created in roster_conflicts table
+period.red_conflicts_count + amber_warnings_count updated
+
+--- STEP 6: MANAGER REVIEW + EDIT ---
+Department head opens draft roster
+
+VISUAL GRID:
+  Rows: staff (sorted by role type → grade → name)
+  Columns: dates (1 to end of period)
+  Cells: shift_code colored chips
+  
+  Cell colors:
+    Morning (M): blue | Afternoon (A): green | Night (N): purple
+    OFF: grey | Leave types: yellow | On-call: orange
+    Holiday: red background | Weekend: light blue background
+    CONFLICT cell: red border (RED) or amber border (AMBER)
+
+EDITING:
+  Click cell → shift selector dropdown
+    Change shift type
+    Remove assignment
+    Mark as on-call
+    Add extra duty
+    Override conflict (reason mandatory)
+    
+  Drag cell → drag to another cell to swap (same staff, different dates)
+  Drag staff row → drag shift from one staff to another
+  
+  After every edit:
+    Conflict checker re-runs in real-time
+    Affected conflicts updated instantly
+    Conflict counter in header updates
+
+CONFLICT PANEL (right sidebar):
+  List of all RED conflicts + AMBER warnings
+  Click conflict → highlights affected cell on grid
+  Resolve conflict → re-assign affected shift
+  Override (RED only): enter mandatory reason
+  
+  PUBLISH button:
+    Disabled if RED conflicts > 0
+    Enabled only when all RED resolved
+    Shows: "X AMBER warnings remaining — publish anyway?"
+    AMBER can be published with acknowledgement
+
+--- STEP 7: APPROVAL WORKFLOW ---
+After dept head resolves all RED conflicts:
+
+APPROVAL CHAIN (configurable per org):
+  Department Head → marks: SUBMITTED FOR HR REVIEW
+  
+  HR / Roster Admin reviews:
+    Labour law compliance check (automated report shown)
+    OT cost estimate for period (auto-calculated)
+    Staffing adequacy across all shifts
+    
+  HR Approves → status: APPROVED
+  HR Rejects → returns to dept head with comments
+  
+  Each approval: approver name + timestamp + comments logged
+
+--- STEP 8: ROSTER PUBLICATION ---
+Status: APPROVED → action: PUBLISH
+
+On publish:
+  is_locked: true
+  published_at: NOW
+  period.status: PUBLISHED
+  
+  Staff roster_profile tracking counters updated:
+    night_shifts_this_month: count of N shifts in period
+    weekend_shifts_this_month: count of weekend shifts
+    ot_hours estimated (if any OT shifts assigned)
+  
+  NOTIFICATION TO ALL ROSTERED STAFF (simultaneous):
+  
+  WhatsApp per staff:
+  "📋 Your [Month YYYY] duty roster is published!
+   Department: [Dept Name]
+   Your shifts summary:
+   🌅 Morning: X days
+   🌆 Afternoon: Y days  
+   🌙 Night: Z days
+   📵 Off: W days
+   
+   View full roster: [link]
+   📞 For changes: [supervisor name + phone]
+   [Hospital Name] HR"
+  
+  Email: personalized PDF showing only their shifts highlighted
+  In-app notification: opens calendar view on tap
+  
+PUBLISH DELAY ALERT:
+  Daily check: if period starts in 7 days and roster NOT published:
+  Alert to dept head + roster admin + HR:
+  "⚠️ [Department] roster for [Month] not yet published.
+   Period starts in X days. Please publish urgently."
+
+FEATURES:
+- Auto-generation with configurable algorithm parameters
+- Real-time conflict detection on every edit
+- Drag-drop visual roster editor
+- Multi-staff multi-date operations:
+  Select multiple cells → bulk change shift type
+  Select entire column → view/edit all staff for one date
+  Select entire row → view/edit all dates for one staff
+- Roster comparison: compare current draft with previous period
+- Preference fulfillment report:
+  Per staff: how many of their preferences were met
+  Department average: preference satisfaction %
+- Cost estimation: 
+  Before publishing: estimated shift allowances + OT cost for period
+  "Estimated roster cost: ₹X,XXX (OT: ₹Y,YYY)"
+  Manager can see if budget exceeded → optimize before publishing
+
+UI:
+- Roster grid: full-screen, horizontally scrollable for month view
+  Sticky first column (staff names)
+  Sticky header row (dates)
+  
+- Conflict panel: collapsible right sidebar
+  RED conflicts list (must fix)
+  AMBER warnings list (optional fix)
+  Each item: clickable → highlights on grid
+  
+- Staff summary strip: 
+  Below each staff row OR hover tooltip:
+  Total shifts | Nights | Weekends | Estimated OT | Leave days
+  
+- Period selector: switch between departments + periods
+- Multi-branch view: org_admin can view all dept rosters side by side
+
+---
+
+## STAGE 3: On-Call Management
+
+DATABASE TABLES:
+
+- oncall_rosters (id, org_id, branch_id,
+  department_id FK,
+  oncall_date date,
+  oncall_start_time time,
+  oncall_end_time time,
+  
+  first_oncall_staff_id FK → users,
+  second_oncall_staff_id FK → users nullable,
+  third_oncall_staff_id FK → users nullable,
+  
+  role_required varchar,
+  speciality_required varchar nullable,
+  response_target_mins: int,
+  arrival_target_mins: int,
+  
+  first_oncall_allowance: decimal,
+  callout_allowance: decimal,
+  
+  period_id FK → roster_periods nullable,
+  
+  -- Notification sent
+  notification_sent: bool,
+  notification_sent_at nullable,
+  
+  created_by, created_at)
+
+- oncall_callouts (id, org_id, branch_id,
+  oncall_roster_id FK,
+  department_id FK,
+  
+  called_by FK → users,
+  callout_time,
+  callout_reason text,
+  patient_id FK nullable,
+  
+  urgency: routine | urgent | emergency,
+  
+  -- Response tracking
+  first_oncall_notified_at nullable,
+  first_oncall_acknowledged_at nullable,
+  first_oncall_acknowledged: bool,
+  first_oncall_arrived_at nullable,
+  
+  escalated_to_second: bool,
+  second_oncall_notified_at nullable,
+  second_oncall_acknowledged_at nullable,
+  second_oncall_arrived_at nullable,
+  
+  escalated_to_third: bool,
+  third_oncall_notified_at nullable,
+  third_oncall_acknowledged_at nullable,
+  third_oncall_arrived_at nullable,
+  
+  finally_attended_by FK → users nullable,
+  attendance_time nullable,
+  
+  -- KPI
+  response_time_mins: decimal nullable,
+  arrival_time_mins: decimal nullable,
+  response_target_met: bool nullable,
+  arrival_target_met: bool nullable,
+  
+  -- Compensation
+  callout_fee_applicable: bool,
+  callout_fee_amount: decimal nullable,
+  
+  outcome_notes text nullable,
+  status: initiated | acknowledged | attending | completed | cancelled)
+
+WORKFLOW:
+
+ON-CALL SCHEDULE GENERATION:
+  Auto-rotate on-call among eligible staff:
+  Sort by: last_oncall_date ASC (staff who haven't been on-call longest)
+  Assign: first_oncall → most experienced available
+          second_oncall → next available as backup
+  
+  Manual override: dept head can reassign any day
+
+ON-CALL NOTIFICATION (at period start):
+  SMS/WhatsApp to each on-call staff at start of their on-call slot:
+  "🔔 You are ON CALL for [Dept] 
+   Date: [DD/MM/YYYY] | Time: [HH:MM] to [HH:MM]
+   Role: [Speciality/Role]
+   On-call allowance: ₹[amount]
+   Ensure you are reachable at [registered number].
+   Must arrive within 45 mins of callout.
+   [Hospital Name]"
+
+CALLOUT PROCESS:
+  STEP 1: Nurse/resident opens CALLOUT screen in HMIS
+    Department selector
+    System shows: today's on-call for that dept
+    First on-call: [Name] | [Phone number]
+    
+  STEP 2: INITIATE CALLOUT
+    Reason entered (mandatory)
+    Patient linked (optional)
+    Urgency selected
+    
+    callout_time: NOW
+    first_oncall_notified_at: NOW
+    
+    Notifications sent to on-call doctor:
+    → In-app LOUD ALERT (full screen takeover)
+    → SMS: "URGENT CALLOUT: [Dept] needs you NOW.
+            Reason: [X] | Called by: [Nurse name]
+            Acknowledge: [link] | Hospital: [phone]"
+    → WhatsApp: same message
+
+  STEP 3: ACKNOWLEDGEMENT TRACKING
+    Timer starts: target = oncall_acknowledge_target_mins (30 mins)
+    
+    On-call doctor responds:
+    → Opens app → taps ACKNOWLEDGE
+    first_oncall_acknowledged_at: NOW
+    Status: ACKNOWLEDGED
+    
+    If NO acknowledgement within 15 mins (escalation_mins):
+    AUTO-ESCALATE to second on-call:
+    Alert to caller: "No response from [First on-call].
+    Escalating to second on-call: [Name] [Phone]"
+    
+    Second on-call notified same way
+    
+    If second also not responding in 15 mins:
+    Escalate to third on-call (if configured)
+    AND alert to: dept head + medical director
+
+  STEP 4: ARRIVAL TRACKING
+    On-call doctor marks: ON_THE_WAY (from app)
+    Marks: ARRIVED (from app or nurse confirms)
+    attendance_time: NOW
+    
+    arrival_time_mins = arrived - callout_time
+    vs arrival_target: MET / BREACHED
+    
+    Breach logged for monthly review
+
+  STEP 5: CALLOUT COMPLETION
+    After attending: outcome_notes entered
+    callout_fee_applicable: true
+    callout_fee_amount: from shift_master.oncall_callout_allowance
+    Posted to payroll feed
+
+MONTHLY ON-CALL REPORT:
+  Per doctor:
+  Days on-call | Callout count | Avg response time |
+  Avg arrival time | Breaches | Standing allowance | Callout fees
+
+UI:
+- On-call roster: calendar view per department
+  Each date: first/second/third on-call shown
+  Swap on-call: request + approve workflow (same as shift swap)
+  
+- Callout initiation screen:
+  Department on-call details prominently shown
+  Doctor photo + name + phone
+  "INITIATE CALLOUT" button (large, red)
+  
+- On-call response timer:
+  Control shows live countdown per active callout
+  Red when approaching target
+  Escalation log visible in real-time
+  
+- On-call performance dashboard:
+  Response time trends per department
+  Breach rate per doctor
+  On-call distribution fairness chart
+
+---
+
+## STAGE 4: Staff Self-Service
+
+DATABASE TABLES:
+
+- shift_swap_requests (id, org_id, branch_id,
+  requester_id FK → users,
+  requester_assignment_id FK → roster_assignments,
+  requester_date date,
+  requester_shift_id FK,
+  
+  target_staff_id FK → users,
+  target_assignment_id FK → roster_assignments,
+  target_date date,
+  target_shift_id FK,
+  
+  reason text,
+  
+  -- Validation
+  role_match_valid: bool,
+  cert_match_valid: bool,
+  rest_gap_valid_requester: bool,
+  rest_gap_valid_target: bool,
+  staffing_maintained: bool,
+  all_validations_passed: bool,
+  validation_errors JSON nullable,
+  
+  -- Approval
+  target_staff_response: pending | accepted | declined,
+  target_staff_responded_at nullable,
+  target_decline_reason nullable,
+  
+  approval_required: bool,
+  approved_by FK → users nullable,
+  approved_at nullable,
+  approval_notes nullable,
+  rejected_reason nullable,
+  
+  status: pending_target | target_accepted | 
+          pending_approval | approved | rejected | 
+          cancelled | expired,
+  
+  expires_at,
+  created_at)
+
+- extra_duty_requests (id, org_id, branch_id,
+  staff_id FK → users,
+  requested_date date,
+  requested_shift_id FK,
+  department_id FK,
+  reason text,
+  
+  -- Validation
+  ot_cap_check: bool,
+  rest_gap_check: bool,
+  
+  approved_by FK nullable,
+  approved_at nullable,
+  rejection_reason nullable,
+  
+  roster_assignment_id FK nullable (created after approval),
+  
+  ot_hours: decimal nullable,
+  ot_amount: decimal nullable,
+  
+  status: pending | approved | rejected | cancelled)
+
+- comp_off_requests (id, org_id, branch_id,
+  staff_id FK → users,
+  comp_off_date date,
+  comp_off_earned_from_date date,
+  comp_off_earned_shift varchar,
+  balance_before: decimal,
+  balance_after: decimal,
+  
+  approved_by FK nullable,
+  approved_at nullable,
+  
+  roster_assignment_id FK nullable,
+  status: pending | approved | rejected | expired)
+
+- shift_preferences (id → same as staff_preferences in Stage 2)
+
+WORKFLOW:
+
+--- SHIFT SWAP ---
+STEP 1: Staff A opens: MY ROSTER → select shift to give away
+  Date + shift shown
+  "Request Swap" button
+  
+STEP 2: Search for swap partner
+  Search staff in same department
+  System shows: their shift on target date
+  Compatibility check shown:
+    ✓ Role match (can B cover A's role?)
+    ✓ Certification match
+    ✓ Rest gap (both sides)
+    ✓ Staffing maintained after swap
+  
+  If incompatible: shows reason → cannot proceed
+  If compatible: can send request
+
+STEP 3: Request sent to Staff B
+  Notification to B:
+  "👥 [Staff A] wants to swap shifts with you:
+   They will give you: [Shift A] on [Date A]
+   They want your: [Shift B] on [Date B]
+   Accept or Decline? [link]"
+  
+  B responds within 24 hours (request expires after 48 hrs)
+
+STEP 4: B accepts → approval check
+  Hours until shift > swap_self_approve_hours (24 hrs):
+    All validations passed → AUTO APPROVED
+    Roster updated immediately
+    Both notified: "Swap approved ✓"
+    
+  Hours until shift ≤ swap_self_approve_hours AND 
+  > swap_supervisor_approve_hours (4 hrs):
+    Supervisor notified for approval
+    Supervisor approves/rejects
+    
+  Hours until shift ≤ 4 hrs:
+    Roster admin handles (urgent)
+    Manual reassignment
+
+STEP 5: Roster updated
+  Both roster_assignments updated with new shift codes
+  swap_request_id linked to both assignments
+  Audit trail: original shift → swapped shift → by whom
+
+--- EXTRA DUTY / OT REQUEST ---
+Staff opens available OPEN SHIFTS pool:
+  Shifts with vacancies (absent replacement / extra coverage needed)
+  Staff with availability can volunteer
+  
+  System checks:
+    OT cap: current OT + new shift ≤ max_ot_hours_per_month
+    Rest gap: last shift end + new shift start ≥ 12 hours
+    
+  Request → supervisor approves
+  Roster assignment created
+  OT flag: true
+  OT hours calculated → payroll
+
+--- COMP-OFF REQUEST ---
+Staff selects: earned comp-off dates + desired comp-off date
+System checks: comp_off_balance > 0
+Supervisor approves
+Roster updated: CO on that date
+comp_off_balance decremented
+
+--- PREFERENCE SUBMISSION ---
+Window opens: preference_submission_days_before (default 10 days) 
+before period start
+
+Staff submits in staff app:
+  "I prefer OFF on dates: [date picker — multi-select]"
+  "My preferred shift: [Morning / Afternoon / Night / Any]"
+  "I want to avoid: [Night / Weekend / Any]"
+  "Special note for this month: [text]"
+  
+Submit → saved to staff_preferences
+Manager sees all preferences before generation
+
+UI:
+
+STAFF MOBILE APP (/roster/staff-app):
+  PWA — installable on Android/iOS
+  
+  HOME SCREEN:
+    Today's shift: large card with start time + dept + supervisor
+    "Your shift starts in X hours" countdown
+    Quick actions: [My Roster] [Request] [Swap] [On-call]
+  
+  MY ROSTER: Full month calendar view
+    Color coded shifts per day
+    Tap date: shift details + supervisor contact
+    Shift buddy: who else is on my shift today?
+    (name + phone of colleagues on same shift)
+  
+  REQUESTS tab:
+    New request: [Leave] [Swap] [Extra Duty] [Comp-off] [Preference]
+    My requests: list with status (pending/approved/rejected)
+    Incoming: swap requests from others (accept/decline)
+  
+  NOTIFICATIONS:
+    Roster published (with personal summary)
+    Swap request received
+    Request approved/rejected
+    On-call callout (if on-call)
+    Shift reminder (2 hrs before)
+  
+  SHIFT REMINDER:
+    Push notification 2 hours before shift:
+    "🏥 Your [Morning] shift starts at [08:00]
+     Department: [Ward 3B]
+     Supervisor: [Name] [phone]"
+
+---
+
+## STAGE 5: Attendance Tracking & Actual vs Planned
+
+DATABASE TABLES:
+
+- attendance_records (id, org_id, branch_id,
+  staff_id FK → users,
+  attendance_date date,
+  
+  -- Scheduled
+  scheduled_shift_id FK → shift_master nullable,
+  scheduled_checkin time nullable,
+  scheduled_checkout time nullable,
+  roster_assignment_id FK nullable,
+  
+  -- Actual
+  actual_checkin_time nullable,
+  actual_checkout_time nullable,
+  actual_hours_worked: decimal nullable,
+  
+  -- Method
+  checkin_method: biometric | rfid | manual | gps | app,
+  checkout_method: biometric | rfid | manual | gps | app nullable,
+  biometric_device_id varchar nullable,
+  gps_checkin_lat: decimal nullable,
+  gps_checkin_lng: decimal nullable,
+  
+  -- Deviations
+  late_by_mins: int nullable,
+  left_early_by_mins: int nullable,
+  ot_hours: decimal nullable,
+  
+  -- Status
+  attendance_status: present | absent | late | 
+                     half_day | left_early | on_leave | 
+                     holiday | weekly_off | comp_off,
+  absent_reason text nullable,
+  absent_notified_supervisor: bool,
+  
+  -- Regularization
+  regularization_requested: bool,
+  regularization_reason text nullable,
+  regularization_approved_by FK nullable,
+  regularization_approved_at nullable,
+  
+  -- Replacement
+  replacement_arranged: bool,
+  replacement_staff_id FK nullable,
+  
+  created_at, updated_at)
+
+- biometric_raw_logs (id, device_id varchar,
+  staff_id FK nullable,
+  biometric_user_id varchar,
+  punch_time,
+  punch_type: in | out | break_out | break_in,
+  device_location varchar,
+  raw_data JSON nullable,
+  processed: bool,
+  roster_assignment_id FK nullable,
+  created_at)
+
+- absence_replacement_requests (id, org_id, branch_id,
+  absent_staff_id FK,
+  absent_date date,
+  shift_id FK,
+  department_id FK,
+  
+  -- Candidates (system suggests)
+  suggested_replacements JSON: [
+    {staff_id, availability: off_duty | oncall | extra_duty,
+     certification_match: bool, response: pending | accepted | declined}
+  ],
+  
+  -- Final replacement
+  replacement_staff_id FK nullable,
+  replacement_confirmed_at nullable,
+  replacement_confirmed_by FK nullable,
+  
+  urgency: routine | urgent,
+  status: open | replacement_found | no_replacement | cancelled)
+
+WORKFLOW:
+
+--- BIOMETRIC INTEGRATION ---
+Biometric device sends punch:
+POST /api/roster/attendance/biometric-punch
+{device_id, biometric_user_id, punch_time, punch_type}
+
+System processes:
+  Lookup staff by biometric_user_id → staff_id
+  Find roster_assignment for staff_id on punch_time date
+  
+  If IN punch:
+    actual_checkin_time: punch_time
+    late_by_mins = punch_time - scheduled_checkin (if > grace_period)
+    attendance_status: present OR late (if late_by > grace_period_minutes)
+    
+  If OUT punch:
+    actual_checkout_time: punch_time
+    actual_hours_worked = checkout - checkin
+    ot_hours = actual_hours - scheduled_hours (if positive)
+    left_early_by = scheduled_checkout - checkout (if negative)
+    Final attendance_status determined
+
+--- ABSENT DETECTION ---
+Daily batch job runs at: scheduled_checkin + absent_alert_after_minutes
+
+For each scheduled shift TODAY where no checkin recorded:
+  → ABSENT ALERT:
+  
+  Notification to supervisor/dept head:
+  "🚨 ABSENT ALERT: [Staff Name] has NOT checked in.
+   Scheduled shift: [Shift] from [Time]
+   Department: [Dept] | Current time: [HH:MM]
+   Please arrange immediate coverage."
+  
+  Notification to HR:
+  Same alert logged in HR module
+
+  absence_replacement_requests record created:
+  
+  System builds suggested_replacements list:
+  1. Staff with OFF today (same dept, same role, matching cert)
+  2. On-call staff for this dept
+  3. Cross-trained staff from adjacent depts
+  4. Contractual/locum pool
+  
+  Department head selects replacement:
+    Sends urgent notification to selected replacement:
+    "🆘 URGENT COVERAGE REQUEST
+     [Staff] is absent for [Shift] at [Dept]
+     Can you cover? 
+     OT will be compensated: ₹[amount]
+     [Accept] [Decline]"
+  
+  Accepted → roster_assignment created (extra_duty type)
+  Declined → next candidate notified
+  Loop until replacement found OR all declined → HR escalation
+
+--- GPS CHECK-IN (drivers, field staff) ---
+Staff opens app → taps CHECK-IN
+App captures GPS coordinates
+POST /api/roster/attendance/app-checkin
+{staff_id, lat, lng, timestamp}
+
+System validates:
+  Is GPS location within hospital campus geofence?
+  YES → valid check-in
+  NO → flag for supervisor review
+       "Check-in from unusual location: [address]"
+
+--- MANUAL ATTENDANCE (supervisor entry) ---
+Supervisor can enter attendance for their team:
+Reason mandatory (biometric failure | forgot to punch | new joinee)
+All manual entries flagged in reports
+
+--- REGULARIZATION REQUEST ---
+Staff can request regularization for incorrect/missed punch:
+  "I forgot to punch out on [date]. Actual time was [HH:MM]"
+  Reason + any supporting evidence (email/message)
+  
+  Supervisor reviews → approve or reject
+  Approved → attendance_record updated with corrected time
+  Regularization audit trail maintained
+
+--- ATTENDANCE DASHBOARD (LIVE) ---
+Supervisor / Dept head sees real-time:
+  Shift starts in next 30 mins: who has NOT checked in yet
+  Currently on duty: who is checked in right now
+  Late today: list with delay duration
+  Absent today: with replacement status
+  OT today: who is working beyond scheduled time
+
+UI:
+- Attendance management screen:
+  Date selector → shows all staff × attendance status grid
+  Color: green (present) | red (absent) | amber (late) | 
+  grey (off/leave) | purple (OT)
+  
+- Absent alert panel: urgent cases highlighted at top
+  Replacement workflow embedded: select candidate → notify → track
+
+- Biometric sync status: 
+  Last sync time per device
+  Unprocessed punches count
+  Device offline alert
+
+- Staff attendance history (individual):
+  Calendar view: color-coded attendance per day
+  Monthly summary: present | absent | late | OT | leave days
+  OT hours trend chart
+
+---
+
+## STAGE 6: Shift Handover (Nursing Module)
+
+DATABASE TABLES:
+
+- shift_handovers (id, org_id, branch_id,
+  department_id FK,
+  ward_id FK,
+  handover_date date,
+  outgoing_shift_id FK → shift_master,
+  incoming_shift_id FK → shift_master,
+  
+  outgoing_nurse_id FK → users,
+  incoming_nurse_id FK → users,
+  
+  handover_started_at nullable,
+  handover_completed_at nullable,
+  
+  -- Patient summary
+  total_patients: int,
+  patient_handover_entries JSON: [
+    {
+      patient_id, patient_name, bed_number, ward,
+      current_diagnosis,
+      condition: stable | guarded | critical | improving | deteriorating,
+      
+      -- Clinical
+      last_vitals JSON {bp, pulse, temp, spo2, rr, recorded_at},
+      vital_trend: stable | improving | deteriorating,
+      
+      -- Medications
+      pending_medications JSON [{drug, dose, route, due_at}],
+      last_medication_given JSON [{drug, dose, route, given_at}],
+      
+      -- Investigations
+      pending_investigations JSON [{test, status}],
+      recent_results JSON [{test, result, received_at}],
+      
+      -- Alerts
+      critical_alerts JSON (array of alert strings),
+      fall_risk: low | medium | high,
+      pressure_ulcer_risk: low | medium | high,
+      
+      -- Doctor orders
+      pending_doctor_orders JSON [{order, given_by, given_at}],
+      new_orders_since_last_handover JSON,
+      
+      -- Notes
+      nursing_notes text,
+      special_instructions text,
+      
+      -- Acknowledgement
+      incoming_nurse_acknowledged: bool,
+      acknowledged_at nullable
+    }
+  ],
+  
+  -- Ward general
+  equipment_status JSON (working | issue per equipment),
+  medication_cart_checked: bool,
+  crash_cart_checked: bool,
+  
+  -- Completion
+  outgoing_signature: varchar (digital signature hash),
+  incoming_signature: varchar nullable,
+  
+  status: initiated | in_progress | completed | overdue,
+  overdue_alert_sent: bool)
+
+WORKFLOW:
+
+HANDOVER TRIGGER:
+  30 minutes before shift end → reminder to outgoing nurse:
+  "📋 Your shift ends in 30 mins. 
+   Please complete handover for your patients."
+
+OUTGOING NURSE COMPLETES HANDOVER:
+  Opens HANDOVER screen
+  All patients in their ward/assignment auto-loaded
+  
+  For each patient:
+    System pre-fills from HMIS data:
+      Latest vitals from nursing chart
+      Pending medications from MAR
+      Pending investigations from lab/radiology
+      Recent results
+      Active doctor orders
+    
+    Nurse adds:
+      Current condition assessment
+      Special instructions
+      Nursing notes
+      Any concerns for next shift
+    
+    Critical alerts: 
+      If any patient condition = critical or deteriorating →
+      Mandatory comment required
+      "Describe current status and actions needed"
+  
+  Ward general:
+    Equipment status (working/issue)
+    Medication cart checked ✓
+    Crash cart checked ✓
+
+INCOMING NURSE ACKNOWLEDGES:
+  System sends notification to incoming nurse:
+  "📋 Handover ready for [Ward]. Please acknowledge."
+  
+  Incoming nurse reviews each patient entry
+  Taps ACKNOWLEDGE per patient
+  Any concerns → adds notes
+  
+  Final: incoming_nurse signs (digital signature)
+  handover_completed_at: NOW
+  
+HANDOVER NOT COMPLETED (soft block):
+  If outgoing nurse tries to check-out (biometric/app):
+  System shows: "⚠️ Handover not submitted for [X] patients.
+  Please complete handover before leaving.
+  Override with reason: [text field] [Submit Override]"
+  
+  Override allowed BUT:
+    Logged as handover_incomplete
+    Alert to nursing supervisor immediately
+    Investigated in quality audit
+
+EARLY WARNING SCORE (EWS) INTEGRATION:
+  During vitals entry → EWS score auto-calculated:
+  NEWS score (National Early Warning Score) from:
+  BP + pulse + RR + SpO2 + temperature + consciousness
+  
+  NEWS ≥ 5: AMBER ALERT → escalate to nurse in charge
+  NEWS ≥ 7: RED ALERT → escalate to doctor immediately
+  
+  Alert embedded in handover for next shift
+  Auto-notification to on-call doctor if NEWS ≥ 7
+
+UI:
+- Handover screen: ward map + patient list view
+  Each patient card: condition badge + pending tasks count
+  Click patient: full handover entry form
+  
+- Progress indicator: X of Y patients handed over
+  Incomplete patients: red chips
+  Complete patients: green chips
+  
+- Incoming nurse view:
+  Split screen: patient list left, details right
+  ACKNOWLEDGE button per patient
+  Overall: SIGN & ACCEPT HANDOVER
+
+---
+
+## STAGE 7: Labour Law Compliance Engine
+
+DATABASE TABLES:
+
+- compliance_violations (id, org_id, branch_id,
+  staff_id FK,
+  department_id FK,
+  violation_date date,
+  violation_type: weekly_off_missing | max_hours_exceeded |
+    insufficient_rest | ot_without_approval | 
+    night_shift_restriction_violation |
+    female_alone_night_shift | consecutive_days_exceeded,
+  description text,
+  severity: critical | major | minor,
+  detected_in_roster_period_id FK nullable,
+  detected_at,
+  
+  status: open | resolved | acknowledged | escalated,
+  resolved_by FK nullable,
+  resolved_at nullable,
+  resolution_notes text nullable)
+
+COMPLIANCE CHECKS (run on every roster change + daily):
+
+1. WEEKLY OFF CHECK (AP Shops & Establishments Act):
+   For each staff: scan 7 consecutive days
+   If no OFF day found in any 7-day window:
+   → VIOLATION: weekly_off_missing
+   → Red conflict on roster
+
+2. MAXIMUM HOURS CHECK:
+   Per week (Mon-Sun): sum all working hours
+   If > 48 hours → VIOLATION: max_hours_exceeded
+   If > 9 hours in any single day → flag for OT approval
+
+3. REST PERIOD CHECK:
+   Between any two consecutive working shifts:
+   If gap < minimum_rest_hours (12 hrs):
+   → VIOLATION: insufficient_rest
+
+4. NIGHT SHIFT RESTRICTION:
+   Pregnant staff > 28 weeks scheduled for night shift:
+   → VIOLATION: night_shift_restriction_violation
+   
+   Staff with night_shift_restricted = true:
+   → VIOLATION: night_shift_restriction_violation
+
+5. FEMALE SAFETY CHECK:
+   Night shift where only 1 female staff in isolated area:
+   → WARNING: female_alone_night_shift
+   → Requires security escort protocol documented
+
+6. OT WITHOUT APPROVAL:
+   Hours > threshold without approved extra_duty_request:
+   → VIOLATION: ot_without_approval
+
+COMPLIANCE REPORT (monthly):
+  Per department:
+    Total violations: count + type breakdown
+    Violations resolved: %
+    OT cost: actual vs budget
+    Weekly off compliance: %
+    Rest period compliance: %
+  
+  Report auto-generated on 1st of each month
+  Sent to: HR manager + branch admin + legal/compliance officer
+
+NABH COMPLIANCE INTEGRATION:
+  Minimum staffing met per shift: % (target 100%)
+  Critical departments never unstaffed: % (target 100%)
+  Nurse:patient ratio met per shift: % 
+  On-call response time target met: %
+  
+  All metrics flow to NABH compliance dashboard
+  (when NABH module is built)
+
+---
+
+## STAGE 8: Payroll Integration Feed
+
+DATABASE TABLES:
+
+- payroll_attendance_feed (id, org_id, branch_id,
+  staff_id FK,
+  period_from date, period_to date,
+  generated_at,
+  
+  -- Working time
+  total_scheduled_shifts: int,
+  total_present_shifts: int,
+  total_absent_days: int,
+  total_hours_worked: decimal,
+  
+  -- Shift allowances
+  night_shifts_count: int,
+  night_allowance_total: decimal,
+  weekend_shifts_count: int,
+  weekend_allowance_total: decimal,
+  holiday_shifts_count: int,
+  holiday_allowance_total: decimal,
+  
+  -- Overtime
+  ot_hours_total: decimal,
+  ot_amount_total: decimal,
+  
+  -- On-call
+  oncall_days_count: int,
+  oncall_standing_allowance_total: decimal,
+  oncall_callout_count: int,
+  oncall_callout_allowance_total: decimal,
+  
+  -- Deductions
+  late_deduction_amount: decimal,
+  absent_deduction_amount: decimal,
+  
+  -- Comp off
+  comp_off_earned: decimal,
+  comp_off_consumed: decimal,
+  comp_off_balance: decimal,
+  
+  -- Net
+  gross_additional_earnings: decimal,
+  gross_deductions: decimal,
+  net_roster_component: decimal,
+  
+  -- Status
+  sent_to_payroll: bool,
+  sent_at nullable,
+  payroll_reference_number nullable,
+  status: draft | finalized | sent | processed)
+
+WORKFLOW:
+
+FEED GENERATION (monthly):
+  Runs on payroll_feed_day (configured in roster_config):
+  
+  For each staff in period:
+    Aggregate all roster_assignments + attendance_records
+    Calculate all allowances + deductions
+    
+  Manager review:
+    Shows summary per staff
+    Exceptions highlighted:
+      High OT (>20 hrs): yellow
+      Multiple absences (>3): yellow
+      Any compliance violations: red
+    
+  HR approves payroll feed
+  
+  POST /api/payroll/attendance-feed/submit
+  {period_from, period_to, staff_feeds: [...]}
+  
+  Payroll module receives feed:
+    Adds to base salary calculation
+    Night/weekend/holiday allowances added
+    OT amount added
+    Absent deductions subtracted
+    Generates payslip components
+
+UI:
+- Payroll feed screen:
+  Staff list with all components in columns
+  Total cost row at bottom
+  Export as Excel (for Tally integration)
+  Exceptions panel: staff requiring review
+  Approve + Send button
+
+---
+
+## STAGE 9: Multi-Branch Architecture
+
+BRANCH-LEVEL ISOLATION:
+  All tables have org_id + branch_id
+  Branch staff see ONLY their branch roster
+  Branch roster_admin manages only their branch
+
+CROSS-BRANCH FEATURES:
+  
+  1. Cross-branch staff assignment:
+     Staff with can_cross_branch = true
+     Can be assigned to another branch's roster
+     Appears in both branches' rosters
+     Cost charged to receiving branch
+  
+  2. Central HR view:
+     org_admin + HR_manager role:
+     Sees ALL branch rosters in unified view
+     Can compare staffing levels across branches
+     Identifies branch with surplus → suggest cross-assignment
+  
+  3. Centralized compliance:
+     All compliance violations across all branches
+     In single compliance dashboard
+     org_admin can see branch-wise compliance score
+  
+  4. Centralized payroll feed:
+     All branches' feeds aggregated
+     Sent as single feed to payroll
+     Branch-wise cost center breakdown
+
+MULTI-BRANCH ROSTER DASHBOARD:
+  Branch × Department grid:
+  Shows: published | pending | draft per roster period
+  Staffing adequacy: green (all shifts ≥ optimal) | 
+  amber (some shifts at minimum) | red (some shifts below minimum)
+  Click branch → drill into that branch's roster
+
+---
+
+## STAGE 10: Analytics & Reports
+
+REPORTS TO BUILD:
+
+1. ROSTER SUMMARY REPORT (per dept per period):
+   All staff × all dates grid (printable)
+   Shift codes + totals per staff
+   Colour coded for easy reading
+
+2. INDIVIDUAL DUTY ROSTER (per staff):
+   Personalized roster with only their shifts
+   Calendar format (printable + PDF email)
+   WhatsApp-shareable image format
+
+3. STAFFING ADEQUACY REPORT:
+   Per shift per date: scheduled vs minimum vs optimal
+   Understaffed shifts: list with date + shift + shortfall
+
+4. OVERTIME ANALYSIS REPORT:
+   Per staff: OT hours + OT cost
+   Per department: total OT cost
+   Trend: last 6 months OT comparison
+
+5. ABSENTEEISM REPORT:
+   Per staff: absent days + patterns (Monday absenteeism, etc.)
+   Per department: absenteeism rate
+   Habitual absentees: staff with > X absences in period
+
+6. NIGHT SHIFT FAIRNESS REPORT:
+   Per staff: night shifts last 3 months
+   Standard deviation (fairness measure)
+   Staff with highest and lowest night shift count
+
+7. COMPLIANCE REPORT:
+   Weekly off compliance per dept
+   Rest period compliance per dept
+   Violations list with severity
+
+8. ON-CALL PERFORMANCE REPORT:
+   Per department: callout count + response time distribution
+   Per doctor: response time vs target + breach rate
+
+9. PREFERENCE FULFILLMENT REPORT:
+   Per staff: preferences submitted vs fulfilled
+   Department average: preference satisfaction %
+
+10. PAYROLL COMPONENT SUMMARY:
+    Per period: all allowances + OT + deductions
+    Department-wise cost summary
+
+ANALYTICS DASHBOARD:
+  Real-time KPI cards:
+    Today's attendance rate: X% present
+    Departments with absent staff: list
+    Active replacements being arranged: count
+    On-call callouts today: count
+    Pending handovers: count (alert if any)
+  
+  Charts:
+    Monthly OT trend per department (line chart)
+    Absenteeism rate per department (bar chart)
+    Night shift distribution (fairness visualization)
+    Staffing adequacy over time (heat map: date × dept)
+
+---
+
+## GENERAL TECHNICAL REQUIREMENTS
+
+REAL-TIME FEATURES:
+  WebSocket connections for:
+    Live attendance dashboard (checkins as they happen)
+    Absent alerts (instant push to dept head)
+    On-call callout timer (control panel)
+    Handover completion notifications
+  
+  Socket events:
+    attendance:checkin → update live dashboard
+    attendance:absent_detected → alert panel update
+    oncall:callout_initiated → callout control panel
+    handover:completed → notify incoming nurse
+
+NOTIFICATIONS (per event):
+  Channels: in-app | SMS | WhatsApp | email | push (PWA)
+  
+  Templates (store in notification_templates table):
+    roster_published, shift_reminder, absent_alert,
+    swap_request_received, swap_approved, swap_rejected,
+    oncall_callout, oncall_no_response_escalation,
+    extra_duty_approved, preference_window_open,
+    handover_reminder, compliance_violation_alert,
+    payroll_feed_ready
+  
+  Channel priority per event type:
+    Emergency (absent alert, oncall callout): WhatsApp + SMS + in-app
+    Routine (roster published, reminders): in-app + WhatsApp
+    Reports (payroll feed): email + in-app
+
+BIOMETRIC INTEGRATION:
+  Support for standard biometric APIs:
+    ZKTeco: TCP/IP protocol polling
+    eSSL: REST API
+    Mantra: REST API
+    Generic: configurable webhook endpoint
+  
+  Polling service: runs every 5 minutes
+  GET {biometric_api_endpoint}/punches?since={last_sync}
+  Processes raw punches → attendance_records
+
+STAFF APP (PWA at /roster/staff):
+  Service worker for offline capability
+  Install prompt: "Add to Home Screen"
+  Push notifications: Web Push API
+  GPS location: for field staff check-in
+  Camera: (for future — document upload)
+
+ROSTER EXPORT:
+  Excel: full roster grid exportable
+  PDF: individual duty cards (printable + WhatsApp)
+  CSV: payroll feed export
+  iCal: staff can subscribe to their roster as calendar feed
+    GET /api/roster/staff/{staff_id}/calendar.ics?token={token}
+    Opens in Google Calendar / Outlook / iPhone Calendar
+
+INTEGRATION WITH EXISTING MODULES:
+  
+  → Radiology Module:
+    Radiologist on-call roster → radiology on-call list
+    GET /api/roster/oncall/today/{department: radiology}
+  
+  → Ambulance Module:
+    Driver on-duty status → ambulance dispatch console
+    GET /api/roster/drivers/on-duty
+    Driver shifts → ambulance available crew list
+  
+  → OPD Module (when built):
+    Doctor roster → OPD availability → appointment slots
+    POST /api/opd/doctor-availability/sync
+    {doctor_id, available_dates, shift_times}
+  
+  → Blood Bank Module:
+    Blood bank officer on-duty → blood bank operations gate
+    GET /api/roster/oncall/today/{department: blood_bank}
+  
+  → Leave Module (when built):
+    POST /api/roster/leave/block
+    {staff_id, from_date, to_date, leave_type}
+    → Blocks those dates in future rosters
+  
+  → Payroll Module:
+    POST /api/payroll/attendance-feed/submit
+    {period data with all allowances + deductions}
+  
+  → HR Module (when built):
+    GET /api/hr/staff/{branch_id}/active
+    Returns staff list with employment details
+    → Syncs to staff_roster_profile
+
+DATABASE INDEXES:
+  roster_assignments: (period_id, department_id, assignment_date)
+  roster_assignments: (staff_id, assignment_date)
+  attendance_records: (staff_id, attendance_date)
+  attendance_records: (department_id, attendance_date)
+  shift_swap_requests: (requester_id, status)
+  oncall_rosters: (department_id, oncall_date)
+  biometric_raw_logs: (punch_time, processed)
+
+All amounts: DECIMAL(10,2)
+All timestamps: stored UTC, displayed IST
+Date-only fields: DATE type (no time component)
+Time-only fields: TIME type
+
+Start with Stage 1 (Master Configuration).
+Confirm each stage complete before proceeding to Stage 2.

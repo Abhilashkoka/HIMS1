@@ -23,6 +23,7 @@ import {
   BarChart3,
   Droplets,
   Truck,
+  CalendarDays,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -71,6 +72,7 @@ const MODULE_MAP: Record<string, string> = {
   "/financial-reports": "billing",
   "/blood-bank": "blood_bank",
   "/fleet": "fleet",
+  "/duty-roster": "duty_roster",
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
@@ -89,6 +91,7 @@ const navigation = [
   { name: "Radiology", href: "/radiology", icon: ScanLine },
   { name: "Blood Bank", href: "/blood-bank", icon: Droplets },
   { name: "Fleet & Ambulance", href: "/fleet", icon: Truck },
+  { name: "Duty Roster", href: "/duty-roster", icon: CalendarDays },
   { name: "Doctors", href: "/doctors", icon: UserRound },
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Pharmacy", href: "/pharmacy", icon: Pill },

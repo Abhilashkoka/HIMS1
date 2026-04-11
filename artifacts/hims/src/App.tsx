@@ -34,6 +34,7 @@ import Mobile from "@/pages/Mobile";
 import FinancialReports from "@/pages/FinancialReports";
 import BloodBank from "@/pages/BloodBank";
 import Fleet from "@/pages/Fleet";
+import DutyRoster from "@/pages/DutyRoster";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -90,6 +91,7 @@ function ProtectedRoutes() {
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />
             <Route path="/fleet" component={Fleet} />
+            <Route path="/duty-roster" component={DutyRoster} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />

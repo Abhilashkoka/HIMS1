@@ -148,6 +148,7 @@ export const WRITE_ROLES: Record<string, string[]> = {
   fleet_analytics: ["org_admin", "super_admin", "branch_admin", "fleet_manager"],
   radiology: ["org_admin", "super_admin", "branch_admin", "radiology_admin", "radiology_technician", "doctor"],
   radiology_admin: ["org_admin", "super_admin", "branch_admin", "radiology_admin"],
+  duty_roster: ["org_admin", "super_admin", "branch_admin", "branch_manager", "fleet_manager"],
 };
 
 export function requireWriteRole(module: string) {

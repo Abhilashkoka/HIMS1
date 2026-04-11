@@ -61,6 +61,7 @@ import healthCheckupBillingRouter from "./health-checkup-billing";
 import financialReportsRouter from "./financial-reports";
 import bloodBankRouter from "./blood-bank";
 import fleetRouter from "./fleet";
+import rosterRouter from "./roster";
 
 const router: IRouter = Router();
 
@@ -126,5 +127,6 @@ router.use(healthCheckupBillingRouter);
 router.use(financialReportsRouter);
 router.use(bloodBankRouter);
 router.use(fleetRouter);
+router.use(rosterRouter);
 
 export default router;
