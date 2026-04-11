@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from "react";
-import OPDAppointments from "./OPDAppointments";
 import OPDVisits from "./OPDVisits";
 import OPDDashboard from "./OPDDashboard";
 
@@ -14,7 +13,7 @@ const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "appointments" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
+type MainTab = "dashboard" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
 
 interface PatientForm {
   first_name: string; last_name: string; date_of_birth: string; gender: string; phone: string;
@@ -77,7 +76,6 @@ export default function OPDModule() {
   const tabs: { id: MainTab; label: string; group?: string }[] = [
     { id: "dashboard", label: "Dashboard" },
     { id: "registration", label: "Registration" },
-    { id: "appointments", label: "Appointments" },
     { id: "visits", label: "Visits" },
     { id: "patient-list", label: "Directory" },
     { id: "duplicates", label: "Duplicates" },
@@ -93,7 +91,7 @@ export default function OPDModule() {
     <div className="min-h-screen bg-gray-50">
       <div className="border-b bg-white px-6 py-4">
         <h1 className="text-xl font-semibold text-gray-900 tracking-tight">OPD Module</h1>
-        <p className="text-sm text-gray-500 mt-1">Patient Master, Registration, Appointments & Visits</p>
+        <p className="text-sm text-gray-500 mt-1">Patient Master, Registration & Visits</p>
       </div>
 
       <div className="border-b bg-white px-6 overflow-x-auto">
@@ -133,9 +131,6 @@ export default function OPDModule() {
             onSearch={loadPatients}
             loading={loading}
           />
-        )}
-        {mainTab === "appointments" && (
-          <OPDAppointments />
         )}
         {mainTab === "visits" && (
           <OPDVisits />

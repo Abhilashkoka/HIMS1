@@ -35,6 +35,7 @@ import BloodBank from "@/pages/BloodBank";
 import Fleet from "@/pages/Fleet";
 import DutyRoster from "@/pages/DutyRoster";
 import OPDModule from "@/pages/OPDModule";
+import OPDAppointments from "@/pages/OPDAppointments";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,6 +85,7 @@ function ProtectedRoutes() {
             <Route path="/ipd/admissions" component={IpdModule} />
             <Route path="/ipd/advance-deposits" component={IpdAdvanceDeposits} />
             <Route path="/operation-theater" component={OperationTheater} />
+            <Route path="/book-appointments" component={OPDAppointments} />
             <Route path="/inventory" component={Inventory} />
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
