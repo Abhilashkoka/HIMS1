@@ -6,3 +6,9 @@ id = "lEE9gWGonA1vPNJfL97mA"
 uri = "file://HIMS_Inventory_Module_Features.docx"
 type = "word_document"
 title = "HIMS Inventory Module - Feature List & Workflow"
+
+[[outputs]]
+id = "YadKRGmlrH6PZXET_efW-"
+uri = "file://HIMS_Master_Data_Items.xlsx"
+type = "table"
+title = "HIMS Master Data Items - All Sidebar Modules"

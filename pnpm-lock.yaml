@@ -160,6 +160,9 @@ importers:
       docx:
         specifier: ^9.6.1
         version: 9.6.1
+      xlsx:
+        specifier: ^0.18.5
+        version: 0.18.5
     devDependencies:
       prettier:
         specifier: ^3.8.1
