@@ -176,7 +176,36 @@ router.post("/billing/engine/bills", async (req, res): Promise<void> => {
       ) RETURNING *
     `);
 
-    res.status(201).json(result.rows[0]);
+    const createdBill = result.rows[0] as any;
+
+    if (visitId && !isDraft) {
+      try {
+        const existingItems = await db.execute(sql`
+          SELECT COUNT(*) as cnt FROM opd_billing_items WHERE visit_id = ${visitId} AND status NOT IN ('cancelled','waived')
+        `);
+        const hasExisting = parseInt((existingItems.rows[0] as any).cnt) > 0;
+        if (!hasExisting) {
+          for (const item of processedItems) {
+            await db.execute(sql`
+              INSERT INTO opd_billing_items (visit_id, item_name, item_type, quantity, unit_price, net_amount, status, created_by)
+              VALUES (${visitId}, ${item.serviceName}, ${'service'}, ${item.quantity}, ${String(item.unitRate)}, ${String(item.netAmount)}, ${'pending'}, ${req.user?.userId || null})
+            `);
+          }
+        }
+        const billedRes = await db.execute(sql`
+          SELECT COALESCE(SUM(net_amount), 0) as total_billed
+          FROM opd_billing_items WHERE visit_id = ${visitId} AND status NOT IN ('cancelled','waived')
+        `);
+        const totalBilled = parseFloat((billedRes.rows[0] as any).total_billed);
+        await db.execute(sql`
+          UPDATE opd_visits SET total_billed = ${String(totalBilled)}, updated_at = NOW() WHERE id = ${visitId}
+        `);
+      } catch (syncErr: any) {
+        console.error("[Billing->OPD sync] Error syncing billing items to OPD visit:", syncErr.message);
+      }
+    }
+
+    res.status(201).json(createdBill);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -493,6 +522,51 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
         last_updated_at = NOW()
       WHERE id = ${billId}
     `);
+
+    if (bill.visit_id) {
+      try {
+        for (const p of payments) {
+          const pAmount = Number(p.amount) || 0;
+          if (pAmount <= 0) continue;
+          const mode = p.paymentMode || "cash";
+          const opdReceiptNum = `BIL-${receipts.length > 0 ? (receipts[0] as any).receipt_number : 'N/A'}`;
+          await db.execute(sql`
+            INSERT INTO opd_visit_payments (visit_id, payment_mode, amount, reference_number, receipt_number, received_by, notes)
+            VALUES (${bill.visit_id}, ${mode}, ${String(pAmount)}, ${p.paymentReference || null}, ${opdReceiptNum}, ${req.user?.userId || null}, ${'Payment via Billing Module'})
+          `);
+        }
+
+        const billedRes = await db.execute(sql`
+          SELECT COALESCE(SUM(net_amount), 0) as total_billed
+          FROM opd_billing_items WHERE visit_id = ${bill.visit_id} AND status NOT IN ('cancelled','waived')
+        `);
+        const paidRes = await db.execute(sql`
+          SELECT COALESCE(SUM(amount), 0) as total_paid FROM opd_visit_payments WHERE visit_id = ${bill.visit_id}
+        `);
+        const totalBilled = parseFloat((billedRes.rows[0] as any).total_billed);
+        const totalOpdPaid = parseFloat((paidRes.rows[0] as any).total_paid);
+        const billingStatus = totalOpdPaid >= totalBilled && totalBilled > 0 ? "paid" : totalOpdPaid > 0 ? "partial" : "unpaid";
+
+        await db.execute(sql`
+          UPDATE opd_visits SET
+            total_paid = ${String(totalOpdPaid)},
+            billing_status = ${billingStatus},
+            updated_at = NOW()
+          WHERE id = ${bill.visit_id}
+        `);
+
+        if (billingStatus === "paid") {
+          const visitRes = await db.execute(sql`SELECT visit_status FROM opd_visits WHERE id = ${bill.visit_id}`);
+          if (visitRes.rows.length && (visitRes.rows[0] as any).visit_status === "registered_unpaid") {
+            await db.execute(sql`
+              UPDATE opd_visits SET visit_status = 'registered_paid', updated_at = NOW() WHERE id = ${bill.visit_id}
+            `);
+          }
+        }
+      } catch (syncErr: any) {
+        console.error("[Billing->OPD sync] Error syncing payment to OPD visit:", syncErr.message);
+      }
+    }
 
     res.status(201).json({
       receipts,
