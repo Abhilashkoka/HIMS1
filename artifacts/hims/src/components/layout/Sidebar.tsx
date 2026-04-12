@@ -125,16 +125,16 @@ export function Sidebar() {
   });
 
   return (
-    <div className="flex h-full w-64 flex-col bg-sidebar">
+    <div className="flex h-full w-64 flex-col bg-sidebar" style={{ border: 'none', outline: 'none', boxShadow: 'none' }}>
       <div className="flex h-16 shrink-0 items-center px-6 border-b border-sidebar-border">
         <Activity className="h-6 w-6 text-primary mr-2" />
         <span className="text-lg font-semibold text-sidebar-foreground">
           MedCore HIMS
         </span>
       </div>
-      <div className="flex-1 overflow-hidden pt-4 pb-4">
-        <div className="h-full overflow-y-auto pr-[50px] mr-[-50px]">
-        <nav className="flex-1 space-y-1 px-4 pr-4">
+      <div className="flex-1 pt-4 pb-4" style={{ overflow: 'hidden' }}>
+        <div className="h-full scrollbar-hide" style={{ overflowY: 'auto' }}>
+        <nav className="flex-1 space-y-1 px-4">
           {visibleNav.map((item) => (
             <Link
               key={item.name}
