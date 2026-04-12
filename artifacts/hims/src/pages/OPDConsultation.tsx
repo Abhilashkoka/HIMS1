@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -32,6 +32,8 @@ const emptyForm: ConsultationForm = {
 const emptyRx: Prescription = { drug_name: "", dosage: "", frequency: "BD", duration: "5 days", route: "oral", instructions: "" };
 const emptyInv: Investigation = { test_name: "", urgency: "routine", notes: "" };
 
+const SpeechRecognitionAPI = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
 export default function OPDConsultation({ visitId, visitStatus, patientName, onConsultationSaved }: ConsultationProps) {
   const [form, setForm] = useState<ConsultationForm>(emptyForm);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
@@ -44,8 +46,173 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const [asrText, setAsrText] = useState("");
   const [asrLoading, setAsrLoading] = useState(false);
   const [activeSection, setActiveSection] = useState<"soap" | "rx" | "inv">("soap");
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingDuration, setRecordingDuration] = useState(0);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const recognitionRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const finalTranscriptRef = useRef("");
+  const isRecordingRef = useRef(false);
 
   const canEdit = ["nurse_assessed", "in_consultation"].includes(visitStatus);
+
+  const startRecording = useCallback(() => {
+    if (!SpeechRecognitionAPI) {
+      setMessage({ type: "error", text: "Speech recognition is not supported in this browser. Please use Chrome or Edge." });
+      setTimeout(() => setMessage(null), 4000);
+      return;
+    }
+    const recognition = new SpeechRecognitionAPI();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-IN";
+    recognition.maxAlternatives = 1;
+
+    finalTranscriptRef.current = asrText ? asrText + " " : "";
+
+    recognition.onresult = (event: any) => {
+      let interim = "";
+      let finalChunk = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalChunk += t + " ";
+        } else {
+          interim += t;
+        }
+      }
+      if (finalChunk) {
+        finalTranscriptRef.current += finalChunk;
+        setAsrText(finalTranscriptRef.current.trim());
+      }
+      setInterimTranscript(interim);
+    };
+
+    recognition.onerror = (event: any) => {
+      if (event.error !== "no-speech" && event.error !== "aborted") {
+        setMessage({ type: "error", text: `Recording error: ${event.error}` });
+        setTimeout(() => setMessage(null), 4000);
+      }
+    };
+
+    recognition.onend = () => {
+      if (isRecordingRef.current) {
+        try { recognition.start(); } catch {}
+      }
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+    isRecordingRef.current = true;
+    setIsRecording(true);
+    setRecordingDuration(0);
+    setInterimTranscript("");
+    timerRef.current = setInterval(() => {
+      setRecordingDuration(prev => prev + 1);
+    }, 1000);
+  }, [asrText, isRecording]);
+
+  const runAiSummarizeRef = useRef<(transcript: string) => Promise<void>>();
+
+  runAiSummarizeRef.current = async (transcript: string) => {
+    if (!transcript.trim()) return;
+    setAsrLoading(true);
+    try {
+      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({
+          ...form, prescriptions, investigations_ordered: investigations,
+          diagnosis_codes: diagnosisCodes, asr_transcript: transcript,
+        }),
+      });
+      if (r.ok) setExisting(true);
+
+      const sr = await fetch(`${API}/api/opd/medasr/summarize`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({ transcript, patient_context: patientName }),
+      });
+      if (sr.ok) {
+        const data = await sr.json();
+        setForm(prev => ({
+          ...prev,
+          subjective: data.subjective || prev.subjective,
+          objective: data.objective || prev.objective,
+          assessment: data.assessment || prev.assessment,
+          plan: data.plan || prev.plan,
+          follow_up_date: data.follow_up_date || prev.follow_up_date,
+          follow_up_notes: data.follow_up_notes || prev.follow_up_notes,
+        }));
+        if (data.diagnosis_codes?.length) setDiagnosisCodes(data.diagnosis_codes);
+        if (data.prescriptions?.length) {
+          const validRx = data.prescriptions
+            .filter((rx: any) => rx.drug_name)
+            .map((rx: any) => ({
+              drug_name: rx.drug_name || "",
+              dosage: rx.dosage || "",
+              frequency: ["OD", "BD", "TDS", "QID", "SOS", "STAT", "HS"].includes(rx.frequency) ? rx.frequency : "BD",
+              duration: rx.duration || "5 days",
+              route: ["oral", "iv", "im", "sc", "topical", "inhaled"].includes(rx.route) ? rx.route : "oral",
+              instructions: rx.instructions || "",
+            }));
+          if (validRx.length) setPrescriptions(validRx);
+        }
+        if (data.investigations?.length) {
+          const validInv = data.investigations
+            .filter((inv: any) => inv.test_name)
+            .map((inv: any) => ({
+              test_name: inv.test_name || "",
+              urgency: ["routine", "urgent", "stat"].includes(inv.urgency) ? inv.urgency : "routine",
+              notes: inv.notes || "",
+            }));
+          if (validInv.length) setInvestigations(validInv);
+        }
+        const parts = [];
+        if (data.subjective || data.objective || data.assessment || data.plan) parts.push("SOAP notes");
+        if (data.prescriptions?.length) parts.push(`${data.prescriptions.length} prescription(s)`);
+        if (data.investigations?.length) parts.push(`${data.investigations.length} investigation(s)`);
+        if (data.diagnosis_codes?.length) parts.push("diagnosis codes");
+        setMessage({ type: "success", text: `AI auto-filled: ${parts.join(", ")}` });
+      } else {
+        setMessage({ type: "error", text: "AI summarization unavailable" });
+      }
+    } catch { setMessage({ type: "error", text: "AI service not reachable" }); }
+    finally { setAsrLoading(false); setTimeout(() => setMessage(null), 5000); }
+  };
+
+  const stopRecording = useCallback(async () => {
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.onend = null;
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setInterimTranscript("");
+    const finalText = finalTranscriptRef.current.trim();
+    if (finalText) {
+      setAsrText(finalText);
+      setActiveSection("soap");
+      setMessage({ type: "success", text: "Recording stopped. Processing with AI..." });
+      setTimeout(() => setMessage(null), 2000);
+      if (runAiSummarizeRef.current) await runAiSummarizeRef.current(finalText);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      }
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, []);
+
+  const formatDuration = (s: number) => `${Math.floor(s / 60).toString().padStart(2, "0")}:${(s % 60).toString().padStart(2, "0")}`;
 
   useEffect(() => { loadConsultation(); }, [visitId]);
 
@@ -112,40 +279,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
     finally { setTimeout(() => setMessage(null), 4000); }
   };
 
-  const handleAsrSummarize = async () => {
-    if (!asrText.trim()) return;
-    setAsrLoading(true);
-    try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation`, {
-        method: "POST", headers: headers(),
-        body: JSON.stringify({
-          ...form, prescriptions, investigations_ordered: investigations,
-          diagnosis_codes: diagnosisCodes, asr_transcript: asrText,
-        }),
-      });
-      if (r.ok) setExisting(true);
-
-      const sr = await fetch(`${API}/api/opd/medasr/summarize`, {
-        method: "POST", headers: headers(),
-        body: JSON.stringify({ transcript: asrText, patient_context: patientName }),
-      });
-      if (sr.ok) {
-        const data = await sr.json();
-        setForm(prev => ({
-          ...prev,
-          subjective: data.subjective || prev.subjective,
-          objective: data.objective || prev.objective,
-          assessment: data.assessment || prev.assessment,
-          plan: data.plan || prev.plan,
-        }));
-        if (data.diagnosis_codes?.length) setDiagnosisCodes(data.diagnosis_codes);
-        setMessage({ type: "success", text: "AI summary applied to SOAP fields" });
-      } else {
-        setMessage({ type: "error", text: "AI summarization unavailable" });
-      }
-    } catch { setMessage({ type: "error", text: "AI service not reachable" }); }
-    finally { setAsrLoading(false); setTimeout(() => setMessage(null), 4000); }
-  };
+  const handleAsrSummarize = () => { if (runAiSummarizeRef.current) runAiSummarizeRef.current(asrText); };
 
   const set = (field: keyof ConsultationForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(prev => ({ ...prev, [field]: e.target.value }));
@@ -164,6 +298,61 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
 
   return (
     <div className="bg-white border rounded-lg p-5">
+      {canEdit && (
+        <div className={`mb-4 rounded-lg border-2 p-4 ${isRecording ? "border-red-300 bg-red-50" : "border-dashed border-gray-200 bg-gray-50"}`}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              {!isRecording ? (
+                <button onClick={startRecording}
+                  className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
+                  </svg>
+                  Start Recording
+                </button>
+              ) : (
+                <button onClick={stopRecording}
+                  className="flex items-center gap-2 px-5 py-2.5 bg-gray-800 text-white rounded-lg text-sm font-medium hover:bg-gray-900 transition-colors shadow-sm">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="6" y="6" width="12" height="12" rx="2"/>
+                  </svg>
+                  Stop & Process
+                </button>
+              )}
+              <div className="text-sm text-gray-600">
+                {!isRecording ? (
+                  <span>Record consultation dictation or doctor-patient discussion</span>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-block w-2 h-2 bg-red-500 rounded-full animate-pulse" />
+                    <span className="font-medium text-red-700">Recording {formatDuration(recordingDuration)}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+            {isRecording && (
+              <span className="text-xs text-gray-500">Speak clearly near the microphone</span>
+            )}
+          </div>
+          {isRecording && interimTranscript && (
+            <div className="mt-3 px-3 py-2 bg-white/80 rounded border border-gray-200 text-sm text-gray-500 italic">
+              {interimTranscript}
+            </div>
+          )}
+          {asrLoading && (
+            <div className="mt-3 flex items-center gap-2 text-sm text-purple-700">
+              <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+              </svg>
+              AI is analyzing transcript and auto-filling SOAP notes, prescriptions, and investigations...
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex items-center justify-between mb-4">
         <h4 className="font-semibold text-gray-900">Doctor Consultation</h4>
         <div className="flex items-center gap-2">

@@ -12,6 +12,21 @@ class TranscribeResponse(BaseModel):
     duration_seconds: float
 
 
+class PrescriptionItem(BaseModel):
+    drug_name: str
+    dosage: str
+    frequency: str
+    duration: str
+    route: str
+    instructions: str
+
+
+class InvestigationItem(BaseModel):
+    test_name: str
+    urgency: str
+    notes: str
+
+
 class SOAPSummary(BaseModel):
     subjective: str
     objective: str
@@ -19,6 +34,10 @@ class SOAPSummary(BaseModel):
     plan: str
     diagnosis_codes: list
     medications_mentioned: list
+    prescriptions: list = []
+    investigations: list = []
+    follow_up_date: str = ""
+    follow_up_notes: str = ""
 
 
 class SummarizeRequest(BaseModel):
@@ -58,7 +77,7 @@ async def summarize_consultation(req: SummarizeRequest):
         from app.config import OPENAI_BASE_URL, OPENAI_API_KEY
         if OPENAI_BASE_URL and OPENAI_API_KEY:
             import httpx
-            prompt = f"""You are a medical documentation assistant. Given the following doctor-patient consultation transcript, extract a structured SOAP note.
+            prompt = f"""You are a medical documentation assistant. Given the following doctor-patient consultation transcript, extract a structured SOAP note with prescriptions and investigations.
 
 Transcript:
 {transcript}
@@ -72,8 +91,29 @@ Respond in JSON format:
   "assessment": "diagnosis or differential diagnosis",
   "plan": "treatment plan, medications, follow-up",
   "diagnosis_codes": ["ICD-10 codes if identifiable"],
-  "medications_mentioned": ["medication names mentioned"]
-}}"""
+  "medications_mentioned": ["medication names mentioned"],
+  "prescriptions": [
+    {{
+      "drug_name": "medication name",
+      "dosage": "e.g. 500mg",
+      "frequency": "OD|BD|TDS|QID|SOS|STAT|HS",
+      "duration": "e.g. 5 days",
+      "route": "oral|iv|im|sc|topical|inhaled",
+      "instructions": "e.g. after meals"
+    }}
+  ],
+  "investigations": [
+    {{
+      "test_name": "e.g. CBC, X-Ray Chest",
+      "urgency": "routine|urgent|stat",
+      "notes": "any specific instructions"
+    }}
+  ],
+  "follow_up_date": "YYYY-MM-DD if mentioned, empty string otherwise",
+  "follow_up_notes": "follow-up instructions if mentioned"
+}}
+
+Extract all medications mentioned as structured prescriptions. Use standard medical abbreviations for frequency (OD=once daily, BD=twice, TDS=thrice, QID=four times, SOS=as needed, STAT=immediately, HS=bedtime). Default route to "oral" if not specified. Extract any lab tests or imaging mentioned as investigations."""
 
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(
@@ -97,6 +137,10 @@ Respond in JSON format:
                         plan=parsed.get("plan", ""),
                         diagnosis_codes=parsed.get("diagnosis_codes", []),
                         medications_mentioned=parsed.get("medications_mentioned", []),
+                        prescriptions=parsed.get("prescriptions", []),
+                        investigations=parsed.get("investigations", []),
+                        follow_up_date=parsed.get("follow_up_date", ""),
+                        follow_up_notes=parsed.get("follow_up_notes", ""),
                     )
     except Exception as e:
         import logging
