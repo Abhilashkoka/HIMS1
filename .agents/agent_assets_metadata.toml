@@ -12,3 +12,9 @@ id = "YadKRGmlrH6PZXET_efW-"
 uri = "file://HIMS_Master_Data_Items.xlsx"
 type = "table"
 title = "HIMS Master Data Items - All Sidebar Modules"
+
+[[outputs]]
+id = "hryHxD_iIs9Npv7Kmeei_"
+uri = "file://HIMS_Module_Workflows.xlsx"
+type = "table"
+title = "HIMS Module Workflows & Dependencies"
