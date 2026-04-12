@@ -1667,11 +1667,93 @@ function BillCreation() {
   const [concessionReason, setConcessionReason] = useState("");
   const [showPayment, setShowPayment] = useState(false);
   const [createdBill, setCreatedBill] = useState<any>(null);
+  const [patientContext, setPatientContext] = useState<any>(null);
+
+  const patientIdRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!selectedPatient) {
+      setPatientContext(null);
+      setSelectedDoctor(null);
+      setDoctorSearch("");
+      patientIdRef.current = null;
+      return;
+    }
+    const pid = selectedPatient.id;
+    patientIdRef.current = pid;
+    setSelectedDoctor(null);
+    setDoctorSearch("");
+    setPatientContext(null);
+
+    const today = new Date().toISOString().slice(0, 10);
+    (async () => {
+      try {
+        const [visits, appointments] = await Promise.all([
+          apiFetch(`/opd/visits?patient_id=${pid}&date=${today}`),
+          apiFetch(`/opd/appointments?patient_id=${pid}&date=${today}`),
+        ]);
+        if (patientIdRef.current !== pid) return;
+
+        const activeVisit = (visits || []).find((v: any) =>
+          v.visit_status === "registered_unpaid" || v.visit_status === "registered_paid"
+        ) || (visits || [])[0];
+        const activeAppt = (appointments || []).find((a: any) =>
+          a.status === "booked" || a.status === "confirmed" || a.status === "checked_in"
+        ) || (appointments || [])[0];
+
+        const ctx: any = { visits: visits || [], appointments: appointments || [] };
+
+        if (activeVisit) {
+          ctx.visitId = activeVisit.id;
+          ctx.visitStatus = activeVisit.visit_status;
+          ctx.doctorId = activeVisit.doctor_id;
+          ctx.doctorName = activeVisit.doctor_name;
+        }
+        if (activeAppt) {
+          ctx.appointmentId = activeAppt.id;
+          ctx.appointmentNumber = activeAppt.appointment_number;
+          ctx.tokenNumber = activeAppt.token_number;
+          if (!ctx.doctorId) {
+            ctx.doctorId = activeAppt.doctor_id;
+            ctx.doctorName = `${activeAppt.doctor_first_name || ""} ${activeAppt.doctor_last_name || ""}`.trim();
+          }
+          ctx.specialization = activeAppt.specialization;
+          ctx.departmentName = activeAppt.department_name;
+        }
+
+        if (patientIdRef.current !== pid) return;
+        setPatientContext(ctx);
+
+        if (ctx.doctorId && (doctors as any[]).length > 0) {
+          const matchedDoctor = (doctors as any[]).find((d: any) => d.id === ctx.doctorId);
+          if (matchedDoctor) {
+            setSelectedDoctor(matchedDoctor);
+            setDoctorSearch("");
+          }
+        }
+        if (ctx.visitStatus === "registered_unpaid" || ctx.visitStatus === "registered_paid") {
+          setBillType("OPD_consultation");
+        }
+      } catch (e) {
+        if (patientIdRef.current === pid) setPatientContext(null);
+      }
+    })();
+  }, [selectedPatient]);
 
   const { data: doctors = [] } = useQuery({
     queryKey: ["doctors-list"],
     queryFn: () => apiFetch("/doctors"),
   });
+
+  useEffect(() => {
+    if (patientContext?.doctorId && !selectedDoctor && (doctors as any[]).length > 0) {
+      const matchedDoctor = (doctors as any[]).find((d: any) => d.id === patientContext.doctorId);
+      if (matchedDoctor) {
+        setSelectedDoctor(matchedDoctor);
+        setDoctorSearch("");
+      }
+    }
+  }, [doctors, patientContext, selectedDoctor]);
 
   const filteredDoctors = (doctors as any[]).filter((d: any) => {
     if (d.isAvailable === false) return false;
@@ -1823,6 +1905,7 @@ function BillCreation() {
     createMutation.mutate({
       patientId: selectedPatient.id,
       doctorId: selectedDoctor?.id || null,
+      visitId: patientContext?.visitId || null,
       billType,
       patientCategory,
       items: lineItems.map((item) => ({
@@ -1855,7 +1938,7 @@ function BillCreation() {
                     <div className="flex items-center gap-2 border rounded px-3 py-2">
                       <span className="font-medium">{selectedPatient.firstName} {selectedPatient.lastName}</span>
                       <Badge variant="outline" className="text-xs">{selectedPatient.mrn}</Badge>
-                      <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelectedPatient(null)}>
+                      <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { setSelectedPatient(null); setSelectedDoctor(null); setDoctorSearch(""); setPatientContext(null); setLineItems(prev => prev.filter(i => !i.isAutoConsultation)); }}>
                         <X className="h-3.5 w-3.5" />
                       </Button>
                     </div>
@@ -1948,6 +2031,32 @@ function BillCreation() {
                   </div>
                 </div>
               </div>
+
+              {patientContext && (patientContext.visitId || patientContext.appointmentId) && (
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                  <p className="text-xs font-semibold text-blue-800 mb-1">Auto-populated from today's records</p>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-blue-700">
+                    {patientContext.appointmentNumber && (
+                      <span>Appointment: <strong>{patientContext.appointmentNumber}</strong></span>
+                    )}
+                    {patientContext.tokenNumber && (
+                      <span>Token: <strong>{patientContext.tokenNumber}</strong></span>
+                    )}
+                    {patientContext.doctorName && (
+                      <span>Doctor: <strong>{patientContext.doctorName}</strong></span>
+                    )}
+                    {patientContext.specialization && (
+                      <span>Specialization: <strong>{patientContext.specialization}</strong></span>
+                    )}
+                    {patientContext.departmentName && (
+                      <span>Department: <strong>{patientContext.departmentName}</strong></span>
+                    )}
+                    {patientContext.visitStatus && (
+                      <span>Visit Status: <strong>{patientContext.visitStatus.replace(/_/g, " ")}</strong></span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <Label>Add Services</Label>
