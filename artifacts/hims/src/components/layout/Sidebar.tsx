@@ -132,7 +132,7 @@ export function Sidebar() {
           MedCore HIMS
         </span>
       </div>
-      <div className="flex flex-1 flex-col overflow-y-auto pt-4 pb-4 scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+      <div className="flex flex-1 flex-col overflow-y-auto pt-4 pb-4 scrollbar-hide">
         <nav className="flex-1 space-y-1 px-4">
           {visibleNav.map((item) => (
             <Link
