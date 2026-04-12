@@ -1995,8 +1995,6 @@ function OrderDashboard() {
   const [total, setTotal] = useState(0);
   const [filters, setFilters] = useState({ status: "all", source: "all", urgency: "all", date: "" });
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
-  const [paymentModal, setPaymentModal] = useState<any>(null);
-  const [payForm, setPayForm] = useState({ amount: "", payment_mode: "cash", payment_reference: "" });
   const [loading, setLoading] = useState(false);
 
   const loadStats = useCallback(async () => {
@@ -2018,17 +2016,6 @@ function OrderDashboard() {
   }, [filters]);
 
   useEffect(() => { loadStats(); loadOrders(); }, [loadStats, loadOrders]);
-
-  const collectPayment = async () => {
-    if (!paymentModal) return;
-    try {
-      await apiFetch(`/radiology/orders/${paymentModal.id}/collect-payment`, {
-        method: "POST", body: JSON.stringify(payForm)
-      });
-      setPaymentModal(null); setPayForm({ amount: "", payment_mode: "cash", payment_reference: "" });
-      loadOrders(); loadStats();
-    } catch {}
-  };
 
   const updateStatus = async (id: number, status: string) => {
     try {
@@ -2133,7 +2120,7 @@ function OrderDashboard() {
                       <td className="p-2"><Badge variant={o.payment_status === "paid" ? "default" : "outline"} className="text-xs">{o.payment_status}</Badge></td>
                       <td className="p-2">
                         <div className="flex gap-1">
-                          {o.status === "payment_pending" && <Button size="sm" variant="outline" className="text-xs h-7" onClick={e => { e.stopPropagation(); setPaymentModal(o); setPayForm(f => ({ ...f, amount: o.base_price || "" })); }}>Collect</Button>}
+                          {o.status === "payment_pending" && <a href="/billing" onClick={e => e.stopPropagation()}><Button size="sm" variant="outline" className="text-xs h-7">Go to Billing</Button></a>}
                           {o.status === "awaiting_radiologist_approval" && (
                             <>
                               <Button size="sm" variant="outline" className="text-xs h-7 text-green-700" onClick={e => { e.stopPropagation(); approveOrder(o.id, "approve"); }}>Approve</Button>
@@ -2179,33 +2166,6 @@ function OrderDashboard() {
         </Card>
       )}
 
-      {paymentModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center" onClick={() => setPaymentModal(null)}>
-          <Card className="w-[400px]" onClick={e => e.stopPropagation()}>
-            <CardHeader><CardTitle className="text-base">Collect Payment - Radiology Reception</CardTitle></CardHeader>
-            <CardContent className="space-y-3">
-              <p className="text-sm">Patient: <strong>{paymentModal.first_name} {paymentModal.last_name}</strong></p>
-              <p className="text-sm">Investigation: {paymentModal.inv_name || paymentModal.investigation_name}</p>
-              <div><Label className="text-xs">Amount</Label><Input type="number" value={payForm.amount} onChange={e => setPayForm(f => ({ ...f, amount: e.target.value }))} /></div>
-              <div><Label className="text-xs">Payment Mode</Label>
-                <Select value={payForm.payment_mode} onValueChange={v => setPayForm(f => ({ ...f, payment_mode: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="upi">UPI</SelectItem>
-                    <SelectItem value="card">Card</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div><Label className="text-xs">Reference #</Label><Input value={payForm.payment_reference} onChange={e => setPayForm(f => ({ ...f, payment_reference: e.target.value }))} /></div>
-              <div className="flex gap-2 pt-2">
-                <Button className="flex-1" onClick={collectPayment}>Confirm Payment</Button>
-                <Button variant="outline" onClick={() => setPaymentModal(null)}>Cancel</Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }
@@ -4759,16 +4719,6 @@ function RadiologyBilling() {
     } catch (e: any) { alert(e.message); }
   };
 
-  const collectPayment = async () => {
-    if (!paymentForm.order_id || !paymentForm.amount || paymentForm.payment_mode === "none_sel") {
-      alert("Order ID, amount, and payment mode required."); return;
-    }
-    try {
-      const data = await apiFetch("/radiology/billing/walkin/collect-payment", { method: "POST", body: JSON.stringify(paymentForm) });
-      setPaymentResult(data);
-    } catch (e: any) { alert(e.message); }
-  };
-
   const postCorporate = async () => {
     if (!corpForm.order_id || !corpForm.amount) { alert("Order ID and amount required."); return; }
     try {
@@ -4821,27 +4771,13 @@ function RadiologyBilling() {
 
         <TabsContent value="walkin-pay" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Collect Walk-in Payment</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Walk-in Payment</CardTitle></CardHeader>
             <CardContent className="space-y-3">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div><Label className="text-xs">Order ID *</Label><Input value={paymentForm.order_id} onChange={e => setPaymentForm({...paymentForm, order_id: e.target.value})} /></div>
-                <div><Label className="text-xs">Patient ID *</Label><Input value={paymentForm.patient_id} onChange={e => setPaymentForm({...paymentForm, patient_id: e.target.value})} /></div>
-                <div><Label className="text-xs">Amount (INR) *</Label><Input type="number" value={paymentForm.amount} onChange={e => setPaymentForm({...paymentForm, amount: e.target.value})} /></div>
-                <div><Label className="text-xs">Payment Mode *</Label>
-                  <Select value={paymentForm.payment_mode} onValueChange={v => setPaymentForm({...paymentForm, payment_mode: v})}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none_sel">Select</SelectItem>
-                      <SelectItem value="cash">Cash</SelectItem>
-                      <SelectItem value="upi">UPI</SelectItem>
-                      <SelectItem value="card">Card</SelectItem>
-                      <SelectItem value="online">Online</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                <p className="text-sm text-amber-800 font-medium">All payments must be collected through the Billing module.</p>
+                <p className="text-xs text-amber-700 mt-1">Direct walk-in patients to the billing counter for payment processing.</p>
+                <a href="/billing" className="mt-3 inline-block px-4 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700">Go to Billing Module</a>
               </div>
-              <div><Label className="text-xs">Payment Reference</Label><Input value={paymentForm.payment_reference} onChange={e => setPaymentForm({...paymentForm, payment_reference: e.target.value})} placeholder="Transaction ID / Reference" /></div>
-              <Button onClick={collectPayment}><DollarSign className="w-4 h-4 mr-1" />Collect Payment</Button>
             </CardContent>
           </Card>
           {paymentResult && (

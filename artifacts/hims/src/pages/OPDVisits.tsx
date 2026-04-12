@@ -78,7 +78,6 @@ function WorkflowProgress({ status }: { status: string }) {
       {WORKFLOW_STEPS.map((step, idx) => {
         const isCompleted = idx < effectiveIdx;
         const isCurrent = idx === effectiveIdx;
-        const isPending = idx > effectiveIdx;
         return (
           <div key={step.key} className="flex items-center flex-1">
             <div className="flex flex-col items-center flex-1">
@@ -103,6 +102,27 @@ function WorkflowProgress({ status }: { status: string }) {
   );
 }
 
+function GoToBillingBanner({ due, compact }: { due: number; compact?: boolean }) {
+  return (
+    <a href="/billing" className={`block ${compact ? "" : "mb-4"}`}>
+      <div className={`bg-red-50 border border-red-200 rounded-lg ${compact ? "p-3" : "p-4"}`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <h4 className={`font-semibold text-red-800 ${compact ? "text-sm" : ""}`}>Payment Required at Billing Counter</h4>
+            <p className={`text-red-700 mt-1 ${compact ? "text-xs" : "text-sm"}`}>
+              This patient must pay at the Billing module before proceeding.
+              {due > 0 && ` Balance due: Rs. ${due.toLocaleString("en-IN")}`}
+            </p>
+          </div>
+          <span className="px-4 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 whitespace-nowrap">
+            Go to Billing
+          </span>
+        </div>
+      </div>
+    </a>
+  );
+}
+
 export default function OPDVisits() {
   const [subTab, setSubTab] = useState<SubTab>("today");
   const [visits, setVisits] = useState<Visit[]>([]);
@@ -115,12 +135,9 @@ export default function OPDVisits() {
   const [filterDoctor, setFilterDoctor] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [paymentModal, setPaymentModal] = useState(false);
-  const [paymentForm, setPaymentForm] = useState({ mode: "cash", amount: "", reference: "" });
   const [addItemModal, setAddItemModal] = useState(false);
   const [itemForm, setItemForm] = useState({ item_type: "procedure", item_name: "", unit_price: "", quantity: "1" });
   const [checkinNote, setCheckinNote] = useState("");
-  const [pendingPaymentVisitId, setPendingPaymentVisitId] = useState<number | null>(null);
 
   const showMessage = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
@@ -159,18 +176,12 @@ export default function OPDVisits() {
     } catch {}
   }, [filterDate]);
 
-  const loadVisitDetail = useCallback(async (id: number, openPayment?: boolean) => {
+  const loadVisitDetail = useCallback(async (id: number) => {
     try {
       const r = await fetch(`${API}/api/opd/visits/${id}`, { headers: headers() });
       if (r.ok) {
-        const visit = await r.json();
-        setSelectedVisit(visit);
+        setSelectedVisit(await r.json());
         setSubTab("detail");
-        if (openPayment) {
-          const due = parseFloat(visit.total_billed || "0") - parseFloat(visit.total_paid || "0");
-          setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
-          setPaymentModal(true);
-        }
       }
     } catch {}
   }, []);
@@ -209,31 +220,6 @@ export default function OPDVisits() {
     finally { setLoading(false); }
   };
 
-  const handlePayment = async () => {
-    if (!selectedVisit || !paymentForm.amount) return;
-    try {
-      const r = await fetch(`${API}/api/opd/visits/${selectedVisit.id}/payments`, {
-        method: "POST", headers: headers(),
-        body: JSON.stringify({
-          payment_mode: paymentForm.mode,
-          amount: parseFloat(paymentForm.amount),
-          reference_number: paymentForm.reference || undefined,
-        }),
-      });
-      const data = await r.json();
-      if (r.ok) {
-        showMessage("success", `Payment of Rs. ${paymentForm.amount} received. Receipt: ${data.payment.receipt_number}. Patient may proceed to Nurse Triage.`);
-        setPaymentModal(false);
-        setPaymentForm({ mode: "cash", amount: "", reference: "" });
-        loadVisitDetail(selectedVisit.id);
-        loadStats();
-        loadBillingQueue();
-      } else {
-        showMessage("error", data.error || "Payment failed");
-      }
-    } catch { showMessage("error", "Network error"); }
-  };
-
   const handleStatusChange = async (status: string) => {
     if (!selectedVisit) return;
     try {
@@ -247,9 +233,7 @@ export default function OPDVisits() {
         loadVisitDetail(selectedVisit.id);
         loadStats();
       } else if (r.status === 402) {
-        showMessage("error", `Payment required at Billing Counter before proceeding. Balance due: Rs. ${data.balance_due}`);
-        setPaymentForm({ ...paymentForm, amount: String(data.balance_due) });
-        setPaymentModal(true);
+        showMessage("error", `Payment required before proceeding. Balance due: Rs. ${data.balance_due}. Please collect payment at the Billing module.`);
       } else {
         showMessage("error", data.error || "Status update failed");
       }
@@ -292,11 +276,8 @@ export default function OPDVisits() {
   };
 
   const getNextActions = (visit: Visit): { label: string; status: string; variant: string; icon: string }[] => {
-    const due = parseFloat(visit.total_billed || "0") - parseFloat(visit.total_paid || "0");
     const map: Record<string, { label: string; status: string; variant: string; icon: string }[]> = {
-      registered_unpaid: [
-        { label: `Collect Payment (Rs. ${due > 0 ? due.toLocaleString("en-IN") : "0"})`, status: "_pay", variant: "bg-green-600 text-white", icon: "Rs." },
-      ],
+      registered_unpaid: [],
       registered_paid: [{ label: "Send to Nurse Triage", status: "nurse_assessed", variant: "bg-indigo-600 text-white", icon: "\u2192" }],
       nurse_assessed: [{ label: "Enter Doctor Chamber", status: "in_consultation", variant: "bg-yellow-600 text-white", icon: "\u2192" }],
       in_consultation: [{ label: "Complete Consultation", status: "consultation_complete", variant: "bg-green-600 text-white", icon: "\u2713" }],
@@ -440,10 +421,10 @@ export default function OPDVisits() {
                           <td className="px-4 py-3 font-medium">Rs. {parseFloat(v.total_billed || "0").toLocaleString("en-IN")}</td>
                           <td className="px-4 py-3">
                             {isUnpaid ? (
-                              <button className="px-3 py-1 bg-green-600 text-white rounded text-xs font-medium hover:bg-green-700"
-                                onClick={e => { e.stopPropagation(); loadVisitDetail(v.id); }}>
-                                Collect Payment
-                              </button>
+                              <a href="/billing" onClick={e => e.stopPropagation()}
+                                className="px-3 py-1 bg-blue-600 text-white rounded text-xs font-medium hover:bg-blue-700 inline-block">
+                                Go to Billing
+                              </a>
                             ) : (
                               <button className="text-blue-600 hover:underline text-xs" onClick={e => { e.stopPropagation(); loadVisitDetail(v.id); }}>
                                 View
@@ -470,7 +451,8 @@ export default function OPDVisits() {
                 <h4 className="font-semibold text-amber-800">Billing Counter Queue</h4>
                 <p className="text-sm text-amber-700 mt-1">
                   These patients have been registered but have NOT paid their consultation fees yet.
-                  Payment must be collected at the billing counter before the patient can proceed to the nurse for triage.
+                  Payment must be collected at the <a href="/billing" className="underline font-semibold">Billing module</a> before
+                  the patient can proceed to the nurse for triage.
                 </p>
               </div>
             </div>
@@ -512,10 +494,10 @@ export default function OPDVisits() {
                           <div className="text-xs text-gray-500">Amount Due</div>
                           <div className="text-lg font-bold text-red-600">Rs. {due.toLocaleString("en-IN")}</div>
                         </div>
-                        <button onClick={() => loadVisitDetail(v.id, true)}
-                          className="px-5 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 whitespace-nowrap">
-                          Collect Payment
-                        </button>
+                        <a href="/billing"
+                          className="px-5 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 whitespace-nowrap inline-block">
+                          Go to Billing
+                        </a>
                       </div>
                     </div>
                   </div>
@@ -535,7 +517,7 @@ export default function OPDVisits() {
                 <h4 className="font-semibold text-blue-800">Step 1: Check-in</h4>
                 <p className="text-sm text-blue-700 mt-1">
                   Check in the patient to create a visit record. After check-in, the patient must go to the
-                  Billing Counter to pay the consultation fee before seeing the nurse or doctor.
+                  <a href="/billing" className="underline font-semibold ml-1">Billing module</a> to pay the consultation fee before seeing the nurse or doctor.
                 </p>
               </div>
             </div>
@@ -604,24 +586,7 @@ export default function OPDVisits() {
           </button>
 
           {selectedVisit.visit_status === "registered_unpaid" && (
-            <div className="mb-4 bg-red-50 border border-red-200 rounded-lg p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="font-semibold text-red-800">Payment Required at Billing Counter</h4>
-                  <p className="text-sm text-red-700 mt-1">
-                    This patient must pay the consultation fee at the billing counter before proceeding to the nurse or doctor.
-                  </p>
-                </div>
-                <button onClick={() => {
-                  const due = parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0");
-                  setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
-                  setPaymentModal(true);
-                }}
-                  className="px-5 py-2 bg-green-600 text-white rounded text-sm font-semibold hover:bg-green-700 whitespace-nowrap">
-                  Collect Payment Now
-                </button>
-              </div>
-            </div>
+            <GoToBillingBanner due={parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0")} />
           )}
 
           <div className="mb-4 bg-white border rounded-lg p-4">
@@ -727,7 +692,7 @@ export default function OPDVisits() {
               <div className="bg-white border rounded-lg p-5">
                 <h4 className="font-semibold text-gray-900 mb-4">Payment History</h4>
                 {(!selectedVisit.payments || selectedVisit.payments.length === 0) ? (
-                  <div className="text-sm text-gray-400">No payments recorded</div>
+                  <div className="text-sm text-gray-400">No payments recorded. Payments are collected at the Billing module.</div>
                 ) : (
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50">
@@ -796,31 +761,27 @@ export default function OPDVisits() {
                     </span>
                   </div>
                 </div>
-                {!["visit_complete", "cancelled"].includes(selectedVisit.visit_status) && (
-                  <button onClick={() => {
-                    const due = parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0");
-                    setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
-                    setPaymentModal(true);
-                  }}
-                    className="mt-4 w-full px-4 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700">
-                    Collect Payment
-                  </button>
+                {parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0") > 0 && (
+                  <a href="/billing"
+                    className="mt-4 w-full px-4 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 block text-center">
+                    Go to Billing Module
+                  </a>
                 )}
               </div>
 
               <div className="bg-white border rounded-lg p-5">
                 <h4 className="font-semibold text-gray-900 mb-3">Next Step</h4>
                 <div className="space-y-2">
+                  {selectedVisit.visit_status === "registered_unpaid" && (
+                    <div className="text-sm text-gray-600 bg-gray-50 rounded p-3 border">
+                      Waiting for payment at the Billing module. Patient cannot proceed until the consultation fee is paid.
+                      <a href="/billing" className="block mt-2 text-blue-600 font-medium hover:underline text-center">
+                        Open Billing Module
+                      </a>
+                    </div>
+                  )}
                   {getNextActions(selectedVisit).map(action => (
-                    <button key={action.status} onClick={() => {
-                      if (action.status === "_pay") {
-                        const due = parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0");
-                        setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
-                        setPaymentModal(true);
-                      } else {
-                        handleStatusChange(action.status);
-                      }
-                    }}
+                    <button key={action.status} onClick={() => handleStatusChange(action.status)}
                       className={`w-full px-4 py-2.5 rounded text-sm font-medium ${action.variant} hover:opacity-90 flex items-center justify-center gap-2`}>
                       <span>{action.icon}</span>
                       <span>{action.label}</span>
@@ -834,50 +795,6 @@ export default function OPDVisits() {
                   )}
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {paymentModal && (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setPaymentModal(false)}>
-          <div className="bg-white rounded-lg p-6 w-full max-w-md shadow-xl" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-semibold mb-1">Billing Counter - Collect Payment</h3>
-            <p className="text-sm text-gray-500 mb-4">Payment must be collected before the patient can proceed to the nurse or doctor.</p>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-sm text-gray-600 mb-1">Payment Mode</label>
-                <select value={paymentForm.mode} onChange={e => setPaymentForm({ ...paymentForm, mode: e.target.value })}
-                  className="w-full border rounded px-3 py-2 text-sm">
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="upi">UPI</option>
-                  <option value="bank_transfer">Bank Transfer</option>
-                  <option value="insurance">Insurance</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm text-gray-600 mb-1">Amount (Rs.)</label>
-                <input type="number" value={paymentForm.amount}
-                  onChange={e => setPaymentForm({ ...paymentForm, amount: e.target.value })}
-                  className="w-full border rounded px-3 py-2 text-sm" placeholder="0.00" />
-              </div>
-              {paymentForm.mode !== "cash" && (
-                <div>
-                  <label className="block text-sm text-gray-600 mb-1">Reference Number</label>
-                  <input type="text" value={paymentForm.reference}
-                    onChange={e => setPaymentForm({ ...paymentForm, reference: e.target.value })}
-                    className="w-full border rounded px-3 py-2 text-sm" placeholder="Transaction ID / Ref #" />
-                </div>
-              )}
-            </div>
-            <div className="flex gap-3 mt-6">
-              <button onClick={() => setPaymentModal(false)}
-                className="flex-1 px-4 py-2 border rounded text-sm hover:bg-gray-50">Cancel</button>
-              <button onClick={handlePayment} disabled={!paymentForm.amount || parseFloat(paymentForm.amount) <= 0}
-                className="flex-1 px-4 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 disabled:opacity-50">
-                Record Payment
-              </button>
             </div>
           </div>
         </div>

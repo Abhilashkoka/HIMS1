@@ -920,7 +920,7 @@ export default function IpdPatient() {
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
                     <CreditCard className="h-4 w-4" /> Payments
                   </CardTitle>
-                  <Button size="sm" variant="outline">Record Payment</Button>
+                  <a href="/billing"><Button size="sm" variant="outline">Go to Billing</Button></a>
                 </div>
               </CardHeader>
               <CardContent>
