@@ -132,8 +132,9 @@ export function Sidebar() {
           MedCore HIMS
         </span>
       </div>
-      <div className="flex flex-1 flex-col overflow-y-auto pt-4 pb-4 scrollbar-hide">
-        <nav className="flex-1 space-y-1 px-4">
+      <div className="flex-1 overflow-hidden pt-4 pb-4">
+        <div className="h-full overflow-y-auto pr-[50px] mr-[-50px]">
+        <nav className="flex-1 space-y-1 px-4 pr-4">
           {visibleNav.map((item) => (
             <Link
               key={item.name}
@@ -156,6 +157,7 @@ export function Sidebar() {
             </Link>
           ))}
         </nav>
+        </div>
       </div>
 
       {user && (
