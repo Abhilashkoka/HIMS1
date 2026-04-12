@@ -820,6 +820,7 @@ export default function OPDVisits() {
                 <label className="block text-sm text-gray-600 mb-1">Item Name</label>
                 <input type="text" value={itemForm.item_name}
                   onChange={e => setItemForm({ ...itemForm, item_name: e.target.value })}
+                  autoComplete="off"
                   className="w-full border rounded px-3 py-2 text-sm" placeholder="e.g. Blood Test CBC" />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -827,12 +828,14 @@ export default function OPDVisits() {
                   <label className="block text-sm text-gray-600 mb-1">Unit Price (Rs.)</label>
                   <input type="number" value={itemForm.unit_price}
                     onChange={e => setItemForm({ ...itemForm, unit_price: e.target.value })}
+                    autoComplete="off"
                     className="w-full border rounded px-3 py-2 text-sm" placeholder="0.00" />
                 </div>
                 <div>
                   <label className="block text-sm text-gray-600 mb-1">Quantity</label>
                   <input type="number" value={itemForm.quantity}
                     onChange={e => setItemForm({ ...itemForm, quantity: e.target.value })}
+                    autoComplete="off"
                     className="w-full border rounded px-3 py-2 text-sm" min="1" />
                 </div>
               </div>
