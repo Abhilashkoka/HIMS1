@@ -15,13 +15,20 @@ export default function OPDProcedures() {
   const [generatedNote, setGeneratedNote] = useState<string>("");
   const [noteForProcedureId, setNoteForProcedureId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [form, setForm] = useState({
     visit_id: "", patient_id: "", procedure_name: "", procedure_code: "",
     procedure_category: "other", room_id: "", performed_by: "",
     assisted_by: "", anaesthetic_used: "", anaesthetic_dose: "",
-    drug_injected: "", drug_dose: "", procedure_site: "", procedure_approach: ""
+    drug_injected: "", drug_dose: "", procedure_site: "", procedure_approach: "",
+    estimated_cost: ""
   });
+
+  const showMsg = (type: "success" | "error", text: string) => {
+    setMessage({ type, text });
+    setTimeout(() => setMessage(null), 5000);
+  };
 
   const loadProcedures = useCallback(async () => {
     setLoading(true);
@@ -66,6 +73,7 @@ export default function OPDProcedures() {
       if (form.room_id) body.room_id = parseInt(form.room_id);
       if (form.performed_by) body.performed_by = parseInt(form.performed_by);
       if (form.assisted_by) body.assisted_by = parseInt(form.assisted_by);
+      body.estimated_cost = parseFloat(form.estimated_cost) || 0;
 
       const r = await fetch(`${API}/api/opd/procedures`, {
         method: "POST", headers: headers(), body: JSON.stringify(body)
@@ -75,8 +83,9 @@ export default function OPDProcedures() {
         setForm({ visit_id: "", patient_id: "", procedure_name: "", procedure_code: "",
           procedure_category: "other", room_id: "", performed_by: "", assisted_by: "",
           anaesthetic_used: "", anaesthetic_dose: "", drug_injected: "", drug_dose: "",
-          procedure_site: "", procedure_approach: "" });
+          procedure_site: "", procedure_approach: "", estimated_cost: "" });
         setSafetyCheck(null);
+        showMsg("success", "Procedure ordered. Direct patient to Billing counter for payment.");
         loadProcedures();
       }
     } catch {}
@@ -84,11 +93,19 @@ export default function OPDProcedures() {
 
   const updateStatus = async (id: number, status: string, extra: any = {}) => {
     try {
-      await fetch(`${API}/api/opd/procedures/${id}/status`, {
+      const r = await fetch(`${API}/api/opd/procedures/${id}/status`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ status, ...extra })
       });
-      loadProcedures();
+      if (r.ok) {
+        loadProcedures();
+      } else if (r.status === 402) {
+        const d = await r.json();
+        showMsg("error", d.error || "Payment required. Direct patient to Billing counter.");
+      } else {
+        const d = await r.json();
+        showMsg("error", d.error || "Update failed");
+      }
     } catch {}
   };
 
@@ -134,6 +151,12 @@ export default function OPDProcedures() {
         </button>
       </div>
 
+      {message && (
+        <div className={`text-sm px-4 py-2 rounded ${
+          message.type === "success" ? "bg-green-50 text-green-700 border border-green-200" : "bg-red-50 text-red-700 border border-red-200"
+        }`}>{message.text}</div>
+      )}
+
       {showCreate && (
         <div className="border rounded-lg p-4 bg-white space-y-4">
           <h3 className="font-semibold text-gray-900">Order New Procedure</h3>
@@ -161,6 +184,13 @@ export default function OPDProcedures() {
               <option value="">Select Room...</option>
               {rooms.map(r => <option key={r.id} value={r.id}>{r.room_name} ({r.current_status})</option>)}
             </select>
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            <input type="number" placeholder="Estimated Cost (Rs.)" value={form.estimated_cost}
+              onChange={e => setForm(p => ({...p, estimated_cost: e.target.value}))} className="border rounded px-3 py-2 text-sm" min="0" />
+          </div>
+          <div className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+            After ordering, direct the patient to the Billing counter for payment before the procedure can proceed.
           </div>
           <div className="flex gap-3">
             <button onClick={runSafetyCheck} disabled={!form.patient_id || !form.procedure_name}
@@ -214,13 +244,17 @@ export default function OPDProcedures() {
                 <th className="text-left px-4 py-2 font-medium text-gray-600">Procedure</th>
                 <th className="text-left px-4 py-2 font-medium text-gray-600">Category</th>
                 <th className="text-left px-4 py-2 font-medium text-gray-600">Status</th>
+                <th className="text-left px-4 py-2 font-medium text-gray-600">Payment</th>
                 <th className="text-left px-4 py-2 font-medium text-gray-600">Safety</th>
                 <th className="text-left px-4 py-2 font-medium text-gray-600">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y">
-              {procedures.map((p: any) => (
-                <tr key={p.id} className="hover:bg-gray-50">
+              {procedures.map((p: any) => {
+                const cost = parseFloat(p.estimated_cost) || 0;
+                const isUnpaid = cost > 0 && p.payment_status !== "paid";
+                return (
+                <tr key={p.id} className={`hover:bg-gray-50 ${isUnpaid ? "bg-amber-50/30" : ""}`}>
                   <td className="px-4 py-3 font-mono text-xs">{p.id}</td>
                   <td className="px-4 py-3">{p.first_name} {p.last_name}</td>
                   <td className="px-4 py-3 font-medium">{p.procedure_name}</td>
@@ -229,15 +263,32 @@ export default function OPDProcedures() {
                     <span className={`px-2 py-0.5 rounded text-xs font-medium ${statusColor(p.status)}`}>{p.status}</span>
                   </td>
                   <td className="px-4 py-3">
+                    {cost > 0 ? (
+                      <div>
+                        <span className={`px-2 py-0.5 rounded text-xs font-medium ${p.payment_status === "paid" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                          Rs. {cost.toLocaleString("en-IN")} - {p.payment_status === "paid" ? "Paid" : "Unpaid"}
+                        </span>
+                        {isUnpaid && (
+                          <a href="/billing" className="block text-xs text-blue-600 hover:text-blue-700 underline mt-1">Go to Billing</a>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-gray-400">--</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
                     {p.ai_safety_check_done ? (
                       p.ai_safety_cleared ? <span className="text-green-600 text-xs">Cleared</span> : <span className="text-red-600 text-xs">Flagged</span>
                     ) : <span className="text-gray-400 text-xs">--</span>}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex gap-1">
-                      {p.status === "ordered" && (
+                      {p.status === "ordered" && !isUnpaid && (
                         <button onClick={() => updateStatus(p.id, "in_progress")}
                           className="text-xs border px-2 py-1 rounded hover:bg-gray-50">Start</button>
+                      )}
+                      {p.status === "ordered" && isUnpaid && (
+                        <span className="text-xs text-amber-700">Awaiting payment</span>
                       )}
                       {p.status === "in_progress" && (
                         <>
@@ -254,7 +305,8 @@ export default function OPDProcedures() {
                     </div>
                   </td>
                 </tr>
-              ))}
+              );
+              })}
             </tbody>
           </table>
         </div>

@@ -745,12 +745,23 @@ router.post("/opd/visits/:id/investigations", requireAuth, requirePermission("op
     const branchId = visit.rows[0].branch_id;
     const inserted = [];
     for (const t of tests) {
+      const estimatedCost = parseFloat(t.estimated_cost) || 0;
       const r = await pool.query(
-        `INSERT INTO opd_investigation_orders (visit_id, test_name, test_type, urgency, notes, ordered_by, branch_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-        [visitId, t.test_name, t.test_type || "laboratory", t.urgency || "routine", t.notes || null, userId, branchId]
+        `INSERT INTO opd_investigation_orders (visit_id, test_name, test_type, urgency, notes, ordered_by, branch_id, estimated_cost, payment_status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'unpaid') RETURNING *`,
+        [visitId, t.test_name, t.test_type || "laboratory", t.urgency || "routine", t.notes || null, userId, branchId, estimatedCost]
       );
       inserted.push(r.rows[0]);
+      if (estimatedCost > 0) {
+        await pool.query(
+          `INSERT INTO opd_billing_items (visit_id, item_type, item_name, quantity, unit_price, net_amount, status, created_by)
+           VALUES ($1, 'investigation', $2, 1, $3, $3, 'pending', $4)`,
+          [visitId, t.test_name, estimatedCost, userId]
+        );
+      }
+    }
+    if (inserted.some((inv: any) => parseFloat(inv.estimated_cost) > 0)) {
+      await recalcVisitBilling(pool, visitId);
     }
     if (vs === "consultation_complete") {
       await pool.query("UPDATE opd_visits SET visit_status = 'investigations_pending', updated_at = NOW() WHERE id = $1", [visitId]);
@@ -769,6 +780,17 @@ router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requirePermis
     const { status, result_text, result_values, notes } = req.body;
     const validStatuses = ["ordered", "sample_collected", "in_progress", "completed", "cancelled"];
     if (status && !validStatuses.includes(status)) { res.status(400).json({ error: "Invalid status" }); return; }
+    if (status && status !== "cancelled") {
+      const inv = await pool.query(`SELECT payment_status, estimated_cost FROM opd_investigation_orders WHERE id = $1`, [invId]);
+      if (inv.rows.length && parseFloat(inv.rows[0].estimated_cost) > 0 && inv.rows[0].payment_status !== "paid") {
+        res.status(402).json({
+          error: "Payment required before proceeding with this investigation. Please direct the patient to the Billing counter.",
+          payment_status: inv.rows[0].payment_status,
+          estimated_cost: inv.rows[0].estimated_cost,
+        });
+        return;
+      }
+    }
     const updates: string[] = [];
     const params: any[] = [invId, visitId];
     let pi = 3;

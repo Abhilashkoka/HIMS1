@@ -563,6 +563,17 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
             `);
           }
         }
+
+        if (billingStatus === "paid") {
+          await db.execute(sql`
+            UPDATE opd_investigation_orders SET payment_status = 'paid'
+            WHERE visit_id = ${bill.visit_id} AND payment_status != 'paid'
+          `);
+          await db.execute(sql`
+            UPDATE opd_procedures SET payment_status = 'paid'
+            WHERE visit_id = ${bill.visit_id} AND payment_status != 'paid'
+          `);
+        }
       } catch (syncErr: any) {
         console.error("[Billing->OPD sync] Error syncing payment to OPD visit:", syncErr.message);
       }
