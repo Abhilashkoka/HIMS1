@@ -125,7 +125,7 @@ export function Sidebar() {
   });
 
   return (
-    <div className="flex h-full w-64 flex-col bg-sidebar border-r border-sidebar-border">
+    <div className="flex h-full w-64 flex-col bg-sidebar">
       <div className="flex h-16 shrink-0 items-center px-6 border-b border-sidebar-border">
         <Activity className="h-6 w-6 text-primary mr-2" />
         <span className="text-lg font-semibold text-sidebar-foreground">
