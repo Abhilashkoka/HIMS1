@@ -83,8 +83,15 @@ export default function OPDAppointments() {
   const loadDoctors = useCallback(async () => {
     try {
       const r = await fetch(`${API}/api/opd/doctors/list`, { headers: headers() });
-      if (r.ok) setDoctors(await r.json());
-    } catch {}
+      if (r.ok) {
+        const data = await r.json();
+        setDoctors(data);
+      } else {
+        console.error("loadDoctors failed:", r.status, await r.text().catch(() => ""));
+      }
+    } catch (e) {
+      console.error("loadDoctors error:", e);
+    }
   }, []);
 
   const loadSchedules = useCallback(async () => {
@@ -467,15 +474,22 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
           <h3 className="font-semibold text-gray-800">Select Department (optional)</h3>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             <button onClick={() => { setData({ ...data, department_id: "" }); setStep("doctor"); }}
-              className="p-4 border-2 border-dashed border-gray-300 rounded-xl text-sm text-gray-500 hover:border-blue-400 hover:text-blue-600 transition-colors">
+              className="p-4 border-2 border-dashed border-blue-300 rounded-xl text-sm text-blue-600 hover:border-blue-500 hover:bg-blue-50 transition-colors font-medium">
               All Departments
+              <div className="text-xs text-blue-400 mt-1">{doctors.length} doctor{doctors.length !== 1 ? "s" : ""} available</div>
             </button>
-            {departments.map((d: any) => (
-              <button key={d.id} onClick={() => { setData({ ...data, department_id: d.id }); setStep("doctor"); }}
-                className="p-4 border border-gray-200 rounded-xl text-sm text-gray-800 hover:border-blue-400 hover:bg-blue-50 transition-colors font-medium">
-                {d.name}
-              </button>
-            ))}
+            {departments.map((d: any) => {
+              const deptDoctorCount = doctors.filter((doc: any) => String(doc.department_id) === String(d.id)).length;
+              return (
+                <button key={d.id} onClick={() => { setData({ ...data, department_id: d.id }); setStep("doctor"); }}
+                  className={`p-4 border rounded-xl text-sm text-left transition-colors font-medium ${deptDoctorCount > 0 ? "border-gray-200 text-gray-800 hover:border-blue-400 hover:bg-blue-50" : "border-gray-100 text-gray-400 hover:border-gray-300"}`}>
+                  {d.name}
+                  <div className={`text-xs mt-1 ${deptDoctorCount > 0 ? "text-green-600" : "text-gray-300"}`}>
+                    {deptDoctorCount > 0 ? `${deptDoctorCount} doctor${deptDoctorCount !== 1 ? "s" : ""}` : "No doctors"}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -487,7 +501,16 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
             <button onClick={() => setStep("dept")} className="text-sm text-blue-600 hover:underline">Back</button>
           </div>
           {filteredDoctors.length === 0 ? (
-            <div className="text-center py-8 text-gray-400">No doctors found in this department</div>
+            <div className="text-center py-8">
+              <div className="text-gray-400 mb-3">No doctors available in this department</div>
+              {data.department_id && doctors.length > 0 && (
+                <button onClick={() => setData({ ...data, department_id: "" })}
+                  className="text-sm text-blue-600 hover:underline">View all {doctors.length} available doctors</button>
+              )}
+              {doctors.length === 0 && (
+                <div className="text-xs text-gray-300 mt-2">No doctors are currently registered in the system</div>
+              )}
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {filteredDoctors.map((d: any) => (
