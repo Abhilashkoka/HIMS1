@@ -9,7 +9,7 @@ const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type SubTab = "today" | "checkin" | "detail";
+type SubTab = "today" | "checkin" | "billing_queue" | "detail";
 
 interface Visit {
   id: number; visit_number: string; patient_id: number; doctor_id: number; appointment_id: number;
@@ -35,10 +35,10 @@ interface Stats {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  registered_unpaid: "Awaiting Payment",
+  registered_unpaid: "Awaiting Billing Counter",
   registered_paid: "Paid - Awaiting Nurse",
   nurse_assessed: "Nurse Assessed",
-  in_consultation: "In Consultation",
+  in_consultation: "With Doctor",
   consultation_complete: "Consultation Done",
   investigations_pending: "Investigations Pending",
   prescription_collected: "Rx Collected",
@@ -58,9 +58,55 @@ const STATUS_COLORS: Record<string, string> = {
   cancelled: "bg-red-50 text-red-500",
 };
 
+const WORKFLOW_STEPS = [
+  { key: "registered_unpaid", label: "Registration", short: "Reg" },
+  { key: "registered_paid", label: "Billing Counter", short: "Bill" },
+  { key: "nurse_assessed", label: "Nurse Triage", short: "Nurse" },
+  { key: "in_consultation", label: "Doctor", short: "Dr" },
+  { key: "consultation_complete", label: "Done", short: "Done" },
+];
+
+function WorkflowProgress({ status }: { status: string }) {
+  const stepOrder = WORKFLOW_STEPS.map(s => s.key);
+  const currentIdx = stepOrder.indexOf(status);
+  const effectiveIdx = currentIdx >= 0 ? currentIdx : (
+    status === "investigations_pending" || status === "prescription_collected" || status === "visit_complete" ? 4 : -1
+  );
+
+  return (
+    <div className="flex items-center gap-0.5 w-full">
+      {WORKFLOW_STEPS.map((step, idx) => {
+        const isCompleted = idx < effectiveIdx;
+        const isCurrent = idx === effectiveIdx;
+        const isPending = idx > effectiveIdx;
+        return (
+          <div key={step.key} className="flex items-center flex-1">
+            <div className="flex flex-col items-center flex-1">
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold ${
+                isCompleted ? "bg-green-500 text-white" :
+                isCurrent ? (step.key === "registered_unpaid" ? "bg-red-500 text-white ring-2 ring-red-200" : "bg-blue-600 text-white ring-2 ring-blue-200") :
+                "bg-gray-200 text-gray-400"
+              }`}>
+                {isCompleted ? "\u2713" : idx + 1}
+              </div>
+              <span className={`text-[10px] mt-1 text-center leading-tight ${
+                isCurrent ? "font-semibold text-gray-900" : isCompleted ? "text-green-600" : "text-gray-400"
+              }`}>{step.short}</span>
+            </div>
+            {idx < WORKFLOW_STEPS.length - 1 && (
+              <div className={`h-0.5 flex-1 min-w-3 mt-[-12px] ${isCompleted ? "bg-green-400" : "bg-gray-200"}`} />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function OPDVisits() {
   const [subTab, setSubTab] = useState<SubTab>("today");
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [billingQueueVisits, setBillingQueueVisits] = useState<Visit[]>([]);
   const [checkinList, setCheckinList] = useState<CheckinItem[]>([]);
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -74,6 +120,7 @@ export default function OPDVisits() {
   const [addItemModal, setAddItemModal] = useState(false);
   const [itemForm, setItemForm] = useState({ item_type: "procedure", item_name: "", unit_price: "", quantity: "1" });
   const [checkinNote, setCheckinNote] = useState("");
+  const [pendingPaymentVisitId, setPendingPaymentVisitId] = useState<number | null>(null);
 
   const showMessage = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
@@ -105,17 +152,38 @@ export default function OPDVisits() {
     } catch {}
   }, [filterDate]);
 
-  const loadVisitDetail = useCallback(async (id: number) => {
+  const loadBillingQueue = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/api/opd/visits?date=${filterDate}&visit_status=registered_unpaid`, { headers: headers() });
+      if (r.ok) setBillingQueueVisits(await r.json());
+    } catch {}
+  }, [filterDate]);
+
+  const loadVisitDetail = useCallback(async (id: number, openPayment?: boolean) => {
     try {
       const r = await fetch(`${API}/api/opd/visits/${id}`, { headers: headers() });
-      if (r.ok) { setSelectedVisit(await r.json()); setSubTab("detail"); }
+      if (r.ok) {
+        const visit = await r.json();
+        setSelectedVisit(visit);
+        setSubTab("detail");
+        if (openPayment) {
+          const due = parseFloat(visit.total_billed || "0") - parseFloat(visit.total_paid || "0");
+          setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
+          setPaymentModal(true);
+        }
+      }
     } catch {}
   }, []);
 
   useEffect(() => {
+    loadStats();
+  }, [loadStats]);
+
+  useEffect(() => {
     if (subTab === "today") { loadVisits(); loadStats(); }
     if (subTab === "checkin") loadCheckinList();
-  }, [subTab, loadVisits, loadStats, loadCheckinList]);
+    if (subTab === "billing_queue") { loadBillingQueue(); loadStats(); }
+  }, [subTab, loadVisits, loadStats, loadCheckinList, loadBillingQueue]);
 
   const handleCheckin = async (item: CheckinItem) => {
     setLoading(true);
@@ -130,7 +198,7 @@ export default function OPDVisits() {
       });
       const data = await r.json();
       if (r.ok) {
-        showMessage("success", `Visit registered: ${data.visit_number}`);
+        showMessage("success", `Visit registered: ${data.visit_number}. Direct patient to Billing Counter for payment.`);
         setCheckinNote("");
         loadCheckinList();
         loadVisitDetail(data.id);
@@ -154,11 +222,12 @@ export default function OPDVisits() {
       });
       const data = await r.json();
       if (r.ok) {
-        showMessage("success", `Payment of Rs. ${paymentForm.amount} received. Receipt: ${data.payment.receipt_number}`);
+        showMessage("success", `Payment of Rs. ${paymentForm.amount} received. Receipt: ${data.payment.receipt_number}. Patient may proceed to Nurse Triage.`);
         setPaymentModal(false);
         setPaymentForm({ mode: "cash", amount: "", reference: "" });
         loadVisitDetail(selectedVisit.id);
         loadStats();
+        loadBillingQueue();
       } else {
         showMessage("error", data.error || "Payment failed");
       }
@@ -178,7 +247,7 @@ export default function OPDVisits() {
         loadVisitDetail(selectedVisit.id);
         loadStats();
       } else if (r.status === 402) {
-        showMessage("error", `Payment required. Balance due: Rs. ${data.balance_due}`);
+        showMessage("error", `Payment required at Billing Counter before proceeding. Balance due: Rs. ${data.balance_due}`);
         setPaymentForm({ ...paymentForm, amount: String(data.balance_due) });
         setPaymentModal(true);
       } else {
@@ -222,14 +291,17 @@ export default function OPDVisits() {
     } catch {}
   };
 
-  const getNextActions = (visit: Visit): { label: string; status: string; variant: string }[] => {
-    const map: Record<string, { label: string; status: string; variant: string }[]> = {
-      registered_unpaid: [{ label: "Mark Paid", status: "registered_paid", variant: "bg-blue-600 text-white" }],
-      registered_paid: [{ label: "Send to Nurse", status: "nurse_assessed", variant: "bg-indigo-600 text-white" }],
-      nurse_assessed: [{ label: "Start Consultation", status: "in_consultation", variant: "bg-yellow-600 text-white" }],
-      in_consultation: [{ label: "Complete Consultation", status: "consultation_complete", variant: "bg-green-600 text-white" }],
+  const getNextActions = (visit: Visit): { label: string; status: string; variant: string; icon: string }[] => {
+    const due = parseFloat(visit.total_billed || "0") - parseFloat(visit.total_paid || "0");
+    const map: Record<string, { label: string; status: string; variant: string; icon: string }[]> = {
+      registered_unpaid: [
+        { label: `Collect Payment (Rs. ${due > 0 ? due.toLocaleString("en-IN") : "0"})`, status: "_pay", variant: "bg-green-600 text-white", icon: "Rs." },
+      ],
+      registered_paid: [{ label: "Send to Nurse Triage", status: "nurse_assessed", variant: "bg-indigo-600 text-white", icon: "\u2192" }],
+      nurse_assessed: [{ label: "Enter Doctor Chamber", status: "in_consultation", variant: "bg-yellow-600 text-white", icon: "\u2192" }],
+      in_consultation: [{ label: "Complete Consultation", status: "consultation_complete", variant: "bg-green-600 text-white", icon: "\u2713" }],
       consultation_complete: [
-        { label: "Pending Investigations", status: "investigations_pending", variant: "bg-orange-500 text-white" },
+        { label: "Pending Investigations", status: "investigations_pending", variant: "bg-orange-500 text-white", icon: "\u2192" },
       ],
       investigations_pending: [],
       prescription_collected: [],
@@ -237,8 +309,11 @@ export default function OPDVisits() {
     return map[visit.visit_status] || [];
   };
 
-  const subTabs: { id: SubTab; label: string }[] = [
+  const billingQueueCount = stats ? parseInt(stats.unpaid || "0") : 0;
+
+  const subTabs: { id: SubTab; label: string; count?: number }[] = [
     { id: "today", label: "Today's Visits" },
+    { id: "billing_queue", label: "Billing Counter Queue", count: billingQueueCount || undefined },
     { id: "checkin", label: "Check-in" },
   ];
 
@@ -253,9 +328,14 @@ export default function OPDVisits() {
       <div className="flex gap-1 mb-6 border-b">
         {subTabs.map(t => (
           <button key={t.id} onClick={() => { setSubTab(t.id); setSelectedVisit(null); }}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${
               subTab === t.id ? "border-blue-600 text-blue-600" : "border-transparent text-gray-500 hover:text-gray-700"
-            }`}>{t.label}</button>
+            }`}>
+            {t.label}
+            {t.count && t.count > 0 && (
+              <span className="bg-red-500 text-white text-xs rounded-full px-1.5 py-0.5 min-w-[20px] text-center">{t.count}</span>
+            )}
+          </button>
         ))}
         {selectedVisit && (
           <button className="px-4 py-2.5 text-sm font-medium border-b-2 border-blue-600 text-blue-600">
@@ -267,20 +347,20 @@ export default function OPDVisits() {
       {subTab === "today" && !selectedVisit && (
         <div>
           {stats && (
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3 mb-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 mb-6">
               {[
                 { label: "Total Visits", value: stats.total, color: "bg-white" },
-                { label: "Awaiting Payment", value: stats.unpaid, color: "bg-red-50" },
-                { label: "Paid", value: stats.paid, color: "bg-blue-50" },
-                { label: "In Consultation", value: stats.in_consultation, color: "bg-yellow-50" },
+                { label: "At Billing Counter", value: stats.unpaid, color: "bg-red-50", highlight: parseInt(stats.unpaid) > 0 },
+                { label: "Paid - In Queue", value: stats.paid, color: "bg-blue-50" },
+                { label: "With Doctor", value: stats.in_consultation, color: "bg-yellow-50" },
                 { label: "Completed", value: stats.visit_complete, color: "bg-green-50" },
               ].map(s => (
-                <div key={s.label} className={`${s.color} border rounded-lg p-4`}>
+                <div key={s.label} className={`${s.color} border rounded-lg p-4 ${s.highlight ? "border-red-300 ring-1 ring-red-100" : ""}`}>
                   <div className="text-2xl font-semibold text-gray-900">{s.value}</div>
                   <div className="text-xs text-gray-500 mt-1">{s.label}</div>
                 </div>
               ))}
-              <div className="bg-emerald-50 border rounded-lg p-4 col-span-2 md:col-span-1">
+              <div className="bg-emerald-50 border rounded-lg p-4">
                 <div className="text-2xl font-semibold text-emerald-700">
                   Rs. {parseFloat(stats.total_collected).toLocaleString("en-IN")}
                 </div>
@@ -321,42 +401,58 @@ export default function OPDVisits() {
                       <th className="px-4 py-3 font-medium text-gray-500">Token</th>
                       <th className="px-4 py-3 font-medium text-gray-500">Patient</th>
                       <th className="px-4 py-3 font-medium text-gray-500">Doctor</th>
-                      <th className="px-4 py-3 font-medium text-gray-500">Status</th>
-                      <th className="px-4 py-3 font-medium text-gray-500">Billing</th>
+                      <th className="px-4 py-3 font-medium text-gray-500">Progress</th>
+                      <th className="px-4 py-3 font-medium text-gray-500">Payment</th>
                       <th className="px-4 py-3 font-medium text-gray-500">Amount</th>
                       <th className="px-4 py-3 font-medium text-gray-500">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {visits.map(v => (
-                      <tr key={v.id} className="hover:bg-gray-50 cursor-pointer" onClick={() => loadVisitDetail(v.id)}>
-                        <td className="px-4 py-3 font-mono text-xs">{v.visit_number}</td>
-                        <td className="px-4 py-3">
-                          {v.token_number && <span className="bg-gray-100 px-2 py-0.5 rounded text-xs font-medium">#{v.token_number}</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-gray-900">{v.patient_name}</div>
-                          <div className="text-xs text-gray-400">{v.patient_uhid}</div>
-                        </td>
-                        <td className="px-4 py-3 text-gray-600">{v.doctor_name}</td>
-                        <td className="px-4 py-3">
-                          <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[v.visit_status] || "bg-gray-100"}`}>
-                            {STATUS_LABELS[v.visit_status] || v.visit_status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`text-xs font-medium ${
-                            v.billing_status === "paid" ? "text-green-600" : v.billing_status === "partial" ? "text-yellow-600" : "text-red-600"
-                          }`}>{v.billing_status?.toUpperCase()}</span>
-                        </td>
-                        <td className="px-4 py-3 font-medium">Rs. {parseFloat(v.total_billed || "0").toLocaleString("en-IN")}</td>
-                        <td className="px-4 py-3">
-                          <button className="text-blue-600 hover:underline text-xs" onClick={e => { e.stopPropagation(); loadVisitDetail(v.id); }}>
-                            View
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {visits.map(v => {
+                      const isUnpaid = v.visit_status === "registered_unpaid";
+                      return (
+                        <tr key={v.id} className={`hover:bg-gray-50 cursor-pointer ${isUnpaid ? "bg-red-50/40" : ""}`} onClick={() => loadVisitDetail(v.id)}>
+                          <td className="px-4 py-3 font-mono text-xs">{v.visit_number}</td>
+                          <td className="px-4 py-3">
+                            {v.token_number && <span className="bg-gray-100 px-2 py-0.5 rounded text-xs font-medium">#{v.token_number}</span>}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-gray-900">{v.patient_name}</div>
+                            <div className="text-xs text-gray-400">{v.patient_uhid}</div>
+                          </td>
+                          <td className="px-4 py-3 text-gray-600">{v.doctor_name}</td>
+                          <td className="px-4 py-3">
+                            <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[v.visit_status] || "bg-gray-100"}`}>
+                              {STATUS_LABELS[v.visit_status] || v.visit_status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            {isUnpaid ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-700">
+                                UNPAID
+                              </span>
+                            ) : (
+                              <span className={`text-xs font-medium ${
+                                v.billing_status === "paid" ? "text-green-600" : v.billing_status === "partial" ? "text-yellow-600" : "text-red-600"
+                              }`}>{v.billing_status?.toUpperCase()}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-medium">Rs. {parseFloat(v.total_billed || "0").toLocaleString("en-IN")}</td>
+                          <td className="px-4 py-3">
+                            {isUnpaid ? (
+                              <button className="px-3 py-1 bg-green-600 text-white rounded text-xs font-medium hover:bg-green-700"
+                                onClick={e => { e.stopPropagation(); loadVisitDetail(v.id); }}>
+                                Collect Payment
+                              </button>
+                            ) : (
+                              <button className="text-blue-600 hover:underline text-xs" onClick={e => { e.stopPropagation(); loadVisitDetail(v.id); }}>
+                                View
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -365,8 +461,86 @@ export default function OPDVisits() {
         </div>
       )}
 
+      {subTab === "billing_queue" && !selectedVisit && (
+        <div>
+          <div className="mb-4 bg-amber-50 border border-amber-200 rounded-lg p-4">
+            <div className="flex items-start gap-3">
+              <div className="text-amber-600 text-lg font-bold mt-0.5">Rs.</div>
+              <div>
+                <h4 className="font-semibold text-amber-800">Billing Counter Queue</h4>
+                <p className="text-sm text-amber-700 mt-1">
+                  These patients have been registered but have NOT paid their consultation fees yet.
+                  Payment must be collected at the billing counter before the patient can proceed to the nurse for triage.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {billingQueueVisits.length === 0 ? (
+            <div className="bg-white border rounded-lg p-8 text-center text-gray-400">
+              No patients awaiting payment. All registered patients have been billed.
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              {billingQueueVisits.map(v => {
+                const due = parseFloat(v.total_billed || "0") - parseFloat(v.total_paid || "0");
+                return (
+                  <div key={v.id} className="bg-white border border-red-200 rounded-lg p-4">
+                    <div className="flex items-start justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-3 mb-2">
+                          {v.token_number && (
+                            <span className="bg-gray-800 text-white px-2.5 py-0.5 rounded text-sm font-medium">
+                              #{v.token_number}
+                            </span>
+                          )}
+                          <span className="font-medium text-gray-900">{v.patient_name}</span>
+                          <span className="text-xs text-gray-400 font-mono">{v.patient_uhid}</span>
+                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-700">
+                            PAYMENT PENDING
+                          </span>
+                        </div>
+                        <div className="text-sm text-gray-500 flex flex-wrap gap-4">
+                          <span>Dr. {v.doctor_name}</span>
+                          <span className="font-mono text-xs">{v.visit_number}</span>
+                          <span className="capitalize">{v.visit_type?.replace("_", " ")}</span>
+                        </div>
+                        {v.chief_complaint && <div className="text-xs text-gray-400 mt-1">Complaint: {v.chief_complaint}</div>}
+                      </div>
+                      <div className="flex items-center gap-3 ml-4">
+                        <div className="text-right">
+                          <div className="text-xs text-gray-500">Amount Due</div>
+                          <div className="text-lg font-bold text-red-600">Rs. {due.toLocaleString("en-IN")}</div>
+                        </div>
+                        <button onClick={() => loadVisitDetail(v.id, true)}
+                          className="px-5 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 whitespace-nowrap">
+                          Collect Payment
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {subTab === "checkin" && !selectedVisit && (
         <div>
+          <div className="mb-4 bg-blue-50 border border-blue-200 rounded-lg p-4">
+            <div className="flex items-start gap-3">
+              <div className="text-blue-600 text-lg font-bold mt-0.5">1</div>
+              <div>
+                <h4 className="font-semibold text-blue-800">Step 1: Check-in</h4>
+                <p className="text-sm text-blue-700 mt-1">
+                  Check in the patient to create a visit record. After check-in, the patient must go to the
+                  Billing Counter to pay the consultation fee before seeing the nurse or doctor.
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div className="mb-4 flex items-center gap-3">
             <label className="text-sm text-gray-500">Date:</label>
             <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)}
@@ -396,18 +570,23 @@ export default function OPDVisits() {
                         <span>{item.slot_start?.slice(0, 5)} - {item.slot_end?.slice(0, 5)}</span>
                         <span>{item.appointment_number}</span>
                         <span className="capitalize">{item.appointment_type?.replace("_", " ")}</span>
-                        <span className="font-medium text-gray-700">Rs. {parseFloat(item.consultation_fees || "0").toLocaleString("en-IN")}</span>
                       </div>
                       {item.patient_phone && <div className="text-xs text-gray-400 mt-1">{item.patient_phone}</div>}
                     </div>
-                    <div className="flex items-center gap-2 ml-4">
-                      <input type="text" placeholder="Chief complaint (optional)"
-                        value={checkinNote} onChange={e => setCheckinNote(e.target.value)}
-                        className="border rounded px-3 py-1.5 text-sm w-48" />
-                      <button onClick={() => handleCheckin(item)} disabled={loading}
-                        className="px-4 py-1.5 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
-                        Check In
-                      </button>
+                    <div className="flex items-center gap-3 ml-4">
+                      <div className="text-right">
+                        <div className="text-xs text-gray-500">Consultation Fee</div>
+                        <div className="text-sm font-semibold text-gray-700">Rs. {parseFloat(item.consultation_fees || "0").toLocaleString("en-IN")}</div>
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <input type="text" placeholder="Chief complaint (optional)"
+                          value={checkinNote} onChange={e => setCheckinNote(e.target.value)}
+                          className="border rounded px-3 py-1.5 text-sm w-48" />
+                        <button onClick={() => handleCheckin(item)} disabled={loading}
+                          className="px-4 py-1.5 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
+                          Check In
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -423,6 +602,32 @@ export default function OPDVisits() {
             className="mb-4 text-sm text-gray-500 hover:text-gray-700 flex items-center gap-1">
             &larr; Back to Visits
           </button>
+
+          {selectedVisit.visit_status === "registered_unpaid" && (
+            <div className="mb-4 bg-red-50 border border-red-200 rounded-lg p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-semibold text-red-800">Payment Required at Billing Counter</h4>
+                  <p className="text-sm text-red-700 mt-1">
+                    This patient must pay the consultation fee at the billing counter before proceeding to the nurse or doctor.
+                  </p>
+                </div>
+                <button onClick={() => {
+                  const due = parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0");
+                  setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
+                  setPaymentModal(true);
+                }}
+                  className="px-5 py-2 bg-green-600 text-white rounded text-sm font-semibold hover:bg-green-700 whitespace-nowrap">
+                  Collect Payment Now
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="mb-4 bg-white border rounded-lg p-4">
+            <div className="text-xs text-gray-500 mb-2 font-medium">Patient Journey</div>
+            <WorkflowProgress status={selectedVisit.visit_status} />
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="lg:col-span-2 space-y-4">
@@ -604,12 +809,21 @@ export default function OPDVisits() {
               </div>
 
               <div className="bg-white border rounded-lg p-5">
-                <h4 className="font-semibold text-gray-900 mb-3">Actions</h4>
+                <h4 className="font-semibold text-gray-900 mb-3">Next Step</h4>
                 <div className="space-y-2">
                   {getNextActions(selectedVisit).map(action => (
-                    <button key={action.status} onClick={() => handleStatusChange(action.status)}
-                      className={`w-full px-4 py-2 rounded text-sm font-medium ${action.variant} hover:opacity-90`}>
-                      {action.label}
+                    <button key={action.status} onClick={() => {
+                      if (action.status === "_pay") {
+                        const due = parseFloat(selectedVisit.total_billed || "0") - parseFloat(selectedVisit.total_paid || "0");
+                        setPaymentForm({ mode: "cash", amount: due > 0 ? String(due) : "", reference: "" });
+                        setPaymentModal(true);
+                      } else {
+                        handleStatusChange(action.status);
+                      }
+                    }}
+                      className={`w-full px-4 py-2.5 rounded text-sm font-medium ${action.variant} hover:opacity-90 flex items-center justify-center gap-2`}>
+                      <span>{action.icon}</span>
+                      <span>{action.label}</span>
                     </button>
                   ))}
                   {!["visit_complete", "cancelled"].includes(selectedVisit.visit_status) && (
@@ -628,7 +842,8 @@ export default function OPDVisits() {
       {paymentModal && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setPaymentModal(false)}>
           <div className="bg-white rounded-lg p-6 w-full max-w-md shadow-xl" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-semibold mb-4">Collect Payment</h3>
+            <h3 className="text-lg font-semibold mb-1">Billing Counter - Collect Payment</h3>
+            <p className="text-sm text-gray-500 mb-4">Payment must be collected before the patient can proceed to the nurse or doctor.</p>
             <div className="space-y-3">
               <div>
                 <label className="block text-sm text-gray-600 mb-1">Payment Mode</label>
