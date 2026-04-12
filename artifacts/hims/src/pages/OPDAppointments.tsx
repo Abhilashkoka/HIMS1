@@ -4,6 +4,36 @@ const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
+async function refreshToken(): Promise<boolean> {
+  const rt = localStorage.getItem("hims_refresh_token");
+  if (!rt) return false;
+  try {
+    const res = await fetch(`${API}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: rt }),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    localStorage.setItem("hims_access_token", data.accessToken);
+    if (data.refreshToken) localStorage.setItem("hims_refresh_token", data.refreshToken);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function authFetch(url: string, opts?: RequestInit): Promise<Response> {
+  let r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
+  if (r.status === 401) {
+    const refreshed = await refreshToken();
+    if (refreshed) {
+      r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
+    }
+  }
+  return r;
+}
+
 type SubTab = "today" | "book" | "schedules" | "leaves";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -64,7 +94,7 @@ export default function OPDAppointments() {
 
   const loadStats = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/appointments/stats?date=${filterDate}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/appointments/stats?date=${filterDate}`);
       if (r.ok) setStats(await r.json());
     } catch {}
   }, [filterDate]);
@@ -75,14 +105,14 @@ export default function OPDAppointments() {
       let url = `${API}/api/opd/appointments?date=${filterDate}`;
       if (filterDoctor) url += `&doctor_id=${filterDoctor}`;
       if (filterStatus) url += `&status=${filterStatus}`;
-      const r = await fetch(url, { headers: headers() });
+      const r = await authFetch(url);
       if (r.ok) setAppointments(await r.json());
     } catch {} finally { setLoading(false); }
   }, [filterDate, filterDoctor, filterStatus]);
 
   const loadDoctors = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/doctors/list`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/doctors/list`);
       if (r.ok) {
         const data = await r.json();
         setDoctors(data);
@@ -98,14 +128,14 @@ export default function OPDAppointments() {
     try {
       let url = `${API}/api/opd/doctors/schedules`;
       if (filterDoctor) url += `?doctor_id=${filterDoctor}`;
-      const r = await fetch(url, { headers: headers() });
+      const r = await authFetch(url);
       if (r.ok) setSchedules(await r.json());
     } catch {}
   }, [filterDoctor]);
 
   const loadLeaves = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/doctors/leaves?from_date=${new Date().toISOString().split("T")[0]}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/doctors/leaves?from_date=${new Date().toISOString().split("T")[0]}`);
       if (r.ok) setLeaves(await r.json());
     } catch {}
   }, []);
@@ -129,7 +159,7 @@ export default function OPDAppointments() {
     try {
       const body: any = { status };
       if (cancel_reason) body.cancel_reason = cancel_reason;
-      const r = await fetch(`${API}/api/opd/appointments/${id}`, { method: "PATCH", headers: headers(), body: JSON.stringify(body) });
+      const r = await authFetch(`${API}/api/opd/appointments/${id}`, { method: "PATCH", body: JSON.stringify(body) });
       if (r.ok) { setActionMsg(`Status updated to ${status}`); loadAppointments(); loadStats(); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Update failed"); }
     } catch { setActionMsg("Network error"); }
@@ -137,7 +167,7 @@ export default function OPDAppointments() {
 
   const loadAvailability = async (doctorId: string, date: string) => {
     try {
-      const r = await fetch(`${API}/api/opd/doctors/${doctorId}/availability?date=${date}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/doctors/${doctorId}/availability?date=${date}`);
       if (r.ok) setAvailableSlots(await r.json());
     } catch {}
   };
@@ -145,7 +175,7 @@ export default function OPDAppointments() {
   const searchPatients = async (q: string) => {
     if (!q || q.length < 2) { setPatientResults([]); return; }
     try {
-      const r = await fetch(`${API}/api/opd/patients/search?q=${encodeURIComponent(q)}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/patients/search?q=${encodeURIComponent(q)}`);
       if (r.ok) setPatientResults(await r.json());
     } catch {}
   };
@@ -166,7 +196,7 @@ export default function OPDAppointments() {
         notes: bookData.notes,
         consultation_fees: bookData.slot.consultation_fees || 0
       };
-      const r = await fetch(`${API}/api/opd/appointments/book`, { method: "POST", headers: headers(), body: JSON.stringify(body) });
+      const r = await authFetch(`${API}/api/opd/appointments/book`, { method: "POST", body: JSON.stringify(body) });
       const d = await r.json();
       if (r.ok) {
         setActionMsg(`Appointment booked: ${d.appointment_number} | Token #${d.token_number}`);
@@ -185,7 +215,7 @@ export default function OPDAppointments() {
   const saveSchedule = async () => {
     if (!scheduleForm) return;
     try {
-      const r = await fetch(`${API}/api/opd/doctors/schedules`, { method: "POST", headers: headers(), body: JSON.stringify(scheduleForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/schedules`, { method: "POST", body: JSON.stringify(scheduleForm) });
       if (r.ok) { setScheduleForm(null); loadSchedules(); setActionMsg("Schedule saved"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -193,7 +223,7 @@ export default function OPDAppointments() {
 
   const deleteSchedule = async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/opd/doctors/schedules/${id}`, { method: "DELETE", headers: headers() });
+      const r = await authFetch(`${API}/api/opd/doctors/schedules/${id}`, { method: "DELETE" });
       if (r.ok) { loadSchedules(); setActionMsg("Schedule deactivated"); setTimeout(() => setActionMsg(""), 3000); }
     } catch {}
   };
@@ -201,7 +231,7 @@ export default function OPDAppointments() {
   const saveLeave = async () => {
     if (!leaveForm) return;
     try {
-      const r = await fetch(`${API}/api/opd/doctors/leaves`, { method: "POST", headers: headers(), body: JSON.stringify(leaveForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/leaves`, { method: "POST", body: JSON.stringify(leaveForm) });
       if (r.ok) { setLeaveForm(null); loadLeaves(); setActionMsg("Leave recorded"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -209,7 +239,7 @@ export default function OPDAppointments() {
 
   const cancelLeave = async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/opd/doctors/leaves/${id}`, { method: "DELETE", headers: headers() });
+      const r = await authFetch(`${API}/api/opd/doctors/leaves/${id}`, { method: "DELETE" });
       if (r.ok) { loadLeaves(); setActionMsg("Leave cancelled"); setTimeout(() => setActionMsg(""), 3000); }
     } catch {}
   };
@@ -217,8 +247,8 @@ export default function OPDAppointments() {
   const handleReschedule = async () => {
     if (!rescheduleAppt || !rescheduleData.date || !rescheduleData.slot_start) return;
     try {
-      const r = await fetch(`${API}/api/opd/appointments/${rescheduleAppt.id}/reschedule`, {
-        method: "POST", headers: headers(),
+      const r = await authFetch(`${API}/api/opd/appointments/${rescheduleAppt.id}/reschedule`, {
+        method: "POST",
         body: JSON.stringify({ appointment_date: rescheduleData.date, slot_start: rescheduleData.slot_start, slot_end: rescheduleData.slot_end || rescheduleData.slot_start })
       });
       if (r.ok) {
