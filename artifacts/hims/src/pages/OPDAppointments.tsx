@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import PatientRegistrationForm from "../components/PatientRegistrationForm";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -472,6 +473,7 @@ function TodayAppointments({ appointments, doctors, loading, filterDate, filterD
 
 function BookAppointment({ step, setStep, data, setData, departments, doctors, slots, loadSlots,
   patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading }: any) {
+  const [showInlineRegistration, setShowInlineRegistration] = useState(false);
   const filteredDoctors = data.department_id
     ? doctors.filter((d: any) => String(d.department_id) === String(data.department_id))
     : doctors;
@@ -650,11 +652,36 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
                 Review & Confirm
               </button>
             </div>
+          ) : showInlineRegistration ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-sm font-medium text-gray-700">Register New Patient</h4>
+                <button onClick={() => setShowInlineRegistration(false)} className="text-sm text-blue-600 hover:underline">Back to Search</button>
+              </div>
+              <PatientRegistrationForm
+                onComplete={() => setShowInlineRegistration(false)}
+                onRegistered={(patient: any) => {
+                  setData({ ...data, patient });
+                  setShowInlineRegistration(false);
+                  setPatientSearch("");
+                  setPatientResults([]);
+                }}
+                showSearchMode={false}
+                hideSuccessScreen={true}
+                compact={true}
+              />
+            </div>
           ) : (
             <div className="space-y-3">
-              <input type="text" value={patientSearch} onChange={e => { setPatientSearch(e.target.value); searchPatients(e.target.value); }}
-                placeholder="Search by name, UHID, phone..."
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500" />
+              <div className="flex gap-2">
+                <input type="text" value={patientSearch} onChange={e => { setPatientSearch(e.target.value); searchPatients(e.target.value); }}
+                  placeholder="Search by name, UHID, phone..."
+                  className="flex-1 px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500" />
+                <button onClick={() => setShowInlineRegistration(true)}
+                  className="px-4 py-2.5 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 whitespace-nowrap">
+                  + Register New Patient
+                </button>
+              </div>
               {patientResults.length > 0 && (
                 <div className="border border-gray-200 rounded-lg divide-y max-h-64 overflow-y-auto">
                   {patientResults.map((p: any) => (
