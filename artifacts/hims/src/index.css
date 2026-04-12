@@ -189,3 +189,7 @@
     @apply font-sans antialiased bg-background text-foreground;
   }
 }
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
