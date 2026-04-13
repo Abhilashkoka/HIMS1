@@ -1,8 +1,19 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
-const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
+const headers = () => {
+  const t = token();
+  return { Authorization: t ? `Bearer ${t}` : "", "Content-Type": "application/json" };
+};
+
+async function apiFetch(url: string, opts?: RequestInit) {
+  const t = token();
+  if (!t) throw new Error("Not authenticated");
+  const r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
+  if (r.status === 401) throw new Error("Unauthorized");
+  return r;
+}
 
 const PARTNER_TYPES: Record<string, string> = {
   hospital: "Hospital", clinic: "Clinic", diagnostic_centre: "Diagnostic Centre",
@@ -56,14 +67,14 @@ export default function ReferralManagement() {
             }`}>{t.label}</button>
         ))}
       </div>
-      {tab === "dashboard" && <DashboardTab />}
-      {tab === "partners" && <PartnersTab />}
-      {tab === "incoming" && <TransactionsTab direction="incoming" />}
-      {tab === "outgoing" && <TransactionsTab direction="outgoing" />}
-      {tab === "incentives" && <IncentivesTab />}
-      {tab === "payments" && <PaymentsTab />}
-      {tab === "analytics" && <AnalyticsTab />}
-      {tab === "compliance" && <ComplianceTab />}
+      {tab === "dashboard" && <DashboardTab key="dash" />}
+      {tab === "partners" && <PartnersTab key="partners" />}
+      {tab === "incoming" && <TransactionsTab key="incoming" direction="incoming" />}
+      {tab === "outgoing" && <TransactionsTab key="outgoing" direction="outgoing" />}
+      {tab === "incentives" && <IncentivesTab key="incentives" />}
+      {tab === "payments" && <PaymentsTab key="payments" />}
+      {tab === "analytics" && <AnalyticsTab key="analytics" />}
+      {tab === "compliance" && <ComplianceTab key="compliance" />}
     </div>
   );
 }
@@ -71,18 +82,31 @@ export default function ReferralManagement() {
 function DashboardTab() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const mountRef = useRef(0);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const r = await fetch(`${API}/api/referral/analytics/dashboard`, { headers: headers() });
-        if (r.ok) setData(await r.json());
-      } catch {} finally { setLoading(false); }
-    })();
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const r = await apiFetch(`${API}/api/referral/analytics/dashboard`);
+      if (r.ok) setData(await r.json());
+      else setError("Failed to load dashboard data");
+    } catch (e: any) { setError(e.message || "Failed to load"); } finally { setLoading(false); }
   }, []);
 
+  useEffect(() => {
+    mountRef.current++;
+    load();
+  }, [load]);
+
   if (loading) return <div className="text-sm text-gray-500 py-8 text-center">Loading dashboard...</div>;
-  if (!data) return <div className="text-sm text-red-500 py-8 text-center">Failed to load dashboard</div>;
+  if (error || !data) return (
+    <div className="text-center py-8">
+      <div className="text-sm text-red-500 mb-2">{error || "Failed to load dashboard"}</div>
+      <button onClick={load} className="text-sm text-blue-600 hover:underline">Retry</button>
+    </div>
+  );
 
   const s = data.stats || {};
   const hd = data.health_distribution || {};
@@ -200,25 +224,25 @@ function PartnersTab() {
       if (search) qs.set("search", search);
       if (typeFilter) qs.set("type", typeFilter);
       if (healthFilter) qs.set("health_band", healthFilter);
-      const r = await fetch(`${API}/api/referral/partners?${qs}`, { headers: headers() });
-      if (r.ok) { const d = await r.json(); setPartners(d.partners); setTotal(d.total); }
-    } catch {} finally { setLoading(false); }
+      const r = await apiFetch(`${API}/api/referral/partners?${qs}`);
+      if (r.ok) { const d = await r.json(); setPartners(d.partners || []); setTotal(d.total || 0); }
+    } catch (e) { console.error("Partners load error:", e); } finally { setLoading(false); }
   }, [search, typeFilter, healthFilter, page]);
 
   useEffect(() => { load(); }, [load]);
 
   const createPartner = async () => {
     try {
-      const r = await fetch(`${API}/api/referral/partners`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
+      const r = await apiFetch(`${API}/api/referral/partners`, { method: "POST", body: JSON.stringify(form) });
       if (r.ok) { setShowAdd(false); setForm({ partner_name: "", partner_type: "clinic", contact_person: "", phone: "", email: "", city: "", state: "Andhra Pradesh", pan_number: "", is_rmp: false }); load(); }
-    } catch {}
+    } catch (e) { console.error("Create partner error:", e); }
   };
 
   const loadDetail = async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/referral/partners/${id}`, { headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/partners/${id}`);
       if (r.ok) setDetail(await r.json());
-    } catch {}
+    } catch (e) { console.error("Partner detail error:", e); }
   };
 
   if (detail) {
@@ -426,7 +450,7 @@ function TransactionsTab({ direction }: { direction: string }) {
     try {
       const qs = new URLSearchParams({ direction, page: String(page), limit: "20" });
       if (search) qs.set("search", search);
-      const r = await fetch(`${API}/api/referral/transactions?${qs}`, { headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/transactions?${qs}`);
       if (r.ok) { const d = await r.json(); setTxns(d.transactions); setTotal(d.total); }
     } catch {} finally { setLoading(false); }
   }, [direction, page, search]);
@@ -436,7 +460,7 @@ function TransactionsTab({ direction }: { direction: string }) {
   const create = async () => {
     try {
       const url = direction === "incoming" ? `${API}/api/referral/incoming` : `${API}/api/referral/outgoing`;
-      const r = await fetch(url, { method: "POST", headers: headers(), body: JSON.stringify(form) });
+      const r = await apiFetch(url, { method: "POST", body: JSON.stringify(form) });
       if (r.ok) {
         setShowCreate(false);
         setMsg({ type: "success", text: `${direction === "incoming" ? "Incoming" : "Outgoing"} referral created successfully` });
@@ -448,7 +472,7 @@ function TransactionsTab({ direction }: { direction: string }) {
 
   const markArrived = async (id: number) => {
     try {
-      await fetch(`${API}/api/referral/transactions/${id}/patient-arrived`, { method: "PUT", headers: headers() });
+      await apiFetch(`${API}/api/referral/transactions/${id}/patient-arrived`, { method: "PUT" });
       load();
     } catch {}
   };
@@ -571,8 +595,8 @@ function IncentivesTab() {
     setLoading(true);
     try {
       const [r1, r2] = await Promise.all([
-        fetch(`${API}/api/referral/incentive/pending`, { headers: headers() }),
-        fetch(`${API}/api/referral/incentive-plans`, { headers: headers() })
+        apiFetch(`${API}/api/referral/incentive/pending`),
+        apiFetch(`${API}/api/referral/incentive-plans`)
       ]);
       if (r1.ok) setPending(await r1.json());
       if (r2.ok) setPlans(await r2.json());
@@ -583,7 +607,7 @@ function IncentivesTab() {
 
   const approve = async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/referral/incentive/approve/${id}`, { method: "POST", headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/incentive/approve/${id}`, { method: "POST" });
       if (r.ok) { setMsg("Incentive approved"); load(); } else { const d = await r.json(); setMsg(d.error || "Failed"); }
       setTimeout(() => setMsg(""), 3000);
     } catch {}
@@ -592,7 +616,7 @@ function IncentivesTab() {
   const bulkApprove = async () => {
     if (selected.length === 0) return;
     try {
-      const r = await fetch(`${API}/api/referral/incentive/approve-bulk`, { method: "POST", headers: headers(), body: JSON.stringify({ transaction_ids: selected }) });
+      const r = await apiFetch(`${API}/api/referral/incentive/approve-bulk`, { method: "POST", body: JSON.stringify({ transaction_ids: selected }) });
       if (r.ok) { const d = await r.json(); setMsg(`Approved: ${d.approved}, Blocked (RMP): ${d.blocked_rmp}`); setSelected([]); load(); }
       setTimeout(() => setMsg(""), 4000);
     } catch {}
@@ -602,7 +626,7 @@ function IncentivesTab() {
     const reason = prompt("Reason for hold:");
     if (!reason) return;
     try {
-      await fetch(`${API}/api/referral/incentive/hold/${id}`, { method: "PUT", headers: headers(), body: JSON.stringify({ reason }) });
+      await apiFetch(`${API}/api/referral/incentive/hold/${id}`, { method: "PUT", body: JSON.stringify({ reason }) });
       load();
     } catch {}
   };
@@ -692,7 +716,7 @@ function PaymentsTab() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/referral/payments/batches`, { headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/payments/batches`);
       if (r.ok) setBatches(await r.json());
     } catch {} finally { setLoading(false); }
   }, []);
@@ -701,7 +725,7 @@ function PaymentsTab() {
 
   const createBatches = async () => {
     try {
-      const r = await fetch(`${API}/api/referral/payments/create-batches`, { method: "POST", headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/payments/create-batches`, { method: "POST" });
       if (r.ok) { const d = await r.json(); setMsg(`Created ${d.batches_created} payment batch(es)`); load(); }
       setTimeout(() => setMsg(""), 4000);
     } catch {}
@@ -709,7 +733,7 @@ function PaymentsTab() {
 
   const approveBatch = async (id: number) => {
     try {
-      await fetch(`${API}/api/referral/payments/batches/${id}/approve`, { method: "POST", headers: headers() });
+      await apiFetch(`${API}/api/referral/payments/batches/${id}/approve`, { method: "POST" });
       load();
     } catch {}
   };
@@ -718,7 +742,7 @@ function PaymentsTab() {
     const ref = prompt("Bank transfer reference:");
     if (!ref) return;
     try {
-      await fetch(`${API}/api/referral/payments/batches/${id}/mark-paid`, { method: "POST", headers: headers(), body: JSON.stringify({ payment_reference: ref }) });
+      await apiFetch(`${API}/api/referral/payments/batches/${id}/mark-paid`, { method: "POST", body: JSON.stringify({ payment_reference: ref }) });
       setMsg("Batch marked as paid");
       load();
       setTimeout(() => setMsg(""), 3000);
@@ -792,8 +816,8 @@ function AnalyticsTab() {
     (async () => {
       try {
         const [r1, r2] = await Promise.all([
-          fetch(`${API}/api/referral/analytics/partner-performance`, { headers: headers() }),
-          fetch(`${API}/api/referral/analytics/leakage`, { headers: headers() })
+          apiFetch(`${API}/api/referral/analytics/partner-performance`),
+          apiFetch(`${API}/api/referral/analytics/leakage`)
         ]);
         if (r1.ok) setPerf(await r1.json());
         if (r2.ok) setLeakage(await r2.json());
@@ -894,7 +918,7 @@ function ComplianceTab() {
     setLoading(true);
     try {
       const qs = filter ? `?severity=${filter}` : "";
-      const r = await fetch(`${API}/api/referral/compliance/audit-log${qs}`, { headers: headers() });
+      const r = await apiFetch(`${API}/api/referral/compliance/audit-log${qs}`);
       if (r.ok) setLogs(await r.json());
     } catch {} finally { setLoading(false); }
   }, [filter]);
