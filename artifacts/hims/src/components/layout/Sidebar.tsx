@@ -24,6 +24,7 @@ import {
   CalendarDays,
   ClipboardList,
   Calendar,
+  GitBranch,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -76,6 +77,7 @@ const MODULE_MAP: Record<string, string> = {
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
+  "/referral-management": "referral",
   "/settings": "settings",
 };
 
@@ -96,6 +98,7 @@ const navigation = [
   { name: "Inventory", href: "/inventory", icon: Package },
   { name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
+  { name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
   { name: "Billing", href: "/billing", icon: CreditCard },
   { name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },

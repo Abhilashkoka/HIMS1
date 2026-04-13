@@ -35,6 +35,7 @@ import Fleet from "@/pages/Fleet";
 import DutyRoster from "@/pages/DutyRoster";
 import OPDModule from "@/pages/OPDModule";
 import OPDAppointments from "@/pages/OPDAppointments";
+import ReferralManagement from "@/pages/ReferralManagement";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -96,6 +97,7 @@ function ProtectedRoutes() {
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
             <Route path="/admin" component={Administration} />
+            <Route path="/referral-management" component={ReferralManagement} />
             <Route path="/settings" component={Settings} />
             <Route component={NotFound} />
           </Switch>

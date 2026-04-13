@@ -1,0 +1,1809 @@
+Continue extending the existing HMIS application built in 
+Node.js + Express + React + PostgreSQL + Sequelize.
+
+DO NOT rebuild any existing modules (OPD, Billing, Lab, 
+Pharmacy, Roster, MedASR, MedGemma AI Service).
+
+This prompt builds the complete:
+  REFERRAL MANAGEMENT + INCENTIVE PROGRAM MODULE
+  with full AI integration via existing MedGemma 
+  Central AI Service (port 8010)
+
+CRITICAL RULES:
+1. MedGemma AI Service (port 8010) already running —
+   use aiClient.js for ALL AI calls. Never load model again.
+
+2. RMP HARD BLOCK: If referral partner is_rmp = TRUE,
+   incentive calculation is BLOCKED at middleware level.
+   No override possible. Logged to compliance_audit_log.
+
+3. All incentive payments: bank transfer ONLY.
+   No cash. TDS auto-deducted before any payment.
+
+4. Partner KYC (PAN + bank details + agreement) must be
+   complete before first incentive payment is processed.
+
+5. All amounts: INR. All timestamps: IST (Asia/Kolkata).
+
+6. Multi-branch: all tables include org_id + branch_id.
+
+7. Graceful AI degradation: if MedGemma is unavailable,
+   all referral functions work without AI assistance.
+   AI is enhancement, never a dependency.
+
+8. WhatsApp integration: use existing WhatsApp Business 
+   API already configured in the HIMS.
+
+9. Referral number format: RT/YYYY/BRANCH/NNNNNNN
+   Partner code format: REF/BRANCH/YYYY/NNNNN
+   Payment batch format: RPB/YYYY/MM/NNNNN
+
+Build stage by stage. Confirm each stage before proceeding.
+
+═══════════════════════════════════════════════════════════
+## STAGE 1: Database Schema — Full Referral Module
+═══════════════════════════════════════════════════════════
+
+Run all migrations in this exact order:
+
+--- MIGRATION 1: referral_partners ---
+
+CREATE TABLE referral_partners (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  branch_id INT NOT NULL,
+  partner_code VARCHAR UNIQUE NOT NULL,
+
+  partner_name VARCHAR NOT NULL,
+  partner_type VARCHAR NOT NULL,
+  -- hospital | clinic | diagnostic_centre | corporate |
+  -- international_coordinator | wellness_centre | ngo |
+  -- insurance_aggregator | patient | doctor_gp
+
+  contact_person VARCHAR,
+  designation VARCHAR,
+  phone VARCHAR NOT NULL,
+  alternate_phone VARCHAR,
+  email VARCHAR,
+  whatsapp VARCHAR,
+
+  -- Address
+  address TEXT,
+  city VARCHAR,
+  district VARCHAR,
+  state VARCHAR DEFAULT 'Andhra Pradesh',
+  pincode VARCHAR,
+
+  -- Registration details
+  registration_number VARCHAR,
+  gst_number VARCHAR,
+  pan_number VARCHAR,
+  bank_account_number VARCHAR,
+  bank_ifsc VARCHAR,
+  bank_name VARCHAR,
+  bank_branch VARCHAR,
+
+  -- RMP flag (CRITICAL — drives compliance block)
+  is_rmp BOOLEAN DEFAULT FALSE,
+  nmc_registration_number VARCHAR,
+  specialisation VARCHAR,
+
+  -- Agreement
+  agreement_signed BOOLEAN DEFAULT FALSE,
+  agreement_date DATE,
+  agreement_pdf_url VARCHAR,
+  agreement_valid_from DATE,
+  agreement_valid_to DATE,
+  agreement_renewal_alert_days INT DEFAULT 30,
+
+  -- KYC
+  kyc_verified BOOLEAN DEFAULT FALSE,
+  kyc_documents JSONB DEFAULT '[]',
+  -- [{doc_type, doc_number, doc_url, verified_at}]
+  kyc_verified_by INT REFERENCES users(id),
+  kyc_verified_at TIMESTAMP,
+
+  -- Relationship manager
+  relationship_manager_id INT REFERENCES users(id),
+
+  -- Stats (system-updated)
+  total_referrals_received INT DEFAULT 0,
+  total_referrals_sent INT DEFAULT 0,
+  total_revenue_generated DECIMAL(15,2) DEFAULT 0,
+  total_incentive_paid DECIMAL(15,2) DEFAULT 0,
+  last_referral_date DATE,
+  partner_health_score DECIMAL(5,2) DEFAULT 0,
+  -- 0-100, AI-computed monthly
+
+  is_active BOOLEAN DEFAULT TRUE,
+  created_by INT REFERENCES users(id),
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 2: referral_incentive_plans ---
+
+CREATE TABLE referral_incentive_plans (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  plan_name VARCHAR NOT NULL,
+  plan_description TEXT,
+
+  -- Scope
+  partner_type VARCHAR,
+  -- applies to all partners of this type if partner_id null
+  partner_id INT REFERENCES referral_partners(id),
+  -- if set: custom plan for this specific partner only
+
+  -- Core incentive rules per service category
+  incentive_rules JSONB NOT NULL,
+  /*
+  [
+    {
+      service_category: "ip_cash",
+      -- ip_cash | ip_insurance | ip_corporate | ip_tpa |
+      -- op_consultation | op_investigation | op_procedure |
+      -- surgery | icu | daycare | package
+      incentive_type: "percentage",
+      -- percentage | flat_amount | tiered
+      value: 12,
+      basis: "net_bill",
+      -- net_bill | gross_bill | fixed
+      cap_per_patient: 50000,
+      minimum_bill_amount: 5000,
+      exclude_items: ["drugs","implants","consumables","tpa_deduction"]
+    }
+  ]
+  */
+
+  -- Milestone/bulk bonuses
+  milestone_bonuses JSONB DEFAULT '[]',
+  /*
+  [
+    {
+      milestone_type: "monthly_referrals" | "quarterly_revenue",
+      threshold_value: 10,
+      bonus_type: "flat" | "additional_percentage",
+      bonus_value: 5000,
+      description: "10+ referrals monthly bonus"
+    }
+  ]
+  */
+
+  -- Payment configuration
+  payment_cycle VARCHAR DEFAULT 'monthly',
+  -- weekly | fortnightly | monthly | quarterly
+  payment_mode VARCHAR DEFAULT 'bank_transfer',
+  tds_applicable BOOLEAN DEFAULT TRUE,
+  tds_section VARCHAR DEFAULT '194H',
+  -- 194C | 194H | 194J as applicable
+  tds_percent DECIMAL(5,2) DEFAULT 10.00,
+
+  -- Compliance
+  is_rmp_plan BOOLEAN DEFAULT FALSE,
+  -- SYSTEM ENFORCED: always false. Block if someone tries true.
+  compliance_reviewed BOOLEAN DEFAULT FALSE,
+  compliance_reviewed_by INT REFERENCES users(id),
+  legal_disclaimer TEXT,
+
+  effective_from DATE NOT NULL,
+  effective_to DATE,
+  is_active BOOLEAN DEFAULT TRUE,
+  created_by INT REFERENCES users(id),
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 3: referral_transactions ---
+
+CREATE TABLE referral_transactions (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  branch_id INT NOT NULL,
+  referral_number VARCHAR UNIQUE NOT NULL,
+
+  referral_direction VARCHAR NOT NULL,
+  -- incoming | outgoing | internal
+
+  -- Incoming: who referred TO us
+  referred_by_partner_id INT REFERENCES referral_partners(id),
+  referred_by_doctor_id INT REFERENCES users(id),
+  -- for internal referrals only
+
+  -- Outgoing: who we referred TO
+  referred_to_partner_id INT REFERENCES referral_partners(id),
+  referred_to_doctor_name VARCHAR,
+  referred_to_hospital_name VARCHAR,
+  referred_to_department VARCHAR,
+
+  -- Internal referral
+  referred_to_dept_id INT,
+  referred_to_internal_doctor_id INT REFERENCES users(id),
+
+  -- Patient
+  patient_id INT REFERENCES patients(id) NOT NULL,
+  visit_id INT,
+  admission_id INT,
+
+  -- Referral details
+  referral_date DATE NOT NULL,
+  referral_reason TEXT,
+  clinical_summary TEXT,
+  urgency VARCHAR DEFAULT 'routine',
+  -- routine | urgent | emergency
+  specialty_needed VARCHAR,
+  -- AI-detected from clinical summary
+
+  -- Source document
+  referral_letter_source VARCHAR,
+  -- scanned | typed | ai_extracted | verbal
+  raw_letter_text TEXT,
+  -- original OCR/typed text before AI extraction
+
+  -- AI extraction results
+  ai_extracted_data JSONB,
+  -- {patient_name, diagnosis, urgency, specialty,
+  --  tests_done, current_medications, confidence_score}
+  ai_extraction_confidence DECIMAL(5,2),
+  ai_completeness_score DECIMAL(5,2),
+  -- 0-100: how complete was the referral info
+  ai_missing_fields JSONB DEFAULT '[]',
+  -- fields AI detected as missing
+
+  -- Tracking
+  patient_arrived BOOLEAN DEFAULT FALSE,
+  patient_arrived_at TIMESTAMP,
+  appointment_id INT,
+  visit_created_at TIMESTAMP,
+  treatment_completed BOOLEAN DEFAULT FALSE,
+  treatment_completed_at TIMESTAMP,
+
+  -- No-show prediction
+  ai_noshow_risk DECIMAL(5,2),
+  -- 0-100: probability patient won't arrive
+  ai_noshow_factors JSONB,
+  proactive_followup_sent BOOLEAN DEFAULT FALSE,
+  proactive_followup_sent_at TIMESTAMP,
+
+  -- Feedback loop (outgoing)
+  feedback_requested BOOLEAN DEFAULT FALSE,
+  feedback_requested_at TIMESTAMP,
+  feedback_received BOOLEAN DEFAULT FALSE,
+  feedback_notes TEXT,
+  feedback_received_at TIMESTAMP,
+  feedback_reminder_count INT DEFAULT 0,
+
+  -- Referral letter
+  referral_letter_url VARCHAR,
+  referral_letter_generated_at TIMESTAMP,
+  referral_letter_sent_at TIMESTAMP,
+  referral_letter_sent_via VARCHAR,
+  -- whatsapp | email | printed
+
+  -- ═══════════════════════════════════════
+  -- INCENTIVE SECTION
+  -- ═══════════════════════════════════════
+  incentive_plan_id INT REFERENCES referral_incentive_plans(id),
+  service_category VARCHAR,
+  -- detected from bill: ip_cash | op_consultation | surgery etc.
+
+  -- Bill data (populated when bill finalised)
+  final_bill_id INT,
+  gross_bill_amount DECIMAL(15,2) DEFAULT 0,
+  excluded_items_amount DECIMAL(15,2) DEFAULT 0,
+  excluded_items_detail JSONB DEFAULT '[]',
+  -- [{item_name, amount, exclusion_reason}]
+  net_bill_amount DECIMAL(15,2) DEFAULT 0,
+
+  -- Calculated incentive
+  incentive_percent DECIMAL(5,2),
+  calculated_incentive DECIMAL(15,2) DEFAULT 0,
+  milestone_bonus DECIMAL(15,2) DEFAULT 0,
+  total_incentive_gross DECIMAL(15,2) DEFAULT 0,
+  tds_percent DECIMAL(5,2) DEFAULT 0,
+  tds_amount DECIMAL(15,2) DEFAULT 0,
+  total_incentive_net DECIMAL(15,2) DEFAULT 0,
+
+  -- Compliance
+  is_rmp_referral BOOLEAN DEFAULT FALSE,
+  compliance_flag VARCHAR,
+  -- rmp_blocked | kyc_incomplete | agreement_expired |
+  -- anomaly_flagged | disputed
+
+  -- Anomaly detection
+  ai_anomaly_detected BOOLEAN DEFAULT FALSE,
+  ai_anomaly_flags JSONB DEFAULT '[]',
+  -- [{flag_type, description, severity, recommended_action}]
+  anomaly_reviewed BOOLEAN DEFAULT FALSE,
+  anomaly_reviewed_by INT REFERENCES users(id),
+  anomaly_review_notes TEXT,
+
+  incentive_status VARCHAR DEFAULT 'pending',
+  -- pending | calculated | approved | paid | 
+  -- on_hold | disputed | blocked_rmp | cancelled
+
+  incentive_approved_by INT REFERENCES users(id),
+  incentive_approved_at TIMESTAMP,
+
+  -- Payment batch
+  payment_batch_id INT,
+
+  notes TEXT,
+  created_by INT REFERENCES users(id),
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 4: referral_payment_batches ---
+
+CREATE TABLE referral_payment_batches (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  branch_id INT NOT NULL,
+  batch_number VARCHAR UNIQUE NOT NULL,
+
+  partner_id INT REFERENCES referral_partners(id),
+  batch_period_from DATE,
+  batch_period_to DATE,
+
+  transaction_ids JSONB DEFAULT '[]',
+  transaction_count INT DEFAULT 0,
+
+  total_gross_incentive DECIMAL(15,2) DEFAULT 0,
+  total_milestone_bonus DECIMAL(15,2) DEFAULT 0,
+  total_tds_deducted DECIMAL(15,2) DEFAULT 0,
+  total_net_payable DECIMAL(15,2) DEFAULT 0,
+
+  payment_mode VARCHAR DEFAULT 'bank_transfer',
+  payment_reference VARCHAR,
+  payment_date DATE,
+
+  tds_certificate_number VARCHAR,
+  tds_form_16a_url VARCHAR,
+  statement_pdf_url VARCHAR,
+  statement_sent_at TIMESTAMP,
+
+  status VARCHAR DEFAULT 'draft',
+  -- draft | pending_approval | approved | paid | cancelled
+
+  prepared_by INT REFERENCES users(id),
+  approved_by INT REFERENCES users(id),
+  approved_at TIMESTAMP,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 5: referral_partner_ledger ---
+
+CREATE TABLE referral_partner_ledger (
+  id SERIAL PRIMARY KEY,
+  partner_id INT REFERENCES referral_partners(id),
+  org_id INT NOT NULL,
+
+  transaction_date DATE DEFAULT CURRENT_DATE,
+  entry_type VARCHAR NOT NULL,
+  -- credit | debit | tds | adjustment | milestone_bonus | refund
+
+  referral_transaction_id INT
+    REFERENCES referral_transactions(id),
+  payment_batch_id INT
+    REFERENCES referral_payment_batches(id),
+
+  description TEXT NOT NULL,
+  credit_amount DECIMAL(15,2) DEFAULT 0,
+  debit_amount DECIMAL(15,2) DEFAULT 0,
+  tds_amount DECIMAL(15,2) DEFAULT 0,
+  closing_balance DECIMAL(15,2) NOT NULL,
+
+  created_by INT REFERENCES users(id),
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 6: referral_letters ---
+
+CREATE TABLE referral_letters (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  referral_transaction_id INT
+    REFERENCES referral_transactions(id),
+  patient_id INT REFERENCES patients(id),
+
+  referring_doctor_id INT REFERENCES users(id),
+  referring_hospital_name VARCHAR,
+  to_doctor_name VARCHAR,
+  to_hospital_name VARCHAR,
+  to_department VARCHAR,
+  to_phone VARCHAR,
+  to_email VARCHAR,
+
+  clinical_summary TEXT,
+  reason_for_referral TEXT,
+  urgency VARCHAR,
+  investigations_attached JSONB DEFAULT '[]',
+  -- [{report_type, report_id, report_url}]
+  medications_at_referral JSONB DEFAULT '[]',
+
+  ai_generated BOOLEAN DEFAULT FALSE,
+  ai_draft TEXT,
+  ai_interaction_log_id INT,
+
+  final_content TEXT NOT NULL,
+  letter_pdf_url VARCHAR,
+
+  signed_by INT REFERENCES users(id),
+  signed_at TIMESTAMP,
+  sent_via VARCHAR,
+  sent_at TIMESTAMP,
+  delivery_confirmed BOOLEAN DEFAULT FALSE,
+
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 7: partner_health_scores ---
+
+CREATE TABLE partner_health_scores (
+  id SERIAL PRIMARY KEY,
+  partner_id INT REFERENCES referral_partners(id),
+  org_id INT NOT NULL,
+  score_month DATE,
+  -- first day of the month this score represents
+
+  -- Component scores (0-100 each)
+  volume_score DECIMAL(5,2) DEFAULT 0,
+  -- referral volume vs trend
+  quality_score DECIMAL(5,2) DEFAULT 0,
+  -- show rate + completion rate
+  revenue_score DECIMAL(5,2) DEFAULT 0,
+  -- total revenue contribution
+  relationship_score DECIMAL(5,2) DEFAULT 0,
+  -- tenure + engagement
+  engagement_score DECIMAL(5,2) DEFAULT 0,
+  -- opens statements, attends CMEs, responds
+
+  overall_score DECIMAL(5,2) DEFAULT 0,
+  -- weighted composite: 30+20+20+15+15
+
+  health_band VARCHAR,
+  -- champion (80-100) | active (60-79) | 
+  -- at_risk (40-59) | dormant (0-39)
+
+  churn_probability DECIMAL(5,2) DEFAULT 0,
+  -- 0-100: AI-predicted churn risk
+
+  ai_insights TEXT,
+  -- AI-generated narrative about this partner
+  ai_recommended_actions JSONB DEFAULT '[]',
+  -- [{priority, action, timeline, reason}]
+
+  previous_score DECIMAL(5,2),
+  score_change DECIMAL(5,2),
+  -- positive = improving | negative = declining
+
+  calculated_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 8: compliance_audit_log ---
+
+CREATE TABLE compliance_audit_log (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  event_type VARCHAR NOT NULL,
+  -- rmp_incentive_blocked | tds_deducted | kyc_blocked |
+  -- agreement_expired | anomaly_detected | payment_approved |
+  -- rmp_attempt | data_access
+
+  referral_transaction_id INT,
+  partner_id INT REFERENCES referral_partners(id),
+  user_id INT REFERENCES users(id),
+
+  event_description TEXT NOT NULL,
+  event_data JSONB,
+  severity VARCHAR DEFAULT 'info',
+  -- info | warning | critical
+
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+--- MIGRATION 9: patient_loyalty (patient referral program) ---
+
+CREATE TABLE patient_loyalty (
+  id SERIAL PRIMARY KEY,
+  org_id INT NOT NULL,
+  patient_id INT REFERENCES patients(id),
+
+  loyalty_code VARCHAR UNIQUE NOT NULL,
+  -- shareable code patient gives to friends/family
+  -- format: LP/UHID_LAST6 e.g. LP/004521
+
+  total_points INT DEFAULT 0,
+  redeemed_points INT DEFAULT 0,
+  available_points INT DEFAULT 0,
+
+  points_log JSONB DEFAULT '[]',
+  /*
+  [{
+    date, event: "referral_reward"|"visit_reward"|"redemption",
+    points, description, referral_transaction_id
+  }]
+  */
+
+  total_referred INT DEFAULT 0,
+  total_referred_visited INT DEFAULT 0,
+
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+═══════════════════════════════════════════════════════════
+## STAGE 2: AI Integration Layer for Referral Module
+═══════════════════════════════════════════════════════════
+
+Create file: /src/services/referralAI.js
+
+This service wraps ALL AI calls for the referral module.
+All calls route through aiClient.js → MedGemma port 8010.
+
+```javascript
+// referralAI.js
+const aiClient = require('../utils/aiClient');
+
+const referralAI = {
+
+  // ═══════════════════════════════════════════════════
+  // 1. REFERRAL LETTER OCR + DATA EXTRACTION
+  // ═══════════════════════════════════════════════════
+  async extractReferralLetter(ocrText, existingPartners) {
+    const result = await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: {
+        ocr_text: ocrText,
+        known_partners: existingPartners.map(p => ({
+          id: p.id,
+          name: p.partner_name,
+          city: p.city
+        }))
+      },
+      customPrompt: `Extract structured data from this 
+      referral letter text. Return valid JSON only:
+      {
+        "patient_name": "",
+        "age": null,
+        "gender": "",
+        "phone": "",
+        "diagnosis": "",
+        "urgency": "routine|urgent|emergency",
+        "specialty_needed": "",
+        "tests_done": [],
+        "current_medications": [],
+        "clinical_summary": "",
+        "referring_doctor_name": "",
+        "referring_clinic_name": "",
+        "referring_clinic_city": "",
+        "matched_partner_id": null,
+        "confidence_score": 0,
+        "missing_fields": [],
+        "completeness_score": 0
+      }
+      Detect urgency from clinical keywords even if not 
+      explicitly stated. Match referring clinic to 
+      known_partners list if possible.`,
+      maxTokens: 512,
+      temperature: 0.1
+    });
+    return result;
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 2. URGENCY DETECTION FROM CLINICAL TEXT
+  // ═══════════════════════════════════════════════════
+  async detectUrgency(clinicalText) {
+    const EMERGENCY_KEYWORDS = [
+      'chest pain', 'chest tightness', 'breathless',
+      'stroke', 'unconscious', 'seizure', 'bleeding',
+      'severe pain', 'acute abdomen', 'suicidal',
+      'anaphylaxis', 'gangrene', 'malignancy',
+      'suspected cancer', 'head injury', 'burns'
+    ];
+    const URGENT_KEYWORDS = [
+      'urgent', 'asap', 'within 48', 'worsening',
+      'uncontrolled BP', 'high sugar', 'fever 5 days',
+      'diabetic foot', 'surgical consult'
+    ];
+    const text = clinicalText.toLowerCase();
+    if (EMERGENCY_KEYWORDS.some(k => text.includes(k)))
+      return { urgency: 'emergency', method: 'keyword' };
+    if (URGENT_KEYWORDS.some(k => text.includes(k)))
+      return { urgency: 'urgent', method: 'keyword' };
+
+    // Ask MedGemma for nuanced cases
+    const aiResult = await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: { clinical_text: clinicalText },
+      customPrompt: `Rate urgency of this referral:
+      routine | urgent | emergency
+      Reply with ONE word only.`,
+      maxTokens: 10,
+      temperature: 0.1
+    });
+    const urgency = aiResult.result?.text?.trim()
+      .toLowerCase() || 'routine';
+    return {
+      urgency: ['routine','urgent','emergency']
+        .includes(urgency) ? urgency : 'routine',
+      method: 'ai'
+    };
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 3. SMART SPECIALIST MATCHING
+  // ═══════════════════════════════════════════════════
+  async matchSpecialist(referralData, availableDoctors) {
+    const result = await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: {
+        diagnosis: referralData.diagnosis,
+        specialty_needed: referralData.specialty_needed,
+        urgency: referralData.urgency,
+        patient_age: referralData.age,
+        patient_gender: referralData.gender,
+        tests_done: referralData.tests_done,
+        available_doctors: availableDoctors.map(d => ({
+          id: d.id,
+          name: d.name,
+          specialty: d.specialty,
+          sub_specialty: d.sub_specialty,
+          slots_today: d.slots_available,
+          language: d.languages_spoken
+        }))
+      },
+      customPrompt: `Match this referral to the best 
+      available doctor. Return JSON:
+      {
+        "recommended_doctor_id": null,
+        "recommendation_reason": "",
+        "confidence": 0,
+        "alternative_doctor_id": null
+      }
+      Consider: specialty match, sub-specialty relevance, 
+      urgency vs slot availability, patient language.`,
+      maxTokens: 256,
+      temperature: 0.2
+    });
+    return result;
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 4. NO-SHOW RISK PREDICTION
+  // ═══════════════════════════════════════════════════
+  async predictNoShowRisk(referralData, partnerHistory) {
+    // Rule-based scoring (fast, no AI needed for basics)
+    let riskScore = 0;
+
+    // Distance factor
+    const distanceKm = referralData.distance_km || 0;
+    if (distanceKm > 100) riskScore += 20;
+    else if (distanceKm > 50) riskScore += 10;
+
+    // Partner historical show rate
+    const showRate = partnerHistory.avg_show_rate || 100;
+    if (showRate < 60) riskScore += 30;
+    else if (showRate < 80) riskScore += 15;
+
+    // Urgency (urgent patients show up more)
+    if (referralData.urgency === 'routine') riskScore += 10;
+    if (referralData.urgency === 'emergency') riskScore -= 20;
+
+    // Day of week
+    const dayOfWeek = new Date(
+      referralData.appointment_date
+    ).getDay();
+    if (dayOfWeek === 0 || dayOfWeek === 6) riskScore += 15;
+
+    // Patient age
+    if (referralData.patient_age > 70) riskScore += 10;
+
+    return {
+      risk_score: Math.min(Math.max(riskScore, 0), 100),
+      risk_level: riskScore > 60 ? 'high' :
+                  riskScore > 35 ? 'medium' : 'low',
+      factors: {
+        distance_km: distanceKm,
+        partner_show_rate: showRate,
+        urgency: referralData.urgency,
+        day_of_week: dayOfWeek
+      },
+      recommendation: riskScore > 60
+        ? 'Send proactive WhatsApp + call patient today'
+        : riskScore > 35
+        ? 'Send appointment reminder 24 hours before'
+        : 'Standard reminder sufficient'
+    };
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 5. INCENTIVE ANOMALY DETECTION
+  // ═══════════════════════════════════════════════════
+  async detectAnomalies(
+    newTransaction, partnerRecentTransactions, 
+    hospitalAverages
+  ) {
+    const flags = [];
+
+    // Clustering check: same referring doctor,
+    // same diagnosis in last 7 days
+    const last7Days = partnerRecentTransactions
+      .filter(t => {
+        const days = (Date.now() -
+          new Date(t.referral_date)) / 86400000;
+        return days <= 7;
+      });
+
+    if (last7Days.length >= 5) {
+      const sameDiagnosis = last7Days.filter(t =>
+        t.clinical_summary?.toLowerCase().includes(
+          newTransaction.clinical_summary
+            ?.toLowerCase().split(' ')
+        )
+      );
+      if (sameDiagnosis.length >= 3) {
+        flags.push({
+          flag_type: 'diagnosis_clustering',
+          description: `${sameDiagnosis.length + 1} referrals
+            with similar diagnosis in 7 days`,
+          severity: 'high',
+          recommended_action: 'Review before approving incentive'
+        });
+      }
+    }
+
+    // Bill inflation check
+    if (newTransaction.gross_bill_amount &&
+        hospitalAverages[newTransaction.service_category]) {
+      const avg =
+        hospitalAverages[newTransaction.service_category];
+      const variance =
+        ((newTransaction.gross_bill_amount - avg) / avg) * 100;
+      if (variance > 80) {
+        flags.push({
+          flag_type: 'bill_inflation',
+          description: `Bill is ${variance.toFixed(0)}% above 
+            hospital average for this service`,
+          severity: 'medium',
+          recommended_action: 'Verify billing before payment'
+        });
+      }
+    }
+
+    // Volume spike check
+    const thisMonth = partnerRecentTransactions.filter(t => {
+      const d = new Date(t.referral_date);
+      const now = new Date();
+      return d.getMonth() === now.getMonth() &&
+             d.getFullYear() === now.getFullYear();
+    });
+    if (thisMonth.length > 20) {
+      flags.push({
+        flag_type: 'unusual_volume',
+        description: `${thisMonth.length} referrals this month
+          — significantly above average`,
+        severity: 'low',
+        recommended_action: 'Monitor pattern'
+      });
+    }
+
+    return {
+      anomaly_detected: flags.length > 0,
+      flags,
+      requires_review: flags.some(
+        f => f.severity === 'high' || f.severity === 'medium'
+      )
+    };
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 6. REFERRAL LETTER GENERATOR (MedGemma)
+  // ═══════════════════════════════════════════════════
+  async generateReferralLetter(data) {
+    return await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      patientContext: {
+        age: data.patient_age,
+        gender: data.patient_gender,
+        chronic_conditions: data.chronic_conditions,
+        known_allergies: data.known_allergies,
+        current_medications: data.current_medications
+      },
+      clinicalContext: {
+        reason_for_referral: data.reason,
+        diagnosis: data.diagnosis,
+        investigations_done: data.investigations_done,
+        management_so_far: data.management_so_far,
+        urgency: data.urgency,
+        referring_doctor: data.referring_doctor_name,
+        referring_hospital: data.referring_hospital_name,
+        to_doctor: data.to_doctor_name,
+        to_hospital: data.to_hospital_name,
+        to_department: data.to_department
+      },
+      customPrompt: `Generate a professional medical referral 
+      letter for an Indian hospital. Use formal clinical 
+      language. Include all sections: reason for referral,
+      relevant history, investigations done, management so far,
+      specific request. Format as a proper letter with 
+      salutation and signature block.`,
+      maxTokens: 768,
+      temperature: 0.3
+    });
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 7. PARTNER HEALTH SCORE CALCULATOR
+  // ═══════════════════════════════════════════════════
+  async calculatePartnerHealthScore(
+    partner, monthlyStats, previousScore
+  ) {
+    // Rule-based scoring (fast, deterministic)
+    const {
+      referrals_this_month, referrals_last_month,
+      avg_referrals_6mo, show_rate, completion_rate,
+      revenue_this_month, avg_revenue_6mo,
+      tenure_months, statement_opens, cme_attended
+    } = monthlyStats;
+
+    // Volume score (30%)
+    const volumeTrend = avg_referrals_6mo > 0
+      ? (referrals_this_month / avg_referrals_6mo) * 100
+      : 50;
+    const volumeScore = Math.min(volumeTrend, 100);
+
+    // Quality score (20%)
+    const qualityScore = ((show_rate || 80) * 0.6) +
+                        ((completion_rate || 90) * 0.4);
+
+    // Revenue score (20%)
+    const revenueTrend = avg_revenue_6mo > 0
+      ? (revenue_this_month / avg_revenue_6mo) * 100
+      : 50;
+    const revenueScore = Math.min(revenueTrend, 100);
+
+    // Relationship score (15%)
+    const tenureScore = Math.min(tenure_months * 2, 100);
+    const relationshipScore = tenureScore;
+
+    // Engagement score (15%)
+    const engagementScore = Math.min(
+      (statement_opens || 0) * 20 +
+      (cme_attended || 0) * 30, 100
+    );
+
+    const overallScore = (
+      (volumeScore * 0.30) +
+      (qualityScore * 0.20) +
+      (revenueScore * 0.20) +
+      (relationshipScore * 0.15) +
+      (engagementScore * 0.15)
+    );
+
+    const healthBand =
+      overallScore >= 80 ? 'champion' :
+      overallScore >= 60 ? 'active' :
+      overallScore >= 40 ? 'at_risk' : 'dormant';
+
+    const churnProbability = Math.max(0, 100 - overallScore -
+      (referrals_this_month > 0 ? 20 : 0));
+
+    // AI narrative (MedGemma)
+    const aiInsight = await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: {
+        partner_name: partner.partner_name,
+        partner_type: partner.partner_type,
+        health_band: healthBand,
+        overall_score: overallScore.toFixed(1),
+        volume_score: volumeScore.toFixed(1),
+        quality_score: qualityScore.toFixed(1),
+        revenue_this_month,
+        show_rate,
+        tenure_months,
+        score_change: previousScore
+          ? (overallScore - previousScore).toFixed(1)
+          : 0,
+        churn_probability: churnProbability.toFixed(1)
+      },
+      customPrompt: `Write a 2-sentence insight about this 
+      referral partner's performance and suggest 2 specific 
+      actions to improve or maintain the relationship.
+      Be concise and actionable.`,
+      maxTokens: 200,
+      temperature: 0.4
+    });
+
+    return {
+      volume_score: volumeScore,
+      quality_score: qualityScore,
+      revenue_score: revenueScore,
+      relationship_score: relationshipScore,
+      engagement_score: engagementScore,
+      overall_score: overallScore,
+      health_band: healthBand,
+      churn_probability: churnProbability,
+      ai_insights: aiInsight.result?.text || '',
+      ai_recommended_actions: []
+    };
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 8. MONTHLY PARTNER NEWSLETTER GENERATOR
+  // ═══════════════════════════════════════════════════
+  async generatePartnerNewsletter(partner, monthlyData) {
+    return await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: {
+        partner_name: partner.partner_name,
+        contact_person: partner.contact_person,
+        month: monthlyData.month_name,
+        patients_referred: monthlyData.patients_referred,
+        patients_treated: monthlyData.patients_treated,
+        avg_satisfaction: monthlyData.avg_satisfaction,
+        positive_feedback_sample: monthlyData.top_feedback,
+        incentive_amount: monthlyData.net_incentive,
+        payment_date: monthlyData.payment_date,
+        new_services: monthlyData.new_services_this_month,
+        upcoming_cme: monthlyData.upcoming_cme
+      },
+      customPrompt: `Write a warm, professional WhatsApp 
+      message to a hospital referral partner for their 
+      monthly update. Include: patient outcomes, incentive 
+      amount, new hospital services, and a personalised note.
+      Keep under 250 words. Use emojis sparingly. 
+      Sign off from [Hospital Name] team.`,
+      maxTokens: 400,
+      temperature: 0.6
+    });
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 9. CHURN PREDICTION & REACTIVATION MESSAGE
+  // ═══════════════════════════════════════════════════
+  async generateReactivationMessage(
+    partner, daysSinceLastReferral, newServicesAdded
+  ) {
+    return await aiClient.query({
+      module: 'referral',
+      task: 'custom',
+      clinicalContext: {
+        partner_name: partner.partner_name,
+        contact_person: partner.contact_person,
+        days_since_last_referral: daysSinceLastReferral,
+        partner_type: partner.partner_type,
+        new_services: newServicesAdded,
+        special_offer: 'Enhanced rate for next 5 referrals'
+      },
+      customPrompt: `Write a short, warm reactivation 
+      WhatsApp message (under 100 words) to a dormant 
+      referral partner we haven't heard from in 
+      ${daysSinceLastReferral} days. Mention new services 
+      and a special offer. Be friendly, not salesy.`,
+      maxTokens: 200,
+      temperature: 0.6
+    });
+  },
+
+  // ═══════════════════════════════════════════════════
+  // 10. REVENUE LEAKAGE DETECTION
+  // ═══════════════════════════════════════════════════
+  async detectRevenueleakage(outgoingReferrals, hospitalCapabilities) {
+    const leakageItems = [];
+    for (const referral of outgoingReferrals) {
+      const inHouseCapability = hospitalCapabilities.find(c =>
+        c.service_keywords.some(k =>
+          referral.specialty_needed?.toLowerCase().includes(k)
+        )
+      );
+      if (inHouseCapability &&
+          inHouseCapability.utilisation_percent < 85) {
+        leakageItems.push({
+          specialty: referral.specialty_needed,
+          count: 1,
+          avg_revenue: inHouseCapability.avg_bill_amount,
+          department: inHouseCapability.department_name,
+          current_utilisation: inHouseCapability.utilisation_percent
+        });
+      }
+    }
+
+    if (leakageItems.length === 0)
+      return { leakage_detected: false, items: [] };
+
+    // Group by specialty
+    const grouped = leakageItems.reduce((acc, item) => {
+      if (!acc[item.specialty]) acc[item.specialty] = { ...item };
+      else acc[item.specialty].count++;
+      return acc;
+    }, {});
+
+    const leakageList = Object.values(grouped).map(item => ({
+      ...item,
+      total_estimated_loss: item.count * item.avg_revenue
+    }));
+
+    return {
+      leakage_detected: true,
+      items: leakageList,
+      total_estimated_monthly_loss: leakageList.reduce(
+        (sum, i) => sum + i.total_estimated_loss, 0
+      )
+    };
+  }
+};
+
+module.exports = referralAI;
+```
+
+═══════════════════════════════════════════════════════════
+## STAGE 3: Incentive Calculation Engine (Core Business Logic)
+═══════════════════════════════════════════════════════════
+
+Create file: /src/services/incentiveEngine.js
+
+```javascript
+// incentiveEngine.js
+// Calculates referral incentives per MoU/plan rules
+// Called automatically when any bill is finalised
+
+const { ReferralTransaction, ReferralIncentivePlan,
+        ReferralPartner, ReferralPartnerLedger,
+        ComplianceAuditLog, sequelize } = require('../models');
+const referralAI = require('./referralAI');
+const whatsappService = require('./whatsappService');
+
+const incentiveEngine = {
+
+  // ═══════════════════════════════════════════════
+  // MAIN ENTRY POINT
+  // Called by billing module when bill is finalised
+  // POST /api/billing/bills/:id/finalise
+  // → existing billing code calls this hook
+  // ═══════════════════════════════════════════════
+  async processOnBillFinalisation(billId, billData) {
+    // Find if this bill has a linked incoming referral
+    const referral = await ReferralTransaction.findOne({
+      where: {
+        final_bill_id: billId,
+        referral_direction: 'incoming',
+        incentive_status: 'pending'
+      },
+      include: [{ model: ReferralPartner }]
+    });
+
+    if (!referral) return null;
+    // No referral linked → nothing to calculate
+
+    return await this.calculateIncentive(referral, billData);
+  },
+
+  async calculateIncentive(referral, billData) {
+    const t = await sequelize.transaction();
+    try {
+      const partner = referral.ReferralPartner;
+
+      // ═══════════════════════════════════════════
+      // COMPLIANCE CHECK 1: RMP HARD BLOCK
+      // ═══════════════════════════════════════════
+      if (partner.is_rmp) {
+        await referral.update({
+          incentive_status: 'blocked_rmp',
+          compliance_flag: 'rmp_incentive_blocked',
+          is_rmp_referral: true
+        }, { transaction: t });
+
+        await ComplianceAuditLog.create({
+          org_id: referral.org_id,
+          event_type: 'rmp_incentive_blocked',
+          partner_id: partner.id,
+          referral_transaction_id: referral.id,
+          event_description: `Incentive blocked: Partner 
+            ${partner.partner_name} is a Registered Medical 
+            Practitioner (NMC Reg: ${partner.nmc_registration_number}).
+            Per NMC Professional Conduct Regulations, 
+            incentives to RMPs are prohibited.`,
+          severity: 'critical'
+        }, { transaction: t });
+
+        await t.commit();
+        return { blocked: true, reason: 'rmp_blocked' };
+      }
+
+      // ═══════════════════════════════════════════
+      // COMPLIANCE CHECK 2: KYC COMPLETE
+      // ═══════════════════════════════════════════
+      if (!partner.kyc_verified || !partner.pan_number ||
+          !partner.agreement_signed) {
+        await referral.update({
+          incentive_status: 'on_hold',
+          compliance_flag: 'kyc_incomplete'
+        }, { transaction: t });
+        await t.commit();
+        return { blocked: true, reason: 'kyc_incomplete' };
+      }
+
+      // ═══════════════════════════════════════════
+      // COMPLIANCE CHECK 3: AGREEMENT VALID
+      // ═══════════════════════════════════════════
+      const today = new Date();
+      if (partner.agreement_valid_to &&
+          new Date(partner.agreement_valid_to) < today) {
+        await referral.update({
+          incentive_status: 'on_hold',
+          compliance_flag: 'agreement_expired'
+        }, { transaction: t });
+        await t.commit();
+        return { blocked: true, reason: 'agreement_expired' };
+      }
+
+      // ═══════════════════════════════════════════
+      // FETCH INCENTIVE PLAN
+      // ═══════════════════════════════════════════
+      let plan = await ReferralIncentivePlan.findOne({
+        where: {
+          partner_id: partner.id,
+          is_active: true,
+          effective_from: { $lte: today },
+          $or: [
+            { effective_to: null },
+            { effective_to: { $gte: today } }
+          ]
+        }
+      });
+
+      if (!plan) {
+        // Fall back to default plan for partner type
+        plan = await ReferralIncentivePlan.findOne({
+          where: {
+            partner_type: partner.partner_type,
+            partner_id: null,
+            is_active: true
+          }
+        });
+      }
+
+      if (!plan) {
+        await referral.update({
+          incentive_status: 'on_hold',
+          compliance_flag: 'no_plan_found'
+        }, { transaction: t });
+        await t.commit();
+        return { blocked: true, reason: 'no_plan' };
+      }
+
+      // ═══════════════════════════════════════════
+      // DETECT SERVICE CATEGORY FROM BILL
+      // ═══════════════════════════════════════════
+      const serviceCategory = this.detectServiceCategory(
+        billData
+      );
+
+      // ═══════════════════════════════════════════
+      // CALCULATE NET BILL (exclude items per MoU)
+      // ═══════════════════════════════════════════
+      const rule = plan.incentive_rules.find(
+        r => r.service_category === serviceCategory
+      ) || plan.incentive_rules;
+
+      const excludedItems = [];
+      let excludedAmount = 0;
+
+      if (rule.exclude_items?.includes('drugs')) {
+        const drugAmt = billData.drug_charges || 0;
+        excludedAmount += drugAmt;
+        if (drugAmt > 0)
+          excludedItems.push({
+            item_name: 'Drug charges',
+            amount: drugAmt,
+            exclusion_reason: 'drugs_excluded_per_mou'
+          });
+      }
+      if (rule.exclude_items?.includes('implants')) {
+        const implantAmt = billData.implant_charges || 0;
+        excludedAmount += implantAmt;
+        if (implantAmt > 0)
+          excludedItems.push({
+            item_name: 'Implants',
+            amount: implantAmt,
+            exclusion_reason: 'implants_excluded_per_mou'
+          });
+      }
+      if (rule.exclude_items?.includes('consumables')) {
+        const conAmt = billData.consumable_charges || 0;
+        excludedAmount += conAmt;
+        if (conAmt > 0)
+          excludedItems.push({
+            item_name: 'Consumables',
+            amount: conAmt,
+            exclusion_reason: 'consumables_excluded_per_mou'
+          });
+      }
+
+      const grossBill = billData.total_amount || 0;
+      const netBill = Math.max(grossBill - excludedAmount, 0);
+
+      // ═══════════════════════════════════════════
+      // APPLY MINIMUM BILL CHECK
+      // ═══════════════════════════════════════════
+      if (rule.minimum_bill_amount &&
+          netBill < rule.minimum_bill_amount) {
+        await referral.update({
+          incentive_status: 'calculated',
+          calculated_incentive: 0,
+          net_bill_amount: netBill,
+          notes: `Bill below minimum threshold 
+            (₹${rule.minimum_bill_amount})`
+        }, { transaction: t });
+        await t.commit();
+        return { calculated: true, incentive: 0 };
+      }
+
+      // ═══════════════════════════════════════════
+      // CALCULATE INCENTIVE
+      // ═══════════════════════════════════════════
+      let calculatedIncentive = 0;
+
+      if (rule.incentive_type === 'percentage') {
+        calculatedIncentive = netBill * (rule.value / 100);
+      } else if (rule.incentive_type === 'flat_amount') {
+        calculatedIncentive = rule.value;
+      } else if (rule.incentive_type === 'tiered') {
+        // Find applicable tier
+        const tier = rule.tiers?.find(tier =>
+          netBill >= tier.from && netBill < (tier.to || Infinity)
+        );
+        calculatedIncentive = tier
+          ? netBill * (tier.percent / 100)
+          : 0;
+      }
+
+      // Apply cap per patient
+      if (rule.cap_per_patient) {
+        calculatedIncentive = Math.min(
+          calculatedIncentive, rule.cap_per_patient
+        );
+      }
+
+      // ═══════════════════════════════════════════
+      // CHECK MILESTONE BONUSES
+      // ═══════════════════════════════════════════
+      let milestoneBonus = 0;
+      const milestoneCheck = await this.checkMilestones(
+        partner.id, plan, referral.org_id
+      );
+      if (milestoneCheck.bonus_triggered) {
+        milestoneBonus = milestoneCheck.bonus_amount;
+      }
+
+      // ═══════════════════════════════════════════
+      // TDS CALCULATION
+      // ═══════════════════════════════════════════
+      const totalGross = calculatedIncentive + milestoneBonus;
+      const tdsAmount = plan.tds_applicable
+        ? totalGross * (plan.tds_percent / 100)
+        : 0;
+      const netPayable = totalGross - tdsAmount;
+
+      // ═══════════════════════════════════════════
+      // ANOMALY DETECTION
+      // ═══════════════════════════════════════════
+      const recentTransactions = await ReferralTransaction
+        .findAll({
+          where: { referred_by_partner_id: partner.id },
+          order: [['referral_date', 'DESC']],
+          limit: 30
+        });
+
+      const hospitalAvgs = await this.getHospitalAverages(
+        referral.org_id
+      );
+      const anomalyCheck = await referralAI.detectAnomalies(
+        { ...referral.dataValues,
+          gross_bill_amount: grossBill },
+        recentTransactions,
+        hospitalAvgs
+      );
+
+      // ═══════════════════════════════════════════
+      // SAVE RESULTS
+      // ═══════════════════════════════════════════
+      await referral.update({
+        service_category: serviceCategory,
+        gross_bill_amount: grossBill,
+        excluded_items_amount: excludedAmount,
+        excluded_items_detail: excludedItems,
+        net_bill_amount: netBill,
+        incentive_percent: rule.value,
+        calculated_incentive: calculatedIncentive,
+        milestone_bonus: milestoneBonus,
+        total_incentive_gross: totalGross,
+        tds_percent: plan.tds_percent,
+        tds_amount: tdsAmount,
+        total_incentive_net: netPayable,
+        ai_anomaly_detected: anomalyCheck.anomaly_detected,
+        ai_anomaly_flags: anomalyCheck.flags,
+        incentive_status: anomalyCheck.requires_review
+          ? 'on_hold' : 'calculated',
+        compliance_flag: anomalyCheck.requires_review
+          ? 'anomaly_flagged' : null
+      }, { transaction: t });
+
+      // Credit partner ledger
+      const lastEntry = await ReferralPartnerLedger.findOne({
+        where: { partner_id: partner.id },
+        order: [['created_at', 'DESC']]
+      });
+      const closingBalance =
+        (lastEntry?.closing_balance || 0) + totalGross;
+
+      await ReferralPartnerLedger.create({
+        partner_id: partner.id,
+        org_id: referral.org_id,
+        entry_type: 'credit',
+        referral_transaction_id: referral.id,
+        description: `Incentive for ${billData.patient_name} 
+          | Bill ₹${netBill.toLocaleString('en-IN')} 
+          | ${rule.value}%`,
+        credit_amount: totalGross,
+        tds_amount: tdsAmount,
+        closing_balance: closingBalance
+      }, { transaction: t });
+
+      await t.commit();
+
+      // ═══════════════════════════════════════════
+      // NOTIFY PARTNER VIA WHATSAPP
+      // (only if no anomaly hold)
+      // ═══════════════════════════════════════════
+      if (!anomalyCheck.requires_review &&
+          partner.whatsapp) {
+        await whatsappService.send(
+          partner.whatsapp,
+          `✅ *Incentive Credited — ${billData.hospital_name}*\n\n` +
+          `Patient: ${billData.patient_name}\n` +
+          `Bill Amount: ₹${netBill.toLocaleString('en-IN')}\n` +
+          `Incentive (${rule.value}%): ` +
+          `₹${calculatedIncentive.toLocaleString('en-IN')}\n` +
+          (milestoneBonus > 0
+            ? `Milestone Bonus: ₹${milestoneBonus.toLocaleString('en-IN')}\n`
+            : '') +
+          `TDS (${plan.tds_percent}%): ` +
+          `₹${tdsAmount.toLocaleString('en-IN')}\n` +
+          `*Net Payable: ₹${netPayable.toLocaleString('en-IN')}*\n\n` +
+          `Payment Date: 1st of next month\n` +
+          `Referral ID: ${referral.referral_number}`
+        );
+      }
+
+      return {
+        calculated: true,
+        gross: totalGross,
+        tds: tdsAmount,
+        net: netPayable,
+        anomaly_flagged: anomalyCheck.anomaly_detected
+      };
+
+    } catch (err) {
+      await t.rollback();
+      throw err;
+    }
+  },
+
+  detectServiceCategory(billData) {
+    if (billData.admission_type === 'inpatient') {
+      if (billData.payment_mode === 'cash' ||
+          billData.payment_mode === 'upi')
+        return 'ip_cash';
+      if (billData.tpa_id) return 'ip_tpa';
+      if (billData.corporate_id) return 'ip_corporate';
+      if (billData.insurance_claim) return 'ip_insurance';
+    }
+    if (billData.visit_type === 'surgery') return 'surgery';
+    if (billData.visit_type === 'daycare') return 'daycare';
+    if (billData.visit_type === 'consultation')
+      return 'op_consultation';
+    return 'op_consultation';
+  },
+
+  async checkMilestones(partnerId, plan, orgId) {
+    if (!plan.milestone_bonuses?.length)
+      return { bonus_triggered: false };
+
+    const now = new Date();
+    const monthStart = new Date(
+      now.getFullYear(), now.getMonth(), 1
+    );
+
+    const monthlyCount = await ReferralTransaction.count({
+      where: {
+        referred_by_partner_id: partnerId,
+        org_id: orgId,
+        referral_date: { $gte: monthStart },
+        incentive_status: { $not: 'blocked_rmp' }
+      }
+    });
+
+    for (const milestone of plan.milestone_bonuses) {
+      if (milestone.milestone_type === 'monthly_referrals' &&
+          monthlyCount + 1 === milestone.threshold_value) {
+        return {
+          bonus_triggered: true,
+          bonus_amount: milestone.bonus_value,
+          milestone_description: milestone.description
+        };
+      }
+    }
+    return { bonus_triggered: false };
+  },
+
+  async getHospitalAverages(orgId) {
+    // Query average bill amounts per service category
+    // Returns: {ip_cash: 45000, surgery: 85000, ...}
+    const results = await sequelize.query(`
+      SELECT service_category,
+             AVG(gross_bill_amount) as avg_amount
+      FROM referral_transactions
+      WHERE org_id = :orgId
+        AND created_at > NOW() - INTERVAL '6 months'
+        AND gross_bill_amount > 0
+      GROUP BY service_category
+    `, { replacements: { orgId }, type: 'SELECT' });
+
+    return results.reduce((acc, row) => {
+      acc[row.service_category] =
+        parseFloat(row.avg_amount);
+      return acc;
+    }, {});
+  }
+};
+
+module.exports = incentiveEngine;
+```
+
+═══════════════════════════════════════════════════════════
+## STAGE 4: Backend API Routes
+═══════════════════════════════════════════════════════════
+
+Create file: /src/routes/referralRoutes.js
+
+Register all routes below. Use existing auth middleware
+for role-based access. Add to app.js:
+app.use('/api/referral', require('./routes/referralRoutes'));
+
+// ══════════════════════════════════════════════════════
+// PARTNER MANAGEMENT
+// ══════════════════════════════════════════════════════
+
+POST   /api/referral/partners
+// Register new referral partner
+// Body: all partner fields
+// Validation: if is_rmp=true, block incentive plan assignment
+// Auto-generate: partner_code
+// Send: WhatsApp welcome message to partner
+// Role: admin | referral_manager
+
+GET    /api/referral/partners
+// List all partners
+// Query: type | status | health_band | search
+// Pagination: page + limit
+// Includes: current month stats + health score
+
+GET    /api/referral/partners/:id
+// Full partner profile
+// Includes: last 12 months referral trend + ledger balance
+
+PUT    /api/referral/partners/:id
+// Update partner details
+// Audit: log all changes
+
+POST   /api/referral/partners/:id/kyc-verify
+// Mark KYC as verified
+// Requires: pan_number + bank_details + agreement_signed
+// Role: admin only
+
+POST   /api/referral/partners/:id/assign-plan
+// Assign incentive plan to partner
+// BLOCK if partner.is_rmp = true
+// Role: admin only
+
+GET    /api/referral/partners/:id/ledger
+// Partner running account / ledger
+// Query: from_date, to_date
+// Export: CSV + PDF statement
+
+GET    /api/referral/partners/:id/dashboard
+// Full partner dashboard data:
+// Referral trend (12mo) | Revenue trend | Health score |
+// Incentive balance | Recent transactions | Anomaly flags
+
+// ══════════════════════════════════════════════════════
+// REFERRAL TRANSACTION MANAGEMENT
+// ══════════════════════════════════════════════════════
+
+POST   /api/referral/incoming
+// Create new incoming referral
+// Body: {patient_data or patient_id, partner_id,
+//        referral_reason, urgency, clinical_summary,
+//        referral_letter_url}
+// AI: detect urgency | extract completeness score |
+//     predict no-show risk
+// Auto: create/link patient | create appointment |
+//       notify partner | tag patient profile
+
+POST   /api/referral/incoming/extract-letter
+// Upload referral letter image/PDF
+// Process: Tesseract OCR → MedGemma extraction
+// Returns: extracted fields for staff to confirm
+// Does NOT save — staff reviews first
+
+POST   /api/referral/outgoing
+// Create outgoing referral
+// Body: {visit_id, to_partner_id, to_doctor_name,
+//        reason, urgency, report_ids_to_attach}
+// AI: generate referral letter draft
+// Action: send letter via WhatsApp/email to recipient
+
+POST   /api/referral/internal
+// Internal department referral
+// Links existing visit to new department
+// No incentive calculation
+// Creates new appointment in target department
+
+GET    /api/referral/transactions
+// List all referral transactions
+// Query: direction | status | partner_id | date_range
+// Pagination: page + limit
+
+GET    /api/referral/transactions/:id
+// Single transaction details
+// Includes: incentive calculation + anomaly flags +
+//           patient journey + letter + feedback
+
+PUT    /api/referral/transactions/:id/patient-arrived
+// Mark patient as arrived
+// Trigger: visit creation link
+// Notify: referring partner "Patient received"
+
+POST   /api/referral/transactions/:id/request-feedback
+// Send feedback request to outgoing referral recipient
+// Via: WhatsApp + email
+// Increment: feedback_reminder_count
+
+POST   /api/referral/transactions/:id/receive-feedback
+// Record feedback received from external doctor
+// Updates: patient HIMS record with external outcome
+
+// ══════════════════════════════════════════════════════
+// INCENTIVE MANAGEMENT
+// ══════════════════════════════════════════════════════
+
+GET    /api/referral/incentive/pending
+// All calculated incentives pending approval
+// Grouped by partner
+// Flags: anomaly_detected | compliance_issues
+// Role: finance | admin
+
+POST   /api/referral/incentive/approve/:transactionId
+// Approve single incentive
+// Role: finance manager | admin
+
+POST   /api/referral/incentive/approve-bulk
+// Body: {transaction_ids: [...]}
+// Bulk approve multiple incentives
+// Role: finance manager | admin
+
+PUT    /api/referral/incentive/hold/:transactionId
+// Put incentive on hold
+// Body: {reason}
+// Notify: partner if held
+
+PUT    /api/referral/incentive/dispute/:transactionId
+// Mark as disputed
+// Body: {dispute_reason, raised_by: partner|hospital}
+
+// ══════════════════════════════════════════════════════
+// PAYMENT BATCH PROCESSING
+// ══════════════════════════════════════════════════════
+
+POST   /api/referral/payments/create-batches
+// Run monthly (or manual trigger)
+// Groups: all approved incentives by partner
+// Creates: payment_batch per partner
+// Generates: statement PDFs
+// Sends: statements to partners via WhatsApp
+// Role: finance admin
+
+GET    /api/referral/payments/batches
+// List all payment batches
+// Query: status | month | partner_id
+
+POST   /api/referral/payments/batches/:id/approve
+// Finance manager approves batch
+// Validates: all KYC + bank details present
+
+POST   /api/referral/payments/batches/:id/mark-paid
+// Body: {payment_reference, payment_date}
+// Updates: all transactions in batch → status: paid
+// Credits: ledger debit entries
+// Sends: payment confirmation to partner WhatsApp
+
+GET    /api/referral/payments/tds-report
+// Annual TDS summary for all partners
+// Export: Form 26Q data format (for CA/auditor)
+// Query: financial_year
+
+// ══════════════════════════════════════════════════════
+// ANALYTICS & INTELLIGENCE
+// ══════════════════════════════════════════════════════
+
+GET    /api/referral/analytics/dashboard
+// Main referral program dashboard
+// Returns: this month stats + top partners +
+//          pending payments + health score distribution +
+//          leakage alerts + anomaly count
+
+GET    /api/referral/analytics/revenue-forecast
+// AI revenue forecast for next month
+// Per partner + per department
+// Confidence intervals included
+
+GET    /api/referral/analytics/leakage
+// Revenue leakage analysis
+// Outgoing referrals where in-house capability exists
+// Sorted by: estimated loss amount
+
+GET    /api/referral/analytics/partner-performance
+// Partner performance matrix
+// All partners: referral volume | revenue |
+//               incentive paid | ROI | health score
+
+POST   /api/referral/analytics/recalculate-health-scores
+// Trigger monthly health score recalculation
+// For all active partners
+// Cron: runs 1st of every month automatically
+
+// ══════════════════════════════════════════════════════
+// PATIENT LOYALTY PROGRAM
+// ══════════════════════════════════════════════════════
+
+GET    /api/referral/loyalty/:patientId
+// Patient loyalty account: points + history
+
+POST   /api/referral/loyalty/redeem
+// Body: {patient_id, points_to_redeem, visit_id}
+// Redeems points as discount on current bill
+// 1 point = ₹1 discount (configurable)
+
+// ══════════════════════════════════════════════════════
+// PARTNER PORTAL (partner self-service)
+// ══════════════════════════════════════════════════════
+
+POST   /api/referral/portal/login
+// Partner login via partner_code + phone OTP
+// Returns: JWT token for partner portal
+
+GET    /api/referral/portal/my-dashboard
+// Partner sees their own data only
+// Referral list | Incentive balance | Statements
+
+POST   /api/referral/portal/new-referral
+// Partner submits new referral online
+// Creates: referral_transaction (incoming)
+// Returns: referral number + appointment details
+
+GET    /api/referral/portal/patient-status/:referralNumber
+// Partner tracks their referred patient status
+// Returns: patient_arrived | treatment_status |
+//          discharge_status (no clinical PHI)
+
+POST   /api/referral/portal/raise-dispute/:transactionId
+// Partner raises incentive dispute
+// Triggers: internal review workflow
+
+═══════════════════════════════════════════════════════════
+## STAGE 5: Automated Workflows (Cron Jobs)
+═══════════════════════════════════════════════════════════
+
+Create file: /src/cron/referralCronJobs.js
+Use: node-cron library (already installed)
+
+```javascript
+const cron = require('node-cron');
+const referralAI = require('../services/referralAI');
+const incentiveEngine = require('../services/incentiveEngine');
+const whatsappService = require('../services/whatsappService');
+
+// ── DAILY: No-show risk follow-up ────────────────────
+// 9 AM every day
+cron.schedule('0 9 * * *', async () => {
+  // Find: appointments tomorrow with high no-show risk
+  const highRiskReferrals = await ReferralTransaction
+    .findAll({
+      where: {
+        patient_arrived: false,
+        ai_noshow_risk: { $gte: 60 },
+        proactive_followup_sent: false,
+        appointment_date: {
+          $between: [tomorrow, dayAfterTomorrow]
+        }
+      },
+      include: [Patient, ReferralPartner]
+    });
+
+  for (const ref of highRiskReferrals) {
+    // WhatsApp to patient
+    await whatsappService.send(
+      ref.Patient.phone,
+      `🏥 Hi ${ref.Patient.first_name}! Your appointment 
+      tomorrow at [Hospital] is confirmed.\n\n` +
+      `Doctor: Dr. [Name]\nTime: [Time]\n\n` +
+      `Need help? Call: [phone]\n` +
+      `Need directions? [maps link]\n\n` +
+      `Reply CONFIRM to confirm or CANCEL to cancel.`
+    );
+    // Also notify referring partner
+    if (ref.ReferralPartner?.whatsapp) {
+      await whatsappService.send(
+        ref.ReferralPartner.whatsapp,
+        `Your patient ${ref.Patient.first_name} has an 
+        appointment tomorrow. We've sent them a reminder.`
+      );
+    }
+    await ref.update({ proactive_followup_sent: true,
+                        proactive_followup_sent_at: new Date() });
+  }
+});
+
+// ── DAILY: Feedback chase for outgoing referrals ─────
+// 10 AM every day
+cron.schedule('0 10 * * *', async () => {
+  const pendingFeedback = await ReferralTransaction
+    .findAll({
+      where: {
+        referral_direction: 'outgoing',
+        feedback_received: false,
+        feedback_requested: true,
+        feedback_reminder_count: { $lt: 3 },
+        feedback_requested_at: {
+          $lt: new Date(Date.now() - 7 * 86400000)
+          // older than 7 days
+        }
+      },
+      include: [ReferralPartner, Patient]
+    });
+
+  for (const ref of pendingFeedback) {
+    if (ref.ReferralPartner?.whatsapp) {
+      await whatsappService.send(
+        ref.ReferralPartner.whatsapp,
+        `Dear Dr./Team,\n\nKind reminder: We referred patient 
+        ${ref.Patient.first_name} on ${ref.referral_date}.\n\n` +
+        `Could you please share the outcome/discharge summary?\n` +
+        `This helps us continue coordinated care.\n\n` +
+        `Referral ID: ${ref.referral_number}\n` +
+        `Reply here or: [portal link]`
+      );
+      await ref.increment('feedback_reminder_count');
+    }
+  }
+});
+
+// ── DAILY: Agreement expiry alerts ───────────────────
+// 8 AM every day
+cron.schedule('0 8 * * *', async () => {
+  const expiringAgreements = await ReferralPartner.findAll({
+    where: {
+      agreement_valid_to: {
+        $between: [new Date(), 
+                   new Date(Date.now() + 30 * 86400000)]
+      },
+      is_active

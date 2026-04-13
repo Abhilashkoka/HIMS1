@@ -83,6 +83,7 @@ import opdProceduresRouter from "./opd-procedures";
 import opdSoapMlcRouter from "./opd-soap-mlc";
 import opdPrescriptionAiRouter from "./opd-prescription-ai";
 import procedureMasterRouter from "./procedure-master";
+import referralRouter from "./referral";
 
 const router: IRouter = Router();
 
@@ -170,5 +171,6 @@ router.use(opdProceduresRouter);
 router.use(opdSoapMlcRouter);
 router.use(opdPrescriptionAiRouter);
 router.use(procedureMasterRouter);
+router.use(referralRouter);
 
 export default router;
