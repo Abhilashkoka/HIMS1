@@ -79,6 +79,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const refreshingRef = useRef<Promise<boolean> | null>(null);
 
   const logout = useCallback(async () => {
     const token = localStorage.getItem("hims_access_token");
@@ -94,25 +96,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, isLoading: false });
     if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    if (heartbeatRef.current) clearInterval(heartbeatRef.current);
   }, []);
 
-  const refreshAccessToken = useCallback(async () => {
-    const stored = getStored();
-    if (!stored.refreshToken) { await logout(); return; }
-
-    try {
-      const res = await fetch(`${API}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken: stored.refreshToken }),
-      });
-      if (!res.ok) { await logout(); return; }
-      const data = await res.json();
-      localStorage.setItem("hims_access_token", data.accessToken);
-      localStorage.setItem("hims_refresh_token", data.refreshToken);
-      setState(prev => ({ ...prev, accessToken: data.accessToken, refreshToken: data.refreshToken }));
-      scheduleTokenRefresh();
-    } catch { await logout(); }
+  const refreshAccessToken = useCallback(async (): Promise<boolean> => {
+    if (refreshingRef.current) return refreshingRef.current;
+    const promise = (async () => {
+      const stored = getStored();
+      if (!stored.refreshToken) { await logout(); return false; }
+      try {
+        const res = await fetch(`${API}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken: stored.refreshToken }),
+        });
+        if (!res.ok) { await logout(); return false; }
+        const data = await res.json();
+        localStorage.setItem("hims_access_token", data.accessToken);
+        localStorage.setItem("hims_refresh_token", data.refreshToken);
+        setState(prev => ({ ...prev, accessToken: data.accessToken, refreshToken: data.refreshToken }));
+        scheduleTokenRefresh();
+        return true;
+      } catch { await logout(); return false; }
+      finally { refreshingRef.current = null; }
+    })();
+    refreshingRef.current = promise;
+    return promise;
   }, [logout]);
 
   const scheduleTokenRefresh = useCallback(() => {
@@ -145,6 +154,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!state.isAuthenticated) return;
     resetInactivityTimer();
     scheduleTokenRefresh();
+
+    if (heartbeatRef.current) clearInterval(heartbeatRef.current);
+    heartbeatRef.current = setInterval(async () => {
+      const t = localStorage.getItem("hims_access_token");
+      if (!t) return;
+      try {
+        const r = await fetch(`${API}/auth/heartbeat`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
+        });
+        if (r.status === 401) {
+          await refreshAccessToken();
+        }
+      } catch {}
+    }, 5 * 60 * 1000);
+
     const events = ["mousedown", "keydown", "scroll", "touchstart"];
     const handler = () => resetInactivityTimer();
     events.forEach(e => window.addEventListener(e, handler));
@@ -152,8 +177,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       events.forEach(e => window.removeEventListener(e, handler));
       if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (heartbeatRef.current) clearInterval(heartbeatRef.current);
     };
-  }, [state.isAuthenticated, resetInactivityTimer, scheduleTokenRefresh]);
+  }, [state.isAuthenticated, resetInactivityTimer, scheduleTokenRefresh, refreshAccessToken]);
 
   const login = async (username: string, password: string) => {
     try {

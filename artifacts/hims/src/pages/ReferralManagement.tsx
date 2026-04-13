@@ -2,16 +2,48 @@ import { useState, useEffect, useCallback, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
-const headers = () => {
+const authHeaders = () => {
   const t = token();
   return { Authorization: t ? `Bearer ${t}` : "", "Content-Type": "application/json" };
 };
 
+let _refreshPromise: Promise<boolean> | null = null;
+async function tryRefreshToken(): Promise<boolean> {
+  if (_refreshPromise) return _refreshPromise;
+  _refreshPromise = (async () => {
+    const rt = localStorage.getItem("hims_refresh_token");
+    if (!rt) return false;
+    try {
+      const apiBase = import.meta.env.VITE_API_URL || "/api";
+      const r = await fetch(`${apiBase}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: rt }),
+      });
+      if (!r.ok) return false;
+      const data = await r.json();
+      localStorage.setItem("hims_access_token", data.accessToken);
+      localStorage.setItem("hims_refresh_token", data.refreshToken);
+      return true;
+    } catch { return false; }
+    finally { _refreshPromise = null; }
+  })();
+  return _refreshPromise;
+}
+
 async function apiFetch(url: string, opts?: RequestInit) {
   const t = token();
   if (!t) throw new Error("Not authenticated");
-  const r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
-  if (r.status === 401) throw new Error("Unauthorized");
+  const r = await fetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
+  if (r.status === 401) {
+    const refreshed = await tryRefreshToken();
+    if (refreshed) {
+      const retry = await fetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
+      if (retry.status === 401) throw new Error("Unauthorized");
+      return retry;
+    }
+    throw new Error("Unauthorized");
+  }
   return r;
 }
 

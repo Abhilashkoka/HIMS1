@@ -80,6 +80,10 @@ router.post("/auth/login", async (req, res) => {
   } catch (err) { console.error(err); res.status(500).json({ error: "Login failed" }); }
 });
 
+router.post("/auth/heartbeat", requireAuth, async (req, res) => {
+  res.json({ ok: true });
+});
+
 router.post("/auth/refresh", async (req, res) => {
   const body = z.object({ refreshToken: z.string() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: "Refresh token required" }); return; }
@@ -104,9 +108,18 @@ router.post("/auth/refresh", async (req, res) => {
     if (!user) { res.status(401).json({ error: "User not found or inactive" }); return; }
 
     const [session] = await db.select().from(authSessionsTable)
-      .where(and(eq(authSessionsTable.id, payload.sessionId), eq(authSessionsTable.isActive, true)))
+      .where(eq(authSessionsTable.id, payload.sessionId))
       .limit(1);
     if (!session) { res.status(401).json({ error: "Session invalid" }); return; }
+
+    if (!session.isActive) {
+      const inactiveSince = Date.now() - new Date(session.lastActiveAt).getTime();
+      const MAX_REACTIVATION_MS = 24 * 60 * 60 * 1000;
+      if (inactiveSince > MAX_REACTIVATION_MS) {
+        res.status(401).json({ error: "Session expired, please log in again" });
+        return;
+      }
+    }
 
     await db.update(authRefreshTokensTable).set({ isRevoked: true }).where(eq(authRefreshTokensTable.id, stored.id));
 
@@ -125,7 +138,7 @@ router.post("/auth/refresh", async (req, res) => {
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
 
-    await db.update(authSessionsTable).set({ lastActiveAt: new Date() }).where(eq(authSessionsTable.id, session.id));
+    await db.update(authSessionsTable).set({ lastActiveAt: new Date(), isActive: true }).where(eq(authSessionsTable.id, session.id));
 
     res.json({ accessToken: newAccessToken, refreshToken: newRefreshToken });
   } catch (err: any) {
