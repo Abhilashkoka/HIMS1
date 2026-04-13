@@ -82,10 +82,12 @@ export default function OPDAppointments() {
   const [filterDate, setFilterDate] = useState(new Date().toISOString().split("T")[0]);
 
   const [bookStep, setBookStep] = useState<"dept" | "doctor" | "slot" | "patient" | "confirm">("dept");
-  const [bookData, setBookData] = useState<any>({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "" });
+  const [bookData, setBookData] = useState<any>({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "", referral_partner: null });
   const [availableSlots, setAvailableSlots] = useState<any>(null);
   const [patientSearch, setPatientSearch] = useState("");
   const [patientResults, setPatientResults] = useState<any[]>([]);
+  const [referralSearch, setReferralSearch] = useState("");
+  const [referralResults, setReferralResults] = useState<any[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [scheduleForm, setScheduleForm] = useState<any>(null);
   const [leaveForm, setLeaveForm] = useState<any>(null);
@@ -181,6 +183,14 @@ export default function OPDAppointments() {
     } catch {}
   };
 
+  const searchReferralPartners = async (q: string) => {
+    if (!q || q.length < 2) { setReferralResults([]); return; }
+    try {
+      const r = await authFetch(`${API}/api/referral/partners/search?q=${encodeURIComponent(q)}`);
+      if (r.ok) setReferralResults(await r.json());
+    } catch {}
+  };
+
   const bookAppointment = async () => {
     try {
       setLoading(true);
@@ -195,14 +205,16 @@ export default function OPDAppointments() {
         booking_source: "walk_in",
         priority: bookData.priority,
         notes: bookData.notes,
-        consultation_fees: bookData.slot.consultation_fees || 0
+        consultation_fees: bookData.slot.consultation_fees || 0,
+        referral_partner_id: bookData.referral_partner?.id || null,
       };
       const r = await authFetch(`${API}/api/opd/appointments/book`, { method: "POST", body: JSON.stringify(body) });
       const d = await r.json();
       if (r.ok) {
         setActionMsg(`Appointment booked: ${d.appointment_number} | Token #${d.token_number}`);
         setBookStep("dept");
-        setBookData({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "" });
+        setBookData({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "", referral_partner: null });
+        setReferralSearch(""); setReferralResults([]);
         setAvailableSlots(null);
         setSubTab("today");
         loadAppointments(); loadStats();
@@ -315,6 +327,9 @@ export default function OPDAppointments() {
         patientSearch={patientSearch} setPatientSearch={setPatientSearch}
         patientResults={patientResults} setPatientResults={setPatientResults} searchPatients={searchPatients}
         onBook={bookAppointment} loading={loading}
+        referralSearch={referralSearch} setReferralSearch={setReferralSearch}
+        referralResults={referralResults} setReferralResults={setReferralResults}
+        searchReferralPartners={searchReferralPartners}
       />}
 
       {subTab === "schedules" && <DoctorSchedules
@@ -427,6 +442,9 @@ function TodayAppointments({ appointments, doctors, loading, filterDate, filterD
                   <td className="px-3 py-2.5 text-gray-700">{a.doctor_first_name} {a.doctor_last_name}</td>
                   <td className="px-3 py-2.5">
                     <span className="text-xs px-2 py-0.5 rounded bg-gray-100">{a.appointment_type?.replace(/_/g, " ")}</span>
+                    {a.referral_partner_name && (
+                      <div className="text-xs text-green-700 mt-0.5">Ref: {a.referral_partner_name}</div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5">
                     <span className={`text-xs px-2 py-0.5 rounded font-medium ${STATUS_COLORS[a.status] || "bg-gray-100"}`}>
@@ -472,7 +490,8 @@ function TodayAppointments({ appointments, doctors, loading, filterDate, filterD
 }
 
 function BookAppointment({ step, setStep, data, setData, departments, doctors, slots, loadSlots,
-  patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading }: any) {
+  patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading,
+  referralSearch, setReferralSearch, referralResults, setReferralResults, searchReferralPartners }: any) {
   const [showInlineRegistration, setShowInlineRegistration] = useState(false);
   const filteredDoctors = data.department_id
     ? doctors.filter((d: any) => String(d.department_id) === String(data.department_id))
@@ -648,6 +667,39 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
                 <textarea value={data.notes} onChange={e => setData({ ...data, notes: e.target.value })} rows={2}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="Optional notes..." />
               </div>
+              <div className="mt-3">
+                <label className="block text-xs font-medium text-gray-700 mb-1">Referral Source</label>
+                {data.referral_partner ? (
+                  <div className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
+                    <div className="flex-1">
+                      <span className="text-sm font-medium text-green-900">{data.referral_partner.partner_name}</span>
+                      <span className="ml-2 text-xs text-green-700">{data.referral_partner.partner_type?.replace(/_/g, " ")}</span>
+                      {data.referral_partner.city && <span className="ml-1 text-xs text-green-600">| {data.referral_partner.city}</span>}
+                    </div>
+                    <button onClick={() => { setData({ ...data, referral_partner: null }); setReferralSearch(""); setReferralResults([]); }}
+                      className="text-xs text-green-600 hover:underline">Clear</button>
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <input type="text" value={referralSearch}
+                      onChange={e => { setReferralSearch(e.target.value); searchReferralPartners(e.target.value); }}
+                      placeholder="Search referral partner..."
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500" />
+                    {referralSearch.length >= 2 && referralResults.length > 0 && (
+                      <div className="absolute z-30 top-full left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto mt-1">
+                        {referralResults.map((p: any) => (
+                          <button key={p.id}
+                            onClick={() => { setData({ ...data, referral_partner: p, appointment_type: "referral" }); setReferralSearch(""); setReferralResults([]); }}
+                            className="w-full text-left px-3 py-2 hover:bg-blue-50 transition-colors border-b border-gray-100 last:border-b-0">
+                            <div className="font-medium text-sm text-gray-900">{p.partner_name}</div>
+                            <div className="text-xs text-gray-500">{p.partner_code} | {p.partner_type?.replace(/_/g, " ")}{p.city ? ` | ${p.city}` : ""}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
               <button onClick={() => setStep("confirm")} className="mt-3 px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700">
                 Review & Confirm
               </button>
@@ -715,6 +767,7 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
               <div><span className="text-gray-500">Priority:</span> <span className="font-medium capitalize">{data.priority}</span></div>
               <div><span className="text-gray-500">Fees:</span> <span className="font-medium">Rs. {data.slot?.consultation_fees || 0}</span></div>
               {data.slot?.consultation_room && <div><span className="text-gray-500">Room:</span> <span className="font-medium">{data.slot.consultation_room}</span></div>}
+              {data.referral_partner && <div><span className="text-gray-500">Referral Source:</span> <span className="font-medium">{data.referral_partner.partner_name}</span> <span className="text-xs text-gray-400">({data.referral_partner.partner_type?.replace(/_/g, " ")})</span></div>}
             </div>
             {data.notes && <div className="text-sm"><span className="text-gray-500">Notes:</span> {data.notes}</div>}
             <div className="flex gap-3 pt-2">

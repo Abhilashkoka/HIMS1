@@ -1,0 +1,2389 @@
+════════════════════════════════════════════════════════════════
+HMIS MASTER AI ENHANCEMENT PROMPT
+Full AI Stack: MedGemma 1.5 4B + ML Models + OpenCV
+All modules — complete integration
+════════════════════════════════════════════════════════════════
+
+Continue extending the existing HMIS application built in
+Node.js + Express + React + PostgreSQL + Sequelize.
+
+DO NOT rebuild any existing modules. This prompt ONLY adds
+AI capabilities to existing modules already built.
+
+THIS PROMPT COVERS:
+  Layer 1: MedGemma Central AI Service (port 8010) — EXISTING
+  Layer 2: ML Model Service (port 8011) — NEW
+  Layer 3: OpenCV Vision Service (port 8012) — NEW
+  Layer 4: AI Integration across ALL modules
+
+ALL THREE SERVICES must:
+  • Run 100% locally — ZERO external API calls
+  • Share a common /opt/hmis/models/ directory
+  • Be loaded ONCE at startup — singleton pattern
+  • Degrade gracefully if unavailable
+  • Log every inference to ai_interaction_log table
+  • Never process PHI outside the local server
+
+CRITICAL RULES:
+1. TRANSFORMERS_OFFLINE=1 enforced for MedGemma
+2. All ML models: scikit-learn / XGBoost / Prophet — local
+3. OpenCV: runs entirely on local server — no cloud vision
+4. Every AI suggestion = DRAFT only. Human confirms before save.
+5. If any AI service is down: clinical functions continue normally
+6. Multi-branch: all AI features respect org_id + branch_id
+7. Language: EN | TE | HI for all patient-facing AI outputs
+
+════════════════════════════════════════════════════════════════
+## PART A: ML MODEL SERVICE — PORT 8011
+## Python FastAPI — Scikit-learn + XGBoost + Prophet
+════════════════════════════════════════════════════════════════
+
+Create: /ml_service/
+  main.py              (FastAPI app — port 8011)
+  model_manager.py     (loads + manages all ML models)
+  models/
+    readmission.py     (30-day readmission predictor)
+    noshow.py          (appointment no-show predictor)
+    los.py             (length of stay predictor — IPD)
+    deterioration.py   (patient deterioration scorer)
+    revenue.py         (revenue forecasting — Prophet)
+    fraud.py           (billing fraud / anomaly detector)
+    wound.py           (wound healing trajectory model)
+    outbreak.py        (disease outbreak detector)
+    churn.py           (referral partner churn predictor)
+    demand.py          (procedure demand forecaster)
+  training/
+    train_all.py       (one-time training script)
+    feature_engineering.py
+  setup/
+    bootstrap_models.py (creates default models if no data yet)
+
+------- /ml_service/main.py -------
+
+```python
+import os, time, json
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
+from pydantic import BaseModel
+from typing import Optional, Dict, Any, List
+import numpy as np
+
+# ── ENFORCE LOCAL-ONLY OPERATION ─────────────────────
+os.environ["SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL"] \
+  = "1"
+
+from model_manager import ModelManager
+
+manager = ModelManager()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Loading ML models...")
+    await manager.load_all_models()
+    print("✅ All ML models loaded — port 8011")
+    yield
+    manager.unload_all()
+
+app = FastAPI(
+    title="HMIS ML Service",
+    description="Local ML predictions for all HMIS modules",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:5000",
+        "http://localhost:8000",
+        "http://localhost:8010"
+    ],
+    allow_methods=["POST", "GET"],
+    allow_headers=["*"]
+)
+
+# ═══════════════════════════════════════════════════
+# REQUEST / RESPONSE SCHEMAS
+# ═══════════════════════════════════════════════════
+
+class MLRequest(BaseModel):
+    model_name: str
+    # readmission | noshow | los | deterioration |
+    # revenue | fraud | wound | outbreak | churn | demand
+    features: Dict[str, Any]
+    org_id: int
+    branch_id: Optional[int] = None
+    entity_id: Optional[int] = None
+    # patient_id | partner_id | procedure_id etc.
+
+class MLResponse(BaseModel):
+    model_name: str
+    prediction: Any
+    probability: Optional[float] = None
+    confidence: Optional[str] = None
+    # low | medium | high
+    explanation: Optional[str] = None
+    # human-readable explanation of prediction
+    recommended_actions: Optional[List[str]] = None
+    latency_ms: int
+    processed_locally: bool = True
+
+# ═══════════════════════════════════════════════════
+# MAIN PREDICTION ENDPOINT
+# ═══════════════════════════════════════════════════
+
+@app.post("/ml/predict", response_model=MLResponse)
+async def predict(request: MLRequest):
+    if not manager.is_loaded(request.model_name):
+        raise HTTPException(
+            status_code=503,
+            detail=f"Model {request.model_name} not ready"
+        )
+
+    start = time.time()
+    result = await manager.predict(
+        request.model_name,
+        request.features,
+        request.org_id
+    )
+    latency_ms = int((time.time() - start) * 1000)
+
+    return MLResponse(
+        model_name=request.model_name,
+        prediction=result["prediction"],
+        probability=result.get("probability"),
+        confidence=result.get("confidence"),
+        explanation=result.get("explanation"),
+        recommended_actions=result.get("recommended_actions"),
+        latency_ms=latency_ms
+    )
+
+@app.get("/ml/health")
+async def health():
+    return {
+        "status": "healthy",
+        "models_loaded": manager.list_loaded_models(),
+        "external_calls": False
+    }
+```
+
+------- /ml_service/model_manager.py -------
+
+```python
+import os, pickle, joblib
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+MODEL_DIR = Path(
+    os.getenv("ML_MODEL_DIR", "/opt/hmis/models/ml")
+)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+class ModelManager:
+    def __init__(self):
+        self._models = {}
+        self._scalers = {}
+
+    async def load_all_models(self):
+        model_names = [
+            "readmission", "noshow", "los",
+            "deterioration", "revenue", "fraud",
+            "wound", "outbreak", "churn", "demand"
+        ]
+        for name in model_names:
+            try:
+                model_path = MODEL_DIR / f"{name}.pkl"
+                if model_path.exists():
+                    self._models[name] = joblib.load(model_path)
+                    print(f"  ✅ {name} model loaded")
+                else:
+                    # Bootstrap with default model
+                    self._models[name] = \
+                        self._create_default_model(name)
+                    print(f"  ⚡ {name} bootstrapped (no data yet)")
+            except Exception as e:
+                print(f"  ⚠️ {name} failed: {e}")
+
+    def _create_default_model(self, name: str):
+        """
+        Create rule-based fallback when no training data.
+        Replaced by trained model after 100+ records.
+        """
+        from sklearn.dummy import DummyClassifier
+        from sklearn.dummy import DummyRegressor
+
+        regression_models = ["los", "revenue", "wound", "demand"]
+        if name in regression_models:
+            m = DummyRegressor(strategy="mean")
+        else:
+            m = DummyClassifier(strategy="most_frequent")
+
+        # Fit on dummy data
+        X_dummy = np.array([])
+        y_dummy = np.array()
+        m.fit(X_dummy, y_dummy)
+        return m
+
+    def is_loaded(self, name: str) -> bool:
+        return name in self._models
+
+    def list_loaded_models(self):
+        return list(self._models.keys())
+
+    async def predict(self, name: str,
+                      features: dict, org_id: int):
+        model = self._models.get(name)
+        if not model:
+            raise ValueError(f"Model {name} not loaded")
+
+        # Route to model-specific predict function
+        predictors = {
+            "readmission":   self._predict_readmission,
+            "noshow":        self._predict_noshow,
+            "los":           self._predict_los,
+            "deterioration": self._predict_deterioration,
+            "revenue":       self._predict_revenue,
+            "fraud":         self._predict_fraud,
+            "wound":         self._predict_wound,
+            "outbreak":      self._predict_outbreak,
+            "churn":         self._predict_churn,
+            "demand":        self._predict_demand,
+        }
+        return await predictors[name](model, features)
+
+    # ─────────────────────────────────────────────────
+    # READMISSION PREDICTOR (30-day)
+    # Caller: IPD discharge module
+    # ─────────────────────────────────────────────────
+    async def _predict_readmission(self, model, f):
+        features = np.array([[
+            f.get("age", 50),
+            f.get("comorbidity_count", 0),
+            f.get("previous_admissions_12mo", 0),
+            f.get("los_days", 3),
+            f.get("num_medications_at_discharge", 0),
+            f.get("cci_score", 0),  # Charlson Comorbidity
+            f.get("discharge_to_home", 1),
+            f.get("follow_up_booked", 1),
+            f.get("sodium_at_discharge", 138),
+            f.get("creatinine_at_discharge", 1.0),
+            f.get("haemoglobin_at_discharge", 12),
+            f.get("bmi", 24),
+            f.get("diabetic", 0),
+            f.get("heart_failure", 0),
+            f.get("copd", 0)
+        ]])
+
+        try:
+            prob = float(model.predict_proba(features))
+        except:
+            prob = 0.2
+
+        risk_level = (
+            "high" if prob > 0.6 else
+            "medium" if prob > 0.35 else "low"
+        )
+
+        actions = []
+        if prob > 0.6:
+            actions = [
+                "Schedule follow-up within 7 days (not 30)",
+                "Arrange community health worker visit",
+                "Review discharge medications with patient",
+                "Ensure caregiver present at discharge counselling",
+                "Provide emergency contact card"
+            ]
+        elif prob > 0.35:
+            actions = [
+                "Follow-up within 14 days",
+                "Telephonic check-in at Day 7",
+                "Ensure all prescriptions collected"
+            ]
+
+        return {
+            "prediction": risk_level,
+            "probability": round(prob, 3),
+            "confidence": "high" if prob > 0.7
+                          or prob < 0.2 else "medium",
+            "explanation":
+                f"30-day readmission risk: {round(prob*100,1)}%. "
+                f"Key drivers: {f.get('comorbidity_count',0)} "
+                f"comorbidities, "
+                f"{f.get('previous_admissions_12mo',0)} prior "
+                f"admissions.",
+            "recommended_actions": actions
+        }
+
+    # ─────────────────────────────────────────────────
+    # NO-SHOW PREDICTOR
+    # Caller: OPD scheduling, Referral module
+    # ─────────────────────────────────────────────────
+    async def _predict_noshow(self, model, f):
+        features = np.array([[
+            f.get("lead_time_days", 1),
+            # days between booking and appointment
+            f.get("distance_km", 5),
+            f.get("previous_noshow_count", 0),
+            f.get("previous_visits", 0),
+            f.get("day_of_week", 1),   # 0=Mon 6=Sun
+            f.get("hour_of_day", 10),
+            f.get("age", 40),
+            f.get("is_new_patient", 1),
+            f.get("has_insurance", 0),
+            f.get("appointment_type", 1),
+            # 1=opd 2=procedure 3=follow-up
+            f.get("reminder_sent", 0),
+            f.get("confirmed_by_patient", 0)
+        ]])
+
+        try:
+            prob = float(model.predict_proba(features))
+        except:
+            # Rule-based fallback
+            prob = 0.15
+            if f.get("lead_time_days", 0) > 7: prob += 0.15
+            if f.get("previous_noshow_count", 0) > 2: prob += 0.25
+            if f.get("distance_km", 0) > 50: prob += 0.10
+            if f.get("is_new_patient", 0): prob += 0.10
+            prob = min(prob, 0.95)
+
+        actions = []
+        if prob > 0.6:
+            actions = [
+                "Call patient today to confirm",
+                "Send WhatsApp reminder with directions",
+                "Offer teleconsult as alternative",
+                "Flag for reception follow-up"
+            ]
+        elif prob > 0.35:
+            actions = [
+                "Send WhatsApp reminder 24h before",
+                "Send SMS reminder day of appointment"
+            ]
+
+        return {
+            "prediction": "high" if prob > 0.6
+                          else "medium" if prob > 0.35
+                          else "low",
+            "probability": round(prob, 3),
+            "explanation":
+                f"No-show probability: {round(prob*100,1)}%. "
+                f"Key factors: lead time "
+                f"{f.get('lead_time_days',0)} days, "
+                f"distance {f.get('distance_km',0)} km.",
+            "recommended_actions": actions
+        }
+
+    # ─────────────────────────────────────────────────
+    # LENGTH OF STAY PREDICTOR
+    # Caller: IPD admission module
+    # ─────────────────────────────────────────────────
+    async def _predict_los(self, model, f):
+        features = np.array([[
+            f.get("age", 50),
+            f.get("admission_type", 1),
+            # 1=elective 2=emergency 3=icu
+            f.get("primary_diagnosis_severity", 2),
+            # 1=mild 2=moderate 3=severe
+            f.get("comorbidity_count", 0),
+            f.get("cci_score", 0),
+            f.get("surgical_planned", 0),
+            f.get("icu_admission", 0),
+            f.get("baseline_creatinine", 1.0),
+            f.get("haemoglobin", 12),
+            f.get("wbc_count", 8),
+            f.get("diabetic", 0),
+            f.get("previous_admissions_12mo", 0)
+        ]])
+
+        try:
+            los_days = float(model.predict(features))
+        except:
+            los_days = 3.5 + (
+                f.get("comorbidity_count", 0) * 0.8
+            ) + (f.get("icu_admission", 0) * 4)
+
+        los_days = max(1, round(los_days, 1))
+        los_category = (
+            "short" if los_days <= 3 else
+            "medium" if los_days <= 7 else "long"
+        )
+
+        return {
+            "prediction": los_days,
+            "confidence": "medium",
+            "explanation":
+                f"Predicted length of stay: {los_days} days "
+                f"({los_category} stay). "
+                f"Discharge target: "
+                f"{los_days} days from admission.",
+            "recommended_actions": [
+                f"Plan discharge on Day {int(los_days)}",
+                "Pre-arrange: follow-up appointment",
+                "Pre-arrange: discharge medications" if los_days > 5
+                else "Standard discharge process"
+            ]
+        }
+
+    # ─────────────────────────────────────────────────
+    # PATIENT DETERIORATION SCORER (Early Warning)
+    # Caller: IPD ward nursing module (every vitals entry)
+    # Uses: Modified Early Warning Score (MEWS) + ML
+    # ─────────────────────────────────────────────────
+    async def _predict_deterioration(self, model, f):
+        # MEWS calculation (rule-based — clinical standard)
+        mews = 0
+
+        # Systolic BP scoring
+        sbp = f.get("systolic_bp", 120)
+        if sbp <= 70: mews += 3
+        elif sbp <= 80: mews += 2
+        elif sbp <= 100: mews += 1
+        elif sbp <= 199: mews += 0
+        else: mews += 2
+
+        # Heart rate
+        hr = f.get("heart_rate", 80)
+        if hr < 40: mews += 3
+        elif hr < 51: mews += 2
+        elif hr < 101: mews += 0
+        elif hr < 111: mews += 1
+        elif hr < 130: mews += 2
+        else: mews += 3
+
+        # Respiratory rate
+        rr = f.get("respiratory_rate", 16)
+        if rr < 9: mews += 2
+        elif rr <= 14: mews += 0
+        elif rr <= 20: mews += 1
+        elif rr <= 29: mews += 2
+        else: mews += 3
+
+        # Temperature
+        temp = f.get("temperature_c", 37.0)
+        if temp < 35: mews += 2
+        elif temp <= 38.4: mews += 0
+        else: mews += 2
+
+        # Consciousness (AVPU)
+        avpu = f.get("avpu_score", 0)
+        # 0=Alert 1=Voice 2=Pain 3=Unresponsive
+        mews += avpu * 3 if avpu == 3 else avpu
+
+        # SpO2
+        spo2 = f.get("spo2", 98)
+        if spo2 < 85: mews += 3
+        elif spo2 < 90: mews += 2
+        elif spo2 < 94: mews += 1
+
+        # Urine output (ml/hr)
+        urine = f.get("urine_output_ml_hr", 50)
+        if urine < 10: mews += 3
+        elif urine < 30: mews += 2
+        elif urine < 45: mews += 1
+
+        alert_level = (
+            "critical" if mews >= 7 else
+            "high"     if mews >= 5 else
+            "moderate" if mews >= 3 else
+            "low"
+        )
+
+        actions = {
+            "critical": [
+                "🚨 CALL RAPID RESPONSE TEAM IMMEDIATELY",
+                "Continuous monitoring",
+                "Prepare for ICU transfer",
+                "Alert senior doctor / consultant NOW",
+                "IV access × 2 large bore",
+                "Draw: ABG, blood cultures, FBC, BMP"
+            ],
+            "high": [
+                "⚠️ Alert doctor within 15 minutes",
+                "Increase monitoring frequency to every 30 mins",
+                "IV access if not already in situ",
+                "Prepare: emergency trolley nearby",
+                "Review: all recent medications"
+            ],
+            "moderate": [
+                "Inform nurse-in-charge",
+                "Repeat vitals in 1 hour",
+                "Review fluid balance",
+                "Alert doctor if no improvement"
+            ],
+            "low": [
+                "Continue standard monitoring frequency",
+                "Document in nursing notes"
+            ]
+        }
+
+        return {
+            "prediction": alert_level,
+            "probability": min(mews / 10, 1.0),
+            "explanation":
+                f"MEWS Score: {mews}/15. "
+                f"Alert level: {alert_level.upper()}. "
+                f"Critical contributors: "
+                f"BP {sbp}, HR {hr}, RR {rr}, SpO2 {spo2}%.",
+            "recommended_actions": actions[alert_level],
+            "mews_score": mews
+        }
+
+    # ─────────────────────────────────────────────────
+    # REVENUE FORECASTING (Prophet)
+    # Caller: Finance analytics module
+    # ─────────────────────────────────────────────────
+    async def _predict_revenue(self, model, f):
+        # model here is a Prophet model or
+        # simple regression fallback
+        periods = f.get("forecast_days", 30)
+        revenue_history = f.get("daily_revenue_30d", [])
+
+        if not revenue_history:
+            return {
+                "prediction": 0,
+                "explanation": "Insufficient history for forecast"
+            }
+
+        try:
+            import pandas as pd
+            from prophet import Prophet
+
+            df = pd.DataFrame({
+                "ds": pd.date_range(
+                    end=pd.Timestamp.today(),
+                    periods=len(revenue_history)
+                ),
+                "y": revenue_history
+            })
+            m = Prophet(
+                daily_seasonality=False,
+                weekly_seasonality=True,
+                yearly_seasonality=False
+            )
+            m.fit(df)
+            future = m.make_future_dataframe(
+                periods=periods
+            )
+            forecast = m.predict(future)
+            next_period = forecast.tail(periods)
+
+            return {
+                "prediction": round(
+                    next_period["yhat"].sum(), 2
+                ),
+                "lower_bound": round(
+                    next_period["yhat_lower"].sum(), 2
+                ),
+                "upper_bound": round(
+                    next_period["yhat_upper"].sum(), 2
+                ),
+                "confidence": "medium",
+                "explanation":
+                    f"Forecast revenue for next {periods} days: "
+                    f"₹{round(next_period['yhat'].sum(),0):,.0f} "
+                    f"(range: ₹{round(next_period['yhat_lower'].sum(),0):,.0f}"
+                    f"–₹{round(next_period['yhat_upper'].sum(),0):,.0f})"
+            }
+        except Exception as e:
+            avg = sum(revenue_history) / len(revenue_history)
+            return {
+                "prediction": round(avg * periods, 2),
+                "explanation": f"Moving average forecast: "
+                               f"₹{avg * periods:,.0f}"
+            }
+
+    # ─────────────────────────────────────────────────
+    # BILLING FRAUD / ANOMALY DETECTOR
+    # Caller: Billing module (on bill generation)
+    # ─────────────────────────────────────────────────
+    async def _predict_fraud(self, model, f):
+        features = np.array([[
+            f.get("bill_amount", 0),
+            f.get("avg_bill_same_diagnosis", 0),
+            f.get("variance_from_avg_percent", 0),
+            f.get("num_items_billed", 0),
+            f.get("avg_items_same_diagnosis", 0),
+            f.get("discount_percent", 0),
+            f.get("days_since_patient_last_visit", 999),
+            f.get("duplicate_item_count", 0),
+            f.get("unbundled_items", 0),
+            f.get("doctor_bill_variance_from_personal_avg", 0),
+            f.get("time_of_billing", 12),
+            # hour — unusual if 2AM
+            f.get("items_post_discharge", 0)
+        ]])
+
+        # Use Isolation Forest for anomaly detection
+        try:
+            score = float(
+                model.decision_function(features)
+            )
+            is_anomaly = bool(
+                model.predict(features) == -1
+            )
+            anomaly_prob = max(0, min(1, (0 - score) / 2))
+        except:
+            variance = f.get("variance_from_avg_percent", 0)
+            is_anomaly = variance > 80
+            anomaly_prob = min(variance / 100, 1.0)
+
+        flags = []
+        if f.get("variance_from_avg_percent", 0) > 80:
+            flags.append(
+                f"Bill is {f.get('variance_from_avg_percent',0):.0f}% "
+                "above average for this diagnosis"
+            )
+        if f.get("duplicate_item_count", 0) > 0:
+            flags.append(
+                f"{f.get('duplicate_item_count',0)} duplicate items"
+            )
+        if f.get("items_post_discharge", 0) > 0:
+            flags.append(
+                f"{f.get('items_post_discharge',0)} items added "
+                "after patient discharge"
+            )
+        if f.get("discount_percent", 0) > 30:
+            flags.append(
+                f"Unusually high discount: "
+                f"{f.get('discount_percent',0):.0f}%"
+            )
+
+        return {
+            "prediction": "anomaly" if is_anomaly else "normal",
+            "probability": round(anomaly_prob, 3),
+            "confidence": "high" if len(flags) > 1 else "medium",
+            "explanation": (
+                f"Anomaly detected. Flags: "
+                + "; ".join(flags)
+            ) if flags else "No billing anomalies detected.",
+            "recommended_actions": [
+                "Hold bill for supervisor review",
+                "Compare with similar cases",
+                "Verify all items against clinical notes"
+            ] if is_anomaly else []
+        }
+
+    # ─────────────────────────────────────────────────
+    # WOUND HEALING TRAJECTORY
+    # Caller: Procedure module (each dressing visit)
+    # ─────────────────────────────────────────────────
+    async def _predict_wound(self, model, f):
+        features = np.array([[
+            f.get("wound_area_cm2_day0", 10),
+            f.get("current_area_cm2", 8),
+            f.get("days_since_start", 3),
+            f.get("wound_type", 1),
+            # 1=surgical 2=diabetic 3=pressure 4=venous
+            f.get("diabetic", 0),
+            f.get("hba1c", 7.0),
+            f.get("vascular_disease", 0),
+            f.get("current_dressing_type", 1),
+            f.get("infection_present", 0),
+            f.get("age", 50),
+            f.get("albumin", 3.5),
+            f.get("offloading_used", 0)
+        ]])
+
+        # Calculate healing rate so far
+        initial = f.get("wound_area_cm2_day0", 10)
+        current = f.get("current_area_cm2", 8)
+        days = f.get("days_since_start", 1)
+        healing_rate_per_day = (
+            (initial - current) / initial / days
+        ) if days > 0 and initial > 0 else 0
+
+        # Predict area at Day 30
+        try:
+            predicted_area_30d = float(
+                model.predict(features)
+            )
+        except:
+            # Exponential decay model fallback
+            k = healing_rate_per_day
+            days_remaining = 30 - days
+            predicted_area_30d = current * np.exp(
+                -k * days_remaining
+            )
+
+        predicted_area_30d = max(0, predicted_area_30d)
+        healing_percent_30d = (
+            (initial - predicted_area_30d) / initial * 100
+            if initial > 0 else 0
+        )
+
+        on_track = healing_percent_30d >= 50
+
+        # Stall detection
+        stalling = (
+            days > 5 and
+            healing_rate_per_day < 0.02
+        )
+
+        dressing_recommendations = {
+            1: "Continue current surgical dressing",
+            2: (
+                "Hydrofibre/alginate for diabetic wound. "
+                "Check offloading."
+            ),
+            3: "Foam dressing + pressure relief essential",
+            4: "Compression + moisture management"
+        }
+        wound_type = f.get("wound_type", 1)
+
+        return {
+            "prediction": round(predicted_area_30d, 2),
+            "healing_percent_30d": round(healing_percent_30d, 1),
+            "on_track": on_track,
+            "stalling": stalling,
+            "healing_rate_per_day_percent": round(
+                healing_rate_per_day * 100, 2
+            ),
+            "explanation":
+                f"Current healing rate: "
+                f"{healing_rate_per_day*100:.1f}%/day. "
+                f"Predicted 30-day healing: "
+                f"{healing_percent_30d:.0f}%. "
+                + ("⚠️ Healing appears stalled — review needed."
+                   if stalling else
+                   "✅ Healing on track."
+                   if on_track else
+                   "⚠️ Behind expected trajectory."),
+            "recommended_actions": (
+                [
+                    "Send wound swab for culture & sensitivity",
+                    "Review glycaemic control",
+                    "Reassess offloading device",
+                    "Consider: wound care specialist review",
+                    dressing_recommendations.get(wound_type, "")
+                ] if stalling else [
+                    dressing_recommendations.get(wound_type, ""),
+                    "Continue current management",
+                    "Review in 3 days"
+                ]
+            )
+        }
+
+    # ─────────────────────────────────────────────────
+    # DISEASE OUTBREAK DETECTOR
+    # Caller: Analytics module (daily cron)
+    # ─────────────────────────────────────────────────
+    async def _predict_outbreak(self, model, f):
+        diagnosis_counts = f.get("diagnosis_counts_7d", {})
+        baseline_counts = f.get("baseline_avg_weekly", {})
+        alerts = []
+
+        for diagnosis, count in diagnosis_counts.items():
+            baseline = baseline_counts.get(diagnosis, 0)
+            if baseline == 0:
+                continue
+            ratio = count / baseline
+            if ratio >= 3:
+                alerts.append({
+                    "diagnosis": diagnosis,
+                    "current_count": count,
+                    "baseline": baseline,
+                    "ratio": round(ratio, 1),
+                    "severity": "critical" if ratio >= 5
+                                else "warning",
+                    "idsp_reportable":
+                        diagnosis.lower() in [
+                            "dengue", "malaria", "typhoid",
+                            "cholera", "hepatitis a",
+                            "leptospirosis", "scrub typhus",
+                            "covid", "influenza"
+                        ]
+                })
+
+        return {
+            "prediction": "outbreak_signal"
+            if alerts else "normal",
+            "alerts": sorted(
+                alerts,
+                key=lambda x: x["ratio"],
+                reverse=True
+            ),
+            "explanation": (
+                f"{len(alerts)} potential outbreak signal(s) "
+                "detected based on diagnosis clustering." if alerts
+                else "No unusual disease clustering detected."
+            ),
+            "recommended_actions": (
+                [
+                    "Alert Infection Control Officer",
+                    "Review case distribution by geography",
+                    "IDSP notification for reportable diseases",
+                    "Activate outbreak response protocol"
+                ] if any(
+                    a["severity"] == "critical"
+                    for a in alerts
+                ) else
+                [
+                    "Monitor closely — daily review for 3 days",
+                    "Alert District Health Office if trend continues"
+                ] if alerts else []
+            )
+        }
+
+    # ─────────────────────────────────────────────────
+    # REFERRAL PARTNER CHURN PREDICTOR
+    # Caller: Referral management module (monthly)
+    # ─────────────────────────────────────────────────
+    async def _predict_churn(self, model, f):
+        features = np.array([[
+            f.get("days_since_last_referral", 30),
+            f.get("referrals_last_30d", 5),
+            f.get("referrals_prev_30d", 5),
+            f.get("month_over_month_change_percent", 0),
+            f.get("avg_referrals_6mo", 5),
+            f.get("tenure_months", 12),
+            f.get("health_score", 70),
+            f.get("statement_open_rate", 0.8),
+            f.get("competitor_opened_nearby", 0),
+            f.get("complaint_raised_last_90d", 0),
+            f.get("incentive_disputed_last_90d", 0)
+        ]])
+
+        try:
+            prob = float(
+                model.predict_proba(features)
+            )
+        except:
+            # Rule-based fallback
+            prob = 0.1
+            days_inactive = f.get(
+                "days_since_last_referral", 0
+            )
+            if days_inactive > 30: prob += 0.3
+            if days_inactive > 60: prob += 0.2
+            mom_change = f.get(
+                "month_over_month_change_percent", 0
+            )
+            if mom_change < -40: prob += 0.2
+            if f.get("complaint_raised_last_90d", 0): prob += 0.15
+            prob = min(prob, 0.95)
+
+        actions = []
+        if prob > 0.7:
+            actions = [
+                "Immediate: Relationship manager visit within 3 days",
+                "Offer enhanced incentive rate for 3 months",
+                "Schedule exclusive CME/dinner event",
+                "Personal call from Hospital Director",
+                "Share: new services + equipment brochure"
+            ]
+        elif prob > 0.4:
+            actions = [
+                "WhatsApp personalised reactivation message",
+                "Invite to upcoming hospital event",
+                "Review: any pending incentive disputes"
+            ]
+
+        return {
+            "prediction": "high_churn_risk" if prob > 0.7
+                          else "medium" if prob > 0.4
+                          else "low",
+            "probability": round(prob, 3),
+            "explanation":
+                f"Churn probability: {round(prob*100,1)}%. "
+                f"Days inactive: "
+                f"{f.get('days_since_last_referral',0)}. "
+                f"MoM trend: "
+                f"{f.get('month_over_month_change_percent',0):.0f}%.",
+            "recommended_actions": actions
+        }
+
+    # ─────────────────────────────────────────────────
+    # PROCEDURE / APPOINTMENT DEMAND FORECAST
+    # Caller: Scheduling + Roster module (daily)
+    # ─────────────────────────────────────────────────
+    async def _predict_demand(self, model, f):
+        history = f.get("daily_counts_30d", [])
+        dept = f.get("department", "OPD")
+        forecast_days = f.get("forecast_days", 7)
+
+        if len(history) < 7:
+            return {
+                "prediction":  * forecast_days,[1]
+                "explanation": "Insufficient data — using default"
+            }
+
+        # Simple moving average + day-of-week adjustment
+        avg = sum(history[-7:]) / 7
+        dow_multipliers = {
+            0: 1.2,   # Monday
+            1: 1.1,   # Tuesday
+            2: 1.0,   # Wednesday
+            3: 0.95,  # Thursday
+            4: 1.15,  # Friday (pre-weekend)
+            5: 0.6,   # Saturday
+            6: 0.3    # Sunday
+        }
+
+        from datetime import datetime, timedelta
+        today = datetime.today()
+        forecast = []
+        for i in range(1, forecast_days + 1):
+            future_date = today + timedelta(days=i)
+            dow = future_date.weekday()
+            forecast.append(round(
+                avg * dow_multipliers.get(dow, 1.0)
+            ))
+
+        peak_day_idx = forecast.index(max(forecast))
+        peak_date = (
+            today + timedelta(days=peak_day_idx + 1)
+        ).strftime("%A %d %b")
+
+        return {
+            "prediction": forecast,
+            "peak_day": peak_date,
+            "peak_count": max(forecast),
+            "avg_daily": round(avg),
+            "explanation":
+                f"{dept} forecast: avg {round(avg)}/day. "
+                f"Peak: {max(forecast)} on {peak_date}.",
+            "recommended_actions": [
+                f"Staff {dept} for {max(forecast)} patients"
+                f" on {peak_date}",
+                "Pre-book extra consultation slots on peak day"
+                if max(forecast) > avg * 1.3 else
+                "Standard staffing sufficient"
+            ]
+        }
+
+    def unload_all(self):
+        self._models.clear()
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: OPENCV VISION SERVICE — PORT 8012
+## Python FastAPI — OpenCV + scikit-image + local CNN
+════════════════════════════════════════════════════════════════
+
+Create: /vision_service/
+  main.py              (FastAPI app — port 8012)
+  analyzers/
+    wound_analyzer.py  (wound measurement + classification)
+    document_ocr.py    (referral letter / prescription OCR)
+    xray_assist.py     (basic X-ray measurement helpers)
+    id_scanner.py      (Aadhaar / patient ID scanner)
+  utils/
+    image_utils.py     (preprocessing, EXIF strip, resize)
+    privacy_filter.py  (remove face from photos — privacy)
+  models/
+    wound_classifier/  (local CNN weights — wound type)
+    ocr_models/        (Tesseract data files)
+
+------- /vision_service/main.py -------
+
+```python
+import os, io, time, base64
+import cv2
+import numpy as np
+from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Optional, Dict, Any
+from contextlib import asynccontextmanager
+
+# Load analyzers
+from analyzers.wound_analyzer import WoundAnalyzer
+from analyzers.document_ocr import DocumentOCR
+from analyzers.id_scanner import IDScanner
+
+wound_analyzer = WoundAnalyzer()
+doc_ocr = DocumentOCR()
+id_scanner = IDScanner()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await wound_analyzer.load_models()
+    await doc_ocr.load_models()
+    print("✅ Vision service ready — port 8012")
+    yield
+
+app = FastAPI(
+    title="HMIS Vision Service",
+    description="Local OpenCV vision for all HMIS modules",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:5000",
+        "http://localhost:8000"
+    ],
+    allow_methods=["POST", "GET"],
+    allow_headers=["*"]
+)
+
+# ═══════════════════════════════════════════════════
+# WOUND ANALYSIS ENDPOINT
+# Caller: Procedure module (dressing room)
+# ═══════════════════════════════════════════════════
+@app.post("/vision/wound/analyze")
+async def analyze_wound(
+    file: UploadFile = File(...),
+    reference_object_cm: float = 5.0,
+    # Size of reference object in image (ruler / coin)
+    wound_type: str = "unknown",
+    visit_number: int = 1
+):
+    start = time.time()
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+    if img is None:
+        raise HTTPException(
+            status_code=400, detail="Invalid image"
+        )
+
+    result = await wound_analyzer.analyze(
+        img, reference_object_cm, wound_type
+    )
+    result["latency_ms"] = int((time.time() - start) * 1000)
+    result["processed_locally"] = True
+    return result
+
+# ═══════════════════════════════════════════════════
+# DOCUMENT OCR ENDPOINT
+# Callers: Referral (letter extraction),
+#          Pharmacy (prescription scan),
+#          Registration (ID scan)
+# ═══════════════════════════════════════════════════
+@app.post("/vision/ocr/extract")
+async def ocr_extract(
+    file: UploadFile = File(...),
+    document_type: str = "referral_letter"
+    # referral_letter | prescription | lab_report |
+    # insurance_card | discharge_summary
+):
+    start = time.time()
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+    if img is None:
+        raise HTTPException(
+            status_code=400, detail="Invalid image"
+        )
+
+    result = await doc_ocr.extract(img, document_type)
+    result["latency_ms"] = int((time.time() - start) * 1000)
+    result["processed_locally"] = True
+    return result
+
+# ═══════════════════════════════════════════════════
+# VITAL SIGNS EXTRACTION FROM MONITOR PHOTO
+# Caller: ICU / ward nursing module
+# Reads vitals from bedside monitor photo
+# ═══════════════════════════════════════════════════
+@app.post("/vision/vitals/extract")
+async def extract_vitals_from_monitor(
+    file: UploadFile = File(...)
+):
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+    result = await doc_ocr.extract(img, "vitals_monitor")
+    return result
+
+@app.get("/vision/health")
+async def health():
+    return {
+        "status": "healthy",
+        "capabilities": [
+            "wound_analysis", "document_ocr",
+            "id_scanning", "vitals_extraction"
+        ],
+        "external_calls": False
+    }
+```
+
+------- /vision_service/analyzers/wound_analyzer.py -------
+
+```python
+import cv2
+import numpy as np
+from pathlib import Path
+
+class WoundAnalyzer:
+    def __init__(self):
+        self.model = None
+
+    async def load_models(self):
+        # Models loaded on first use
+        print("  ✅ Wound analyzer ready (OpenCV)")
+
+    async def analyze(
+        self, img: np.ndarray,
+        reference_cm: float = 5.0,
+        wound_type: str = "unknown"
+    ) -> dict:
+        result = {}
+
+        # ── STEP 1: PREPROCESS ──────────────────────
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        h, w = img.shape[:2]
+
+        # ── STEP 2: WOUND SEGMENTATION ──────────────
+        # Convert to LAB color space for better
+        # wound tissue differentiation
+        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+        l, a, b = cv2.split(lab)
+
+        # Wound tissue appears in A channel (red-green)
+        # High 'a' values = redness = granulation/wound
+        a_thresh = cv2.threshold(
+            a, 135, 255, cv2.THRESH_BINARY
+        )
+
+        # Morphological operations to clean mask
+        kernel = np.ones((5, 5), np.uint8)
+        mask_clean = cv2.morphologyEx(
+            a_thresh, cv2.MORPH_CLOSE, kernel
+        )
+        mask_clean = cv2.morphologyEx(
+            mask_clean, cv2.MORPH_OPEN, kernel
+        )
+
+        # Find contours
+        contours, _ = cv2.findContours(
+            mask_clean,
+            cv2.RETR_EXTERNAL,
+            cv2.CHAIN_APPROX_SIMPLE
+        )
+
+        if not contours:
+            return {
+                "success": False,
+                "message": "No wound region detected in image."
+                "Please retake with wound clearly visible."
+            }
+
+        # Largest contour = wound
+        wound_contour = max(
+            contours, key=cv2.contourArea
+        )
+        wound_area_px = cv2.contourArea(wound_contour)
+
+        # ── STEP 3: CALIBRATION ─────────────────────
+        # Find reference object (ruler/coin) — 
+        # assumed to be the second largest contour
+        reference_area_px = None
+        if len(contours) >= 2:
+            sorted_contours = sorted(
+                contours,
+                key=cv2.contourArea,
+                reverse=True
+            )
+            reference_area_px = cv2.contourArea(
+                sorted_contours
+            )
+
+        if reference_area_px and reference_area_px > 100:
+            # Scale: reference_cm² maps to reference_area_px
+            scale_factor = (reference_cm ** 2) / \
+                           reference_area_px
+            wound_area_cm2 = wound_area_px * scale_factor
+        else:
+            # Fallback: estimate from image dimensions
+            # Assume 10cm ruler = 20% of image width
+            pixels_per_cm = w * 0.20 / 10
+            wound_area_cm2 = wound_area_px / (
+                pixels_per_cm ** 2
+            )
+
+        # ── STEP 4: WOUND DIMENSIONS ─────────────────
+        # Fit ellipse for length × width
+        if len(wound_contour) >= 5:
+            ellipse = cv2.fitEllipse(wound_contour)
+            major_axis_px = max(ellipse)
+            minor_axis_px = min(ellipse)
+
+            if reference_area_px:
+                px_per_cm = (reference_area_px ** 0.5) / \
+                             reference_cm
+                length_cm = major_axis_px / px_per_cm
+                width_cm = minor_axis_px / px_per_cm
+            else:
+                pixels_per_cm = w * 0.20 / 10
+                length_cm = major_axis_px / pixels_per_cm
+                width_cm = minor_axis_px / pixels_per_cm
+        else:
+            length_cm = (wound_area_cm2 ** 0.5) * 1.2
+            width_cm = (wound_area_cm2 ** 0.5) * 0.8
+
+        # ── STEP 5: WOUND BED COMPOSITION ───────────
+        wound_mask = np.zeros(img.shape[:2], dtype=np.uint8)
+        cv2.fillPoly(wound_mask, [wound_contour], 255)
+        wound_pixels = img[wound_mask == 255]
+
+        if len(wound_pixels) > 0:
+            # Classify pixels by color into tissue types
+            wound_hsv = cv2.cvtColor(
+                img, cv2.COLOR_BGR2HSV
+            )
+            h_ch, s_ch, v_ch = cv2.split(wound_hsv)
+
+            total_px = np.sum(wound_mask == 255)
+
+            # Granulation: red/pink, high saturation
+            gran_mask = (
+                (h_ch < 20) | (h_ch > 160)
+            ) & (s_ch > 80) & (wound_mask == 255)
+            granulation_pct = round(
+                np.sum(gran_mask) / total_px * 100, 1
+            )
+
+            # Slough: yellow/cream, lower saturation
+            slough_mask = (
+                (h_ch >= 20) & (h_ch <= 35)
+            ) & (s_ch > 30) & (wound_mask == 255)
+            slough_pct = round(
+                np.sum(slough_mask) / total_px * 100, 1
+            )
+
+            # Necrotic: dark brown/black
+            necrotic_mask = (
+                v_ch < 60
+            ) & (wound_mask == 255)
+            necrotic_pct = round(
+                np.sum(necrotic_mask) / total_px * 100, 1
+            )
+
+            # Epithelialisation: pale pink at edges
+            epithelial_pct = max(0, round(
+                100 - granulation_pct -
+                slough_pct - necrotic_pct, 1
+            ))
+
+            composition = {
+                "granulation_percent": granulation_pct,
+                "slough_percent": slough_pct,
+                "necrotic_percent": necrotic_pct,
+                "epithelialisation_percent": epithelial_pct
+            }
+        else:
+            composition = {
+                "granulation_percent": 0,
+                "slough_percent": 0,
+                "necrotic_percent": 0,
+                "epithelialisation_percent": 0
+            }
+
+        # ── STEP 6: WOUND ASSESSMENT SCORE ───────────
+        # Higher score = worse wound
+        wound_score = (
+            composition["necrotic_percent"] * 0.4 +
+            composition["slough_percent"] * 0.3 -
+            composition["granulation_percent"] * 0.2 -
+            composition["epithelialisation_percent"] * 0.1
+        )
+
+        healing_status = (
+            "excellent" if wound_score < 10 else
+            "good"      if wound_score < 25 else
+            "fair"      if wound_score < 45 else
+            "poor"
+        )
+
+        # ── STEP 7: DRESSING RECOMMENDATION ──────────
+        recommendations = []
+
+        if composition["necrotic_percent"] > 30:
+            recommendations.append(
+                "Significant necrotic tissue — consider "
+                "debridement (surgical/enzymatic)"
+            )
+        if composition["slough_percent"] > 40:
+            recommendations.append(
+                "High slough burden — use hydrofibre or "
+                "hydrogel dressing to autolytically debride"
+            )
+        if composition["granulation_percent"] > 70:
+            recommendations.append(
+                "Good granulation — protect with "
+                "non-adherent foam dressing"
+            )
+        if composition["epithelialisation_percent"] > 20:
+            recommendations.append(
+                "Active epithelialisation — maintain "
+                "moist wound environment. Reduce frequency."
+            )
+
+        # ── STEP 8: PERIWOUND ASSESSMENT ─────────────
+        # Check area surrounding wound for maceration
+        dilated = cv2.dilate(wound_mask, kernel,
+                             iterations=10)
+        periwound_mask = cv2.subtract(dilated, wound_mask)
+        periwound_px = img[periwound_mask == 255]
+
+        periwound_assessment = "normal"
+        if len(periwound_px) > 0:
+            pw_mean_color = np.mean(periwound_px, axis=0)
+            # Bluish-white tone = maceration
+            if (pw_mean_color > pw_mean_color and
+                    pw_mean_color > 180):
+                periwound_assessment = "possible_maceration"
+            # Redness = inflammation/infection
+            elif pw_mean_color > pw_mean_color + 20:
+                periwound_assessment = "erythema_present"
+
+        return {
+            "success": True,
+            "wound_dimensions": {
+                "area_cm2": round(wound_area_cm2, 2),
+                "length_cm": round(length_cm, 2),
+                "width_cm": round(width_cm, 2)
+            },
+            "wound_bed_composition": composition,
+            "healing_status": healing_status,
+            "wound_assessment_score": round(wound_score, 1),
+            "periwound_skin": periwound_assessment,
+            "dressing_recommendations": recommendations,
+            "clinical_notes":
+                f"Wound area: {round(wound_area_cm2,2)} cm². "
+                f"Predominant tissue: "
+                + (
+                    "granulation ✅"
+                    if composition["granulation_percent"] > 50
+                    else "slough ⚠️"
+                    if composition["slough_percent"] > 50
+                    else "necrotic 🔴"
+                    if composition["necrotic_percent"] > 30
+                    else "mixed"
+                )
+        }
+```
+
+------- /vision_service/analyzers/document_ocr.py -------
+
+```python
+import cv2
+import numpy as np
+import pytesseract
+import re
+
+class DocumentOCR:
+    def __init__(self):
+        self.tesseract_config = (
+            "--oem 3 --psm 6 "
+            "-l eng+tel+hin"
+            # English + Telugu + Hindi
+        )
+
+    async def load_models(self):
+        # Tesseract is system-installed
+        # Verify it's available
+        try:
+            pytesseract.get_tesseract_version()
+            print("  ✅ Tesseract OCR ready (EN+TE+HI)")
+        except:
+            print("  ⚠️ Tesseract not installed")
+
+    async def extract(
+        self, img: np.ndarray, document_type: str
+    ) -> dict:
+
+        # ── PREPROCESS FOR OCR ───────────────────────
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+        # Deskew if needed
+        coords = np.column_stack(
+            np.where(gray > 0)
+        )
+        if len(coords) > 0:
+            angle = cv2.minAreaRect(coords)[-1]
+            if angle < -45:
+                angle = 90 + angle
+            if abs(angle) > 0.5:
+                (h, w) = img.shape[:2]
+                M = cv2.getRotationMatrix2D(
+                    (w // 2, h // 2), angle, 1.0
+                )
+                gray = cv2.warpAffine(
+                    gray, M, (w, h),
+                    flags=cv2.INTER_CUBIC,
+                    borderMode=cv2.BORDER_REPLICATE
+                )
+
+        # Denoise + threshold
+        denoised = cv2.fastNlMeansDenoising(
+            gray, h=10
+        )
+        thresh = cv2.adaptiveThreshold(
+            denoised, 255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY, 11, 2
+        )
+
+        # ── RUN OCR ──────────────────────────────────
+        raw_text = pytesseract.image_to_string(
+            thresh, config=self.tesseract_config
+        )
+
+        # ── EXTRACT FIELDS BY DOCUMENT TYPE ──────────
+        if document_type == "referral_letter":
+            return self._parse_referral_letter(raw_text)
+        elif document_type == "prescription":
+            return self._parse_prescription(raw_text)
+        elif document_type == "lab_report":
+            return self._parse_lab_report(raw_text)
+        elif document_type == "vitals_monitor":
+            return self._parse_vitals_monitor(raw_text)
+        else:
+            return {
+                "raw_text": raw_text,
+                "document_type": document_type
+            }
+
+    def _parse_referral_letter(self, text: str) -> dict:
+        extracted = {
+            "raw_text": text,
+            "patient_name": None,
+            "age": None,
+            "gender": None,
+            "phone": None,
+            "diagnosis": None,
+            "urgency": "routine",
+            "specialty_needed": None,
+            "referring_doctor": None,
+            "referring_clinic": None,
+            "tests_done": [],
+            "current_medications": [],
+            "clinical_summary": None,
+            "confidence_score": 0
+        }
+
+        lines = [l.strip() for l in text.split('\n')
+                 if l.strip()]
+
+        # Phone number extraction
+        phone_match = re.search(
+            r'(\+91[-\s]?)?[6-9]\d{9}', text
+        )
+        if phone_match:
+            extracted["phone"] = phone_match.group()
+
+        # Age extraction
+        age_match = re.search(
+            r'(\d{1,3})\s*(?:year|yr|Y|y)(?:s?)',
+            text, re.IGNORECASE
+        )
+        if age_match:
+            age = int(age_match.group(1))
+            if 0 < age < 120:
+                extracted["age"] = age
+
+        # Gender extraction
+        if re.search(r'\b(male|M/|M,)\b',
+                     text, re.IGNORECASE):
+            extracted["gender"] = "male"
+        elif re.search(r'\b(female|F/|F,)\b',
+                       text, re.IGNORECASE):
+            extracted["gender"] = "female"
+
+        # Urgency keywords
+        if re.search(
+            r'urgent|emergency|asap|immediately|critical',
+            text, re.IGNORECASE
+        ):
+            extracted["urgency"] = "urgent"
+        if re.search(
+            r'emergency|critical|life[\s-]threatening',
+            text, re.IGNORECASE
+        ):
+            extracted["urgency"] = "emergency"
+
+        # Clinical urgency from diagnosis keywords
+        emergency_kw = [
+            "chest pain", "myocardial", "stroke",
+            "seizure", "bleeding", "unconscious",
+            "acute abdomen", "trauma"
+        ]
+        for kw in emergency_kw:
+            if kw in text.lower():
+                extracted["urgency"] = "urgent"
+                break
+
+        # Specialty detection
+        specialty_keywords = {
+            "Cardiology": [
+                "heart", "cardiac", "ecg", "echo",
+                "chest pain", "angina", "mi"
+            ],
+            "Orthopaedics": [
+                "bone", "fracture", "joint", "knee",
+                "spine", "ortho"
+            ],
+            "Neurology": [
+                "brain", "seizure", "stroke", "nerve",
+                "paralysis", "headache"
+            ],
+            "Gastroenterology": [
+                "liver", "stomach", "abdomen", "gastro",
+                "endoscopy", "colonoscopy"
+            ],
+            "Pulmonology": [
+                "lung", "breathless", "asthma", "copd",
+                "cough", "respiratory"
+            ],
+            "Nephrology": [
+                "kidney", "renal", "dialysis", "creatinine",
+                "nephro"
+            ]
+        }
+
+        text_lower = text.lower()
+        for specialty, keywords in specialty_keywords.items():
+            if any(kw in text_lower for kw in keywords):
+                extracted["specialty_needed"] = specialty
+                break
+
+        # Investigation list extraction
+        investigation_keywords = [
+            "ecg", "echo", "mri", "ct scan", "x-ray",
+            "xray", "ultrasound", "usg", "blood test",
+            "cbc", "lft", "rft", "hba1c", "lipid"
+        ]
+        for inv in investigation_keywords:
+            if inv in text_lower:
+                extracted["tests_done"].append(
+                    inv.upper()
+                )
+
+        # Referring doctor name
+        doc_match = re.search(
+            r'Dr\.?\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)',
+            text
+        )
+        if doc_match:
+            extracted["referring_doctor"] = doc_match.group(0)
+
+        # Confidence score
+        filled = sum(
+            1 for v in extracted.values()
+            if v and v not in [[], "routine", None]
+        )
+        total_fields = 10
+        extracted["confidence_score"] = round(
+            filled / total_fields * 100, 1
+        )
+
+        return extracted
+
+    def _parse_prescription(self, text: str) -> dict:
+        medications = []
+        lines = text.split('\n')
+
+        drug_patterns = [
+            r'(\w+(?:\s+\w+)?)\s+'
+            r'(\d+(?:\.\d+)?\s*mg|\d+\s*mcg)\s*'
+            r'(OD|BD|TID|QID|SOS|PRN|HS)',
+        ]
+
+        for line in lines:
+            for pattern in drug_patterns:
+                match = re.search(
+                    pattern, line, re.IGNORECASE
+                )
+                if match:
+                    medications.append({
+                        "drug": match.group(1),
+                        "dose": match.group(2),
+                        "frequency": match.group(3)
+                    })
+
+        return {
+            "document_type": "prescription",
+            "medications": medications,
+            "raw_text": text
+        }
+
+    def _parse_vitals_monitor(self, text: str) -> dict:
+        vitals = {}
+
+        # BP pattern: 120/80 or 120 / 80
+        bp_match = re.search(
+            r'(\d{2,3})\s*/\s*(\d{2,3})', text
+        )
+        if bp_match:
+            vitals["systolic_bp"] = int(bp_match.group(1))
+            vitals["diastolic_bp"] = int(bp_match.group(2))
+
+        # SpO2 pattern: 98% or SpO2: 98
+        spo2_match = re.search(
+            r'(?:SpO2|SAT|SaO2)[:\s]*(\d{2,3})', text
+        )
+        if spo2_match:
+            vitals["spo2"] = int(spo2_match.group(1))
+
+        # HR / Pulse pattern
+        hr_match = re.search(
+            r'(?:HR|Heart Rate|PR|Pulse)[:\s]*(\d{2,3})',
+            text, re.IGNORECASE
+        )
+        if hr_match:
+            vitals["heart_rate"] = int(hr_match.group(1))
+
+        # RR pattern
+        rr_match = re.search(
+            r'(?:RR|Resp)[:\s]*(\d{1,2})', text
+        )
+        if rr_match:
+            vitals["respiratory_rate"] = int(rr_match.group(1))
+
+        # Temp pattern
+        temp_match = re.search(
+            r'(\d{2}(?:\.\d)?)\s*°?[CF]', text
+        )
+        if temp_match:
+            temp = float(temp_match.group(1))
+            if temp > 90:   # Fahrenheit
+                temp = (temp - 32) * 5 / 9
+            vitals["temperature_c"] = round(temp, 1)
+
+        return {
+            "document_type": "vitals_monitor",
+            "vitals": vitals,
+            "raw_text": text
+        }
+
+    def _parse_lab_report(self, text: str) -> dict:
+        results = []
+        lines = text.split('\n')
+
+        lab_pattern = re.compile(
+            r'([A-Za-z][A-Za-z\s]+?)'
+            r'\s+([\d.]+)'
+            r'\s+([<>]?\d[\d.]*[-–]?\d*[\d.]*)'
+            r'\s*([a-zA-Z/%μ]+)'
+        )
+
+        for line in lines:
+            match = lab_pattern.search(line)
+            if match:
+                test_name = match.group(1).strip()
+                value = float(match.group(2))
+                reference = match.group(3).strip()
+                unit = match.group(4).strip()
+
+                is_abnormal = False
+                ref_match = re.search(
+                    r'([\d.]+)[-–]([\d.]+)', reference
+                )
+                if ref_match:
+                    low = float(ref_match.group(1))
+                    high = float(ref_match.group(2))
+                    is_abnormal = value < low or value > high
+
+                results.append({
+                    "test": test_name,
+                    "value": value,
+                    "reference": reference,
+                    "unit": unit,
+                    "abnormal": is_abnormal
+                })
+
+        return {
+            "document_type": "lab_report",
+            "results": results,
+            "abnormal_count": sum(
+                1 for r in results if r["abnormal"]
+            ),
+            "raw_text": text
+        }
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: AI INTEGRATION INTO ALL EXISTING MODULES
+## Where each AI service call is made, and what it returns
+════════════════════════════════════════════════════════════════
+
+Create: /src/services/aiHub.js
+This is the SINGLE integration point all modules use
+to call any of the three AI services.
+
+------- /src/services/aiHub.js -------
+
+```javascript
+const axios = require('axios');
+
+const AI_SERVICES = {
+  medgemma: process.env.MEDGEMMA_URL ||
+            'http://localhost:8010',
+  ml:       process.env.ML_SERVICE_URL ||
+            'http://localhost:8011',
+  vision:   process.env.VISION_SERVICE_URL ||
+            'http://localhost:8012'
+};
+
+const aiHub = {
+
+  // ─── MEDGEMMA CALLS ─────────────────────────────
+  async askMedGemma(payload) {
+    try {
+      const { data } = await axios.post(
+        `${AI_SERVICES.medgemma}/ai/query`,
+        payload, { timeout: 30000 }
+      );
+      return { success: true, ...data };
+    } catch (err) {
+      return {
+        success: false,
+        error: 'AI service unavailable',
+        result: { text: 'AI unavailable — proceed manually' }
+      };
+    }
+  },
+
+  // ─── ML PREDICTION CALLS ────────────────────────
+  async predict(modelName, features, orgId,
+                entityId = null) {
+    try {
+      const { data } = await axios.post(
+        `${AI_SERVICES.ml}/ml/predict`,
+        { model_name: modelName, features,
+          org_id: orgId, entity_id: entityId },
+        { timeout: 10000 }
+      );
+      return { success: true, ...data };
+    } catch (err) {
+      return {
+        success: false,
+        error: 'ML service unavailable',
+        prediction: null,
+        probability: null
+      };
+    }
+  },
+
+  // ─── VISION / OCR CALLS ─────────────────────────
+  async analyzeWound(imageBuffer, refCm = 5.0,
+                     woundType = 'unknown',
+                     visitNumber = 1) {
+    try {
+      const FormData = require('form-data');
+      const form = new FormData();
+      form.append('file', imageBuffer,
+                  { filename: 'wound.jpg',
+                    contentType: 'image/jpeg' });
+      form.append('reference_object_cm', refCm);
+      form.append('wound_type', woundType);
+      form.append('visit_number', visitNumber);
+
+      const { data } = await axios.post(
+        `${AI_SERVICES.vision}/vision/wound/analyze`,
+        form,
+        { headers: form.getHeaders(), timeout: 15000 }
+      );
+      return { success: true, ...data };
+    } catch (err) {
+      return {
+        success: false,
+        error: 'Vision service unavailable'
+      };
+    }
+  },
+
+  async extractDocument(imageBuffer, documentType) {
+    try {
+      const FormData = require('form-data');
+      const form = new FormData();
+      form.append('file', imageBuffer,
+                  { filename: 'document.jpg',
+                    contentType: 'image/jpeg' });
+      form.append('document_type', documentType);
+
+      const { data } = await axios.post(
+        `${AI_SERVICES.vision}/vision/ocr/extract`,
+        form,
+        { headers: form.getHeaders(), timeout: 15000 }
+      );
+      return { success: true, ...data };
+    } catch (err) {
+      return {
+        success: false,
+        error: 'OCR service unavailable'
+      };
+    }
+  },
+
+  // ─── HEALTH CHECK ALL SERVICES ──────────────────
+  async checkAllServices() {
+    const checks = await Promise.allSettled([
+      axios.get(`${AI_SERVICES.medgemma}/ai/health`,
+                { timeout: 3000 }),
+      axios.get(`${AI_SERVICES.ml}/ml/health`,
+                { timeout: 3000 }),
+      axios.get(`${AI_SERVICES.vision}/vision/health`,
+                { timeout: 3000 })
+    ]);
+
+    return {
+      medgemma: checks.status === 'fulfilled'
+                && checks.value.data.status === 'healthy',
+      ml:       checks.status === 'fulfilled'
+                && checks.value.data.status === 'healthy',
+      vision:   checks.status === 'fulfilled'
+                && checks.value.data.status === 'healthy'
+    };
+  }
+};
+
+module.exports = aiHub;
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: MODULE-SPECIFIC AI TRIGGER MAP
+## Exactly WHERE in each module each AI call fires
+════════════════════════════════════════════════════════════════
+
+After building all three services + aiHub.js,
+add these AI trigger hooks to each existing module:
+
+──────────────────────────────────────────────────────────────
+MODULE: OPD (Consultation)
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Patient registers / walk-in detected
+  → ML: noshow prediction
+  → If risk > 60%: auto-schedule WhatsApp reminder
+  → aiHub.predict('noshow', {lead_time_days,
+     distance_km, previous_noshow_count, ...}, orgId)
+
+TRIGGER 2: Doctor opens consultation screen
+  → MedGemma: diagnosis_assist
+  → Input: chief complaint + vitals + history
+  → Output: differential diagnoses + red flags
+
+TRIGGER 3: Doctor opens prescription pad
+  → MedGemma: drug_analysis
+  → Input: all drugs being prescribed + patient meds
+  → Output: interaction flags before prescription saved
+
+TRIGGER 4: Doctor clicks [Complete Consultation]
+  → MedGemma: soap_note (batch with plain_language)
+  → Both generated together
+  → Doctor reviews SOAP → signs
+  → Patient WhatsApp: plain language discharge note
+
+──────────────────────────────────────────────────────────────
+MODULE: IPD (Inpatient)
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Patient admitted
+  → ML: los prediction (length of stay)
+  → ML: readmission risk (pre-emptive planning)
+  → aiHub.predict('los', {age, comorbidities...}, orgId)
+
+TRIGGER 2: EVERY vitals entry by nurse
+  → ML: deterioration scorer (MEWS + ML)
+  → aiHub.predict('deterioration', {bp, hr, rr, spo2...})
+  → If MEWS >= 5: auto-alert doctor via WebSocket
+  → If MEWS >= 7: trigger rapid response team alert
+
+TRIGGER 3: Discharge initiated
+  → ML: readmission risk (final check)
+  → MedGemma: discharge_summary
+  → MedGemma: plain_language (patient version)
+  → If high readmission risk: force 7-day follow-up
+    instead of 30-day
+
+TRIGGER 4: Bill generated for IPD
+  → ML: fraud detection
+  → aiHub.predict('fraud', {bill_amount,
+     avg_bill_same_diagnosis, ...}, orgId)
+  → If anomaly: flag for finance review
+
+──────────────────────────────────────────────────────────────
+MODULE: PROCEDURE MANAGEMENT (OPD + IPD)
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Procedure ordered
+  → MedGemma: protocol_check (pre-procedure safety)
+  → Checks: allergy + drug interaction + contraindications
+  → Blocks if RED flags
+
+TRIGGER 2: Consent generation
+  → MedGemma: consent_generate (personalised)
+  → Patient language: auto-detected from profile
+
+TRIGGER 3: Nurse clicks [Take Wound Photo]
+  → Vision: wound analysis
+  → aiHub.analyzeWound(photoBuffer, 5.0, woundType)
+  → Returns: area_cm2 + tissue composition + recommendations
+
+TRIGGER 4: Each dressing visit (wound patient)
+  → ML: wound healing trajectory
+  → aiHub.predict('wound', {area_day0, current_area,
+     days_since_start, diabetic, ...}, orgId)
+  → Stall detected: alert doctor
+
+TRIGGER 5: Nebulization post-vitals entered
+  → Rules engine: response adequacy
+  → Poor response: MedGemma for step-up recommendation
+
+TRIGGER 6: Procedure completed
+  → MedGemma: procedure note (custom task)
+  → Structured note from all procedure fields
+  → Doctor reviews + signs
+
+──────────────────────────────────────────────────────────────
+MODULE: REFERRAL MANAGEMENT
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Referral letter uploaded
+  → Vision: OCR extract document
+  → aiHub.extractDocument(buffer, 'referral_letter')
+  → Extracted fields pre-fill registration form
+  → Urgency detected from clinical keywords
+
+TRIGGER 2: Incoming referral created
+  → ML: noshow risk prediction
+  → ML: smart specialist matching (custom rules)
+  → If high risk: proactive WhatsApp to patient
+
+TRIGGER 3: Bill finalised for referred patient
+  → ML: fraud / anomaly detection on incentive
+  → Rules: RMP hard block
+  → Partner WhatsApp: incentive notification
+
+TRIGGER 4: Monthly (1st of month — cron)
+  → ML: churn prediction for ALL active partners
+  → Dormant partners: reactivation campaign
+  → MedGemma: personalised newsletter per partner
+
+TRIGGER 5: Daily (9 AM — cron)
+  → ML: demand forecast for tomorrow
+  → Output: staff + room planning for next day
+
+──────────────────────────────────────────────────────────────
+MODULE: LAB (Pathology)
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Lab results entered by technician
+  → MedGemma: lab_report_summary
+  → Doctor summary + patient plain language summary
+  → Critical values: instant WhatsApp to doctor
+
+TRIGGER 2: Lab results reviewed
+  → MedGemma: protocol_check
+  → Are follow-up tests needed per guideline?
+
+TRIGGER 3: Document uploaded (external lab report)
+  → Vision: OCR lab_report
+  → aiHub.extractDocument(buffer, 'lab_report')
+  → Values extracted + abnormal flags auto-detected
+  → Posted to patient record automatically
+
+──────────────────────────────────────────────────────────────
+MODULE: PHARMACY
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Prescription dispensing
+  → MedGemma: drug_analysis (final check)
+  → Drug-drug + drug-disease + dose check
+  → Pharmacist reviews before dispensing
+
+TRIGGER 2: Prescription image uploaded
+  → Vision: OCR prescription
+  → aiHub.extractDocument(buffer, 'prescription')
+  → Drugs auto-populated in dispensing screen
+
+TRIGGER 3: Daily inventory check (cron)
+  → ML: demand forecast for top 50 drugs
+  → aiHub.predict('demand', {history...}, orgId)
+  → Auto-raise purchase orders for predicted stockout
+
+──────────────────────────────────────────────────────────────
+MODULE: BILLING
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Every bill finalised
+  → ML: fraud/anomaly detection
+  → aiHub.predict('fraud', {bill_details...}, orgId)
+
+TRIGGER 2: Monthly revenue report (cron)
+  → ML: revenue forecast next 30 days
+  → aiHub.predict('revenue', {daily_revenue_30d...})
+
+──────────────────────────────────────────────────────────────
+MODULE: ANALYTICS DASHBOARD
+──────────────────────────────────────────────────────────────
+
+TRIGGER 1: Daily cron (7 AM)
+  → ML: outbreak detection
+  → aiHub.predict('outbreak', {diagnosis_counts...})
+  → If signal: alert CMO + infection control
+
+TRIGGER 2: Daily cron (8 AM)
+  → ML: demand forecast all departments
+  → Output posted to: roster planning dashboard
+
+TRIGGER 3: Monthly cron (1st)
+  → ML: revenue forecast
+  → ML: readmission rates analysis
+  → MedGemma: NABH quality report narrative
+
+════════════════════════════════════════════════════════════════
+## PART E: TRAINING DATA PIPELINE
+## ML models improve as hospital data grows
+════════════════════════════════════════════════════════════════
+
+Create: /ml_service/training/train_all.py
+
+```python
+"""
+Run: python train_all.py --org_id 1
+Retrain all models from hospital's own data.
+
+Schedule: Monthly cron job.
+Each model needs minimum records before training:
+  readmission:   100+ discharge records
+  noshow:        200+ appointment records
+  los:           100+ IPD admissions
+  deterioration: Rules-based — no training needed
+  revenue:       90+ days of billing data
+  fraud:         1000+ bills
+  wound:         50+ wound care series
+  outbreak:      180+ days of diagnosis data
+  churn:         50+ partner records
+  demand:        90+ days of procedure counts
+
+Until minimum data: default/bootstrap model used.
+After minimum: trained model replaces default.
+Model versions saved with timestamp for rollback.
+"""
+
+import os, sys, json
+import pandas as pd
+import numpy as np
+import joblib
+from datetime import datetime, timedelta
+from pathlib import Path
+import psycopg2
+from sklearn.ensemble import (
+    RandomForestClassifier,
+    GradientBoostingClassifier,
+    IsolationForest
+)
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import (
+    classification_report, mean_absolute_error
+)
+
+MODEL_DIR = Path("/opt/hmis/models/ml")
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_URL = os.getenv("DATABASE_URL")
+
+def get_db():
+    return psycopg2.connect(DB_URL)
+
+def train_readmission_model(org_id: int):
+    """
+    Train 30-day readmission predictor.
+    Features: from IPD discharges table.
+    Label: readmitted within 30 days = 1
+    """
+    print("Training: readmission model...")
+    conn = get_db()
+
+    query = """
+    SELECT
+      d.patient_age as age,
+      d.comorbidity_count,
+      d.previous_admissions_12mo,
+      d.los_days,
+      d.num_medications_discharge as num_medications_at_discharge,
+      COALESCE(d.cci_score, 0) as cci_score,
+      CASE WHEN d.discharge_destination = 'home'
+           THEN 1 ELSE 0 END as discharge_to_home,
+      CASE WHEN d.follow_up_appointment_id IS NOT NULL
+           THEN 1 ELSE 0 END as follow_up_booked,
+      COALESCE(d.sodium_discharge, 138) as sodium_at_discharge,
+      COALESCE(d.creatinine_discharge, 1.0)
+        as creatinine_at_discharge,
+      COALESCE(d.haemoglobin_discharge, 12)
+        as haemoglobin_at_discharge,
+      COALESCE(d.bmi, 24) as bmi,
+      COALESCE(d.has_diabetes, 0) as diabetic,
+      COALESCE(d.has_heart_failure, 0) as heart_failure,
+      COALESCE(d.has_copd, 0) as copd,
+      CASE WHEN EXISTS (
+        SELECT 1 FROM ipd_admissions a2
+        WHERE a2.patient_id = d.patient_id
+          AND a2.admission_date BETWEEN d.discharge_date
+          AND d.discharge_date + INTERVAL '30 days'
+      ) THEN 1 ELSE 0 END as readmitted_30d
+    FROM ipd_discharges d
+    WHERE d.org_id = %(org_id)s
+      AND d.discharge_date < NOW() - INTERVAL '30 days'
+    ORDER BY d.discharge_date DESC
+    LIMIT 5000
+    """
+
+    df = pd.read_sql(query, conn,
+                     params={"org_id": org_id})
+    conn.close()
+
+    if len(df) < 100:
+        print("  ⚠️ Insufficient data for readmission model")
+        return False
+
+    X = df.drop("readmitted_30d", axis=1)
+    y = df["readmitted_30d"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+
+    model = GradientBoostingClassifier(
+        n_estimators=100,
+        learning_rate=0.1,
+        max_depth=4,
+        random_state=42
+    )
+    model.fit(X_train, y_train)
+
+    report = classification_report(
+        y_test, model.predict(X_test)
+    )
+    print(f"  Readmission model performance:\n{report}")
+
+    joblib.dump(
+        model, MODEL_DIR / "readmission.pkl"
+    )
+    print("  ✅ Readmission model saved")
+    return True
+
+def train_noshow_model(org_id: int):
+    """Train no-show predictor from appointments."""
+    print("Training: no-show model...")
+    conn = get_db()
+
+    query = """
+    SELECT
+      EXTRACT(DAY FROM a.appointment_date - a.created_at)
+        as lead_time_days,
+      COALESCE(p.distance_km, 5) as distance_km,
+      COALESCE(
+        (SELECT COUNT(*) FROM appointments a2
+         WHERE a2.patient_id = a.patient_id
+           AND a2.status = 'no_show'
+           AND a2.appointment_date < a.appointment_date),
+        0
+      ) as previous_noshow_count,
+      COALESCE(
+        (SELECT COUNT(*) FROM appointments a3
+         WHERE a3.patient_id = a.patient_id),
+        0
+      ) as previous_visits,
+      EXTRACT(DOW FROM a.appointment_date) as day_of_week,
+      EXTRACT(HOUR FROM a.appointment_time) as hour_of_day,
+      COALESCE(p.age, 40) as age,
+      CASE WHEN a.visit_number = 1 THEN 1 ELSE 0 END
+        as is_new_patient,
+      CASE WHEN p.insurance_id IS NOT NULL THEN 1 ELSE 0 END
+        as has_insurance,
+      CASE WHEN a.reminder_sent = true THEN 1 ELSE 0 END
+        as reminder_sent,
+      CASE WHEN a.patient_confirmed = true THEN 1 ELSE 0 END
+        as confirmed_by_patient,
+      CASE WHEN a.status = 'no_show' THEN 1 ELSE 0 END
+        as no_show
+    FROM appointments a
+    JOIN patients p ON p.id = a.patient_id
+    WHERE a.org_id = %(org_id)s
+      AND a.appointment_date < NOW()
+    ORDER BY a.appointment_date DESC
+    LIMIT 10000
+    """
+
+    df = pd.read_sql(query, conn,
+                     params={"org_id": org_id})
+    conn.close()
+
+    if len(df) < 200:
+        print("  ⚠️ Insufficient data for no-show model")
+        return False
+
+    X = df.drop("no_show", axis=1).fillna(0)
+    y = df["no_show"]
+
+    model = RandomForestClassifier(
+        n_estimators=100,
+        class_weight="balanced",
+        random_state=42
+    )
+    model.fit(X, y)
+    joblib.dump(model, MODEL_DIR / "noshow.pkl")
+    print("  ✅ No-show model saved")
+    return True
+
+def train_fraud_model(org_id: int):
+    """
+    Train billing anomaly detector using
+    Isolation Forest (unsupervised — no labels needed).
+    """
+    print("Training: billing fraud model...")
+    conn = get_db()
+
+    query = """
+    SELECT
+      b.total_amount as bill_amount,
+      AVG(b2.total_amount) OVER (
+        PARTITION BY b.primary_icd_code
+      ) as avg_bill_same_diagnosis,
+      (b.total_amount - AVG(b2.total_amount) OVER (
+        PARTITION BY b.primary_icd_code
+      )) / NULLIF(AVG(b2.total_amount) OVER (
+        PARTITION BY b.primary_icd_code
+      ), 0) * 100 as variance_from_avg_percent,
+      COUNT(bi.id) as num_items_billed,
+      COALESCE(b.discount_percent, 0) as discount_percent,
+      COALESCE(b.duplicate_item_count, 0)
+        as duplicate_item_count,
+      EXTRACT(HOUR FROM b.created_at) as time_of_billing
+    FROM bills b
+    LEFT JOIN bill_items bi ON bi.bill_id = b.id
+    LEFT JOIN bills b2 ON b2.primary_icd_code =
+      b.primary_icd_code
+    WHERE b.org_id = %(org_id)s
+      AND b.status = 'final'
+    GROUP BY b.id, b2.total_amount, b2.primary_icd_code
+    LIMIT 5000
+    """
+
+    df = pd.read_sql(query, conn,
+                     params={"org_id": org_id})
+    conn.close()
+
+    if len(df) < 200:
+        print("  ⚠️ Insufficient billing data")
+        return False
+
+    X = df.fillna(0)
+    model = IsolationForest(
+        contamination=0.05,
+        # 5% of bills expected to be anomalous
+        random_state=42,
+        n_estimators=100
+    )
+    model.fit(X)
+    joblib.dump(model, MODEL_DIR / "fraud.pkl")
+    print("  ✅ Billing fraud model saved")
+    return True
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--org_id", type=int, default=1)
+    args = parser.parse_args()
+
+    print(f"Training all ML models for org_id={args.org_id}")
+    print(f"Model directory: {MODEL_DIR}")
+    print("─" * 50)
+
+    results = {
+        "readmission": train_readmission_model(args.org_id),
+        "noshow": train_noshow_model(args.org_id),
+        "fraud": train_fraud_model(args.org_id)
+        # Add other training functions similarly
+    }
+
+    print("─" * 50)
+    print("Training summary:")
+    for model, success in results.items():
+        status = "✅ trained" if success else "⚡ bootstrapped"
+        print(f"  {model}: {status}")
+
+    # Save training metadata
+    metadata = {
+        "trained_at": datetime.now().isoformat(),
+        "org_id": args.org_id,
+        "results": results
+    }
+    with open(MODEL_DIR / "training_metadata.json", "w") as f:
+        json.dump(metadata, f, indent=2)
+```
+
+════════════════════════════════════════════════════════════════
+## PART F: STARTUP ORCHESTRATION
+## All 3 AI services start together with HMIS
+════════════════════════════════════════════════════════════════
+
+Update: /start_services.sh (or use PM2 ecosystem.config.js)
+
+Add to PM2 ecosystem.config.js:
+
+```javascript
+module.exports = {
+  apps: [
+    // Existing HMIS backend
+    {
+      name: "hmis-backend",
+      script: "src/server.js",
+      env: { PORT: 5000 }
+    },
+
+    // MedGemma AI Service
+    {
+      name: "medgemma-service",
+      script: "uvicorn",
+      args: "main:app --host 0.0.0.0 --port 8010 --workers 1",
+      cwd: "./medgemma_service",
+      interpreter: "python3",
+      env: {
+        TRANSFORMERS_OFFLINE: "1",
+        MEDGEMMA_MODEL_PATH: "/opt/hmis/models/medgemma",
+        MEDGEMMA_DEVICE: "auto"
+      }
+    },
+
+    // ML Service
+    {
+      name: "ml-service",
+      script: "uvicorn",
+      args: "main:app --host 0.0.0.0 --port 8011 --workers 1",
+      cwd: "./ml_service",
+      interpreter: "python3",
+      env: {
+        ML_MODEL_DIR: "/opt/hmis/models/ml",
+        DATABASE_URL: process.env.DATABASE_URL
+      }
+    },
+
+    // Vision Service
+    {
+      name: "vision-service",
+      script: "uvicorn",
+      args: "main:app --host 0.0.0.0 --port 8012 --workers 1",
+      cwd: "./vision_service",
+      interpreter: "python3"
+    }
+  ]
+};
+```
+
+Add to package.json scripts:
+"start:ai": "pm2 start ecosystem.config.js",
+"train:models": "cd ml_service && python training/train_all.py",
+"setup:models": "python medgemma_service/setup/download_models.py"
+
+════════════════════════════════════════════════════════════════
+## PART G: PYTHON REQUIREMENTS
+════════════════════════════════════════════════════════════════
+
+Create: /requirements_ai.txt

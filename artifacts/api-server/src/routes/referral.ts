@@ -496,6 +496,22 @@ bootstrapReferralTables();
 // PARTNER MANAGEMENT
 // ═══════════════════════════════════════════════════════
 
+router.get("/referral/partners/search", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const u = getUser(req);
+    const { q } = req.query as any;
+    if (!q || q.length < 2) { res.json([]); return; }
+    const { rows } = await pool.query(`
+      SELECT id, partner_code, partner_name, partner_type, contact_person, phone, city, specialisation
+      FROM referral_partners
+      WHERE org_id = $1 AND is_active = TRUE
+        AND (partner_name ILIKE $2 OR partner_code ILIKE $2 OR contact_person ILIKE $2 OR city ILIKE $2 OR specialisation ILIKE $2)
+      ORDER BY partner_name LIMIT 15
+    `, [u.orgId, `%${q}%`]);
+    res.json(rows);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
 router.get("/referral/partners", requireAuth, async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rp");

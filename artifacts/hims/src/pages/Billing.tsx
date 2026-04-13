@@ -1668,6 +1668,8 @@ function BillCreation() {
   const [showPayment, setShowPayment] = useState(false);
   const [createdBill, setCreatedBill] = useState<any>(null);
   const [patientContext, setPatientContext] = useState<any>(null);
+  const [referralPartner, setReferralPartner] = useState<any>(null);
+  const [referralSearch, setReferralSearch] = useState("");
 
   const patientIdRef = React.useRef<number | null>(null);
 
@@ -1676,6 +1678,8 @@ function BillCreation() {
       setPatientContext(null);
       setSelectedDoctor(null);
       setDoctorSearch("");
+      setReferralPartner(null);
+      setReferralSearch("");
       patientIdRef.current = null;
       return;
     }
@@ -1683,6 +1687,8 @@ function BillCreation() {
     patientIdRef.current = pid;
     setSelectedDoctor(null);
     setDoctorSearch("");
+    setReferralPartner(null);
+    setReferralSearch("");
     setPatientContext(null);
 
     const today = new Date().toISOString().slice(0, 10);
@@ -1733,6 +1739,28 @@ function BillCreation() {
         }
         if (ctx.visitStatus === "registered_unpaid" || ctx.visitStatus === "registered_paid") {
           setBillType("OPD_consultation");
+        }
+
+        try {
+          const params = new URLSearchParams();
+          if (ctx.visitId) params.set("visitId", ctx.visitId);
+          if (ctx.appointmentId) params.set("appointmentId", ctx.appointmentId);
+          params.set("patientId", String(pid));
+          const refCtx = await apiFetch(`/billing/engine/referral-context?${params}`);
+          if (patientIdRef.current === pid) {
+            if (refCtx && refCtx.referred_by_partner_id) {
+              setReferralPartner({
+                id: refCtx.referred_by_partner_id,
+                partner_name: refCtx.partner_name,
+                partner_type: refCtx.partner_type,
+                partner_code: refCtx.partner_code,
+              });
+            } else {
+              setReferralPartner(null);
+            }
+          }
+        } catch {
+          if (patientIdRef.current === pid) setReferralPartner(null);
         }
       } catch (e) {
         if (patientIdRef.current === pid) setPatientContext(null);
@@ -1851,6 +1879,12 @@ function BillCreation() {
     enabled: searchQuery.length >= 2,
   });
 
+  const { data: referralPartners = [] } = useQuery({
+    queryKey: ["referral-partner-search", referralSearch],
+    queryFn: () => referralSearch.length >= 2 ? apiFetch(`/referral/partners/search?q=${encodeURIComponent(referralSearch)}`) : Promise.resolve([]),
+    enabled: referralSearch.length >= 2,
+  });
+
   const createMutation = useMutation({
     mutationFn: (data: any) => apiFetch("/billing/engine/bills", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: (bill: any) => {
@@ -1919,6 +1953,7 @@ function BillCreation() {
       concessionAmount: conc,
       concessionReason: concessionReason || null,
       isDraft,
+      referralPartnerId: referralPartner?.id || null,
     });
   }
 
@@ -2179,6 +2214,40 @@ function BillCreation() {
                   <SelectItem value="Management">Management</SelectItem>
                 </SelectContent>
               </Select>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Referral Source</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {referralPartner ? (
+                <div className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
+                  <div className="flex-1">
+                    <div className="text-sm font-medium text-green-900">{referralPartner.partner_name}</div>
+                    <div className="text-xs text-green-700">{referralPartner.partner_type?.replace(/_/g, " ")}{referralPartner.partner_code ? ` | ${referralPartner.partner_code}` : ""}</div>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => { setReferralPartner(null); setReferralSearch(""); }} className="text-xs h-7">Clear</Button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Input type="text" value={referralSearch} placeholder="Search referral partner..."
+                    onChange={(e) => setReferralSearch(e.target.value)} />
+                  {referralSearch.length >= 2 && (referralPartners as any[]).length > 0 && (
+                    <div className="absolute z-30 top-full left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto mt-1">
+                      {(referralPartners as any[]).map((p: any) => (
+                        <button key={p.id}
+                          onClick={() => { setReferralPartner(p); setReferralSearch(""); }}
+                          className="w-full text-left px-3 py-2 hover:bg-blue-50 transition-colors border-b border-gray-100 last:border-b-0">
+                          <div className="font-medium text-sm text-gray-900">{p.partner_name}</div>
+                          <div className="text-xs text-gray-500">{p.partner_code} | {p.partner_type?.replace(/_/g, " ")}{p.city ? ` | ${p.city}` : ""}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
 

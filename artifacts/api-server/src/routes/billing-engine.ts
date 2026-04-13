@@ -1,11 +1,17 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
-import { db, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
+import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
 router.use("/billing/engine", requireAuth, requirePermission("billing"));
+
+(async () => {
+  try {
+    await pool.query(`ALTER TABLE patient_bills ADD COLUMN IF NOT EXISTS referral_partner_id INT`);
+  } catch {}
+})();
 
 const CONCESSION_LIMITS: Record<string, { percent: number; amount: number }> = {
   billing_executive: { percent: 10, amount: 500 },
@@ -53,10 +59,13 @@ router.get("/billing/engine/bills", async (req, res): Promise<void> => {
       SELECT pb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
         p.mrn as patient_mrn,
-        u.full_name as created_by_name
+        u.full_name as created_by_name,
+        rp.partner_name as referral_partner_name,
+        rp.partner_type as referral_partner_type
       FROM patient_bills pb
       LEFT JOIN patients p ON pb.patient_id = p.id
       LEFT JOIN auth_users u ON pb.created_by = u.id
+      LEFT JOIN referral_partners rp ON pb.referral_partner_id = rp.id
       WHERE ${whereClause}
       ORDER BY pb.created_at DESC
       LIMIT ${limit} OFFSET ${offset}
@@ -97,10 +106,52 @@ router.get("/billing/engine/bills/:id", async (req, res): Promise<void> => {
   }
 });
 
+router.get("/billing/engine/referral-context", async (req, res): Promise<void> => {
+  try {
+    const { visitId, appointmentId, patientId } = req.query as Record<string, string>;
+    if (!visitId && !appointmentId && !patientId) {
+      res.json(null);
+      return;
+    }
+    let result: any = null;
+    if (visitId) {
+      const r = await pool.query(
+        `SELECT rt.referred_by_partner_id, rp.partner_name, rp.partner_type, rp.partner_code
+         FROM referral_transactions rt
+         JOIN referral_partners rp ON rt.referred_by_partner_id = rp.id
+         WHERE rt.visit_id = $1 AND rt.referral_direction = 'incoming'
+         ORDER BY rt.created_at DESC LIMIT 1`, [visitId]
+      );
+      if (r.rows[0]) result = r.rows[0];
+    }
+    if (!result && appointmentId) {
+      const r = await pool.query(
+        `SELECT a.referral_partner_id as referred_by_partner_id, rp.partner_name, rp.partner_type, rp.partner_code
+         FROM opd_appointments a
+         JOIN referral_partners rp ON a.referral_partner_id = rp.id
+         WHERE a.id = $1 AND a.referral_partner_id IS NOT NULL
+         LIMIT 1`, [appointmentId]
+      );
+      if (r.rows[0]) result = r.rows[0];
+    }
+    if (!result && patientId) {
+      const r = await pool.query(
+        `SELECT rt.referred_by_partner_id, rp.partner_name, rp.partner_type, rp.partner_code
+         FROM referral_transactions rt
+         JOIN referral_partners rp ON rt.referred_by_partner_id = rp.id
+         WHERE rt.patient_id = $1 AND rt.referral_direction = 'incoming'
+         ORDER BY rt.created_at DESC LIMIT 1`, [patientId]
+      );
+      if (r.rows[0]) result = r.rows[0];
+    }
+    res.json(result);
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
 router.post("/billing/engine/bills", async (req, res): Promise<void> => {
   try {
     const { patientId, doctorId, billType, patientCategory, items, visitId, admissionId,
-            insuranceProfileId, tpaId, isDraft, concessionAmount, concessionReason } = req.body;
+            insuranceProfileId, tpaId, isDraft, concessionAmount, concessionReason, referralPartnerId } = req.body;
 
     if (!patientId || !billType || !items || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: "patientId, billType, and items are required" });
@@ -156,7 +207,7 @@ router.post("/billing/engine/bills", async (req, res): Promise<void> => {
         items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
         net_amount, amount_paid, balance_due, payment_status,
         insurance_profile_id, tpa_id, created_by, is_draft,
-        concession_reason, concession_status
+        concession_reason, concession_status, referral_partner_id
       ) VALUES (
         ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
         ${billType}, ${patientCategory || "general"},
@@ -172,11 +223,48 @@ router.post("/billing/engine/bills", async (req, res): Promise<void> => {
         ${insuranceProfileId || null}, ${tpaId || null},
         ${req.user?.userId || null}, ${isDraft || false},
         ${concessionReason || null},
-        ${conc > 0 ? "pending" : null}
+        ${conc > 0 ? "pending" : null},
+        ${referralPartnerId || null}
       ) RETURNING *
     `);
 
     const createdBill = result.rows[0] as any;
+
+    if (referralPartnerId && !isDraft) {
+      try {
+        const existingRef = await pool.query(
+          `SELECT id FROM referral_transactions WHERE final_bill_id = $1 LIMIT 1`,
+          [createdBill.id]
+        );
+        if (existingRef.rows.length === 0) {
+          const refCheck = visitId
+            ? await pool.query(`SELECT id FROM referral_transactions WHERE visit_id = $1 AND referred_by_partner_id = $2 LIMIT 1`, [visitId, referralPartnerId])
+            : { rows: [] };
+          if (refCheck.rows.length > 0) {
+            await pool.query(
+              `UPDATE referral_transactions SET final_bill_id = $1, gross_bill_amount = $2, net_bill_amount = $3, status = 'completed' WHERE id = $4`,
+              [createdBill.id, createdBill.net_amount, createdBill.net_amount, refCheck.rows[0].id]
+            );
+          } else {
+            const refNumRes = await pool.query(
+              `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num FROM referral_transactions`
+            );
+            const refNum = `REF/${new Date().getFullYear()}/${String(refNumRes.rows[0].next_num).padStart(6, '0')}`;
+            await pool.query(
+              `INSERT INTO referral_transactions 
+               (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
+                patient_id, visit_id, final_bill_id, referral_date, gross_bill_amount, net_bill_amount,
+                status, incentive_status, created_by)
+               VALUES ($1, 1, $2, 'incoming', $3, $4, $5, $6, CURRENT_DATE, $7, $8, 'completed', 'pending', $9)`,
+              [refNum, req.user?.branchId || 1, referralPartnerId, patientId, visitId || null,
+               createdBill.id, createdBill.net_amount, createdBill.net_amount, req.user?.userId || null]
+            );
+          }
+        }
+      } catch (refErr: any) {
+        console.error("[Billing->Referral] Error linking referral transaction:", refErr.message);
+      }
+    }
 
     if (visitId && !isDraft) {
       try {

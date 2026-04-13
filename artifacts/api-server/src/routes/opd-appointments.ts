@@ -30,6 +30,12 @@ function isAdmin(req: Request): boolean {
   return u && (u.role === "org_admin" || u.role === "super_admin");
 }
 
+(async () => {
+  try {
+    await pool.query(`ALTER TABLE opd_appointments ADD COLUMN IF NOT EXISTS referral_partner_id INT`);
+  } catch {}
+})();
+
 async function generateAppointmentNumber(branchId: number): Promise<string> {
   const year = new Date().getFullYear();
   const branchRes = await pool.query("SELECT code FROM auth_branches WHERE id = $1", [branchId]);
@@ -405,7 +411,7 @@ router.post("/opd/appointments/book", requireAuth, requirePermission("opd"), asy
     const { patient_id, doctor_id, branch_id, department_id,
             appointment_date, slot_start, slot_end,
             appointment_type, booking_source, priority, notes,
-            consultation_fees } = req.body;
+            consultation_fees, referral_partner_id } = req.body;
 
     if (!patient_id || !doctor_id || !appointment_date || !slot_start || !slot_end) {
       res.status(400).json({ error: "Missing required: patient_id, doctor_id, appointment_date, slot_start, slot_end" });
@@ -493,17 +499,36 @@ router.post("/opd/appointments/book", requireAuth, requirePermission("opd"), asy
         `INSERT INTO opd_appointments
          (appointment_number, patient_id, doctor_id, branch_id, department_id,
           appointment_date, slot_start, slot_end, appointment_type, booking_source,
-          status, priority, notes, booked_by, consultation_fees, token_number)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'booked',$11,$12,$13,$14,$15)
+          status, priority, notes, booked_by, consultation_fees, token_number, referral_partner_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'booked',$11,$12,$13,$14,$15,$16)
          RETURNING *`,
         [
           aptNumber, patient_id, doctor_id, bId, department_id || null,
           appointment_date, slot_start, slot_end,
           appointment_type || "new", booking_source || "walk_in",
           priority || "normal", notes || null, u?.userId || null,
-          consultation_fees || 0, tokenNumber
+          consultation_fees || 0, tokenNumber, referral_partner_id || null
         ]
       );
+
+      if (referral_partner_id) {
+        try {
+          const refNumRes = await client.query(
+            `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num FROM referral_transactions`
+          );
+          const refNum = `REF/${new Date().getFullYear()}/${String(refNumRes.rows[0].next_num).padStart(6, '0')}`;
+          await client.query(
+            `INSERT INTO referral_transactions 
+             (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
+              patient_id, appointment_id, referral_date, status, incentive_status, created_by)
+             VALUES ($1, $2, $3, 'incoming', $4, $5, $6, $7, 'active', 'pending', $8)`,
+            [refNum, 1, bId, referral_partner_id, patient_id, r.rows[0].id,
+             appointment_date, u?.userId || null]
+          );
+        } catch (refErr: any) {
+          console.error("[Appointment->Referral] Error creating referral transaction:", refErr.message);
+        }
+      }
 
       await client.query("COMMIT");
 
@@ -552,11 +577,13 @@ router.get("/opd/appointments", requireAuth, requirePermission("opd"), async (re
               p.first_name as patient_first_name, p.last_name as patient_last_name, p.uhid, p.phone as patient_phone,
               p.gender as patient_gender, p.date_of_birth as patient_dob,
               d.first_name as doctor_first_name, d.last_name as doctor_last_name, d.specialization,
-              dep.name as department_name
+              dep.name as department_name,
+              rp.partner_name as referral_partner_name, rp.partner_type as referral_partner_type
        FROM opd_appointments a
        JOIN patients p ON a.patient_id = p.id
        JOIN doctors d ON a.doctor_id = d.id
        LEFT JOIN departments dep ON a.department_id = dep.id
+       LEFT JOIN referral_partners rp ON a.referral_partner_id = rp.id
        WHERE ${conditions.join(" AND ")}
        ORDER BY a.appointment_date, a.slot_start, a.token_number`,
       params
