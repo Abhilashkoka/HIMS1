@@ -1,10 +1,25 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-const CATEGORIES = ["minor_surgery","injection","dressing","nebulization","biopsy","splinting","suturing","iv_cannula","ecg","spirometry","other"];
+const CATEGORIES = ["minor_surgery","injection","dressing","nebulization","biopsy","splinting","suturing","iv_cannula","ecg","spirometry","surgical","medical","diagnostic","therapeutic","other"];
+
+interface MasterProcedure {
+  id: number;
+  department: string;
+  procedure_name: string;
+  procedure_code: string | null;
+  icd10_code: string | null;
+  category: string;
+  default_cost: number;
+  duration_minutes: number;
+  anaesthesia_type: string;
+  requires_consent: boolean;
+  requires_admission: boolean;
+  complexity: string;
+}
 
 export default function OPDProcedures() {
   const [procedures, setProcedures] = useState<any[]>([]);
@@ -24,6 +39,13 @@ export default function OPDProcedures() {
     drug_injected: "", drug_dose: "", procedure_site: "", procedure_approach: "",
     estimated_cost: ""
   });
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<MasterProcedure[]>([]);
+  const [showDropdown, setShowDropdown] = useState(false);
+  const [selectedMaster, setSelectedMaster] = useState<MasterProcedure | null>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
+  const searchTimeout = useRef<any>(null);
 
   const showMsg = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
@@ -48,6 +70,50 @@ export default function OPDProcedures() {
   }, []);
 
   useEffect(() => { loadProcedures(); loadRooms(); }, [loadProcedures, loadRooms]);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
+        setShowDropdown(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const searchMaster = async (q: string) => {
+    if (q.length < 2) { setSearchResults([]); setShowDropdown(false); return; }
+    try {
+      const r = await fetch(`${API}/api/admin/procedure-master/search?q=${encodeURIComponent(q)}&limit=15`, { headers: headers() });
+      if (r.ok) {
+        const data = await r.json();
+        setSearchResults(data);
+        setShowDropdown(data.length > 0);
+      }
+    } catch {}
+  };
+
+  const handleSearchInput = (value: string) => {
+    setSearchQuery(value);
+    setSelectedMaster(null);
+    setForm(p => ({ ...p, procedure_name: value }));
+    if (searchTimeout.current) clearTimeout(searchTimeout.current);
+    searchTimeout.current = setTimeout(() => searchMaster(value), 250);
+  };
+
+  const selectMasterProcedure = (mp: MasterProcedure) => {
+    setSelectedMaster(mp);
+    setSearchQuery(mp.procedure_name);
+    setShowDropdown(false);
+    setForm(p => ({
+      ...p,
+      procedure_name: mp.procedure_name,
+      procedure_code: mp.procedure_code || "",
+      procedure_category: mp.category || "other",
+      estimated_cost: String(mp.default_cost || ""),
+      anaesthetic_used: mp.anaesthesia_type !== "none" ? mp.anaesthesia_type : "",
+    }));
+  };
 
   const runSafetyCheck = async () => {
     if (!form.patient_id || !form.procedure_name) return;
@@ -84,6 +150,8 @@ export default function OPDProcedures() {
           procedure_category: "other", room_id: "", performed_by: "", assisted_by: "",
           anaesthetic_used: "", anaesthetic_dose: "", drug_injected: "", drug_dose: "",
           procedure_site: "", procedure_approach: "", estimated_cost: "" });
+        setSearchQuery("");
+        setSelectedMaster(null);
         setSafetyCheck(null);
         showMsg("success", "Procedure ordered. Direct patient to Billing counter for payment.");
         loadProcedures();
@@ -165,29 +233,63 @@ export default function OPDProcedures() {
               onChange={e => setForm(p => ({...p, visit_id: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
             <input type="number" placeholder="Patient ID" value={form.patient_id}
               onChange={e => setForm(p => ({...p, patient_id: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
-            <input type="text" placeholder="Procedure Name" value={form.procedure_name}
-              onChange={e => setForm(p => ({...p, procedure_name: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+            <div className="col-span-2 relative" ref={searchRef}>
+              <input type="text" placeholder="Search procedure name..." value={searchQuery}
+                onChange={e => handleSearchInput(e.target.value)}
+                onFocus={() => searchResults.length > 0 && setShowDropdown(true)}
+                className="border rounded px-3 py-2 text-sm w-full" autoComplete="off" />
+              {showDropdown && searchResults.length > 0 && (
+                <div className="absolute z-20 mt-1 w-full bg-white border rounded-lg shadow-lg max-h-64 overflow-y-auto">
+                  {searchResults.map(mp => (
+                    <button key={mp.id} onClick={() => selectMasterProcedure(mp)}
+                      className="w-full text-left px-3 py-2 hover:bg-blue-50 border-b last:border-b-0">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="text-sm font-medium text-gray-900">{mp.procedure_name}</span>
+                          <span className="text-xs text-gray-500 ml-2">{mp.department}</span>
+                        </div>
+                        <span className="text-xs text-gray-500">Rs. {mp.default_cost.toLocaleString("en-IN")}</span>
+                      </div>
+                      <div className="text-xs text-gray-400 mt-0.5">
+                        {mp.procedure_code && `CPT: ${mp.procedure_code}`}
+                        {mp.icd10_code && ` | ICD: ${mp.icd10_code}`}
+                        {` | ${mp.category} | ${mp.anaesthesia_type} anaesthesia | ${mp.complexity}`}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedMaster && (
+                <div className="mt-1 text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-1">
+                  From master: {selectedMaster.department} | CPT: {selectedMaster.procedure_code || "--"} | ICD: {selectedMaster.icd10_code || "--"} | {selectedMaster.complexity} complexity
+                  {selectedMaster.requires_admission && " | Requires admission"}
+                  {selectedMaster.requires_consent && " | Requires consent"}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-4 gap-3">
             <select value={form.procedure_category} onChange={e => setForm(p => ({...p, procedure_category: e.target.value}))}
               className="border rounded px-3 py-2 text-sm">
               {CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/_/g, " ")}</option>)}
             </select>
-          </div>
-          <div className="grid grid-cols-4 gap-3">
             <input type="text" placeholder="Procedure Site" value={form.procedure_site}
               onChange={e => setForm(p => ({...p, procedure_site: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
             <input type="text" placeholder="Anaesthetic" value={form.anaesthetic_used}
               onChange={e => setForm(p => ({...p, anaesthetic_used: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
             <input type="number" placeholder="Performed By (User ID)" value={form.performed_by}
               onChange={e => setForm(p => ({...p, performed_by: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
+          </div>
+          <div className="grid grid-cols-4 gap-3">
             <select value={form.room_id} onChange={e => setForm(p => ({...p, room_id: e.target.value}))}
               className="border rounded px-3 py-2 text-sm">
               <option value="">Select Room...</option>
               {rooms.map(r => <option key={r.id} value={r.id}>{r.room_name} ({r.current_status})</option>)}
             </select>
-          </div>
-          <div className="grid grid-cols-4 gap-3">
             <input type="number" placeholder="Estimated Cost (Rs.)" value={form.estimated_cost}
               onChange={e => setForm(p => ({...p, estimated_cost: e.target.value}))} className="border rounded px-3 py-2 text-sm" min="0" />
+            <input type="text" placeholder="Procedure Code (CPT)" value={form.procedure_code}
+              onChange={e => setForm(p => ({...p, procedure_code: e.target.value}))} className="border rounded px-3 py-2 text-sm" />
           </div>
           <div className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
             After ordering, direct the patient to the Billing counter for payment before the procedure can proceed.
@@ -202,7 +304,7 @@ export default function OPDProcedures() {
               className="bg-green-600 text-white px-4 py-2 text-sm rounded hover:bg-green-700 disabled:opacity-50">
               Create Procedure
             </button>
-            <button onClick={() => { setShowCreate(false); setSafetyCheck(null); }}
+            <button onClick={() => { setShowCreate(false); setSafetyCheck(null); setSearchQuery(""); setSelectedMaster(null); }}
               className="border px-4 py-2 text-sm rounded hover:bg-gray-50">Cancel</button>
           </div>
 

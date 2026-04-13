@@ -24,8 +24,11 @@ import {
   CreditCard,
   Users,
   Globe,
+  ClipboardList,
 } from "lucide-react";
 import SettingsOrganization from "./SettingsOrganization";
+import { lazy, Suspense } from "react";
+const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -120,6 +123,10 @@ export default function Settings() {
           <TabsTrigger value="billing" className="text-xs" data-testid="tab-billing">
             <CreditCard className="h-3.5 w-3.5 mr-1.5" />
             Billing
+          </TabsTrigger>
+          <TabsTrigger value="procedure-master" className="text-xs" data-testid="tab-procedure-master">
+            <ClipboardList className="h-3.5 w-3.5 mr-1.5" />
+            Procedure Masters
           </TabsTrigger>
         </TabsList>
 
@@ -864,6 +871,20 @@ export default function Settings() {
               <Button onClick={() => handleSave(form)} disabled={updateSettings.isPending}>
                 {updateSettings.isPending ? "Saving..." : "Save Changes"}
               </Button>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="procedure-master">
+          <Card>
+            <CardHeader>
+              <CardTitle>Procedure Masters</CardTitle>
+              <CardDescription>Manage the master catalog of medical and surgical procedures across all departments. These are used to auto-populate procedure details and costs during OPD and IPD ordering.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Suspense fallback={<div className="text-sm text-gray-500 py-4">Loading...</div>}>
+                <SettingsProcedureMaster />
+              </Suspense>
             </CardContent>
           </Card>
         </TabsContent>

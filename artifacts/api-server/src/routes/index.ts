@@ -82,6 +82,7 @@ import opdGrievanceRouter from "./opd-grievance";
 import opdProceduresRouter from "./opd-procedures";
 import opdSoapMlcRouter from "./opd-soap-mlc";
 import opdPrescriptionAiRouter from "./opd-prescription-ai";
+import procedureMasterRouter from "./procedure-master";
 
 const router: IRouter = Router();
 
@@ -168,5 +169,6 @@ router.use(opdGrievanceRouter);
 router.use(opdProceduresRouter);
 router.use(opdSoapMlcRouter);
 router.use(opdPrescriptionAiRouter);
+router.use(procedureMasterRouter);
 
 export default router;
