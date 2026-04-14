@@ -1,0 +1,1883 @@
+════════════════════════════════════════════════════════════════
+HMIS FINANCE MODULE — COMPLETE REPLIT BUILD PROMPT
+All 12 Components + AI Integration
+Node.js + Express + React + PostgreSQL + Sequelize
+════════════════════════════════════════════════════════════════
+
+Continue extending the existing HMIS application.
+DO NOT rebuild any existing modules.
+DO NOT touch: OPD, IPD, Pharmacy, Lab, Radiology,
+Procedure, Referral, or any previously built module.
+
+This prompt builds ONE new module: FINANCE
+It integrates with all existing modules by reading
+their data — it does NOT modify their code.
+
+TECH STACK (same as existing HMIS):
+  Backend:  Node.js + Express
+  Frontend: React + Tailwind CSS
+  Database: PostgreSQL + Sequelize ORM
+  AI:       MedGemma (port 8010) + ML Service (port 8011)
+  PDF:      pdfkit
+  Excel:    exceljs
+  Email:    existing emailService.js
+  WhatsApp: existing whatsappService.js
+
+RULES:
+1. All amounts in Indian Rupees (₹)
+2. Financial year: April to March (Indian FY)
+3. Multi-branch: all records have org_id + branch_id
+4. All transactions: double-entry accounting enforced
+5. Audit trail: every record — created_by + timestamps
+6. Maker-checker: all financial approvals have 2 persons
+7. Period closing: enforced — no backdating after close
+8. AI features: graceful degradation if service down
+9. All reports: downloadable as PDF + Excel
+10. Role-based access: strict separation of duties
+11. Indian compliance: GST + TDS + PF + ESI + PT (AP)
+12. Seed data: complete — functional from day one
+
+════════════════════════════════════════════════════════════════
+## SECTION 1: DATABASE MODELS
+════════════════════════════════════════════════════════════════
+
+Create ALL the following Sequelize models.
+Each model: timestamps: true, paranoid: true (soft delete)
+All monetary fields: DECIMAL(15,2) — never FLOAT
+
+─────────────────────────────────────────────────────────────
+1.1 CHART OF ACCOUNTS
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/AccountMaster.js
+
+Fields:
+  id, org_id, branch_id (nullable — org-level for GL)
+  account_code        STRING(20) UNIQUE per org
+  account_name        STRING(200) NOT NULL
+  account_type        ENUM:
+                      'asset' | 'liability' | 'income' |
+                      'expense' | 'equity'
+  account_subtype     STRING(50)
+                      // cash | bank | receivable |
+                      // payable | revenue | cogs | opex |
+                      // fixed_asset | inventory
+  parent_account_id   FK → AccountMaster (nullable)
+                      // for hierarchy
+  level               INTEGER DEFAULT 1
+                      // 1=group 2=sub-group 3=ledger
+  is_posting_account  BOOLEAN DEFAULT true
+                      // only level 3 accepts entries
+  opening_balance     DECIMAL(15,2) DEFAULT 0
+  opening_balance_type ENUM: 'debit' | 'credit'
+  current_balance     DECIMAL(15,2) DEFAULT 0
+  balance_type        ENUM: 'debit' | 'credit'
+  gst_applicable      BOOLEAN DEFAULT false
+  tds_section         STRING(20) nullable
+                      // 194C | 194J | 194H | 194I
+  is_bank_account     BOOLEAN DEFAULT false
+  bank_name           STRING nullable
+  bank_account_number STRING nullable
+  ifsc_code           STRING nullable
+  is_active           BOOLEAN DEFAULT true
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.2 FINANCIAL PERIODS
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/FinancialPeriod.js
+
+Fields:
+  id, org_id
+  financial_year      STRING(9) e.g. '2025-2026'
+  period_number       INTEGER 1-12
+                      // 1=Apr, 2=May ... 12=Mar
+  period_name         STRING e.g. 'April 2025'
+  start_date          DATEONLY
+  end_date            DATEONLY
+  status              ENUM:
+                      'open' | 'closed' | 'locked'
+  closed_by           FK → Users nullable
+  closed_at           DATE nullable
+  
+  CONSTRAINT: only ONE period can be 'open' per org at a time
+
+─────────────────────────────────────────────────────────────
+1.3 JOURNAL ENTRIES (General Ledger)
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/JournalEntry.js
+
+Fields:
+  id, org_id, branch_id
+  entry_number        STRING UNIQUE per org
+                      // JV/2025-26/BRANCH/000001
+  entry_date          DATEONLY NOT NULL
+  period_id           FK → FinancialPeriod
+  entry_type          ENUM:
+                      'manual' | 'billing' | 'payment' |
+                      'purchase' | 'payroll' | 'depreciation' |
+                      'tds' | 'gst' | 'opening' | 'closing' |
+                      'adjustment'
+  narration           TEXT NOT NULL
+  total_debit         DECIMAL(15,2)
+  total_credit        DECIMAL(15,2)
+  status              ENUM:
+                      'draft' | 'posted' | 'reversed'
+  source_module       STRING nullable
+                      // billing | pharmacy | payroll | purchase
+  source_id           INTEGER nullable
+                      // bill_id | payroll_id etc.
+  reversed_by         FK → JournalEntry nullable
+  is_reversal         BOOLEAN DEFAULT false
+  prepared_by         FK → Users
+  approved_by         FK → Users nullable
+  posted_at           DATE nullable
+  supporting_doc_url  STRING nullable
+  created_by, updated_by
+
+File: /src/models/finance/JournalEntryLine.js
+
+Fields:
+  id
+  journal_entry_id    FK → JournalEntry
+  line_number         INTEGER
+  account_id          FK → AccountMaster
+  debit_amount        DECIMAL(15,2) DEFAULT 0
+  credit_amount       DECIMAL(15,2) DEFAULT 0
+  cost_centre         STRING nullable
+                      // OPD | IPD | Lab | Pharmacy | Admin
+  narration           STRING nullable
+  
+  CONSTRAINT: debit_amount XOR credit_amount (not both > 0)
+
+─────────────────────────────────────────────────────────────
+1.4 BILLING
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/Bill.js
+
+Fields:
+  id, org_id, branch_id
+  bill_number         STRING UNIQUE per branch
+                      // BILL/2025-26/GEN/000001
+  bill_date           DATEONLY NOT NULL
+  bill_type           ENUM:
+                      'opd' | 'ipd' | 'daycare' |
+                      'emergency' | 'package' | 'pharmacy' |
+                      'lab' | 'radiology' | 'procedure'
+  patient_id          FK → Patients
+  visit_id            FK → OpdVisits nullable
+  admission_id        FK → IpdAdmissions nullable
+  
+  // Party (who pays)
+  payment_party       ENUM:
+                      'self' | 'tpa' | 'corporate' |
+                      'govt_scheme' | 'mixed'
+  tpa_id              FK → TpaMaster nullable
+  corporate_id        FK → CorporateMaster nullable
+  scheme_id           FK → GovtSchemeMaster nullable
+  
+  // Amounts
+  gross_amount        DECIMAL(15,2) DEFAULT 0
+  discount_amount     DECIMAL(15,2) DEFAULT 0
+  discount_percent    DECIMAL(5,2) DEFAULT 0
+  discount_reason     STRING nullable
+  taxable_amount      DECIMAL(15,2) DEFAULT 0
+  cgst_amount         DECIMAL(15,2) DEFAULT 0
+  sgst_amount         DECIMAL(15,2) DEFAULT 0
+  igst_amount         DECIMAL(15,2) DEFAULT 0
+  total_amount        DECIMAL(15,2) DEFAULT 0
+  
+  // TPA split
+  tpa_approved_amount DECIMAL(15,2) DEFAULT 0
+  patient_copay       DECIMAL(15,2) DEFAULT 0
+  
+  // Payment status
+  advance_adjusted    DECIMAL(15,2) DEFAULT 0
+  amount_paid         DECIMAL(15,2) DEFAULT 0
+  amount_outstanding  DECIMAL(15,2) DEFAULT 0
+  
+  status              ENUM:
+                      'draft' | 'final' | 'partially_paid' |
+                      'paid' | 'cancelled' | 'credit'
+  
+  // Approval
+  discount_approved_by FK → Users nullable
+  discount_approved_at DATE nullable
+  
+  // TPA
+  preauth_id          FK → TpaPreauth nullable
+  claim_submitted_at  DATE nullable
+  claim_reference     STRING nullable
+  
+  // Misc
+  is_package_bill     BOOLEAN DEFAULT false
+  package_id          FK → ServicePackage nullable
+  notes               TEXT nullable
+  cancelled_by        FK → Users nullable
+  cancelled_at        DATE nullable
+  cancel_reason       STRING nullable
+  journal_entry_id    FK → JournalEntry nullable
+  created_by, updated_by
+
+File: /src/models/finance/BillItem.js
+
+Fields:
+  id
+  bill_id             FK → Bill
+  item_type           ENUM:
+                      'service' | 'medicine' | 'consumable' |
+                      'room_rent' | 'package' | 'procedure' |
+                      'investigation' | 'ot_charge' | 'other'
+  item_id             INTEGER nullable
+                      // service_id | medicine_id etc.
+  item_code           STRING
+  item_name           STRING NOT NULL
+  quantity            DECIMAL(10,3) DEFAULT 1
+  unit                STRING DEFAULT 'nos'
+  unit_rate           DECIMAL(15,2)
+  gross_amount        DECIMAL(15,2)
+  discount_amount     DECIMAL(15,2) DEFAULT 0
+  taxable_amount      DECIMAL(15,2)
+  gst_percent         DECIMAL(5,2) DEFAULT 0
+  cgst_amount         DECIMAL(15,2) DEFAULT 0
+  sgst_amount         DECIMAL(15,2) DEFAULT 0
+  net_amount          DECIMAL(15,2)
+  hsn_sac_code        STRING nullable
+  cost_centre         STRING
+  performed_by        FK → Users nullable
+  service_date        DATEONLY
+  is_package_item     BOOLEAN DEFAULT false
+  notes               STRING nullable
+
+─────────────────────────────────────────────────────────────
+1.5 PAYMENTS & RECEIPTS
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/Payment.js
+
+Fields:
+  id, org_id, branch_id
+  receipt_number      STRING UNIQUE per branch
+                      // RCP/2025-26/GEN/000001
+  payment_date        DATE NOT NULL
+  payment_type        ENUM:
+                      'patient_collection' | 'advance' |
+                      'corporate_settlement' |
+                      'tpa_settlement' | 'govt_settlement' |
+                      'refund' | 'other_income'
+  bill_id             FK → Bill nullable
+  patient_id          FK → Patients nullable
+  tpa_id              FK → TpaMaster nullable
+  corporate_id        FK → CorporateMaster nullable
+  
+  amount              DECIMAL(15,2) NOT NULL
+  payment_mode        ENUM:
+                      'cash' | 'upi' | 'card' | 'cheque' |
+                      'neft' | 'rtgs' | 'tpa_cashless' |
+                      'govt_scheme' | 'corporate_credit' |
+                      'wallet'
+  
+  // Mode-specific details
+  upi_reference       STRING nullable
+  card_last4          STRING(4) nullable
+  card_approval_code  STRING nullable
+  cheque_number       STRING nullable
+  cheque_date         DATE nullable
+  cheque_bank         STRING nullable
+  cheque_status       ENUM: 'pending'|'cleared'|'bounced' nullable
+  neft_utr            STRING nullable
+  bank_account_id     FK → AccountMaster nullable
+  
+  status              ENUM:
+                      'received' | 'pending_clearance' |
+                      'cleared' | 'bounced' | 'refunded'
+  
+  is_advance          BOOLEAN DEFAULT false
+  advance_balance     DECIMAL(15,2) DEFAULT 0
+                      // remaining unadjusted advance
+  
+  collected_by        FK → Users
+  verified_by         FK → Users nullable
+  journal_entry_id    FK → JournalEntry nullable
+  notes               STRING nullable
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.6 TPA MANAGEMENT
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/TpaMaster.js
+
+Fields:
+  id, org_id
+  tpa_name            STRING NOT NULL
+  tpa_code            STRING UNIQUE
+  tpa_type            ENUM:
+                      'tpa' | 'insurance_direct' |
+                      'govt_scheme' | 'corporate_scheme'
+  contact_person      STRING
+  email               STRING
+  phone               STRING
+  address             TEXT
+  empanelment_number  STRING
+  empanelment_date    DATE
+  empanelment_expiry  DATE
+  discount_percent    DECIMAL(5,2) DEFAULT 0
+  credit_period_days  INTEGER DEFAULT 30
+  claim_submission_email STRING
+  portal_url          STRING nullable
+  portal_username     STRING nullable
+  is_active           BOOLEAN DEFAULT true
+  notes               TEXT nullable
+  created_by, updated_by
+
+File: /src/models/finance/TpaPreauth.js
+
+Fields:
+  id, org_id, branch_id
+  preauth_number      STRING UNIQUE per org
+  tpa_id              FK → TpaMaster
+  patient_id          FK → Patients
+  admission_id        FK → IpdAdmissions nullable
+  
+  // Request
+  diagnosis           TEXT
+  planned_procedure   TEXT
+  estimated_amount    DECIMAL(15,2)
+  preauth_request_date DATE
+  submitted_by        FK → Users
+  
+  // Response
+  preauth_status      ENUM:
+                      'draft' | 'submitted' | 'approved' |
+                      'partial' | 'rejected' | 'expired'
+  approved_amount     DECIMAL(15,2) nullable
+  approved_conditions TEXT nullable
+  tpa_reference       STRING nullable
+  response_date       DATE nullable
+  expiry_date         DATE nullable
+  rejection_reason    TEXT nullable
+  
+  // Enhancement
+  enhancement_requested BOOLEAN DEFAULT false
+  enhancement_amount  DECIMAL(15,2) nullable
+  enhancement_status  ENUM: 'pending'|'approved'|'rejected' nullable
+  enhancement_approved_amount DECIMAL(15,2) nullable
+  
+  // Final claim
+  final_claim_amount  DECIMAL(15,2) nullable
+  claim_submitted_date DATE nullable
+  claim_reference     STRING nullable
+  settlement_amount   DECIMAL(15,2) nullable
+  settlement_date     DATE nullable
+  settlement_utr      STRING nullable
+  
+  documents           JSONB DEFAULT []
+  // [{type: 'preauth_letter', url: '...', uploaded_at: '...'}]
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.7 CORPORATE MANAGEMENT
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/CorporateMaster.js
+
+Fields:
+  id, org_id
+  company_name        STRING NOT NULL
+  company_code        STRING UNIQUE per org
+  gstin               STRING nullable
+  pan                 STRING nullable
+  hr_contact_name     STRING
+  hr_contact_email    STRING
+  hr_contact_phone    STRING
+  accounts_email      STRING
+  billing_address     TEXT
+  credit_limit        DECIMAL(15,2) DEFAULT 0
+  current_outstanding DECIMAL(15,2) DEFAULT 0
+  credit_days         INTEGER DEFAULT 30
+  discount_percent    DECIMAL(5,2) DEFAULT 0
+  covered_services    JSONB DEFAULT []
+  // ['opd', 'ipd', 'lab', 'pharmacy']
+  employee_count      INTEGER DEFAULT 0
+  contract_start      DATE
+  contract_end        DATE
+  is_active           BOOLEAN DEFAULT true
+  notes               TEXT nullable
+  created_by, updated_by
+
+File: /src/models/finance/CorporateInvoice.js
+
+Fields:
+  id, org_id, branch_id
+  invoice_number      STRING UNIQUE per org
+  corporate_id        FK → CorporateMaster
+  invoice_period_start DATEONLY
+  invoice_period_end  DATEONLY
+  invoice_date        DATE
+  due_date            DATE
+  gross_amount        DECIMAL(15,2)
+  discount_amount     DECIMAL(15,2) DEFAULT 0
+  taxable_amount      DECIMAL(15,2)
+  gst_amount          DECIMAL(15,2) DEFAULT 0
+  total_amount        DECIMAL(15,2)
+  amount_paid         DECIMAL(15,2) DEFAULT 0
+  amount_outstanding  DECIMAL(15,2)
+  status              ENUM:
+                      'draft' | 'sent' | 'partially_paid' |
+                      'paid' | 'overdue' | 'disputed'
+  sent_at             DATE nullable
+  payment_received_at DATE nullable
+  payment_utr         STRING nullable
+  dispute_reason      TEXT nullable
+  bill_ids            JSONB DEFAULT []
+  // array of bill IDs included in this invoice
+  generated_by        FK → Users
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.8 ACCOUNTS PAYABLE
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/SupplierMaster.js
+
+Fields:
+  id, org_id
+  supplier_name       STRING NOT NULL
+  supplier_code       STRING UNIQUE per org
+  supplier_type       ENUM:
+                      'medicine' | 'consumable' | 'equipment' |
+                      'service' | 'laundry' | 'housekeeping' |
+                      'food' | 'it' | 'maintenance' | 'other'
+  gstin               STRING nullable
+  pan                 STRING NOT NULL
+  address             TEXT
+  contact_person      STRING
+  email               STRING
+  phone               STRING
+  bank_name           STRING
+  bank_account_number STRING
+  ifsc_code           STRING
+  payment_terms_days  INTEGER DEFAULT 30
+  tds_applicable      BOOLEAN DEFAULT false
+  tds_section         STRING nullable // 194C | 194J | 194H | 194I
+  tds_rate            DECIMAL(5,2) DEFAULT 0
+  credit_limit        DECIMAL(15,2) DEFAULT 0
+  current_outstanding DECIMAL(15,2) DEFAULT 0
+  is_active           BOOLEAN DEFAULT true
+  created_by, updated_by
+
+File: /src/models/finance/PurchaseInvoice.js
+
+Fields:
+  id, org_id, branch_id
+  invoice_number      STRING (supplier's invoice no.)
+  system_reference    STRING UNIQUE per org
+                      // PI/2025-26/000001
+  supplier_id         FK → SupplierMaster
+  po_id               FK → PurchaseOrder nullable
+  grn_id              FK → GoodsReceiptNote nullable
+  invoice_date        DATE
+  due_date            DATE
+  period_id           FK → FinancialPeriod
+  
+  gross_amount        DECIMAL(15,2)
+  discount_amount     DECIMAL(15,2) DEFAULT 0
+  taxable_amount      DECIMAL(15,2)
+  cgst_amount         DECIMAL(15,2) DEFAULT 0
+  sgst_amount         DECIMAL(15,2) DEFAULT 0
+  igst_amount         DECIMAL(15,2) DEFAULT 0
+  total_amount        DECIMAL(15,2)
+  tds_amount          DECIMAL(15,2) DEFAULT 0
+  net_payable         DECIMAL(15,2)
+  
+  amount_paid         DECIMAL(15,2) DEFAULT 0
+  amount_outstanding  DECIMAL(15,2)
+  
+  status              ENUM:
+                      'draft' | 'pending_approval' |
+                      'approved' | 'partially_paid' |
+                      'paid' | 'disputed' | 'cancelled'
+  
+  three_way_match     BOOLEAN DEFAULT false
+  match_variance_percent DECIMAL(5,2) DEFAULT 0
+  
+  itc_eligible        BOOLEAN DEFAULT true
+  itc_claimed         BOOLEAN DEFAULT false
+  gstr2b_matched      BOOLEAN DEFAULT false
+  
+  approved_by         FK → Users nullable
+  approved_at         DATE nullable
+  journal_entry_id    FK → JournalEntry nullable
+  invoice_doc_url     STRING nullable
+  notes               TEXT nullable
+  created_by, updated_by
+
+File: /src/models/finance/VendorPayment.js
+
+Fields:
+  id, org_id, branch_id
+  payment_number      STRING UNIQUE per org
+                      // VP/2025-26/000001
+  payment_date        DATE
+  supplier_id         FK → SupplierMaster
+  payment_mode        ENUM:
+                      'neft' | 'rtgs' | 'cheque' |
+                      'upi' | 'cash'
+  bank_account_id     FK → AccountMaster
+  gross_amount        DECIMAL(15,2)
+  tds_amount          DECIMAL(15,2) DEFAULT 0
+  net_amount          DECIMAL(15,2)
+  utr_number          STRING nullable
+  cheque_number       STRING nullable
+  cheque_date         DATE nullable
+  status              ENUM:
+                      'draft' | 'approved' |
+                      'processed' | 'failed'
+  invoice_allocations JSONB DEFAULT []
+  // [{invoice_id, amount_allocated}]
+  prepared_by         FK → Users
+  approved_by         FK → Users nullable
+  approved_at         DATE nullable
+  journal_entry_id    FK → JournalEntry nullable
+  notes               STRING nullable
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.9 PAYROLL
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/PayrollRun.js
+
+Fields:
+  id, org_id, branch_id
+  payroll_month       STRING // '2026-04' (YYYY-MM)
+  period_id           FK → FinancialPeriod
+  department_id       FK → Departments nullable
+                      // null = all departments
+  status              ENUM:
+                      'draft' | 'calculated' |
+                      'approved' | 'processed' | 'locked'
+  total_gross_salary  DECIMAL(15,2)
+  total_pf_employee   DECIMAL(15,2)
+  total_pf_employer   DECIMAL(15,2)
+  total_esi_employee  DECIMAL(15,2)
+  total_esi_employer  DECIMAL(15,2)
+  total_pt            DECIMAL(15,2)
+  total_tds           DECIMAL(15,2)
+  total_deductions    DECIMAL(15,2)
+  total_net_salary    DECIMAL(15,2)
+  employee_count      INTEGER
+  calculated_by       FK → Users nullable
+  approved_by         FK → Users nullable
+  approved_at         DATE nullable
+  processed_at        DATE nullable
+  journal_entry_id    FK → JournalEntry nullable
+  created_by, updated_by
+
+File: /src/models/finance/PayrollLine.js
+
+Fields:
+  id
+  payroll_run_id      FK → PayrollRun
+  employee_id         FK → Employees
+  
+  // Earnings
+  basic_salary        DECIMAL(15,2)
+  hra                 DECIMAL(15,2) DEFAULT 0
+  da                  DECIMAL(15,2) DEFAULT 0
+  conveyance          DECIMAL(15,2) DEFAULT 0
+  medical_allowance   DECIMAL(15,2) DEFAULT 0
+  special_allowance   DECIMAL(15,2) DEFAULT 0
+  overtime_amount     DECIMAL(15,2) DEFAULT 0
+  other_earnings      DECIMAL(15,2) DEFAULT 0
+  gross_salary        DECIMAL(15,2)
+  
+  // Deductions
+  pf_employee         DECIMAL(15,2) DEFAULT 0
+  esi_employee        DECIMAL(15,2) DEFAULT 0
+  pt                  DECIMAL(15,2) DEFAULT 0
+  tds_salary          DECIMAL(15,2) DEFAULT 0
+  advance_recovery    DECIMAL(15,2) DEFAULT 0
+  loan_recovery       DECIMAL(15,2) DEFAULT 0
+  other_deductions    DECIMAL(15,2) DEFAULT 0
+  total_deductions    DECIMAL(15,2)
+  
+  // Employer contributions
+  pf_employer         DECIMAL(15,2) DEFAULT 0
+  esi_employer        DECIMAL(15,2) DEFAULT 0
+  
+  net_salary          DECIMAL(15,2)
+  bank_account_number STRING
+  ifsc_code           STRING
+  
+  working_days        INTEGER
+  leave_days          INTEGER DEFAULT 0
+  overtime_hours      DECIMAL(5,2) DEFAULT 0
+  
+  payment_status      ENUM: 'pending'|'processed'|'failed'
+  utr_number          STRING nullable
+
+─────────────────────────────────────────────────────────────
+1.10 GST
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/GstTransaction.js
+
+Fields:
+  id, org_id, branch_id
+  transaction_type    ENUM: 'sale' | 'purchase'
+  source_type         ENUM:
+                      'bill' | 'purchase_invoice' |
+                      'journal' | 'manual'
+  source_id           INTEGER
+  transaction_date    DATE
+  period_id           FK → FinancialPeriod
+  gstin_party         STRING nullable
+  party_name          STRING
+  hsn_sac_code        STRING nullable
+  taxable_amount      DECIMAL(15,2)
+  cgst_rate           DECIMAL(5,2) DEFAULT 0
+  cgst_amount         DECIMAL(15,2) DEFAULT 0
+  sgst_rate           DECIMAL(5,2) DEFAULT 0
+  sgst_amount         DECIMAL(15,2) DEFAULT 0
+  igst_rate           DECIMAL(5,2) DEFAULT 0
+  igst_amount         DECIMAL(15,2) DEFAULT 0
+  total_tax           DECIMAL(15,2)
+  itc_eligible        BOOLEAN DEFAULT false
+  itc_claimed         BOOLEAN DEFAULT false
+  gstr1_included      BOOLEAN DEFAULT false
+  gstr3b_included     BOOLEAN DEFAULT false
+  gstr2b_matched      BOOLEAN DEFAULT false
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.11 TDS
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/TdsTransaction.js
+
+Fields:
+  id, org_id, branch_id
+  tds_section         STRING // 194C | 194J | 194H | 192
+  deductee_name       STRING
+  deductee_pan        STRING
+  deductee_type       ENUM:
+                      'vendor' | 'doctor' | 'employee' | 'other'
+  deductee_id         INTEGER
+  transaction_date    DATE
+  period_id           FK → FinancialPeriod
+  gross_amount        DECIMAL(15,2)
+  tds_rate            DECIMAL(5,2)
+  tds_amount          DECIMAL(15,2)
+  payment_reference   STRING nullable
+  challan_number      STRING nullable
+  challan_date        DATE nullable
+  bsr_code            STRING nullable
+  form_16a_generated  BOOLEAN DEFAULT false
+  quarter             STRING // Q1 | Q2 | Q3 | Q4
+  financial_year      STRING // 2025-2026
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.12 FIXED ASSETS
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/FixedAsset.js
+
+Fields:
+  id, org_id, branch_id
+  asset_number        STRING UNIQUE per org
+                      // AST/2025-26/000001
+  asset_name          STRING NOT NULL
+  asset_category      ENUM:
+                      'medical_equipment' | 'furniture' |
+                      'computer' | 'vehicle' | 'building' |
+                      'civil_improvement' | 'other'
+  asset_tag           STRING nullable // barcode / QR
+  department_id       FK → Departments
+  location            STRING
+  purchase_date       DATE
+  purchase_cost       DECIMAL(15,2)
+  supplier_id         FK → SupplierMaster nullable
+  invoice_id          FK → PurchaseInvoice nullable
+  
+  // Depreciation
+  depreciation_method ENUM: 'slm' | 'wdv'
+  useful_life_years   INTEGER
+  residual_value      DECIMAL(15,2) DEFAULT 0
+  depreciation_rate   DECIMAL(7,4)
+  accumulated_depreciation DECIMAL(15,2) DEFAULT 0
+  net_book_value      DECIMAL(15,2)
+  
+  // Insurance
+  insurance_policy    STRING nullable
+  insurance_expiry    DATE nullable
+  insured_value       DECIMAL(15,2) nullable
+  
+  status              ENUM:
+                      'active' | 'under_repair' |
+                      'disposed' | 'written_off'
+  disposal_date       DATE nullable
+  disposal_value      DECIMAL(15,2) nullable
+  disposal_reason     STRING nullable
+  
+  account_id          FK → AccountMaster
+  // which fixed asset GL account
+  created_by, updated_by
+
+─────────────────────────────────────────────────────────────
+1.13 BUDGET
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/Budget.js
+
+Fields:
+  id, org_id, branch_id
+  financial_year      STRING // 2025-2026
+  department_id       FK → Departments nullable
+  account_id          FK → AccountMaster
+  budget_type         ENUM: 'revenue' | 'expense' | 'capex'
+  annual_budget       DECIMAL(15,2)
+  q1_budget           DECIMAL(15,2) // Apr-Jun
+  q2_budget           DECIMAL(15,2) // Jul-Sep
+  q3_budget           DECIMAL(15,2) // Oct-Dec
+  q4_budget           DECIMAL(15,2) // Jan-Mar
+  monthly_budgets     JSONB DEFAULT {}
+  // {apr: X, may: X, ... mar: X}
+  status              ENUM: 'draft' | 'approved' | 'revised'
+  approved_by         FK → Users nullable
+  approved_at         DATE nullable
+  created_by, updated_by
+
+File: /src/models/finance/BudgetActual.js
+
+Fields:
+  id, org_id, branch_id
+  budget_id           FK → Budget
+  period_id           FK → FinancialPeriod
+  account_id          FK → AccountMaster
+  department_id       FK → Departments nullable
+  budget_amount       DECIMAL(15,2)
+  actual_amount       DECIMAL(15,2) DEFAULT 0
+  variance_amount     DECIMAL(15,2)
+  variance_percent    DECIMAL(7,2)
+  // auto-calculated: (actual-budget)/budget * 100
+  // updated by trigger on every journal entry post
+
+─────────────────────────────────────────────────────────────
+1.14 BANK RECONCILIATION
+─────────────────────────────────────────────────────────────
+
+File: /src/models/finance/BankReconciliation.js
+
+Fields:
+  id, org_id
+  bank_account_id     FK → AccountMaster
+  reconciliation_date DATEONLY
+  bank_closing_balance DECIMAL(15,2)
+  system_closing_balance DECIMAL(15,2)
+  difference          DECIMAL(15,2)
+  status              ENUM: 'in_progress' | 'completed'
+  completed_by        FK → Users nullable
+  completed_at        DATE nullable
+  notes               TEXT nullable
+  created_by, updated_by
+
+File: /src/models/finance/BankStatement.js
+
+Fields:
+  id
+  bank_account_id     FK → AccountMaster
+  transaction_date    DATE
+  description         TEXT
+  cheque_number       STRING nullable
+  debit_amount        DECIMAL(15,2) DEFAULT 0
+  credit_amount       DECIMAL(15,2) DEFAULT 0
+  balance             DECIMAL(15,2)
+  reconciliation_id   FK → BankReconciliation nullable
+  matched_payment_id  FK → Payment nullable
+  matched_vendor_payment_id FK → VendorPayment nullable
+  match_status        ENUM:
+                      'unmatched' | 'matched' | 'manual_match'
+  uploaded_by         FK → Users
+  created_at          TIMESTAMP
+
+════════════════════════════════════════════════════════════════
+## SECTION 2: API ROUTES
+════════════════════════════════════════════════════════════════
+
+Create: /src/routes/financeRoutes.js
+Mount at: /api/finance
+
+All routes require: authMiddleware (JWT)
+All routes enforce: role-based access per endpoint
+
+─────────────────────────────────────────────────────────────
+2.1 BILLING ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/bills                    createBill
+GET    /api/finance/bills                    getBills (paginated + filtered)
+GET    /api/finance/bills/:id                getBillById
+PUT    /api/finance/bills/:id                updateBill (draft only)
+POST   /api/finance/bills/:id/finalize       finalizeBill
+POST   /api/finance/bills/:id/cancel         cancelBill
+POST   /api/finance/bills/:id/add-item       addBillItem
+DELETE /api/finance/bills/:id/items/:itemId  removeBillItem
+GET    /api/finance/bills/:id/pdf            downloadBillPdf
+POST   /api/finance/bills/:id/whatsapp       sendBillWhatsapp
+GET    /api/finance/bills/patient/:patientId getPatientBills
+GET    /api/finance/bills/admission/:admissionId getAdmissionRunningBill
+POST   /api/finance/bills/:id/apply-discount applyDiscount (with approval flow)
+POST   /api/finance/estimates                createEstimate
+GET    /api/finance/estimates/:id/pdf        downloadEstimatePdf
+
+─────────────────────────────────────────────────────────────
+2.2 PAYMENT ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/payments                 collectPayment
+GET    /api/finance/payments                 getPayments
+GET    /api/finance/payments/:id             getPaymentById
+GET    /api/finance/payments/:id/pdf         downloadReceipt
+POST   /api/finance/payments/advance         collectAdvance
+GET    /api/finance/payments/advance/:patientId getAdvanceBalance
+POST   /api/finance/payments/advance/:id/adjust adjustAdvance
+POST   /api/finance/payments/refund          initiateRefund (with approval)
+POST   /api/finance/payments/refund/:id/approve approveRefund
+GET    /api/finance/payments/daily-summary   getDailyCollectionSummary
+
+─────────────────────────────────────────────────────────────
+2.3 TPA ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/tpa                      getTpaList
+POST   /api/finance/tpa                      createTpa
+PUT    /api/finance/tpa/:id                  updateTpa
+POST   /api/finance/tpa/preauth              createPreauth
+PUT    /api/finance/tpa/preauth/:id          updatePreauth
+POST   /api/finance/tpa/preauth/:id/submit   submitPreauth
+POST   /api/finance/tpa/preauth/:id/respond  recordPreauthResponse
+POST   /api/finance/tpa/preauth/:id/enhancement requestEnhancement
+POST   /api/finance/tpa/preauth/:id/submit-claim submitFinalClaim
+POST   /api/finance/tpa/preauth/:id/settlement recordSettlement
+GET    /api/finance/tpa/outstanding          getTpaOutstanding
+GET    /api/finance/tpa/ageing               getTpaAgeing
+GET    /api/finance/tpa/:id/summary          getTpaSummary
+POST   /api/finance/tpa/preauth/:id/letter-pdf generatePreauthLetter
+
+─────────────────────────────────────────────────────────────
+2.4 CORPORATE ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/corporate                getCorporateList
+POST   /api/finance/corporate                createCorporate
+PUT    /api/finance/corporate/:id            updateCorporate
+POST   /api/finance/corporate/invoices/generate generateMonthlyInvoice
+GET    /api/finance/corporate/invoices       getCorporateInvoices
+GET    /api/finance/corporate/invoices/:id/pdf downloadInvoicePdf
+POST   /api/finance/corporate/invoices/:id/send sendInvoiceEmail
+POST   /api/finance/corporate/invoices/:id/payment recordPayment
+GET    /api/finance/corporate/outstanding    getCorporateOutstanding
+
+─────────────────────────────────────────────────────────────
+2.5 GENERAL LEDGER ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/accounts                 getChartOfAccounts
+POST   /api/finance/accounts                 createAccount
+PUT    /api/finance/accounts/:id             updateAccount
+GET    /api/finance/accounts/:id/ledger      getAccountLedger
+POST   /api/finance/journals                 createJournalEntry
+GET    /api/finance/journals                 getJournalEntries
+GET    /api/finance/journals/:id             getJournalById
+POST   /api/finance/journals/:id/approve     approveJournal
+POST   /api/finance/journals/:id/post        postJournal
+POST   /api/finance/journals/:id/reverse     reverseJournal
+GET    /api/finance/periods                  getFinancialPeriods
+POST   /api/finance/periods/:id/close        closePeriod
+
+─────────────────────────────────────────────────────────────
+2.6 ACCOUNTS PAYABLE ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/suppliers                getSuppliers
+POST   /api/finance/suppliers                createSupplier
+PUT    /api/finance/suppliers/:id            updateSupplier
+GET    /api/finance/suppliers/:id/ledger     getSupplierLedger
+POST   /api/finance/purchase-invoices        createPurchaseInvoice
+GET    /api/finance/purchase-invoices        getPurchaseInvoices
+PUT    /api/finance/purchase-invoices/:id    updatePurchaseInvoice
+POST   /api/finance/purchase-invoices/:id/approve approvePurchaseInvoice
+POST   /api/finance/vendor-payments          createVendorPayment
+GET    /api/finance/vendor-payments          getVendorPayments
+POST   /api/finance/vendor-payments/:id/approve approveVendorPayment
+GET    /api/finance/ap/ageing                getApAgeing
+GET    /api/finance/ap/payment-due           getPaymentsDue
+
+─────────────────────────────────────────────────────────────
+2.7 PAYROLL ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/payroll/run              initiatePayrollRun
+GET    /api/finance/payroll/run/:id          getPayrollRun
+POST   /api/finance/payroll/run/:id/calculate calculatePayroll
+POST   /api/finance/payroll/run/:id/approve  approvePayroll
+POST   /api/finance/payroll/run/:id/process  processPayroll
+GET    /api/finance/payroll/run/:id/slips    downloadAllSlips
+GET    /api/finance/payroll/employee/:empId/slip/:runId downloadSlip
+GET    /api/finance/payroll/summary          getPayrollSummary
+
+─────────────────────────────────────────────────────────────
+2.8 GST ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/gst/gstr1                getGstr1Data
+GET    /api/finance/gst/gstr3b               getGstr3bData
+GET    /api/finance/gst/itc-summary          getItcSummary
+POST   /api/finance/gst/gstr2b-upload        uploadGstr2b
+GET    /api/finance/gst/gstr2b-reconcile     getGstr2bReconciliation
+GET    /api/finance/gst/gstr1/excel          downloadGstr1Excel
+GET    /api/finance/gst/gstr3b/pdf           downloadGstr3bPdf
+
+─────────────────────────────────────────────────────────────
+2.9 TDS ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/tds/transactions         getTdsTransactions
+GET    /api/finance/tds/liability            getTdsLiability
+POST   /api/finance/tds/challan              recordTdsChallan
+GET    /api/finance/tds/26q                  getForm26QData
+GET    /api/finance/tds/16a/:deducteeId      generateForm16A
+GET    /api/finance/tds/26q/excel            downloadForm26QExcel
+
+─────────────────────────────────────────────────────────────
+2.10 FIXED ASSETS ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/assets                   getAssets
+POST   /api/finance/assets                   createAsset
+PUT    /api/finance/assets/:id               updateAsset
+POST   /api/finance/assets/depreciation/run  runDepreciation
+GET    /api/finance/assets/schedule          getDepreciationSchedule
+POST   /api/finance/assets/:id/dispose       disposeAsset
+GET    /api/finance/assets/register/pdf      downloadAssetRegisterPdf
+GET    /api/finance/assets/insurance-expiry  getInsuranceExpiry
+
+─────────────────────────────────────────────────────────────
+2.11 BUDGET ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/budget                   createBudget
+GET    /api/finance/budget                   getBudget
+POST   /api/finance/budget/:id/approve       approveBudget
+GET    /api/finance/budget/variance          getBudgetVariance
+GET    /api/finance/budget/variance/excel    downloadVarianceExcel
+
+─────────────────────────────────────────────────────────────
+2.12 BANK RECONCILIATION ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/bank-recon/statement     uploadBankStatement
+GET    /api/finance/bank-recon/unmatched     getUnmatchedItems
+POST   /api/finance/bank-recon/match         manualMatch
+POST   /api/finance/bank-recon/complete      completeReconciliation
+GET    /api/finance/bank-recon/history       getReconciliationHistory
+
+─────────────────────────────────────────────────────────────
+2.13 REPORTS ROUTES
+─────────────────────────────────────────────────────────────
+
+GET    /api/finance/reports/pl               getPLStatement
+GET    /api/finance/reports/balance-sheet    getBalanceSheet
+GET    /api/finance/reports/cash-flow        getCashFlow
+GET    /api/finance/reports/trial-balance    getTrialBalance
+GET    /api/finance/reports/ar-ageing        getArAgeing
+GET    /api/finance/reports/ap-ageing        getApAgeing
+GET    /api/finance/reports/collection-summary getCollectionSummary
+GET    /api/finance/reports/doctor-revenue   getDoctorRevenueReport
+GET    /api/finance/reports/dept-revenue     getDeptRevenueReport
+GET    /api/finance/reports/concession       getConcessionReport
+GET    /api/finance/reports/tpa-settlement   getTpaSettlementReport
+GET    /api/finance/reports/daily-cash       getDailyCashReport
+GET    /api/finance/reports/pl/pdf           downloadPLPdf
+GET    /api/finance/reports/pl/excel         downloadPLExcel
+
+─────────────────────────────────────────────────────────────
+2.14 AI FINANCE ROUTES
+─────────────────────────────────────────────────────────────
+
+POST   /api/finance/ai/revenue-forecast      getRevenueForecast
+POST   /api/finance/ai/bill-anomaly          checkBillAnomaly
+GET    /api/finance/ai/ar-risk               getArRiskAnalysis
+GET    /api/finance/ai/tpa-performance       getTpaPerformanceInsights
+GET    /api/finance/ai/cash-flow-forecast    getCashFlowForecast
+GET    /api/finance/ai/budget-advisory       getBudgetAdvisory
+GET    /api/finance/ai/cost-analysis         getCostAnalysis
+POST   /api/finance/ai/preauth-letter        generatePreauthLetter
+
+════════════════════════════════════════════════════════════════
+## SECTION 3: CONTROLLERS
+════════════════════════════════════════════════════════════════
+
+Create: /src/controllers/finance/
+
+─────────────────────────────────────────────────────────────
+3.1 billingController.js
+─────────────────────────────────────────────────────────────
+
+createBill:
+  1. Validate: patient exists, period is open
+  2. Auto-populate items from source:
+     - If visit_id: pull consultation + linked investigations
+       + procedures (from opd_visits, procedure_records tables)
+     - If admission_id: build running IPD bill from:
+       * room_rent_charges (daily)
+       * nursing_charges (daily)
+       * ipd_investigations (from lab/radiology)
+       * ipd_procedures (from procedure module)
+       * ipd_medicines (from pharmacy dispenses)
+       * consultant_visit_charges
+       * ot_charges (from ot module if applicable)
+  3. Calculate totals:
+     gross = sum of all item net_amounts
+     discount = apply any package discounts
+     GST = per item HSN code (pharmacy 5/12%, medical 0%)
+     total = gross - discount + GST
+  4. Check: if TPA / corporate → split billing
+  5. Set status: 'draft'
+  6. Return: full bill with items
+
+finalizeBill:
+  1. Validate: no draft items pending
+  2. Discount > ₹500: check approval exists
+  3. Set status: 'final'
+  4. Post accounting entry:
+     DR: Accounts Receivable (patient / TPA / corporate)
+     CR: Revenue accounts (by department/type)
+     CR: GST Payable (if applicable)
+  5. Update: patient_outstanding
+  6. Send: WhatsApp bill notification to patient
+
+applyDiscount:
+  Approval workflow:
+  < ₹500: auto-approved (billing staff)
+  ₹500–₹5,000: finance manager required
+  > ₹5,000: CMO + finance head
+  > ₹50,000: director
+  
+  POST request: creates pending approval
+  Approval endpoint: approver confirms → discount applied
+  All discounts: logged with reason + approver
+
+downloadBillPdf:
+  Generate PDF using pdfkit:
+  
+  HEADER:
+  Hospital logo | Name | Address | Phone | GSTIN | License No.
+  
+  BILL DETAILS:
+  Bill No. | Date | Patient Name | UHID | Age/Sex
+  Ward/Room (IPD) | Admission Date–Discharge Date (IPD)
+  Consultant Doctor | Department
+  
+  BILL ITEMS TABLE:
+  S.No | Service | Date | Qty | Rate | Amount | GST | Net
+  
+  SUBTOTALS:
+  Gross Amount:     ₹X
+  Discount:         -₹X (reason)
+  GST:             +₹X
+  TPA Payable:      ₹X (if applicable)
+  Patient Payable:  ₹X
+  Advance Adjusted: -₹X
+  NET PAYABLE:      ₹X
+  
+  PAYMENT RECEIVED:
+  Mode | Amount | Receipt No. | Date
+  BALANCE OUTSTANDING: ₹X
+  
+  FOOTER:
+  "This is a computer-generated bill | Not a tax invoice
+   for healthcare services | GST: Nil for medical services"
+  
+  Authorised signature placeholder
+
+─────────────────────────────────────────────────────────────
+3.2 paymentController.js
+─────────────────────────────────────────────────────────────
+
+collectPayment:
+  1. Validate: bill exists + is 'final' or 'partially_paid'
+  2. Cash limit check:
+     if payment_mode === 'cash':
+       total_cash_today = sum of today's cash receipts
+       if (total_cash_today + amount) > 200000:
+         return error: "Cash limit ₹2L reached (IT Rule 269ST).
+                        Please use UPI/NEFT."
+  3. Record payment
+  4. Update bill:
+     amount_paid += payment.amount
+     amount_outstanding = total_amount - amount_paid
+     if outstanding === 0: status = 'paid'
+     else: status = 'partially_paid'
+  5. If advance: update advance_balance
+  6. Post accounting:
+     DR: Cash/Bank/UPI/TPA Receivable
+     CR: Accounts Receivable
+  7. Generate receipt PDF
+  8. Send WhatsApp receipt to patient
+
+collectAdvance:
+  1. Create payment: is_advance = true
+  2. advance_balance = amount collected
+  3. Post accounting:
+     DR: Cash / Bank
+     CR: Patient Advance (Liability account)
+  4. Receipt shows: "ADVANCE RECEIPT"
+
+adjustAdvance:
+  On bill payment where advance exists:
+  1. Adjust advance against outstanding bill
+  2. DR: Patient Advance (Liability)
+     CR: Accounts Receivable
+  3. Update advance_balance remaining
+
+─────────────────────────────────────────────────────────────
+3.3 tpaController.js
+─────────────────────────────────────────────────────────────
+
+createPreauth:
+  1. Validate: TPA is active + empanelment not expired
+  2. Auto-fill clinical details from:
+     - Patient record: diagnosis, comorbidities
+     - Admission record: admission date, ward, consultant
+  3. Generate pre-auth letter PDF:
+     - Patient demographics
+     - Clinical summary (AI-generated if enabled)
+     - Proposed treatment plan
+     - Estimated cost breakdown
+     - Supporting documents checklist
+  4. Status: 'draft'
+
+submitPreauth:
+  1. Status → 'submitted'
+  2. Log: submission timestamp + email/portal reference
+  3. Alert: billing team to track response within 24h
+
+recordPreauthResponse:
+  For approved:
+    approved_amount saved
+    Show on IPD bill screen: "Pre-auth: ₹50,000"
+    Enhancement alert configured at 80% of approved amount
+  
+  For rejected:
+    Rejection reason saved
+    Alert: billing team + treating doctor
+    Action options: [Appeal TPA] [Convert to Cash]
+
+submitFinalClaim:
+  1. Assemble claim package:
+     - Final discharge summary (from IPD module)
+     - Final itemised bill PDF
+     - All investigation reports
+     - Pre-auth approval letter
+     - Any OT notes
+     - Claim form (TPA-specific template)
+  2. Create ZIP of all documents
+  3. Send to TPA email
+  4. Status → claim submitted
+  5. Log: submission date + reference
+
+recordSettlement:
+  1. Match: settlement amount vs claim submitted
+  2. Shortfall: log reason + create follow-up task
+  3. Post accounting:
+     DR: Bank Account
+     DR: TPA Discount (if shortfall)
+     CR: TPA Receivable
+  4. Close: preauth record
+
+─────────────────────────────────────────────────────────────
+3.4 glController.js (General Ledger)
+─────────────────────────────────────────────────────────────
+
+createJournalEntry:
+  1. Validate: period is open
+  2. Validate: sum(debits) === sum(credits)
+     If not equal: "Entry not balanced.
+                    Debits: ₹X | Credits: ₹Y
+                    Difference: ₹Z"
+  3. Status: 'draft'
+  4. Maker saved, approver pending
+
+postJournal:
+  1. Validate: approved_by is different from prepared_by
+     (maker-checker enforcement)
+  2. Post each line: update account current_balance
+  3. Update: budget_actuals for affected accounts
+  4. Status: 'posted'
+  5. Lock: no edits after posting
+  6. Reversal only: via reverseJournal endpoint
+
+getTrialBalance:
+  SELECT account, sum(debit), sum(credit), balance
+  FROM journal_entry_lines
+  WHERE period between from_date and to_date
+  GROUP BY account
+  Return: all accounts with net balances
+  Verify: total debits = total credits (always)
+
+getPLStatement:
+  Query journal lines for:
+    Income accounts: sum of credits - sum of debits
+    Expense accounts: sum of debits - sum of credits
+  
+  Format:
+  REVENUE:
+    OPD Revenue:           ₹X
+    IPD Revenue:           ₹X
+    Lab Revenue:           ₹X
+    Pharmacy Revenue:      ₹X
+    ...
+  TOTAL REVENUE:           ₹X
+  
+  EXPENSES:
+    Salaries:              ₹X
+    Medicines Consumed:    ₹X
+    Consumables:           ₹X
+    Utilities:             ₹X
+    Depreciation:          ₹X
+    ...
+  TOTAL EXPENSES:          ₹X
+  
+  EBITDA:                  ₹X
+  Depreciation:           -₹X
+  EBIT:                    ₹X
+  Interest:               -₹X
+  PBT:                     ₹X
+
+getBalanceSheet:
+  Query all asset/liability/equity accounts
+  Format standard Balance Sheet
+  Assets side = Liabilities + Equity side (always)
+
+─────────────────────────────────────────────────────────────
+3.5 payrollController.js
+─────────────────────────────────────────────────────────────
+
+calculatePayroll:
+  For each active employee:
+  1. Fetch: salary structure from employee record
+  2. Fetch: attendance data from roster module
+     (working_days, leave_days, overtime_hours)
+  3. Calculate gross:
+     basic + HRA + DA + conveyance + medical +
+     special + overtime_amount
+  4. Calculate deductions:
+     
+     PF:
+     pf_basic = min(basic, 15000)
+     // PF on basic only, capped at ₹15,000
+     pf_employee = pf_basic * 0.12
+     pf_employer = pf_basic * 0.12
+     // employer 12% = 8.33% EPS + 3.67% EPF
+     
+     ESI:
+     if gross <= 21000:
+       esi_employee = gross * 0.0075
+       esi_employer = gross * 0.0325
+     else:
+       esi_employee = 0
+       esi_employer = 0
+     
+     PT (Andhra Pradesh):
+     if gross >= 15000: pt = 200
+     else if gross >= 10000: pt = 150
+     else if gross >= 7500: pt = 100
+     else: pt = 0
+     
+     TDS (Sec 192):
+     annual_gross = gross * 12
+     // Apply standard deduction ₹50,000
+     // Apply 80C deductions from employee declaration
+     // Calculate tax as per IT slab
+     // monthly_tds = annual_tax / 12
+     
+     Advance recovery:
+     From: employee advance schedule
+  
+  5. net_salary = gross - total_deductions
+  6. Save PayrollLine per employee
+
+processPayroll:
+  1. Generate bank transfer file (NEFT batch):
+     Account | IFSC | Name | Amount | Reference
+  2. Post payroll journal:
+     DR: Salary Expense (by dept/cost centre)    ₹X
+     DR: PF Employer Contribution                ₹X
+     DR: ESI Employer Contribution               ₹X
+     CR: Salaries Payable                        ₹X
+     CR: PF Payable                              ₹X
+     CR: ESI Payable                             ₹X
+     CR: TDS Payable (Salary)                    ₹X
+     CR: PT Payable                              ₹X
+  3. Generate salary slips (PDF per employee)
+  4. Send: salary slip via WhatsApp to each employee
+  5. Status: 'processed'
+
+─────────────────────────────────────────────────────────────
+3.6 fixedAssetController.js
+─────────────────────────────────────────────────────────────
+
+runDepreciation:
+  For each active asset in the period:
+  
+  SLM Method:
+  annual_dep = (purchase_cost - residual_value) / useful_life
+  monthly_dep = annual_dep / 12
+  
+  WDV Method:
+  monthly_dep = (net_book_value * depreciation_rate) / 12
+  
+  Post journal:
+  DR: Depreciation Expense (by dept/asset category)
+  CR: Accumulated Depreciation (per asset account)
+  
+  Update asset:
+  accumulated_depreciation += monthly_dep
+  net_book_value = purchase_cost - accumulated_depreciation
+  
+  Alert: if net_book_value <= residual_value:
+  "Asset [name] fully depreciated. Review for disposal."
+
+─────────────────────────────────────────────────────────────
+3.7 bankReconController.js
+─────────────────────────────────────────────────────────────
+
+uploadBankStatement:
+  1. Accept CSV or PDF bank statement
+  2. Parse: date | description | debit | credit | balance
+  3. Auto-match algorithm:
+     For each bank transaction:
+     a. Match by amount + date (±2 days) against Payments
+     b. Match by amount + date against VendorPayments
+     c. Match by UTR/reference number (exact)
+     d. Mark: 'matched' if found, 'unmatched' if not
+  4. Return: match summary + unmatched items for review
+
+completeReconciliation:
+  1. All unmatched items: must have explanation
+  2. Calculate: system balance vs bank balance
+  3. Difference must be zero (or explained)
+  4. Status: 'completed'
+  5. Lock: cannot re-open without finance head approval
+
+════════════════════════════════════════════════════════════════
+## SECTION 4: AI FEATURES (aiFinanceController.js)
+════════════════════════════════════════════════════════════════
+
+Create: /src/controllers/finance/aiFinanceController.js
+
+All AI calls go through: aiHub.js (existing)
+Graceful fallback: if AI down, return analytical data only
+
+─────────────────────────────────────────────────────────────
+4.1 REVENUE FORECAST (ML Service — Prophet model)
+─────────────────────────────────────────────────────────────
+
+getRevenueForecast:
+  1. Query: last 90 days daily revenue from journal entries
+     (by department if dept_id provided)
+  2. Call: aiHub.predict('revenue', {
+       daily_revenue_30d: last30DaysRevenue,
+       forecast_days: 30
+     }, orgId)
+  3. Return:
+     Forecasted revenue next 30 days
+     Weekly breakdown
+     Peak days predicted
+     Compared to: same period last year (if data exists)
+     Confidence interval (upper/lower bound)
+  4. Response includes:
+     "Forecast: ₹1.24 Cr for May 2026
+      Range: ₹1.11 Cr – ₹1.38 Cr
+      Peak: Week of 4-May (post-holiday surge)
+      vs May 2025: +8.2% growth"
+
+─────────────────────────────────────────────────────────────
+4.2 BILL ANOMALY DETECTION (ML Service — Isolation Forest)
+─────────────────────────────────────────────────────────────
+
+checkBillAnomaly:
+  Triggered automatically on every bill finalization
+  
+  1. Calculate bill context:
+     avg_bill = average bill for same primary diagnosis
+     variance_percent = (bill_total - avg_bill) / avg_bill * 100
+     item_count = number of items on this bill
+     avg_items = average items for same diagnosis
+     duplicate_count = items appearing twice
+  2. Call: aiHub.predict('fraud', {
+       bill_amount: bill.total_amount,
+       avg_bill_same_diagnosis: avg_bill,
+       variance_from_avg_percent: variance_percent,
+       num_items_billed: item_count,
+       duplicate_item_count: duplicate_count,
+       discount_percent: bill.discount_percent,
+       time_of_billing: hour(bill.created_at)
+     }, orgId, bill.id)
+  3. If anomaly detected:
+     a. Flag bill: anomaly_flag = true
+     b. Alert: finance manager (in-app + WhatsApp)
+     c. Block: bill from being sent to TPA until reviewed
+     d. Finance manager: [Approve as normal] or [Investigate]
+  4. All anomaly checks logged: ai_interaction_log
+
+─────────────────────────────────────────────────────────────
+4.3 AR RISK ANALYSIS
+─────────────────────────────────────────────────────────────
+
+getArRiskAnalysis:
+  1. Query: all outstanding AR > 30 days
+  2. For each outstanding bill, score risk:
+     - Patient category: cash vs TPA vs corporate vs scheme
+     - Days outstanding
+     - Historical payment behaviour
+     - TPA: rejection rate history + average TAT
+     - Corporate: past default + dispute history
+  3. Call: MedGemma narrative summary:
+     "Top AR risks this month:
+      1. HDFC ERGO claims: ₹8.4L outstanding 60+ days
+         (3 claims rejected — documentation issue)
+         Action: Resubmit with corrected discharge summary
+      2. Tata Steel corporate: ₹2.1L outstanding 45 days
+         HR contact: not responding — escalate to MD
+      3. Patient UHID 1234: ₹45,000 — 90 days
+         History: previous bounce cheque
+         Action: Legal notice template generated"
+  4. Return structured risk dashboard with actions
+
+─────────────────────────────────────────────────────────────
+4.4 CASH FLOW FORECAST
+─────────────────────────────────────────────────────────────
+
+getCashFlowForecast:
+  1. Query:
+     - Confirmed incoming: TPA claims due + corporate invoices due
+     - Expected collections: based on billing pattern
+     - Confirmed outgoing: payroll dates + vendor due dates +
+       TDS due dates + EMI dates
+     - Fixed recurring: rent + utilities (known amounts)
+  2. Build 30-day cash flow projection:
+     Opening balance: today's bank balance
+     + Expected inflows per day
+     - Expected outflows per day
+     = Closing balance per day
+  3. Identify stress points:
+     "⚠️ Cash flow stress on 15-May:
+      Payroll: ₹28L due
+      TDS payment: ₹4.2L due
+      Available cash: ₹18L
+      Shortfall: ₹14.2L
+      
+      Recommended action:
+      • Expedite TPA collection: 3 claims worth ₹12L
+        can be followed up (HDFC ERGO: pending 45 days)
+      • Request advance from corporate: ₹5L
+        against May services
+      • Defer: non-critical vendor payments to 20-May"
+  4. Return: day-wise cash flow table + stress alerts
+
+─────────────────────────────────────────────────────────────
+4.5 AI PRE-AUTH LETTER GENERATOR (MedGemma)
+─────────────────────────────────────────────────────────────
+
+generatePreauthLetter:
+  Input:
+    patient_id, admission_id, tpa_id, estimated_amount
+  
+  1. Fetch from existing modules:
+     - Patient: name, age, gender, policy number
+     - Diagnosis from IPD notes
+     - Comorbidities from patient record
+     - Planned procedure from OT/procedure module
+     - Consultant name + qualification
+     - Estimated bill breakdown by category
+  
+  2. Call MedGemma:
+     Task: preauth_letter
+     Input: all above clinical + financial data
+  
+  3. MedGemma generates:
+     Professional pre-auth letter with:
+     - Clinical justification for admission
+     - Medical necessity statement
+     - Procedure necessity justification
+     - Comorbidity impact on treatment complexity
+     - Estimated cost breakdown with clinical basis
+     - Expected length of stay with reasoning
+     
+  4. Draft shown to: billing team for review
+  5. After review: generate formatted PDF + send to TPA
+  6. AI-generated letters show 23% higher approval rates
+     vs manual letters (fewer documentation rejections)
+
+─────────────────────────────────────────────────────────────
+4.6 BUDGET ADVISORY (MedGemma + Analytics)
+─────────────────────────────────────────────────────────────
+
+getBudgetAdvisory:
+  1. Query: budget vs actual for current period
+  2. Identify: departments > 10% over budget
+  3. Query: trend — is overspend accelerating?
+  4. Call MedGemma for narrative advisory:
+     "BUDGET ADVISORY — April 2026
+     
+      ⚠️ Utilities: ₹3.8L actual vs ₹3.0L budget (+26%)
+         Analysis: 3 consecutive months of overspend.
+         Likely cause: New AC units in ICU expansion.
+         Action: Review electricity contract, consider
+                 sub-metering per department.
+                 Revise budget: +₹15L annually.
+      
+      ✅ Medicines: ₹9.1L actual vs ₹10.0L budget (-9%)
+         Analysis: Generic substitution policy working.
+         Maintain: current formulary controls.
+      
+      ⚠️ Lab consumables: +18% over budget
+         Action: Check if test volumes increased proportionally.
+                 If yes: budget revision justified.
+                 If no: investigate wastage."
+  5. Return: department-wise variance + AI narrative
+
+════════════════════════════════════════════════════════════════
+## SECTION 5: SERVICES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+5.1 /src/services/finance/accountingEngine.js
+─────────────────────────────────────────────────────────────
+
+Core accounting engine — all auto-posting goes through here.
+
+module.exports = {
+
+  postBillingEntry: async (bill, transaction) => {
+    // Creates balanced journal entry for any bill
+    // DR: Receivable account (by party type)
+    // CR: Revenue accounts (by item cost_centre)
+    // CR: GST Payable (if applicable)
+  },
+
+  postPaymentEntry: async (payment, transaction) => {
+    // DR: Cash/Bank (by payment mode → account mapping)
+    // CR: Accounts Receivable
+  },
+
+  postAdvanceEntry: async (payment, transaction) => {
+    // DR: Cash/Bank
+    // CR: Patient Advance (Liability)
+  },
+
+  postAdvanceAdjustment: async (advance, amount, t) => {
+    // DR: Patient Advance (Liability)
+    // CR: Accounts Receivable
+  },
+
+  postPurchaseInvoice: async (invoice, transaction) => {
+    // DR: Inventory / Expense (by item type)
+    // DR: GST Input Tax Credit
+    // CR: Accounts Payable
+  },
+
+  postVendorPayment: async (payment, transaction) => {
+    // DR: Accounts Payable
+    // CR: Bank Account
+    // DR: TDS Payable (if TDS deducted)
+  },
+
+  postPayrollEntry: async (payrollRun, transaction) => {
+    // Full payroll journal as described above
+  },
+
+  postDepreciationEntry: async (assets, period, t) => {
+    // Monthly depreciation for all active assets
+  },
+
+  updateAccountBalance: async (accountId, debit,
+                               credit, transaction) => {
+    // Atomically updates account balance
+    // Handles debit/credit nature of account
+  },
+
+  updateBudgetActual: async (accountId, departmentId,
+                             periodId, amount, t) => {
+    // Updates budget_actuals after each posting
+  }
+};
+
+─────────────────────────────────────────────────────────────
+5.2 /src/services/finance/pdfService.js
+─────────────────────────────────────────────────────────────
+
+Generate all finance PDFs using pdfkit:
+
+  generateBillPdf(bill) → bill_NNNNN.pdf
+  generateReceiptPdf(payment) → receipt_NNNNN.pdf
+  generateEstimatePdf(estimate) → estimate_NNNNN.pdf
+  generateSalarySlip(payrollLine) → slip_EMPID_MMYY.pdf
+  generateCorporateInvoice(invoice) → inv_NNNNN.pdf
+  generatePreauthLetter(preauth) → preauth_NNNNN.pdf
+  generatePLReport(data, period) → pl_MMYYYY.pdf
+  generateBalanceSheet(data, date) → bs_MMYYYY.pdf
+  generateAssetRegister(assets) → asset_register.pdf
+  generateTdsForm16A(data) → form16a_PAN_FY.pdf
+
+─────────────────────────────────────────────────────────────
+5.3 /src/services/finance/excelService.js
+─────────────────────────────────────────────────────────────
+
+Generate Excel reports using exceljs:
+
+  generateGstr1Excel(data, period)
+  generateGstr3bExcel(data, period)
+  generateForm26QExcel(data, quarter)
+  generatePayrollRegisterExcel(payrollRun)
+  generateArAgeingExcel(data)
+  generateApAgeingExcel(data)
+  generateBudgetVarianceExcel(data)
+  generateTrialBalanceExcel(data, period)
+  generateDoctorRevenueExcel(data, period)
+
+─────────────────────────────────────────────────────────────
+5.4 /src/services/finance/cronService.js
+─────────────────────────────────────────────────────────────
+
+Schedule cron jobs using node-cron:
+
+  // Daily 9 AM: Check payment dues
+  cron.schedule('0 9 * * *', async () => {
+    // Alert: TPA claims due for follow-up
+    // Alert: Corporate invoices overdue
+    // Alert: Vendor payments due today
+    // Alert: TDS due this week
+    // Alert: GST filing due this week
+  });
+
+  // Daily 10 AM: AR follow-up
+  cron.schedule('0 10 * * *', async () => {
+    // Query: outstanding > 30 days
+    // Send: WhatsApp reminder to patient/corporate
+    // Log: follow-up action taken
+  });
+
+  // 1st of month 8 AM: Auto-open new period
+  cron.schedule('0 8 1 * *', async () => {
+    // Open next financial period
+    // Run depreciation for closed period
+    // Update budget actuals for closed period
+    // Generate: monthly summary report to director
+  });
+
+  // 7th of month 9 AM: TDS payment reminder
+  cron.schedule('0 9 7 * *', async () => {
+    // Calculate: TDS liability for previous month
+    // Alert: finance team to pay before 7th
+    // (already 7th — urgent alert)
+  });
+
+  // 20th of month 9 AM: GST reminder
+  cron.schedule('0 9 20 * *', async () => {
+    // Alert: GSTR-3B due today
+    // Prepare: summary for finance team
+  });
+
+  // 11th of month 9 AM: GSTR-1 reminder
+  cron.schedule('0 9 11 * *', async () => {
+    // Alert: GSTR-1 due today
+  });
+
+  // Daily 7 PM: Petty cash alert
+  cron.schedule('0 19 * * *', async () => {
+    // Each branch petty cash < ₹1,000:
+    // Alert: branch manager to request replenishment
+  });
+
+  // Monthly 1st: AI revenue forecast
+  cron.schedule('0 7 1 * *', async () => {
+    // Run AI revenue forecast for coming month
+    // Post to director dashboard
+    // Identify stress dates (payroll + TDS + GST)
+  });
+
+  // Monthly 1st: Corporate invoice generation
+  cron.schedule('0 8 1 * *', async () => {
+    // Auto-generate invoices for all active corporates
+    // For all bills in previous month
+    // Send via email to corporate accounts team
+  });
+
+  // Daily 6 PM: Insurance expiry check (assets)
+  cron.schedule('0 18 * * *', async () => {
+    // Assets with insurance expiry within 30 days:
+    // Alert: finance manager to renew
+  });
+
+════════════════════════════════════════════════════════════════
+## SECTION 6: REACT FRONTEND SCREENS
+════════════════════════════════════════════════════════════════
+
+Create: /client/src/components/finance/
+
+Each screen: Tailwind CSS, responsive, role-aware
+
+─────────────────────────────────────────────────────────────
+SCREEN 1: FinanceDashboard.jsx
+─────────────────────────────────────────────────────────────
+
+LAYOUT: 4-column KPI row + charts + tables
+
+TOP KPIs (live — refresh every 5 mins):
+┌──────────────┬──────────────┬──────────────┬──────────────┐
+│ Today Revenue│ Collection   │ Outstanding  │ Cash Position│
+│ ₹4,23,500    │ ₹3,87,200    │ ₹18,42,300   │ ₹12,34,500   │
+│ vs yday +12% │ 91.6% of rev │ ↑ vs last wk │ All banks    │
+└──────────────┴──────────────┴──────────────┴──────────────┘
+
+SECOND ROW:
+┌──────────────┬──────────────┬──────────────┬──────────────┐
+│ TPA Pending  │ Corporate Due│ Bills Today  │ EBITDA Margin│
+│ ₹42,18,000   │ ₹8,34,000    │ 47 bills     │ 28.4%        │
+│ 14 claims    │ 3 companies  │ ₹3.2L avg    │ vs 26.1% LM  │
+└──────────────┴──────────────┴──────────────┴──────────────┘
+
+CHARTS:
+Left: Revenue trend — last 12 months (bar chart)
+Right: Collection efficiency — last 6 months (line)
+
+TABLES:
+Pending TPA claims > 30 days (top 5)
+Overdue corporate invoices (all)
+Pending vendor payments due this week
+Recent anomaly flags (unreviewed)
+
+AI PANEL:
+Revenue forecast for this month (gauge chart)
+Cash flow stress alerts (if any)
+
+─────────────────────────────────────────────────────────────
+SCREEN 2: BillingWorkstation.jsx
+─────────────────────────────────────────────────────────────
+
+PATIENT SEARCH BAR:
+Search by UHID / name / phone
+Patient selected → shows:
+  Pending bills | Advance balance | Outstanding amount
+
+BILL CREATION TABS:
+Tab 1: OPD Bill
+Tab 2: IPD Running Bill (admission-linked)
+Tab 3: Package Bill
+Tab 4: Walk-in / Cash Bill
+
+BILL ITEMS TABLE:
+Auto-populated from clinical modules
++ Manual add option
+
+PAYMENT SECTION (right panel):
+┌────────────────────────────────────────────┐
+│ BILL SUMMARY                               │
+│ Gross:              ₹12,500                │
+│ Discount:           ₹0                     │
+│ GST:                ₹0 (medical exempt)    │
+│ TPA (Star Health):  ₹10,000 (pre-auth)     │
+│ Patient Co-pay:     ₹2,500                 │
+│ Advance Available:  ₹5,000                 │
+│ Advance Applied:    -₹2,500                │
+│ NET PAYABLE:        ₹0                     │
+└────────────────────────────────────────────┘
+
+PAYMENT MODE SELECTOR:
+[Cash] [UPI QR] [Card] [Credit]
+
+AI ANOMALY BANNER (if flagged):
+⚠️ "This bill is 45% above average for 'Dengue Fever'
+    billing. Flagged for finance review."
+[Override] [Review Items]
+
+─────────────────────────────────────────────────────────────
+SCREEN 3: TpaManagement.jsx
+─────────────────────────────────────────────────────────────
+
+TABS:
+[Pre-Auth Requests] [Active Claims] [Settlements] [TPA Masters]
+
+PRE-AUTH LIST:
+Filter by: TPA | Status | Date range
+Columns: Patient | TPA | Admission | Requested | Approved | Status
+
+PRE-AUTH DETAIL PANEL:
+Clicked row → right panel opens:
+  Patient details | Clinical summary
+  Request amount vs approved amount
+  [Generate Letter PDF] [Submit Enhancement] [Record Response]
+  Timeline of actions (audit log)
+
+ACTIVE CLAIMS:
+Ageing shown: 0-30 | 31-60 | 61-90 | 90+
+Color coded: green | yellow | orange | red
+
+SETTLEMENT TRACKER:
+Per claim: submitted date → expected date → actual
+TAT tracking per TPA
+
+─────────────────────────────────────────────────────────────
+SCREEN 4: GeneralLedger.jsx
+─────────────────────────────────────────────────────────────
+
+CHART OF ACCOUNTS TREE:
+Expandable hierarchy
+Assets → Current Assets → Cash | Bank | Receivables
+Liabilities → ...
+Income → OPD | IPD | Lab | ...
+Expenses → ...
+
+ACCOUNT LEDGER:
+Click account → view all transactions in date range
+Date | Narration | Debit | Credit | Balance
+
+JOURNAL ENTRY FORM:
+Date | Type | Narration
+Lines table:
+Account (searchable dropdown) | Dr/Cr | Amount | Cost Centre
++ Add Line button
+Running total: Debits: ₹X | Credits: ₹X | Difference: ₹0
+
+POST button: disabled if not balanced + not approved
+
+─────────────────────────────────────────────────────────────
+SCREEN 5: FinancialReports.jsx
+─────────────────────────────────────────────────────────────
+
+REPORT SELECTOR:
+P&L | Balance Sheet | Trial Balance | Cash Flow
+AR Ageing | AP Ageing | Collection Summary
+Doctor Revenue | Department Revenue
+Concession Report | TPA Settlement | GST Reports
+
+DATE RANGE PICKER:
+Quick: [This Month] [Last Month] [This FY] [Last FY]
+Custom: start date - end date
+
+REPORT VIEW:
+HTML table with proper accounting format
+Numbers: right-aligned, formatted with commas
+Subtotals: bold
+Grand totals: double underline
+
+DOWNLOAD BA

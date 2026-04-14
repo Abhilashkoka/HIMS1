@@ -36,6 +36,7 @@ import DutyRoster from "@/pages/DutyRoster";
 import OPDModule from "@/pages/OPDModule";
 import OPDAppointments from "@/pages/OPDAppointments";
 import ReferralManagement from "@/pages/ReferralManagement";
+import Finance from "@/pages/Finance";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -90,6 +91,7 @@ function ProtectedRoutes() {
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
             <Route path="/billing" component={Billing} />
+            <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />
             <Route path="/fleet" component={Fleet} />

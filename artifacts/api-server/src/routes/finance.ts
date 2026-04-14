@@ -1,0 +1,2314 @@
+import { Router, type IRouter } from "express";
+import { pool } from "@workspace/db";
+
+const router: IRouter = Router();
+
+function getUser(req: any) {
+  const u = (req as any).user;
+  return { userId: u?.id ?? u?.userId ?? 1, orgId: u?.orgId ?? u?.org_id ?? 1, branchId: u?.branchId ?? u?.branch_id ?? 1 };
+}
+
+async function bootstrapFinanceTables() {
+  const client = await pool.connect();
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS fin_account_master (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER,
+        account_code VARCHAR(20) NOT NULL,
+        account_name VARCHAR(200) NOT NULL,
+        account_type VARCHAR(20) NOT NULL CHECK (account_type IN ('asset','liability','income','expense','equity')),
+        account_subtype VARCHAR(50),
+        parent_account_id INTEGER REFERENCES fin_account_master(id),
+        level INTEGER DEFAULT 1,
+        is_posting_account BOOLEAN DEFAULT true,
+        opening_balance NUMERIC(15,2) DEFAULT 0,
+        opening_balance_type VARCHAR(10) DEFAULT 'debit',
+        current_balance NUMERIC(15,2) DEFAULT 0,
+        balance_type VARCHAR(10) DEFAULT 'debit',
+        gst_applicable BOOLEAN DEFAULT false,
+        tds_section VARCHAR(20),
+        is_bank_account BOOLEAN DEFAULT false,
+        bank_name VARCHAR(200),
+        bank_account_number VARCHAR(50),
+        ifsc_code VARCHAR(20),
+        is_active BOOLEAN DEFAULT true,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        deleted_at TIMESTAMP,
+        UNIQUE(org_id, account_code)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_financial_periods (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        financial_year VARCHAR(9) NOT NULL,
+        period_number INTEGER NOT NULL CHECK (period_number BETWEEN 1 AND 12),
+        period_name VARCHAR(50) NOT NULL,
+        start_date DATE NOT NULL,
+        end_date DATE NOT NULL,
+        status VARCHAR(10) DEFAULT 'open' CHECK (status IN ('open','closed','locked')),
+        closed_by INTEGER,
+        closed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(org_id, financial_year, period_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_journal_entries (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        entry_number VARCHAR(50) NOT NULL,
+        entry_date DATE NOT NULL,
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        entry_type VARCHAR(20) DEFAULT 'manual',
+        narration TEXT NOT NULL,
+        total_debit NUMERIC(15,2) DEFAULT 0,
+        total_credit NUMERIC(15,2) DEFAULT 0,
+        status VARCHAR(10) DEFAULT 'draft' CHECK (status IN ('draft','posted','reversed')),
+        source_module VARCHAR(50),
+        source_id INTEGER,
+        reversed_by INTEGER REFERENCES fin_journal_entries(id),
+        is_reversal BOOLEAN DEFAULT false,
+        prepared_by INTEGER,
+        approved_by INTEGER,
+        posted_at TIMESTAMP,
+        supporting_doc_url TEXT,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(org_id, entry_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_journal_lines (
+        id SERIAL PRIMARY KEY,
+        journal_entry_id INTEGER NOT NULL REFERENCES fin_journal_entries(id) ON DELETE CASCADE,
+        line_number INTEGER DEFAULT 1,
+        account_id INTEGER NOT NULL REFERENCES fin_account_master(id),
+        debit_amount NUMERIC(15,2) DEFAULT 0,
+        credit_amount NUMERIC(15,2) DEFAULT 0,
+        cost_centre VARCHAR(50),
+        narration VARCHAR(500)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_suppliers (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        supplier_name VARCHAR(200) NOT NULL,
+        supplier_code VARCHAR(30),
+        supplier_type VARCHAR(30) DEFAULT 'other',
+        gstin VARCHAR(20),
+        pan VARCHAR(15),
+        address TEXT,
+        contact_person VARCHAR(200),
+        email VARCHAR(200),
+        phone VARCHAR(20),
+        bank_name VARCHAR(200),
+        bank_account_number VARCHAR(50),
+        ifsc_code VARCHAR(20),
+        payment_terms_days INTEGER DEFAULT 30,
+        tds_applicable BOOLEAN DEFAULT false,
+        tds_section VARCHAR(10),
+        tds_rate NUMERIC(5,2) DEFAULT 0,
+        credit_limit NUMERIC(15,2) DEFAULT 0,
+        current_outstanding NUMERIC(15,2) DEFAULT 0,
+        is_active BOOLEAN DEFAULT true,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        deleted_at TIMESTAMP,
+        UNIQUE(org_id, supplier_code)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_purchase_invoices (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        invoice_number VARCHAR(100),
+        system_reference VARCHAR(50),
+        supplier_id INTEGER NOT NULL REFERENCES fin_suppliers(id),
+        invoice_date DATE NOT NULL,
+        due_date DATE,
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        gross_amount NUMERIC(15,2) DEFAULT 0,
+        discount_amount NUMERIC(15,2) DEFAULT 0,
+        taxable_amount NUMERIC(15,2) DEFAULT 0,
+        cgst_amount NUMERIC(15,2) DEFAULT 0,
+        sgst_amount NUMERIC(15,2) DEFAULT 0,
+        igst_amount NUMERIC(15,2) DEFAULT 0,
+        total_amount NUMERIC(15,2) DEFAULT 0,
+        tds_amount NUMERIC(15,2) DEFAULT 0,
+        net_payable NUMERIC(15,2) DEFAULT 0,
+        amount_paid NUMERIC(15,2) DEFAULT 0,
+        amount_outstanding NUMERIC(15,2) DEFAULT 0,
+        status VARCHAR(20) DEFAULT 'draft',
+        three_way_match BOOLEAN DEFAULT false,
+        itc_eligible BOOLEAN DEFAULT true,
+        itc_claimed BOOLEAN DEFAULT false,
+        approved_by INTEGER,
+        approved_at TIMESTAMP,
+        journal_entry_id INTEGER REFERENCES fin_journal_entries(id),
+        notes TEXT,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        deleted_at TIMESTAMP,
+        UNIQUE(org_id, system_reference)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_vendor_payments (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        payment_number VARCHAR(50),
+        payment_date DATE NOT NULL,
+        supplier_id INTEGER NOT NULL REFERENCES fin_suppliers(id),
+        payment_mode VARCHAR(20) DEFAULT 'neft',
+        bank_account_id INTEGER REFERENCES fin_account_master(id),
+        gross_amount NUMERIC(15,2) DEFAULT 0,
+        tds_amount NUMERIC(15,2) DEFAULT 0,
+        net_amount NUMERIC(15,2) DEFAULT 0,
+        utr_number VARCHAR(50),
+        cheque_number VARCHAR(20),
+        cheque_date DATE,
+        status VARCHAR(20) DEFAULT 'draft',
+        invoice_allocations JSONB DEFAULT '[]',
+        prepared_by INTEGER,
+        approved_by INTEGER,
+        approved_at TIMESTAMP,
+        journal_entry_id INTEGER REFERENCES fin_journal_entries(id),
+        notes TEXT,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(org_id, payment_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_payroll_runs (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        payroll_month VARCHAR(7) NOT NULL,
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        department_id INTEGER,
+        status VARCHAR(20) DEFAULT 'draft',
+        total_gross_salary NUMERIC(15,2) DEFAULT 0,
+        total_pf_employee NUMERIC(15,2) DEFAULT 0,
+        total_pf_employer NUMERIC(15,2) DEFAULT 0,
+        total_esi_employee NUMERIC(15,2) DEFAULT 0,
+        total_esi_employer NUMERIC(15,2) DEFAULT 0,
+        total_pt NUMERIC(15,2) DEFAULT 0,
+        total_tds NUMERIC(15,2) DEFAULT 0,
+        total_deductions NUMERIC(15,2) DEFAULT 0,
+        total_net_salary NUMERIC(15,2) DEFAULT 0,
+        employee_count INTEGER DEFAULT 0,
+        calculated_by INTEGER,
+        approved_by INTEGER,
+        approved_at TIMESTAMP,
+        processed_at TIMESTAMP,
+        journal_entry_id INTEGER REFERENCES fin_journal_entries(id),
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_payroll_lines (
+        id SERIAL PRIMARY KEY,
+        payroll_run_id INTEGER NOT NULL REFERENCES fin_payroll_runs(id) ON DELETE CASCADE,
+        employee_id INTEGER NOT NULL,
+        basic_salary NUMERIC(15,2) DEFAULT 0,
+        hra NUMERIC(15,2) DEFAULT 0,
+        da NUMERIC(15,2) DEFAULT 0,
+        conveyance NUMERIC(15,2) DEFAULT 0,
+        medical_allowance NUMERIC(15,2) DEFAULT 0,
+        special_allowance NUMERIC(15,2) DEFAULT 0,
+        overtime_amount NUMERIC(15,2) DEFAULT 0,
+        other_earnings NUMERIC(15,2) DEFAULT 0,
+        gross_salary NUMERIC(15,2) DEFAULT 0,
+        pf_employee NUMERIC(15,2) DEFAULT 0,
+        esi_employee NUMERIC(15,2) DEFAULT 0,
+        pt NUMERIC(15,2) DEFAULT 0,
+        tds_salary NUMERIC(15,2) DEFAULT 0,
+        advance_recovery NUMERIC(15,2) DEFAULT 0,
+        loan_recovery NUMERIC(15,2) DEFAULT 0,
+        other_deductions NUMERIC(15,2) DEFAULT 0,
+        total_deductions NUMERIC(15,2) DEFAULT 0,
+        pf_employer NUMERIC(15,2) DEFAULT 0,
+        esi_employer NUMERIC(15,2) DEFAULT 0,
+        net_salary NUMERIC(15,2) DEFAULT 0,
+        bank_account_number VARCHAR(50),
+        ifsc_code VARCHAR(20),
+        working_days INTEGER DEFAULT 0,
+        leave_days INTEGER DEFAULT 0,
+        overtime_hours NUMERIC(5,2) DEFAULT 0,
+        payment_status VARCHAR(20) DEFAULT 'pending',
+        utr_number VARCHAR(50)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_gst_transactions (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        transaction_type VARCHAR(10) NOT NULL CHECK (transaction_type IN ('sale','purchase')),
+        source_type VARCHAR(20),
+        source_id INTEGER,
+        transaction_date DATE NOT NULL,
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        gstin_party VARCHAR(20),
+        party_name VARCHAR(200),
+        hsn_sac_code VARCHAR(20),
+        taxable_amount NUMERIC(15,2) DEFAULT 0,
+        cgst_rate NUMERIC(5,2) DEFAULT 0,
+        cgst_amount NUMERIC(15,2) DEFAULT 0,
+        sgst_rate NUMERIC(5,2) DEFAULT 0,
+        sgst_amount NUMERIC(15,2) DEFAULT 0,
+        igst_rate NUMERIC(5,2) DEFAULT 0,
+        igst_amount NUMERIC(15,2) DEFAULT 0,
+        total_tax NUMERIC(15,2) DEFAULT 0,
+        itc_eligible BOOLEAN DEFAULT false,
+        itc_claimed BOOLEAN DEFAULT false,
+        gstr1_included BOOLEAN DEFAULT false,
+        gstr3b_included BOOLEAN DEFAULT false,
+        created_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_tds_transactions (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        tds_section VARCHAR(10) NOT NULL,
+        deductee_name VARCHAR(200) NOT NULL,
+        deductee_pan VARCHAR(15),
+        deductee_type VARCHAR(20) DEFAULT 'vendor',
+        deductee_id INTEGER,
+        transaction_date DATE NOT NULL,
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        gross_amount NUMERIC(15,2) DEFAULT 0,
+        tds_rate NUMERIC(5,2) DEFAULT 0,
+        tds_amount NUMERIC(15,2) DEFAULT 0,
+        payment_reference VARCHAR(50),
+        challan_number VARCHAR(30),
+        challan_date DATE,
+        bsr_code VARCHAR(10),
+        form_16a_generated BOOLEAN DEFAULT false,
+        quarter VARCHAR(5),
+        financial_year VARCHAR(9),
+        created_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_fixed_assets (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        asset_number VARCHAR(30),
+        asset_name VARCHAR(200) NOT NULL,
+        asset_category VARCHAR(30) DEFAULT 'other',
+        asset_tag VARCHAR(50),
+        department_id INTEGER,
+        location VARCHAR(200),
+        purchase_date DATE,
+        purchase_cost NUMERIC(15,2) DEFAULT 0,
+        supplier_id INTEGER REFERENCES fin_suppliers(id),
+        depreciation_method VARCHAR(5) DEFAULT 'slm',
+        useful_life_years INTEGER DEFAULT 5,
+        residual_value NUMERIC(15,2) DEFAULT 0,
+        depreciation_rate NUMERIC(7,4) DEFAULT 0,
+        accumulated_depreciation NUMERIC(15,2) DEFAULT 0,
+        net_book_value NUMERIC(15,2) DEFAULT 0,
+        insurance_policy VARCHAR(50),
+        insurance_expiry DATE,
+        insured_value NUMERIC(15,2),
+        status VARCHAR(20) DEFAULT 'active',
+        disposal_date DATE,
+        disposal_value NUMERIC(15,2),
+        disposal_reason TEXT,
+        account_id INTEGER REFERENCES fin_account_master(id),
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        deleted_at TIMESTAMP,
+        UNIQUE(org_id, asset_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_budgets (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        financial_year VARCHAR(9) NOT NULL,
+        department_id INTEGER,
+        account_id INTEGER REFERENCES fin_account_master(id),
+        budget_type VARCHAR(10) DEFAULT 'expense',
+        annual_budget NUMERIC(15,2) DEFAULT 0,
+        q1_budget NUMERIC(15,2) DEFAULT 0,
+        q2_budget NUMERIC(15,2) DEFAULT 0,
+        q3_budget NUMERIC(15,2) DEFAULT 0,
+        q4_budget NUMERIC(15,2) DEFAULT 0,
+        monthly_budgets JSONB DEFAULT '{}',
+        status VARCHAR(10) DEFAULT 'draft',
+        approved_by INTEGER,
+        approved_at TIMESTAMP,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_budget_actuals (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        budget_id INTEGER REFERENCES fin_budgets(id),
+        period_id INTEGER REFERENCES fin_financial_periods(id),
+        account_id INTEGER REFERENCES fin_account_master(id),
+        department_id INTEGER,
+        budget_amount NUMERIC(15,2) DEFAULT 0,
+        actual_amount NUMERIC(15,2) DEFAULT 0,
+        variance_amount NUMERIC(15,2) DEFAULT 0,
+        variance_percent NUMERIC(7,2) DEFAULT 0,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_bank_reconciliations (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        bank_account_id INTEGER REFERENCES fin_account_master(id),
+        reconciliation_date DATE NOT NULL,
+        bank_closing_balance NUMERIC(15,2) DEFAULT 0,
+        system_closing_balance NUMERIC(15,2) DEFAULT 0,
+        difference NUMERIC(15,2) DEFAULT 0,
+        status VARCHAR(20) DEFAULT 'in_progress',
+        completed_by INTEGER,
+        completed_at TIMESTAMP,
+        notes TEXT,
+        created_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_bank_statements (
+        id SERIAL PRIMARY KEY,
+        bank_account_id INTEGER REFERENCES fin_account_master(id),
+        transaction_date DATE NOT NULL,
+        description TEXT,
+        cheque_number VARCHAR(20),
+        debit_amount NUMERIC(15,2) DEFAULT 0,
+        credit_amount NUMERIC(15,2) DEFAULT 0,
+        balance NUMERIC(15,2) DEFAULT 0,
+        reconciliation_id INTEGER REFERENCES fin_bank_reconciliations(id),
+        match_status VARCHAR(20) DEFAULT 'unmatched',
+        uploaded_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_corporate_master (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        company_name VARCHAR(200) NOT NULL,
+        company_code VARCHAR(30),
+        gstin VARCHAR(20),
+        pan VARCHAR(15),
+        hr_contact_name VARCHAR(200),
+        hr_contact_email VARCHAR(200),
+        hr_contact_phone VARCHAR(20),
+        accounts_email VARCHAR(200),
+        billing_address TEXT,
+        credit_limit NUMERIC(15,2) DEFAULT 0,
+        current_outstanding NUMERIC(15,2) DEFAULT 0,
+        credit_days INTEGER DEFAULT 30,
+        discount_percent NUMERIC(5,2) DEFAULT 0,
+        covered_services JSONB DEFAULT '[]',
+        employee_count INTEGER DEFAULT 0,
+        contract_start DATE,
+        contract_end DATE,
+        is_active BOOLEAN DEFAULT true,
+        notes TEXT,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        deleted_at TIMESTAMP,
+        UNIQUE(org_id, company_code)
+      );
+
+      CREATE TABLE IF NOT EXISTS fin_corporate_invoices (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL DEFAULT 1,
+        branch_id INTEGER DEFAULT 1,
+        invoice_number VARCHAR(50),
+        corporate_id INTEGER NOT NULL REFERENCES fin_corporate_master(id),
+        invoice_period_start DATE,
+        invoice_period_end DATE,
+        invoice_date DATE NOT NULL,
+        due_date DATE,
+        gross_amount NUMERIC(15,2) DEFAULT 0,
+        discount_amount NUMERIC(15,2) DEFAULT 0,
+        taxable_amount NUMERIC(15,2) DEFAULT 0,
+        gst_amount NUMERIC(15,2) DEFAULT 0,
+        total_amount NUMERIC(15,2) DEFAULT 0,
+        amount_paid NUMERIC(15,2) DEFAULT 0,
+        amount_outstanding NUMERIC(15,2) DEFAULT 0,
+        status VARCHAR(20) DEFAULT 'draft',
+        bill_ids JSONB DEFAULT '[]',
+        generated_by INTEGER,
+        created_by INTEGER,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(org_id, invoice_number)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_date ON fin_journal_entries(entry_date);
+      CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_period ON fin_journal_entries(period_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_status ON fin_journal_entries(status);
+      CREATE INDEX IF NOT EXISTS idx_fin_journal_lines_account ON fin_journal_lines(account_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_journal_lines_entry ON fin_journal_lines(journal_entry_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_gst_period ON fin_gst_transactions(period_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_tds_period ON fin_tds_transactions(period_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_purchase_invoices_supplier ON fin_purchase_invoices(supplier_id);
+      CREATE INDEX IF NOT EXISTS idx_fin_fixed_assets_status ON fin_fixed_assets(status);
+    `);
+    console.log("[Finance] Tables bootstrapped successfully");
+  } catch (e: any) {
+    console.error("[Finance] Bootstrap error:", e.message);
+  } finally {
+    client.release();
+  }
+}
+
+async function seedChartOfAccounts(orgId: number) {
+  const existing = await pool.query(`SELECT COUNT(*) FROM fin_account_master WHERE org_id = $1`, [orgId]);
+  if (parseInt(existing.rows[0].count) > 0) return;
+
+  console.log("[Finance] Seeding Chart of Accounts...");
+  const accounts = [
+    { code: '1000', name: 'Assets', type: 'asset', subtype: null, level: 1, posting: false, balType: 'debit' },
+    { code: '1100', name: 'Current Assets', type: 'asset', subtype: null, level: 2, posting: false, balType: 'debit', parent: '1000' },
+    { code: '1101', name: 'Cash in Hand', type: 'asset', subtype: 'cash', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1102', name: 'Petty Cash', type: 'asset', subtype: 'cash', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1110', name: 'Bank Accounts', type: 'asset', subtype: null, level: 2, posting: false, balType: 'debit', parent: '1100' },
+    { code: '1111', name: 'SBI Current Account', type: 'asset', subtype: 'bank', level: 3, posting: true, balType: 'debit', parent: '1110', isBank: true, bankName: 'State Bank of India', bankAccNo: '30XXXXXX4567', ifsc: 'SBIN0001234' },
+    { code: '1112', name: 'HDFC Current Account', type: 'asset', subtype: 'bank', level: 3, posting: true, balType: 'debit', parent: '1110', isBank: true, bankName: 'HDFC Bank', bankAccNo: '50XXXXXX8901', ifsc: 'HDFC0001234' },
+    { code: '1113', name: 'ICICI Savings Account', type: 'asset', subtype: 'bank', level: 3, posting: true, balType: 'debit', parent: '1110', isBank: true, bankName: 'ICICI Bank', bankAccNo: '60XXXXXX2345', ifsc: 'ICIC0001234' },
+    { code: '1120', name: 'Accounts Receivable', type: 'asset', subtype: null, level: 2, posting: false, balType: 'debit', parent: '1100' },
+    { code: '1121', name: 'Patient Receivables', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1120' },
+    { code: '1122', name: 'TPA Receivables', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1120' },
+    { code: '1123', name: 'Corporate Receivables', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1120' },
+    { code: '1124', name: 'Govt Scheme Receivables', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1120' },
+    { code: '1130', name: 'Inventory', type: 'asset', subtype: 'inventory', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1131', name: 'Medicine Inventory', type: 'asset', subtype: 'inventory', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1132', name: 'Consumable Inventory', type: 'asset', subtype: 'inventory', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1140', name: 'GST Input Tax Credit', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1150', name: 'Advance to Suppliers', type: 'asset', subtype: 'receivable', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1160', name: 'UPI Collections Clearing', type: 'asset', subtype: 'bank', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1170', name: 'Card Collections Clearing', type: 'asset', subtype: 'bank', level: 3, posting: true, balType: 'debit', parent: '1100' },
+    { code: '1200', name: 'Fixed Assets', type: 'asset', subtype: null, level: 2, posting: false, balType: 'debit', parent: '1000' },
+    { code: '1201', name: 'Medical Equipment', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'debit', parent: '1200' },
+    { code: '1202', name: 'Furniture & Fixtures', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'debit', parent: '1200' },
+    { code: '1203', name: 'Computers & IT Equipment', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'debit', parent: '1200' },
+    { code: '1204', name: 'Vehicles', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'debit', parent: '1200' },
+    { code: '1205', name: 'Building', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'debit', parent: '1200' },
+    { code: '1210', name: 'Accumulated Depreciation', type: 'asset', subtype: 'fixed_asset', level: 2, posting: false, balType: 'credit', parent: '1200' },
+    { code: '1211', name: 'Acc. Dep. - Medical Equipment', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'credit', parent: '1210' },
+    { code: '1212', name: 'Acc. Dep. - Furniture', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'credit', parent: '1210' },
+    { code: '1213', name: 'Acc. Dep. - Computers', type: 'asset', subtype: 'fixed_asset', level: 3, posting: true, balType: 'credit', parent: '1210' },
+
+    { code: '2000', name: 'Liabilities', type: 'liability', subtype: null, level: 1, posting: false, balType: 'credit' },
+    { code: '2100', name: 'Current Liabilities', type: 'liability', subtype: null, level: 2, posting: false, balType: 'credit', parent: '2000' },
+    { code: '2101', name: 'Accounts Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2102', name: 'Patient Advances', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2103', name: 'Salaries Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2104', name: 'PF Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2105', name: 'ESI Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2106', name: 'TDS Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2107', name: 'Professional Tax Payable', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2108', name: 'GST Payable - CGST', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2109', name: 'GST Payable - SGST', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2110', name: 'GST Payable - IGST', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2111', name: 'Security Deposits', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2100' },
+    { code: '2200', name: 'Long-term Liabilities', type: 'liability', subtype: null, level: 2, posting: false, balType: 'credit', parent: '2000' },
+    { code: '2201', name: 'Term Loan - Equipment', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2200' },
+    { code: '2202', name: 'Term Loan - Building', type: 'liability', subtype: 'payable', level: 3, posting: true, balType: 'credit', parent: '2200' },
+
+    { code: '3000', name: 'Equity', type: 'equity', subtype: null, level: 1, posting: false, balType: 'credit' },
+    { code: '3001', name: 'Share Capital', type: 'equity', subtype: null, level: 3, posting: true, balType: 'credit', parent: '3000' },
+    { code: '3002', name: 'Retained Earnings', type: 'equity', subtype: null, level: 3, posting: true, balType: 'credit', parent: '3000' },
+    { code: '3003', name: 'Current Year P&L', type: 'equity', subtype: null, level: 3, posting: true, balType: 'credit', parent: '3000' },
+
+    { code: '4000', name: 'Income', type: 'income', subtype: null, level: 1, posting: false, balType: 'credit' },
+    { code: '4100', name: 'Patient Revenue', type: 'income', subtype: null, level: 2, posting: false, balType: 'credit', parent: '4000' },
+    { code: '4101', name: 'OPD Consultation Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4102', name: 'IPD Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4103', name: 'Lab Investigation Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4104', name: 'Radiology Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4105', name: 'Pharmacy Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4106', name: 'Procedure Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4107', name: 'Room Rent Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4108', name: 'OT Charges Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4109', name: 'Nursing Charges Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4110', name: 'Emergency Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4111', name: 'Health Checkup Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4112', name: 'Ambulance Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4100' },
+    { code: '4200', name: 'Other Income', type: 'income', subtype: null, level: 2, posting: false, balType: 'credit', parent: '4000' },
+    { code: '4201', name: 'Canteen Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4200' },
+    { code: '4202', name: 'Parking Revenue', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4200' },
+    { code: '4203', name: 'Interest Income', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4200' },
+    { code: '4204', name: 'Miscellaneous Income', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4200' },
+    { code: '4205', name: 'Discount Received', type: 'income', subtype: 'revenue', level: 3, posting: true, balType: 'credit', parent: '4200' },
+
+    { code: '5000', name: 'Expenses', type: 'expense', subtype: null, level: 1, posting: false, balType: 'debit' },
+    { code: '5100', name: 'Staff Costs', type: 'expense', subtype: null, level: 2, posting: false, balType: 'debit', parent: '5000' },
+    { code: '5101', name: 'Salaries & Wages', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5100' },
+    { code: '5102', name: 'PF Employer Contribution', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5100' },
+    { code: '5103', name: 'ESI Employer Contribution', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5100' },
+    { code: '5104', name: 'Staff Welfare', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5100' },
+    { code: '5105', name: 'Consultant Fees', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5100', tds: '194J' },
+    { code: '5200', name: 'Medical Supplies', type: 'expense', subtype: null, level: 2, posting: false, balType: 'debit', parent: '5000' },
+    { code: '5201', name: 'Medicines Consumed', type: 'expense', subtype: 'cogs', level: 3, posting: true, balType: 'debit', parent: '5200' },
+    { code: '5202', name: 'Consumables Used', type: 'expense', subtype: 'cogs', level: 3, posting: true, balType: 'debit', parent: '5200' },
+    { code: '5203', name: 'Lab Reagents & Kits', type: 'expense', subtype: 'cogs', level: 3, posting: true, balType: 'debit', parent: '5200' },
+    { code: '5204', name: 'Radiology Consumables', type: 'expense', subtype: 'cogs', level: 3, posting: true, balType: 'debit', parent: '5200' },
+    { code: '5205', name: 'Blood Bank Supplies', type: 'expense', subtype: 'cogs', level: 3, posting: true, balType: 'debit', parent: '5200' },
+    { code: '5300', name: 'Operating Expenses', type: 'expense', subtype: null, level: 2, posting: false, balType: 'debit', parent: '5000' },
+    { code: '5301', name: 'Electricity', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5302', name: 'Water Charges', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5303', name: 'Diesel / Generator', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5304', name: 'Housekeeping', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194C' },
+    { code: '5305', name: 'Laundry', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194C' },
+    { code: '5306', name: 'Security Services', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194C' },
+    { code: '5307', name: 'Insurance', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5308', name: 'Rent', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194I' },
+    { code: '5309', name: 'Repairs & Maintenance', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194C' },
+    { code: '5310', name: 'Printing & Stationery', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5311', name: 'Telephone & Internet', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5312', name: 'Legal & Professional Fees', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194J' },
+    { code: '5313', name: 'IT Software & Licenses', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194J' },
+    { code: '5314', name: 'Biomedical Waste Management', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300', tds: '194C' },
+    { code: '5315', name: 'Ambulance Operating Costs', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5316', name: 'Food & Dietary', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5317', name: 'Advertising & Marketing', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5318', name: 'Travel & Conveyance', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5319', name: 'Discount Given', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5320', name: 'Bad Debts Written Off', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5300' },
+    { code: '5400', name: 'Depreciation', type: 'expense', subtype: null, level: 2, posting: false, balType: 'debit', parent: '5000' },
+    { code: '5401', name: 'Dep. - Medical Equipment', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5400' },
+    { code: '5402', name: 'Dep. - Furniture', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5400' },
+    { code: '5403', name: 'Dep. - Computers', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5400' },
+    { code: '5404', name: 'Dep. - Vehicles', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5400' },
+    { code: '5500', name: 'Finance Costs', type: 'expense', subtype: null, level: 2, posting: false, balType: 'debit', parent: '5000' },
+    { code: '5501', name: 'Interest on Term Loan', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5500' },
+    { code: '5502', name: 'Bank Charges', type: 'expense', subtype: 'opex', level: 3, posting: true, balType: 'debit', parent: '5500' },
+  ];
+
+  const codeToId: Record<string, number> = {};
+
+  for (const a of accounts) {
+    const parentId = a.parent ? codeToId[a.parent] : null;
+    const res = await pool.query(
+      `INSERT INTO fin_account_master
+        (org_id, account_code, account_name, account_type, account_subtype, parent_account_id, level, is_posting_account, balance_type, gst_applicable, tds_section, is_bank_account, bank_name, bank_account_number, ifsc_code, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1)
+       ON CONFLICT (org_id, account_code) DO NOTHING
+       RETURNING id`,
+      [orgId, a.code, a.name, a.type, a.subtype || null, parentId, a.level, a.posting, a.balType, a.gst_applicable || false, (a as any).tds || null, (a as any).isBank || false, (a as any).bankName || null, (a as any).bankAccNo || null, (a as any).ifsc || null]
+    );
+    if (res.rows.length > 0) codeToId[a.code] = res.rows[0].id;
+  }
+  console.log(`[Finance] Seeded ${Object.keys(codeToId).length} accounts`);
+}
+
+async function seedFinancialPeriods(orgId: number) {
+  const existing = await pool.query(`SELECT COUNT(*) FROM fin_financial_periods WHERE org_id = $1`, [orgId]);
+  if (parseInt(existing.rows[0].count) > 0) return;
+
+  console.log("[Finance] Seeding Financial Periods...");
+  const years = [
+    { fy: '2025-2026', startYear: 2025 },
+    { fy: '2026-2027', startYear: 2026 },
+  ];
+  const months = ['April','May','June','July','August','September','October','November','December','January','February','March'];
+
+  for (const yr of years) {
+    for (let i = 0; i < 12; i++) {
+      const pNum = i + 1;
+      const actualMonth = (3 + i) % 12;
+      const actualYear = i < 9 ? yr.startYear : yr.startYear + 1;
+      const mDays = new Date(actualYear, actualMonth + 1, 0).getDate();
+      const startDate = `${actualYear}-${String(actualMonth + 1).padStart(2, '0')}-01`;
+      const endDate = `${actualYear}-${String(actualMonth + 1).padStart(2, '0')}-${mDays}`;
+      const name = `${months[i]} ${actualYear}`;
+
+      const now = new Date();
+      const periodStart = new Date(startDate);
+      let status = 'closed';
+      if (periodStart.getFullYear() === now.getFullYear() && periodStart.getMonth() === now.getMonth()) status = 'open';
+      else if (periodStart > now) status = 'open';
+
+      await pool.query(
+        `INSERT INTO fin_financial_periods (org_id, financial_year, period_number, period_name, start_date, end_date, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (org_id, financial_year, period_number) DO NOTHING`,
+        [orgId, yr.fy, pNum, name, startDate, endDate, status]
+      );
+    }
+  }
+  console.log("[Finance] Seeded financial periods for 2025-2026 and 2026-2027");
+}
+
+bootstrapFinanceTables().then(() => {
+  seedChartOfAccounts(1).catch(e => console.error("[Finance] COA seed error:", e.message));
+  seedFinancialPeriods(1).catch(e => console.error("[Finance] Period seed error:", e.message));
+}).catch(e => console.error("[Finance] Bootstrap failed:", e.message));
+
+
+// ═══════════════════════════════════════════════════════
+// CHART OF ACCOUNTS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/accounts", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { tree } = req.query;
+    const result = await pool.query(
+      `SELECT * FROM fin_account_master WHERE org_id = $1 AND deleted_at IS NULL ORDER BY account_code`,
+      [orgId]
+    );
+    if (tree === 'true') {
+      const accounts = result.rows;
+      const map = new Map<number, any>();
+      accounts.forEach((a: any) => { a.children = []; map.set(a.id, a); });
+      const roots: any[] = [];
+      accounts.forEach((a: any) => {
+        if (a.parent_account_id && map.has(a.parent_account_id)) {
+          map.get(a.parent_account_id).children.push(a);
+        } else {
+          roots.push(a);
+        }
+      });
+      return res.json(roots);
+    }
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/accounts", async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const { account_code, account_name, account_type, account_subtype, parent_account_id, level, is_posting_account, gst_applicable, tds_section, is_bank_account, bank_name, bank_account_number, ifsc_code } = req.body;
+    const result = await pool.query(
+      `INSERT INTO fin_account_master (org_id, account_code, account_name, account_type, account_subtype, parent_account_id, level, is_posting_account, gst_applicable, tds_section, is_bank_account, bank_name, bank_account_number, ifsc_code, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+      [orgId, account_code, account_name, account_type, account_subtype || null, parent_account_id || null, level || 3, is_posting_account !== false, gst_applicable || false, tds_section || null, is_bank_account || false, bank_name || null, bank_account_number || null, ifsc_code || null, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.put("/finance/accounts/:id", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const { account_name, account_subtype, gst_applicable, tds_section, is_active, is_bank_account, bank_name, bank_account_number, ifsc_code } = req.body;
+    const result = await pool.query(
+      `UPDATE fin_account_master SET account_name=COALESCE($1,account_name), account_subtype=COALESCE($2,account_subtype), gst_applicable=COALESCE($3,gst_applicable), tds_section=COALESCE($4,tds_section), is_active=COALESCE($5,is_active), is_bank_account=COALESCE($6,is_bank_account), bank_name=COALESCE($7,bank_name), bank_account_number=COALESCE($8,bank_account_number), ifsc_code=COALESCE($9,ifsc_code), updated_by=$10, updated_at=NOW() WHERE id=$11 RETURNING *`,
+      [account_name, account_subtype, gst_applicable, tds_section, is_active, is_bank_account, bank_name, bank_account_number, ifsc_code, userId, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/accounts/:id/ledger", async (req, res) => {
+  try {
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+    const lines = await pool.query(
+      `SELECT jl.*, je.entry_number, je.entry_date, je.narration AS entry_narration, je.entry_type, je.status
+       FROM fin_journal_lines jl
+       JOIN fin_journal_entries je ON je.id = jl.journal_entry_id
+       WHERE jl.account_id = $1 AND je.entry_date BETWEEN $2 AND $3 AND je.status = 'posted'
+       ORDER BY je.entry_date, je.id`,
+      [req.params.id, fd, td]
+    );
+    let runningBalance = 0;
+    const ledger = lines.rows.map((l: any) => {
+      runningBalance += parseFloat(l.debit_amount || 0) - parseFloat(l.credit_amount || 0);
+      return { ...l, running_balance: runningBalance };
+    });
+    res.json(ledger);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// FINANCIAL PERIODS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/periods", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT * FROM fin_financial_periods WHERE org_id = $1 ORDER BY financial_year, period_number`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/periods/:id/close", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_financial_periods SET status='closed', closed_by=$1, closed_at=NOW() WHERE id=$2 AND status='open' RETURNING *`,
+      [userId, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Period not open or not found" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// JOURNAL ENTRIES
+// ═══════════════════════════════════════════════════════
+
+async function getNextEntryNumber(orgId: number, branchId: number): Promise<string> {
+  const now = new Date();
+  const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
+  const count = await pool.query(
+    `SELECT COUNT(*) FROM fin_journal_entries WHERE org_id = $1`,
+    [orgId]
+  );
+  const num = parseInt(count.rows[0].count) + 1;
+  return `JV/${fy}/BR${branchId}/${String(num).padStart(6, '0')}`;
+}
+
+async function getCurrentPeriod(orgId: number): Promise<any> {
+  const result = await pool.query(
+    `SELECT * FROM fin_financial_periods WHERE org_id = $1 AND status = 'open' ORDER BY start_date LIMIT 1`,
+    [orgId]
+  );
+  return result.rows[0] || null;
+}
+
+router.get("/finance/journals", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { status, entry_type, from_date, to_date, page = '1', limit = '50' } = req.query;
+    let q = `SELECT je.*, p.period_name FROM fin_journal_entries je LEFT JOIN fin_financial_periods p ON p.id = je.period_id WHERE je.org_id = $1`;
+    const params: any[] = [orgId];
+    let idx = 2;
+    if (status) { q += ` AND je.status = $${idx++}`; params.push(status); }
+    if (entry_type) { q += ` AND je.entry_type = $${idx++}`; params.push(entry_type); }
+    if (from_date) { q += ` AND je.entry_date >= $${idx++}`; params.push(from_date); }
+    if (to_date) { q += ` AND je.entry_date <= $${idx++}`; params.push(to_date); }
+    q += ` ORDER BY je.entry_date DESC, je.id DESC LIMIT $${idx++} OFFSET $${idx++}`;
+    params.push(parseInt(limit as string), (parseInt(page as string) - 1) * parseInt(limit as string));
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/journals/:id", async (req, res) => {
+  try {
+    const entry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
+    if (entry.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    const lines = await pool.query(
+      `SELECT jl.*, a.account_code, a.account_name FROM fin_journal_lines jl JOIN fin_account_master a ON a.id = jl.account_id WHERE jl.journal_entry_id = $1 ORDER BY jl.line_number`,
+      [req.params.id]
+    );
+    res.json({ ...entry.rows[0], lines: lines.rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/journals", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const { entry_date, entry_type, narration, lines, source_module, source_id } = req.body;
+    if (!lines || lines.length < 2) return res.status(400).json({ error: "At least 2 lines required" });
+
+    const totalDebit = lines.reduce((s: number, l: any) => s + parseFloat(l.debit_amount || 0), 0);
+    const totalCredit = lines.reduce((s: number, l: any) => s + parseFloat(l.credit_amount || 0), 0);
+    if (Math.abs(totalDebit - totalCredit) > 0.01) {
+      return res.status(400).json({ error: `Entry not balanced. Debits: ${totalDebit.toFixed(2)} | Credits: ${totalCredit.toFixed(2)} | Difference: ${(totalDebit - totalCredit).toFixed(2)}` });
+    }
+
+    const period = await getCurrentPeriod(orgId);
+    if (!period) return res.status(400).json({ error: "No open financial period found" });
+
+    const entryNumber = await getNextEntryNumber(orgId, branchId);
+    const entryRes = await pool.query(
+      `INSERT INTO fin_journal_entries (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration, total_debit, total_credit, status, source_module, source_id, prepared_by, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',$10,$11,$12,$12) RETURNING *`,
+      [orgId, branchId, entryNumber, entry_date || new Date().toISOString().slice(0, 10), period.id, entry_type || 'manual', narration, totalDebit, totalCredit, source_module || null, source_id || null, userId]
+    );
+    const entryId = entryRes.rows[0].id;
+
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      await pool.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, cost_centre, narration)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [entryId, i + 1, l.account_id, l.debit_amount || 0, l.credit_amount || 0, l.cost_centre || null, l.narration || null]
+      );
+    }
+
+    const fullEntry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [entryId]);
+    const fullLines = await pool.query(`SELECT jl.*, a.account_code, a.account_name FROM fin_journal_lines jl JOIN fin_account_master a ON a.id = jl.account_id WHERE jl.journal_entry_id = $1 ORDER BY jl.line_number`, [entryId]);
+    res.json({ ...fullEntry.rows[0], lines: fullLines.rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/journals/:id/approve", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const entry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
+    if (entry.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    if (entry.rows[0].status !== 'draft') return res.status(400).json({ error: "Only draft entries can be approved" });
+    if (entry.rows[0].prepared_by === userId) return res.status(400).json({ error: "Maker-checker: approver must be different from preparer" });
+
+    const result = await pool.query(
+      `UPDATE fin_journal_entries SET approved_by = $1, updated_by = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+      [userId, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/journals/:id/post", async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const entry = await client.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
+    if (entry.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: "Not found" }); }
+    if (entry.rows[0].status !== 'draft') { await client.query('ROLLBACK'); return res.status(400).json({ error: "Only draft entries can be posted" }); }
+
+    const lines = await client.query(`SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1`, [req.params.id]);
+    for (const line of lines.rows) {
+      const acct = await client.query(`SELECT * FROM fin_account_master WHERE id = $1`, [line.account_id]);
+      if (acct.rows.length === 0) continue;
+      const a = acct.rows[0];
+      const debit = parseFloat(line.debit_amount || 0);
+      const credit = parseFloat(line.credit_amount || 0);
+      let balChange = 0;
+      if (['asset', 'expense'].includes(a.account_type)) {
+        balChange = debit - credit;
+      } else {
+        balChange = credit - debit;
+      }
+      await client.query(
+        `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+        [balChange, line.account_id]
+      );
+    }
+
+    await client.query(
+      `UPDATE fin_journal_entries SET status = 'posted', posted_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      [req.params.id]
+    );
+    await client.query('COMMIT');
+
+    const updated = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
+    res.json(updated.rows[0]);
+  } catch (e: any) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+router.post("/finance/journals/:id/reverse", async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    await client.query('BEGIN');
+
+    const entry = await client.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
+    if (entry.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: "Not found" }); }
+    if (entry.rows[0].status !== 'posted') { await client.query('ROLLBACK'); return res.status(400).json({ error: "Only posted entries can be reversed" }); }
+
+    const period = await getCurrentPeriod(orgId);
+    if (!period) { await client.query('ROLLBACK'); return res.status(400).json({ error: "No open period" }); }
+
+    const origLines = await client.query(`SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1`, [req.params.id]);
+    const revNumber = await getNextEntryNumber(orgId, branchId);
+    const revEntry = await client.query(
+      `INSERT INTO fin_journal_entries (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration, total_debit, total_credit, status, source_module, source_id, is_reversal, prepared_by, created_by)
+       VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'draft',NULL,NULL,true,$9,$9) RETURNING *`,
+      [orgId, branchId, revNumber, period.id, entry.rows[0].entry_type, `Reversal of ${entry.rows[0].entry_number}: ${entry.rows[0].narration}`, entry.rows[0].total_debit, entry.rows[0].total_credit, userId]
+    );
+
+    for (const l of origLines.rows) {
+      await client.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, cost_centre, narration)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [revEntry.rows[0].id, l.line_number, l.account_id, l.credit_amount, l.debit_amount, l.cost_centre, `Reversal: ${l.narration || ''}`]
+      );
+    }
+
+    await client.query(`UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`, [revEntry.rows[0].id, req.params.id]);
+
+    await client.query('COMMIT');
+    res.json(revEntry.rows[0]);
+  } catch (e: any) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// FINANCIAL REPORTS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/reports/trial-balance", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+    const result = await pool.query(
+      `SELECT a.id, a.account_code, a.account_name, a.account_type, a.level,
+              COALESCE(SUM(jl.debit_amount), 0) AS total_debit,
+              COALESCE(SUM(jl.credit_amount), 0) AS total_credit,
+              COALESCE(SUM(jl.debit_amount), 0) - COALESCE(SUM(jl.credit_amount), 0) AS net_balance
+       FROM fin_account_master a
+       LEFT JOIN fin_journal_lines jl ON jl.account_id = a.id
+       LEFT JOIN fin_journal_entries je ON je.id = jl.journal_entry_id AND je.status = 'posted' AND je.entry_date BETWEEN $2 AND $3
+       WHERE a.org_id = $1 AND a.is_posting_account = true AND a.deleted_at IS NULL
+       GROUP BY a.id, a.account_code, a.account_name, a.account_type, a.level
+       HAVING COALESCE(SUM(jl.debit_amount), 0) > 0 OR COALESCE(SUM(jl.credit_amount), 0) > 0 OR a.current_balance != 0
+       ORDER BY a.account_code`,
+      [orgId, fd, td]
+    );
+    const totals = result.rows.reduce((t: any, r: any) => ({
+      total_debit: t.total_debit + parseFloat(r.total_debit),
+      total_credit: t.total_credit + parseFloat(r.total_credit),
+    }), { total_debit: 0, total_credit: 0 });
+    res.json({ accounts: result.rows, totals });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/reports/pl", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+
+    const incomeRes = await pool.query(
+      `SELECT a.account_code, a.account_name, a.account_subtype,
+              COALESCE(SUM(jl.credit_amount) - SUM(jl.debit_amount), 0) AS amount
+       FROM fin_account_master a
+       LEFT JOIN fin_journal_lines jl ON jl.account_id = a.id
+       LEFT JOIN fin_journal_entries je ON je.id = jl.journal_entry_id AND je.status = 'posted' AND je.entry_date BETWEEN $2 AND $3
+       WHERE a.org_id = $1 AND a.account_type = 'income' AND a.is_posting_account = true AND a.deleted_at IS NULL
+       GROUP BY a.id ORDER BY a.account_code`,
+      [orgId, fd, td]
+    );
+
+    const expenseRes = await pool.query(
+      `SELECT a.account_code, a.account_name, a.account_subtype,
+              COALESCE(SUM(jl.debit_amount) - SUM(jl.credit_amount), 0) AS amount
+       FROM fin_account_master a
+       LEFT JOIN fin_journal_lines jl ON jl.account_id = a.id
+       LEFT JOIN fin_journal_entries je ON je.id = jl.journal_entry_id AND je.status = 'posted' AND je.entry_date BETWEEN $2 AND $3
+       WHERE a.org_id = $1 AND a.account_type = 'expense' AND a.is_posting_account = true AND a.deleted_at IS NULL
+       GROUP BY a.id ORDER BY a.account_code`,
+      [orgId, fd, td]
+    );
+
+    const totalIncome = incomeRes.rows.reduce((s: number, r: any) => s + parseFloat(r.amount), 0);
+    const totalExpense = expenseRes.rows.reduce((s: number, r: any) => s + parseFloat(r.amount), 0);
+    const depreciation = expenseRes.rows.filter((r: any) => r.account_code?.startsWith('54')).reduce((s: number, r: any) => s + parseFloat(r.amount), 0);
+    const interest = expenseRes.rows.filter((r: any) => r.account_code?.startsWith('55')).reduce((s: number, r: any) => s + parseFloat(r.amount), 0);
+
+    res.json({
+      income: incomeRes.rows,
+      expenses: expenseRes.rows,
+      total_income: totalIncome,
+      total_expense: totalExpense,
+      ebitda: totalIncome - (totalExpense - depreciation - interest),
+      depreciation,
+      ebit: totalIncome - (totalExpense - interest),
+      interest,
+      pbt: totalIncome - totalExpense,
+      net_profit: totalIncome - totalExpense,
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/reports/balance-sheet", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { as_at } = req.query;
+    const date = as_at || new Date().toISOString().slice(0, 10);
+
+    const getTypeBalances = async (type: string) => {
+      return pool.query(
+        `SELECT a.account_code, a.account_name, a.account_subtype, a.current_balance,
+                COALESCE(a.opening_balance, 0) + COALESCE(SUM(
+                  CASE WHEN a.account_type IN ('asset','expense') THEN jl.debit_amount - jl.credit_amount
+                       ELSE jl.credit_amount - jl.debit_amount END
+                ), 0) AS balance
+         FROM fin_account_master a
+         LEFT JOIN fin_journal_lines jl ON jl.account_id = a.id
+         LEFT JOIN fin_journal_entries je ON je.id = jl.journal_entry_id AND je.status = 'posted' AND je.entry_date <= $2
+         WHERE a.org_id = $1 AND a.account_type = $3 AND a.is_posting_account = true AND a.deleted_at IS NULL
+         GROUP BY a.id ORDER BY a.account_code`,
+        [orgId, date, type]
+      );
+    };
+
+    const [assets, liabilities, equity] = await Promise.all([
+      getTypeBalances('asset'),
+      getTypeBalances('liability'),
+      getTypeBalances('equity'),
+    ]);
+
+    const totalAssets = assets.rows.reduce((s: number, r: any) => s + parseFloat(r.balance || r.current_balance), 0);
+    const totalLiabilities = liabilities.rows.reduce((s: number, r: any) => s + parseFloat(r.balance || r.current_balance), 0);
+    const totalEquity = equity.rows.reduce((s: number, r: any) => s + parseFloat(r.balance || r.current_balance), 0);
+
+    res.json({
+      assets: assets.rows,
+      liabilities: liabilities.rows,
+      equity: equity.rows,
+      total_assets: totalAssets,
+      total_liabilities: totalLiabilities,
+      total_equity: totalEquity,
+      total_liabilities_equity: totalLiabilities + totalEquity,
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/reports/cash-flow", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+
+    const cashAccounts = await pool.query(
+      `SELECT id FROM fin_account_master WHERE org_id = $1 AND (account_subtype = 'cash' OR account_subtype = 'bank') AND is_posting_account = true`,
+      [orgId]
+    );
+    const cashIds = cashAccounts.rows.map((r: any) => r.id);
+    if (cashIds.length === 0) return res.json({ operating: 0, investing: 0, financing: 0, net_change: 0 });
+
+    const cashFlows = await pool.query(
+      `SELECT jl.debit_amount, jl.credit_amount, je.entry_type
+       FROM fin_journal_lines jl
+       JOIN fin_journal_entries je ON je.id = jl.journal_entry_id
+       WHERE jl.account_id = ANY($1) AND je.status = 'posted' AND je.entry_date BETWEEN $2 AND $3`,
+      [cashIds, fd, td]
+    );
+
+    let operating = 0, investing = 0, financing = 0;
+    for (const f of cashFlows.rows) {
+      const net = parseFloat(f.debit_amount) - parseFloat(f.credit_amount);
+      if (['billing', 'payment', 'payroll', 'gst', 'tds'].includes(f.entry_type)) operating += net;
+      else if (['depreciation', 'purchase'].includes(f.entry_type)) investing += net;
+      else financing += net;
+    }
+
+    res.json({ operating, investing, financing, net_change: operating + investing + financing });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/reports/collection-summary", async (req, res) => {
+  try {
+    const { from_date, to_date } = req.query;
+    const fd = from_date || new Date().toISOString().slice(0, 10);
+    const td = to_date || new Date().toISOString().slice(0, 10);
+    const result = await pool.query(
+      `SELECT payment_mode, COUNT(*) as count, COALESCE(SUM(amount),0) as total
+       FROM payment_receipts WHERE payment_date::date BETWEEN $1 AND $2 AND status != 'cancelled'
+       GROUP BY payment_mode ORDER BY total DESC`,
+      [fd, td]
+    );
+    const grand = result.rows.reduce((s: number, r: any) => s + parseFloat(r.total), 0);
+    res.json({ modes: result.rows, grand_total: grand });
+  } catch (e: any) {
+    res.json({ modes: [], grand_total: 0 });
+  }
+});
+
+router.get("/finance/reports/doctor-revenue", async (req, res) => {
+  try {
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+    const result = await pool.query(
+      `SELECT d.id, d.first_name || ' ' || d.last_name AS doctor_name, dep.name AS department,
+              COUNT(pb.id) AS bill_count, COALESCE(SUM(pb.total_amount),0) AS total_revenue,
+              COALESCE(SUM(pb.paid_amount),0) AS collected
+       FROM patient_bills pb
+       JOIN doctors d ON d.id = pb.doctor_id
+       LEFT JOIN departments dep ON dep.id = d.department_id
+       WHERE pb.created_at::date BETWEEN $1 AND $2 AND pb.status != 'cancelled'
+       GROUP BY d.id, d.first_name, d.last_name, dep.name
+       ORDER BY total_revenue DESC`,
+      [fd, td]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.json([]);
+  }
+});
+
+router.get("/finance/reports/dept-revenue", async (req, res) => {
+  try {
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+    const result = await pool.query(
+      `SELECT dep.name AS department, COUNT(pb.id) AS bill_count,
+              COALESCE(SUM(pb.total_amount),0) AS total_revenue, COALESCE(SUM(pb.paid_amount),0) AS collected
+       FROM patient_bills pb
+       LEFT JOIN doctors d ON d.id = pb.doctor_id
+       LEFT JOIN departments dep ON dep.id = d.department_id
+       WHERE pb.created_at::date BETWEEN $1 AND $2 AND pb.status != 'cancelled'
+       GROUP BY dep.name ORDER BY total_revenue DESC`,
+      [fd, td]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.json([]);
+  }
+});
+
+router.get("/finance/reports/ar-ageing", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT pb.id, pb.bill_number, p.first_name || ' ' || p.last_name AS patient_name,
+              pb.total_amount, pb.paid_amount, (pb.total_amount - COALESCE(pb.paid_amount,0)) AS outstanding,
+              pb.created_at::date AS bill_date,
+              CURRENT_DATE - pb.created_at::date AS days_outstanding,
+              CASE
+                WHEN CURRENT_DATE - pb.created_at::date <= 30 THEN '0-30'
+                WHEN CURRENT_DATE - pb.created_at::date <= 60 THEN '31-60'
+                WHEN CURRENT_DATE - pb.created_at::date <= 90 THEN '61-90'
+                ELSE '90+'
+              END AS ageing_bucket
+       FROM patient_bills pb
+       LEFT JOIN patients p ON p.id = pb.patient_id
+       WHERE pb.payment_status IN ('pending','partially_paid') AND (pb.total_amount - COALESCE(pb.paid_amount,0)) > 0
+       ORDER BY days_outstanding DESC`
+    );
+    const buckets = { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
+    result.rows.forEach((r: any) => { buckets[r.ageing_bucket as keyof typeof buckets] += parseFloat(r.outstanding); });
+    res.json({ details: result.rows, summary: buckets, total: Object.values(buckets).reduce((a, b) => a + b, 0) });
+  } catch (e: any) {
+    res.json({ details: [], summary: { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 0 }, total: 0 });
+  }
+});
+
+router.get("/finance/reports/ap-ageing", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT pi.id, pi.system_reference, s.supplier_name, pi.invoice_date, pi.due_date,
+              pi.total_amount, pi.amount_paid, pi.amount_outstanding,
+              CURRENT_DATE - pi.invoice_date AS days_outstanding,
+              CASE
+                WHEN CURRENT_DATE - pi.invoice_date <= 30 THEN '0-30'
+                WHEN CURRENT_DATE - pi.invoice_date <= 60 THEN '31-60'
+                WHEN CURRENT_DATE - pi.invoice_date <= 90 THEN '61-90'
+                ELSE '90+'
+              END AS ageing_bucket
+       FROM fin_purchase_invoices pi
+       JOIN fin_suppliers s ON s.id = pi.supplier_id
+       WHERE pi.org_id = $1 AND pi.amount_outstanding > 0 AND pi.status NOT IN ('cancelled','paid')
+       ORDER BY days_outstanding DESC`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.json([]);
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// SUPPLIERS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/suppliers", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { search } = req.query;
+    let q = `SELECT * FROM fin_suppliers WHERE org_id = $1 AND deleted_at IS NULL`;
+    const params: any[] = [orgId];
+    if (search) { q += ` AND (supplier_name ILIKE $2 OR supplier_code ILIKE $2)`; params.push(`%${search}%`); }
+    q += ` ORDER BY supplier_name`;
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/suppliers", async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const b = req.body;
+    const code = b.supplier_code || `SUP${Date.now().toString(36).toUpperCase()}`;
+    const result = await pool.query(
+      `INSERT INTO fin_suppliers (org_id, supplier_name, supplier_code, supplier_type, gstin, pan, address, contact_person, email, phone, bank_name, bank_account_number, ifsc_code, payment_terms_days, tds_applicable, tds_section, tds_rate, credit_limit, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
+      [orgId, b.supplier_name, code, b.supplier_type || 'other', b.gstin, b.pan, b.address, b.contact_person, b.email, b.phone, b.bank_name, b.bank_account_number, b.ifsc_code, b.payment_terms_days || 30, b.tds_applicable || false, b.tds_section, b.tds_rate || 0, b.credit_limit || 0, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.put("/finance/suppliers/:id", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const b = req.body;
+    const result = await pool.query(
+      `UPDATE fin_suppliers SET supplier_name=COALESCE($1,supplier_name), supplier_type=COALESCE($2,supplier_type), gstin=COALESCE($3,gstin), pan=COALESCE($4,pan), address=COALESCE($5,address), contact_person=COALESCE($6,contact_person), email=COALESCE($7,email), phone=COALESCE($8,phone), bank_name=COALESCE($9,bank_name), bank_account_number=COALESCE($10,bank_account_number), ifsc_code=COALESCE($11,ifsc_code), payment_terms_days=COALESCE($12,payment_terms_days), tds_applicable=COALESCE($13,tds_applicable), tds_section=COALESCE($14,tds_section), tds_rate=COALESCE($15,tds_rate), is_active=COALESCE($16,is_active), updated_by=$17, updated_at=NOW() WHERE id=$18 RETURNING *`,
+      [b.supplier_name, b.supplier_type, b.gstin, b.pan, b.address, b.contact_person, b.email, b.phone, b.bank_name, b.bank_account_number, b.ifsc_code, b.payment_terms_days, b.tds_applicable, b.tds_section, b.tds_rate, b.is_active, userId, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/suppliers/:id/ledger", async (req, res) => {
+  try {
+    const invoices = await pool.query(
+      `SELECT 'invoice' AS type, system_reference AS reference, invoice_date AS date, total_amount AS debit, 0 AS credit, status FROM fin_purchase_invoices WHERE supplier_id = $1 ORDER BY invoice_date`,
+      [req.params.id]
+    );
+    const payments = await pool.query(
+      `SELECT 'payment' AS type, payment_number AS reference, payment_date AS date, 0 AS debit, net_amount AS credit, status FROM fin_vendor_payments WHERE supplier_id = $1 ORDER BY payment_date`,
+      [req.params.id]
+    );
+    const all = [...invoices.rows, ...payments.rows].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    let balance = 0;
+    const ledger = all.map((r: any) => {
+      balance += parseFloat(r.debit) - parseFloat(r.credit);
+      return { ...r, balance };
+    });
+    res.json(ledger);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// PURCHASE INVOICES
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/purchase-invoices", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { status, supplier_id } = req.query;
+    let q = `SELECT pi.*, s.supplier_name FROM fin_purchase_invoices pi JOIN fin_suppliers s ON s.id = pi.supplier_id WHERE pi.org_id = $1 AND pi.deleted_at IS NULL`;
+    const params: any[] = [orgId];
+    let idx = 2;
+    if (status) { q += ` AND pi.status = $${idx++}`; params.push(status); }
+    if (supplier_id) { q += ` AND pi.supplier_id = $${idx++}`; params.push(supplier_id); }
+    q += ` ORDER BY pi.invoice_date DESC`;
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/purchase-invoices", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const b = req.body;
+    const now = new Date();
+    const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
+    const countRes = await pool.query(`SELECT COUNT(*) FROM fin_purchase_invoices WHERE org_id = $1`, [orgId]);
+    const num = parseInt(countRes.rows[0].count) + 1;
+    const sysRef = `PI/${fy}/${String(num).padStart(6, '0')}`;
+
+    const period = await getCurrentPeriod(orgId);
+    const taxable = (b.gross_amount || 0) - (b.discount_amount || 0);
+    const total = taxable + (b.cgst_amount || 0) + (b.sgst_amount || 0) + (b.igst_amount || 0);
+    const tds = b.tds_amount || 0;
+    const netPayable = total - tds;
+
+    const result = await pool.query(
+      `INSERT INTO fin_purchase_invoices (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, tds_amount, net_payable, amount_outstanding, status, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'draft',$19) RETURNING *`,
+      [orgId, branchId, b.invoice_number, sysRef, b.supplier_id, b.invoice_date, b.due_date, period?.id, b.gross_amount, b.discount_amount || 0, taxable, b.cgst_amount || 0, b.sgst_amount || 0, b.igst_amount || 0, total, tds, netPayable, netPayable, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/purchase-invoices/:id/approve", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_purchase_invoices SET status='approved', approved_by=$1, approved_at=NOW(), updated_by=$1, updated_at=NOW() WHERE id=$2 AND status IN ('draft','pending_approval') RETURNING *`,
+      [userId, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// VENDOR PAYMENTS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/vendor-payments", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT vp.*, s.supplier_name FROM fin_vendor_payments vp JOIN fin_suppliers s ON s.id = vp.supplier_id WHERE vp.org_id = $1 ORDER BY vp.payment_date DESC`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/vendor-payments", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const b = req.body;
+    const now = new Date();
+    const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
+    const countRes = await pool.query(`SELECT COUNT(*) FROM fin_vendor_payments WHERE org_id = $1`, [orgId]);
+    const num = parseInt(countRes.rows[0].count) + 1;
+    const payNum = `VP/${fy}/${String(num).padStart(6, '0')}`;
+
+    const result = await pool.query(
+      `INSERT INTO fin_vendor_payments (org_id, branch_id, payment_number, payment_date, supplier_id, payment_mode, bank_account_id, gross_amount, tds_amount, net_amount, utr_number, cheque_number, cheque_date, status, invoice_allocations, prepared_by, created_by, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'draft',$14,$15,$15,$16) RETURNING *`,
+      [orgId, branchId, payNum, b.payment_date, b.supplier_id, b.payment_mode || 'neft', b.bank_account_id, b.gross_amount, b.tds_amount || 0, (b.gross_amount || 0) - (b.tds_amount || 0), b.utr_number, b.cheque_number, b.cheque_date, JSON.stringify(b.invoice_allocations || []), userId, b.notes]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/vendor-payments/:id/approve", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_vendor_payments SET status='approved', approved_by=$1, approved_at=NOW(), updated_by=$1, updated_at=NOW() WHERE id=$2 AND status='draft' RETURNING *`,
+      [userId, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// PAYROLL
+// ═══════════════════════════════════════════════════════
+
+router.post("/finance/payroll/run", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const { payroll_month, department_id } = req.body;
+    const period = await getCurrentPeriod(orgId);
+    const result = await pool.query(
+      `INSERT INTO fin_payroll_runs (org_id, branch_id, payroll_month, period_id, department_id, status, created_by)
+       VALUES ($1,$2,$3,$4,$5,'draft',$6) RETURNING *`,
+      [orgId, branchId, payroll_month, period?.id, department_id || null, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/payroll/run/:id", async (req, res) => {
+  try {
+    const run = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
+    if (run.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    const lines = await pool.query(`SELECT * FROM fin_payroll_lines WHERE payroll_run_id = $1`, [req.params.id]);
+    res.json({ ...run.rows[0], lines: lines.rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/payroll/run/:id/calculate", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const run = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
+    if (run.rows.length === 0) return res.status(404).json({ error: "Not found" });
+
+    let deptFilter = '';
+    const params: any[] = [];
+    if (run.rows[0].department_id) {
+      deptFilter = ` AND department_id = $1`;
+      params.push(run.rows[0].department_id);
+    }
+    const employees = await pool.query(
+      `SELECT * FROM employees WHERE is_active = true${deptFilter} ORDER BY id`,
+      params
+    );
+
+    let totals = { gross: 0, pf_emp: 0, pf_er: 0, esi_emp: 0, esi_er: 0, pt: 0, tds: 0, deductions: 0, net: 0 };
+
+    await pool.query(`DELETE FROM fin_payroll_lines WHERE payroll_run_id = $1`, [req.params.id]);
+
+    for (const emp of employees.rows) {
+      const basic = parseFloat(emp.basic_salary || emp.salary || 30000);
+      const hra = basic * 0.4;
+      const da = basic * 0.1;
+      const conveyance = 1600;
+      const medical = 1250;
+      const special = basic * 0.15;
+      const gross = basic + hra + da + conveyance + medical + special;
+
+      const pfBasic = Math.min(basic, 15000);
+      const pfEmp = Math.round(pfBasic * 0.12);
+      const pfEr = Math.round(pfBasic * 0.12);
+      let esiEmp = 0, esiEr = 0;
+      if (gross <= 21000) { esiEmp = Math.round(gross * 0.0075); esiEr = Math.round(gross * 0.0325); }
+      let pt = 0;
+      if (gross >= 15000) pt = 200;
+      else if (gross >= 10000) pt = 150;
+      else if (gross >= 7500) pt = 100;
+      const annualGross = gross * 12;
+      const taxableIncome = annualGross - 50000;
+      let tax = 0;
+      if (taxableIncome > 1500000) tax = (taxableIncome - 1500000) * 0.3 + 112500 + 100000;
+      else if (taxableIncome > 1000000) tax = (taxableIncome - 1000000) * 0.2 + 112500;
+      else if (taxableIncome > 500000) tax = (taxableIncome - 500000) * 0.2;
+      const monthlyTds = Math.round(Math.max(tax / 12, 0));
+
+      const totalDed = pfEmp + esiEmp + pt + monthlyTds;
+      const net = Math.round(gross - totalDed);
+
+      await pool.query(
+        `INSERT INTO fin_payroll_lines (payroll_run_id, employee_id, basic_salary, hra, da, conveyance, medical_allowance, special_allowance, gross_salary, pf_employee, esi_employee, pt, tds_salary, total_deductions, pf_employer, esi_employer, net_salary, working_days, bank_account_number, ifsc_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+        [req.params.id, emp.id, basic, hra, da, conveyance, medical, special, gross, pfEmp, esiEmp, pt, monthlyTds, totalDed, pfEr, esiEr, net, 30, emp.bank_account || '', emp.ifsc || '']
+      );
+
+      totals.gross += gross; totals.pf_emp += pfEmp; totals.pf_er += pfEr;
+      totals.esi_emp += esiEmp; totals.esi_er += esiEr; totals.pt += pt;
+      totals.tds += monthlyTds; totals.deductions += totalDed; totals.net += net;
+    }
+
+    await pool.query(
+      `UPDATE fin_payroll_runs SET status='calculated', total_gross_salary=$1, total_pf_employee=$2, total_pf_employer=$3, total_esi_employee=$4, total_esi_employer=$5, total_pt=$6, total_tds=$7, total_deductions=$8, total_net_salary=$9, employee_count=$10, calculated_by=$11, updated_at=NOW() WHERE id=$12`,
+      [totals.gross, totals.pf_emp, totals.pf_er, totals.esi_emp, totals.esi_er, totals.pt, totals.tds, totals.deductions, totals.net, employees.rows.length, userId, req.params.id]
+    );
+
+    const updated = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
+    const lines = await pool.query(`SELECT * FROM fin_payroll_lines WHERE payroll_run_id = $1`, [req.params.id]);
+    res.json({ ...updated.rows[0], lines: lines.rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/payroll/run/:id/approve", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_payroll_runs SET status='approved', approved_by=$1, approved_at=NOW(), updated_at=NOW() WHERE id=$2 AND status='calculated' RETURNING *`,
+      [userId, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/payroll/run/:id/process", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_payroll_runs SET status='processed', processed_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='approved' RETURNING *`,
+      [req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot process" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/payroll/summary", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT * FROM fin_payroll_runs WHERE org_id = $1 ORDER BY payroll_month DESC LIMIT 12`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// GST
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/gst/gstr1", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { period_id, from_date, to_date } = req.query;
+    let q = `SELECT * FROM fin_gst_transactions WHERE org_id = $1 AND transaction_type = 'sale'`;
+    const params: any[] = [orgId];
+    let idx = 2;
+    if (period_id) { q += ` AND period_id = $${idx++}`; params.push(period_id); }
+    if (from_date) { q += ` AND transaction_date >= $${idx++}`; params.push(from_date); }
+    if (to_date) { q += ` AND transaction_date <= $${idx++}`; params.push(to_date); }
+    q += ` ORDER BY transaction_date`;
+    const result = await pool.query(q, params);
+    const totals = result.rows.reduce((t: any, r: any) => ({
+      taxable: t.taxable + parseFloat(r.taxable_amount),
+      cgst: t.cgst + parseFloat(r.cgst_amount),
+      sgst: t.sgst + parseFloat(r.sgst_amount),
+      igst: t.igst + parseFloat(r.igst_amount),
+      total_tax: t.total_tax + parseFloat(r.total_tax),
+    }), { taxable: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0 });
+    res.json({ transactions: result.rows, totals });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/gst/gstr3b", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { period_id } = req.query;
+    const sales = await pool.query(
+      `SELECT COALESCE(SUM(taxable_amount),0) AS taxable, COALESCE(SUM(cgst_amount),0) AS cgst, COALESCE(SUM(sgst_amount),0) AS sgst, COALESCE(SUM(igst_amount),0) AS igst
+       FROM fin_gst_transactions WHERE org_id = $1 AND transaction_type = 'sale' AND ($2::int IS NULL OR period_id = $2)`,
+      [orgId, period_id || null]
+    );
+    const purchases = await pool.query(
+      `SELECT COALESCE(SUM(taxable_amount),0) AS taxable, COALESCE(SUM(cgst_amount),0) AS cgst, COALESCE(SUM(sgst_amount),0) AS sgst, COALESCE(SUM(igst_amount),0) AS igst
+       FROM fin_gst_transactions WHERE org_id = $1 AND transaction_type = 'purchase' AND itc_eligible = true AND ($2::int IS NULL OR period_id = $2)`,
+      [orgId, period_id || null]
+    );
+    const s = sales.rows[0];
+    const p = purchases.rows[0];
+    res.json({
+      output_tax: { taxable: s.taxable, cgst: s.cgst, sgst: s.sgst, igst: s.igst },
+      input_tax: { taxable: p.taxable, cgst: p.cgst, sgst: p.sgst, igst: p.igst },
+      net_payable: {
+        cgst: parseFloat(s.cgst) - parseFloat(p.cgst),
+        sgst: parseFloat(s.sgst) - parseFloat(p.sgst),
+        igst: parseFloat(s.igst) - parseFloat(p.igst),
+      },
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/gst/itc-summary", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT itc_eligible, itc_claimed, COUNT(*) as count,
+              COALESCE(SUM(cgst_amount + sgst_amount + igst_amount),0) AS total_tax
+       FROM fin_gst_transactions WHERE org_id = $1 AND transaction_type = 'purchase'
+       GROUP BY itc_eligible, itc_claimed`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// TDS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/tds/transactions", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { quarter, financial_year } = req.query;
+    let q = `SELECT * FROM fin_tds_transactions WHERE org_id = $1`;
+    const params: any[] = [orgId];
+    let idx = 2;
+    if (quarter) { q += ` AND quarter = $${idx++}`; params.push(quarter); }
+    if (financial_year) { q += ` AND financial_year = $${idx++}`; params.push(financial_year); }
+    q += ` ORDER BY transaction_date DESC`;
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/tds/liability", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { financial_year } = req.query;
+    const fy = financial_year || '2026-2027';
+    const result = await pool.query(
+      `SELECT tds_section, quarter, COUNT(*) AS deduction_count,
+              COALESCE(SUM(gross_amount),0) AS total_gross,
+              COALESCE(SUM(tds_amount),0) AS total_tds,
+              COUNT(CASE WHEN challan_number IS NOT NULL THEN 1 END) AS paid_count,
+              SUM(CASE WHEN challan_number IS NOT NULL THEN tds_amount ELSE 0 END) AS paid_amount
+       FROM fin_tds_transactions WHERE org_id = $1 AND financial_year = $2
+       GROUP BY tds_section, quarter ORDER BY quarter, tds_section`,
+      [orgId, fy]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/tds/challan", async (req, res) => {
+  try {
+    const { challan_number, challan_date, bsr_code, transaction_ids } = req.body;
+    if (!transaction_ids?.length) return res.status(400).json({ error: "No transactions specified" });
+    await pool.query(
+      `UPDATE fin_tds_transactions SET challan_number = $1, challan_date = $2, bsr_code = $3 WHERE id = ANY($4)`,
+      [challan_number, challan_date, bsr_code, transaction_ids]
+    );
+    res.json({ updated: transaction_ids.length });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// FIXED ASSETS
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/assets", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { status, category } = req.query;
+    let q = `SELECT fa.*, d.name AS department_name FROM fin_fixed_assets fa LEFT JOIN departments d ON d.id = fa.department_id WHERE fa.org_id = $1 AND fa.deleted_at IS NULL`;
+    const params: any[] = [orgId];
+    let idx = 2;
+    if (status) { q += ` AND fa.status = $${idx++}`; params.push(status); }
+    if (category) { q += ` AND fa.asset_category = $${idx++}`; params.push(category); }
+    q += ` ORDER BY fa.asset_number`;
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/assets", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const b = req.body;
+    const countRes = await pool.query(`SELECT COUNT(*) FROM fin_fixed_assets WHERE org_id = $1`, [orgId]);
+    const num = parseInt(countRes.rows[0].count) + 1;
+    const now = new Date();
+    const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
+    const assetNum = `AST/${fy}/${String(num).padStart(6, '0')}`;
+    const depRate = b.depreciation_method === 'wdv' ? (b.depreciation_rate || 15) : (100 / (b.useful_life_years || 5));
+
+    const result = await pool.query(
+      `INSERT INTO fin_fixed_assets (org_id, branch_id, asset_number, asset_name, asset_category, asset_tag, department_id, location, purchase_date, purchase_cost, supplier_id, depreciation_method, useful_life_years, residual_value, depreciation_rate, net_book_value, account_id, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+      [orgId, branchId, assetNum, b.asset_name, b.asset_category || 'other', b.asset_tag, b.department_id, b.location, b.purchase_date, b.purchase_cost, b.supplier_id, b.depreciation_method || 'slm', b.useful_life_years || 5, b.residual_value || 0, depRate, b.purchase_cost, b.account_id, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.put("/finance/assets/:id", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const b = req.body;
+    const result = await pool.query(
+      `UPDATE fin_fixed_assets SET asset_name=COALESCE($1,asset_name), location=COALESCE($2,location), department_id=COALESCE($3,department_id), insurance_policy=COALESCE($4,insurance_policy), insurance_expiry=COALESCE($5,insurance_expiry), insured_value=COALESCE($6,insured_value), status=COALESCE($7,status), updated_by=$8, updated_at=NOW() WHERE id=$9 RETURNING *`,
+      [b.asset_name, b.location, b.department_id, b.insurance_policy, b.insurance_expiry, b.insured_value, b.status, userId, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/assets/depreciation/run", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const assets = await pool.query(
+      `SELECT * FROM fin_fixed_assets WHERE org_id = $1 AND status = 'active' AND deleted_at IS NULL`,
+      [orgId]
+    );
+    let totalDep = 0;
+    const results: any[] = [];
+    for (const a of assets.rows) {
+      let monthlyDep = 0;
+      if (a.depreciation_method === 'slm') {
+        const annualDep = (parseFloat(a.purchase_cost) - parseFloat(a.residual_value)) / (a.useful_life_years || 5);
+        monthlyDep = annualDep / 12;
+      } else {
+        monthlyDep = (parseFloat(a.net_book_value) * parseFloat(a.depreciation_rate) / 100) / 12;
+      }
+      monthlyDep = Math.round(monthlyDep * 100) / 100;
+      const newAccDep = parseFloat(a.accumulated_depreciation) + monthlyDep;
+      const newNbv = parseFloat(a.purchase_cost) - newAccDep;
+
+      await pool.query(
+        `UPDATE fin_fixed_assets SET accumulated_depreciation = $1, net_book_value = $2, updated_at = NOW() WHERE id = $3`,
+        [newAccDep, Math.max(newNbv, parseFloat(a.residual_value)), a.id]
+      );
+      totalDep += monthlyDep;
+      results.push({ asset_number: a.asset_number, asset_name: a.asset_name, depreciation: monthlyDep, new_nbv: Math.max(newNbv, 0) });
+    }
+    res.json({ total_depreciation: totalDep, assets_processed: results.length, details: results });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/assets/schedule", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT asset_number, asset_name, asset_category, purchase_date, purchase_cost, depreciation_method, useful_life_years, depreciation_rate, accumulated_depreciation, net_book_value, residual_value, status
+       FROM fin_fixed_assets WHERE org_id = $1 AND deleted_at IS NULL ORDER BY asset_number`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/assets/insurance-expiry", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT * FROM fin_fixed_assets WHERE org_id = $1 AND insurance_expiry IS NOT NULL AND insurance_expiry <= CURRENT_DATE + INTERVAL '30 days' AND status = 'active' AND deleted_at IS NULL ORDER BY insurance_expiry`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// BUDGET
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/budget", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { financial_year } = req.query;
+    const fy = financial_year || '2026-2027';
+    const result = await pool.query(
+      `SELECT b.*, a.account_code, a.account_name, d.name AS department_name
+       FROM fin_budgets b
+       LEFT JOIN fin_account_master a ON a.id = b.account_id
+       LEFT JOIN departments d ON d.id = b.department_id
+       WHERE b.org_id = $1 AND b.financial_year = $2 ORDER BY a.account_code`,
+      [orgId, fy]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/budget", async (req, res) => {
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const b = req.body;
+    const q1 = (b.annual_budget || 0) * 0.25;
+    const result = await pool.query(
+      `INSERT INTO fin_budgets (org_id, branch_id, financial_year, department_id, account_id, budget_type, annual_budget, q1_budget, q2_budget, q3_budget, q4_budget, monthly_budgets, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [orgId, branchId, b.financial_year, b.department_id, b.account_id, b.budget_type || 'expense', b.annual_budget, b.q1_budget || q1, b.q2_budget || q1, b.q3_budget || q1, b.q4_budget || q1, JSON.stringify(b.monthly_budgets || {}), userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/budget/:id/approve", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const result = await pool.query(
+      `UPDATE fin_budgets SET status='approved', approved_by=$1, approved_at=NOW(), updated_at=NOW() WHERE id=$2 AND status='draft' RETURNING *`,
+      [userId, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/budget/variance", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { financial_year } = req.query;
+    const fy = financial_year || '2026-2027';
+    const result = await pool.query(
+      `SELECT ba.*, a.account_code, a.account_name, d.name AS department_name, p.period_name
+       FROM fin_budget_actuals ba
+       LEFT JOIN fin_account_master a ON a.id = ba.account_id
+       LEFT JOIN departments d ON d.id = ba.department_id
+       LEFT JOIN fin_financial_periods p ON p.id = ba.period_id
+       LEFT JOIN fin_budgets b ON b.id = ba.budget_id
+       WHERE ba.org_id = $1 AND b.financial_year = $2
+       ORDER BY p.period_number, a.account_code`,
+      [orgId, fy]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// BANK RECONCILIATION
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/bank-recon/history", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT br.*, a.account_name AS bank_name
+       FROM fin_bank_reconciliations br
+       LEFT JOIN fin_account_master a ON a.id = br.bank_account_id
+       WHERE br.org_id = $1 ORDER BY br.reconciliation_date DESC`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/bank-recon/unmatched", async (req, res) => {
+  try {
+    const { bank_account_id } = req.query;
+    const result = await pool.query(
+      `SELECT * FROM fin_bank_statements WHERE bank_account_id = $1 AND match_status = 'unmatched' ORDER BY transaction_date`,
+      [bank_account_id]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/bank-recon/statement", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const { bank_account_id, transactions } = req.body;
+    if (!transactions?.length) return res.status(400).json({ error: "No transactions" });
+
+    let inserted = 0;
+    for (const t of transactions) {
+      await pool.query(
+        `INSERT INTO fin_bank_statements (bank_account_id, transaction_date, description, cheque_number, debit_amount, credit_amount, balance, uploaded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [bank_account_id, t.transaction_date, t.description, t.cheque_number, t.debit_amount || 0, t.credit_amount || 0, t.balance || 0, userId]
+      );
+      inserted++;
+    }
+    res.json({ inserted });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/bank-recon/complete", async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const { bank_account_id, reconciliation_date, bank_closing_balance, system_closing_balance, notes } = req.body;
+    const diff = (bank_closing_balance || 0) - (system_closing_balance || 0);
+    const result = await pool.query(
+      `INSERT INTO fin_bank_reconciliations (org_id, bank_account_id, reconciliation_date, bank_closing_balance, system_closing_balance, difference, status, completed_by, completed_at, notes, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,'completed',$7,NOW(),$8,$7) RETURNING *`,
+      [orgId, bank_account_id, reconciliation_date, bank_closing_balance, system_closing_balance, diff, userId, notes]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// CORPORATE MANAGEMENT
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/corporate", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT * FROM fin_corporate_master WHERE org_id = $1 AND deleted_at IS NULL ORDER BY company_name`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/corporate", async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const b = req.body;
+    const code = b.company_code || `CORP${Date.now().toString(36).toUpperCase()}`;
+    const result = await pool.query(
+      `INSERT INTO fin_corporate_master (org_id, company_name, company_code, gstin, pan, hr_contact_name, hr_contact_email, hr_contact_phone, accounts_email, billing_address, credit_limit, credit_days, discount_percent, covered_services, employee_count, contract_start, contract_end, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+      [orgId, b.company_name, code, b.gstin, b.pan, b.hr_contact_name, b.hr_contact_email, b.hr_contact_phone, b.accounts_email, b.billing_address, b.credit_limit || 0, b.credit_days || 30, b.discount_percent || 0, JSON.stringify(b.covered_services || []), b.employee_count || 0, b.contract_start, b.contract_end, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.put("/finance/corporate/:id", async (req, res) => {
+  try {
+    const { userId } = getUser(req);
+    const b = req.body;
+    const result = await pool.query(
+      `UPDATE fin_corporate_master SET company_name=COALESCE($1,company_name), gstin=COALESCE($2,gstin), pan=COALESCE($3,pan), hr_contact_name=COALESCE($4,hr_contact_name), hr_contact_email=COALESCE($5,hr_contact_email), hr_contact_phone=COALESCE($6,hr_contact_phone), accounts_email=COALESCE($7,accounts_email), billing_address=COALESCE($8,billing_address), credit_limit=COALESCE($9,credit_limit), credit_days=COALESCE($10,credit_days), discount_percent=COALESCE($11,discount_percent), is_active=COALESCE($12,is_active), updated_by=$13, updated_at=NOW() WHERE id=$14 RETURNING *`,
+      [b.company_name, b.gstin, b.pan, b.hr_contact_name, b.hr_contact_email, b.hr_contact_phone, b.accounts_email, b.billing_address, b.credit_limit, b.credit_days, b.discount_percent, b.is_active, userId, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/corporate/outstanding", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT c.id, c.company_name, c.company_code, c.credit_limit,
+              COALESCE(SUM(ci.amount_outstanding),0) AS total_outstanding,
+              COUNT(ci.id) AS invoice_count
+       FROM fin_corporate_master c
+       LEFT JOIN fin_corporate_invoices ci ON ci.corporate_id = c.id AND ci.amount_outstanding > 0
+       WHERE c.org_id = $1 AND c.deleted_at IS NULL AND c.is_active = true
+       GROUP BY c.id ORDER BY total_outstanding DESC`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// FINANCE DASHBOARD
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/dashboard", async (req, res) => {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+    let todayRevenue = 0, yesterdayRevenue = 0, todayCollection = 0, totalOutstanding = 0, cashPosition = 0;
+    let tpaPending = 0, corporateDue = 0, billsToday = 0;
+
+    try {
+      const trRes = await pool.query(`SELECT COALESCE(SUM(total_amount),0) AS total FROM patient_bills WHERE created_at::date = $1 AND status != 'cancelled'`, [today]);
+      todayRevenue = parseFloat(trRes.rows[0].total);
+      const yrRes = await pool.query(`SELECT COALESCE(SUM(total_amount),0) AS total FROM patient_bills WHERE created_at::date = $1 AND status != 'cancelled'`, [yesterday]);
+      yesterdayRevenue = parseFloat(yrRes.rows[0].total);
+      const tcRes = await pool.query(`SELECT COALESCE(SUM(amount),0) AS total FROM payment_receipts WHERE payment_date::date = $1 AND status != 'cancelled'`, [today]);
+      todayCollection = parseFloat(tcRes.rows[0].total);
+      const osRes = await pool.query(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total FROM patient_bills WHERE payment_status IN ('pending','partially_paid')`);
+      totalOutstanding = parseFloat(osRes.rows[0].total);
+      const btRes = await pool.query(`SELECT COUNT(*) FROM patient_bills WHERE created_at::date = $1`, [today]);
+      billsToday = parseInt(btRes.rows[0].count);
+    } catch (e) {}
+
+    try {
+      const { orgId } = getUser(req);
+      const cpRes = await pool.query(`SELECT COALESCE(SUM(current_balance),0) AS total FROM fin_account_master WHERE org_id = $1 AND (account_subtype = 'cash' OR account_subtype = 'bank') AND is_posting_account = true`, [orgId]);
+      cashPosition = parseFloat(cpRes.rows[0].total);
+    } catch (e) {}
+
+    const revenueChange = yesterdayRevenue > 0 ? ((todayRevenue - yesterdayRevenue) / yesterdayRevenue * 100) : 0;
+    const collectionRate = todayRevenue > 0 ? (todayCollection / todayRevenue * 100) : 0;
+
+    res.json({
+      today_revenue: todayRevenue,
+      yesterday_revenue: yesterdayRevenue,
+      revenue_change_pct: Math.round(revenueChange * 10) / 10,
+      today_collection: todayCollection,
+      collection_rate: Math.round(collectionRate * 10) / 10,
+      total_outstanding: totalOutstanding,
+      cash_position: cashPosition,
+      tpa_pending: tpaPending,
+      corporate_due: corporateDue,
+      bills_today: billsToday,
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
+// AI FINANCE ENDPOINTS
+// ═══════════════════════════════════════════════════════
+
+router.post("/finance/ai/revenue-forecast", async (req, res) => {
+  try {
+    const last30 = await pool.query(
+      `SELECT created_at::date AS day, COALESCE(SUM(total_amount),0) AS revenue
+       FROM patient_bills WHERE created_at >= CURRENT_DATE - INTERVAL '30 days' AND status != 'cancelled'
+       GROUP BY created_at::date ORDER BY day`
+    );
+    const avgDaily = last30.rows.length > 0 ? last30.rows.reduce((s: number, r: any) => s + parseFloat(r.revenue), 0) / last30.rows.length : 0;
+    const forecast30 = avgDaily * 30;
+    const variance = avgDaily * 0.15;
+
+    res.json({
+      daily_revenue_trend: last30.rows,
+      avg_daily_revenue: Math.round(avgDaily),
+      forecast_30_days: Math.round(forecast30),
+      forecast_range: { lower: Math.round(forecast30 - variance * 30), upper: Math.round(forecast30 + variance * 30) },
+      confidence: 0.85,
+      insights: avgDaily > 0 ? [
+        `Average daily revenue: Rs. ${Math.round(avgDaily).toLocaleString('en-IN')}`,
+        `30-day forecast: Rs. ${Math.round(forecast30).toLocaleString('en-IN')}`,
+        `Range: Rs. ${Math.round(forecast30 - variance * 30).toLocaleString('en-IN')} - Rs. ${Math.round(forecast30 + variance * 30).toLocaleString('en-IN')}`,
+      ] : ['Insufficient data for forecasting. At least 7 days of billing data required.'],
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/ai/bill-anomaly", async (req, res) => {
+  try {
+    const { bill_id } = req.body;
+    if (!bill_id) return res.status(400).json({ error: "bill_id required" });
+    const bill = await pool.query(`SELECT * FROM patient_bills WHERE id = $1`, [bill_id]);
+    if (bill.rows.length === 0) return res.status(404).json({ error: "Bill not found" });
+    const b = bill.rows[0];
+
+    const avgRes = await pool.query(`SELECT AVG(total_amount) AS avg_amount, STDDEV(total_amount) AS stddev FROM patient_bills WHERE status != 'cancelled'`);
+    const avg = parseFloat(avgRes.rows[0].avg_amount || 0);
+    const stddev = parseFloat(avgRes.rows[0].stddev || 0);
+    const billAmount = parseFloat(b.total_amount);
+    const zScore = stddev > 0 ? (billAmount - avg) / stddev : 0;
+    const isAnomaly = Math.abs(zScore) > 2;
+
+    res.json({
+      bill_id,
+      bill_amount: billAmount,
+      average_amount: Math.round(avg),
+      z_score: Math.round(zScore * 100) / 100,
+      is_anomaly: isAnomaly,
+      severity: isAnomaly ? (Math.abs(zScore) > 3 ? 'high' : 'medium') : 'none',
+      message: isAnomaly
+        ? `Bill amount Rs. ${billAmount.toLocaleString('en-IN')} is ${Math.round(Math.abs(zScore))}x standard deviations from average (Rs. ${Math.round(avg).toLocaleString('en-IN')}). Flagged for review.`
+        : 'Bill amount is within normal range.',
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/ai/ar-risk", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT p.first_name || ' ' || p.last_name AS patient_name, pb.bill_number, pb.total_amount,
+              COALESCE(pb.paid_amount, 0) AS paid, (pb.total_amount - COALESCE(pb.paid_amount,0)) AS outstanding,
+              CURRENT_DATE - pb.created_at::date AS days_old
+       FROM patient_bills pb
+       LEFT JOIN patients p ON p.id = pb.patient_id
+       WHERE pb.payment_status IN ('pending','partially_paid') AND (pb.total_amount - COALESCE(pb.paid_amount,0)) > 0
+       ORDER BY (pb.total_amount - COALESCE(pb.paid_amount,0)) DESC LIMIT 20`
+    );
+
+    const totalRisk = result.rows.reduce((s: number, r: any) => s + parseFloat(r.outstanding), 0);
+    const highRisk = result.rows.filter((r: any) => r.days_old > 60);
+    const insights = [
+      `Total AR at risk: Rs. ${Math.round(totalRisk).toLocaleString('en-IN')}`,
+      `${highRisk.length} bills outstanding > 60 days`,
+      highRisk.length > 0 ? `Highest risk: ${highRisk[0]?.patient_name} - Rs. ${Math.round(parseFloat(highRisk[0]?.outstanding)).toLocaleString('en-IN')} (${highRisk[0]?.days_old} days)` : 'No high-risk accounts currently.',
+    ];
+
+    res.json({ high_risk_bills: result.rows, total_at_risk: totalRisk, insights });
+  } catch (e: any) {
+    res.json({ high_risk_bills: [], total_at_risk: 0, insights: ['Unable to compute AR risk analysis.'] });
+  }
+});
+
+router.get("/finance/ai/cash-flow-forecast", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const cashRes = await pool.query(
+      `SELECT COALESCE(SUM(current_balance),0) AS total FROM fin_account_master WHERE org_id = $1 AND (account_subtype = 'cash' OR account_subtype = 'bank') AND is_posting_account = true`,
+      [orgId]
+    );
+    const currentCash = parseFloat(cashRes.rows[0].total);
+
+    const avgDailyCollection = await pool.query(
+      `SELECT COALESCE(AVG(daily_total),0) AS avg FROM (SELECT payment_date::date, SUM(amount) AS daily_total FROM payment_receipts WHERE payment_date >= CURRENT_DATE - INTERVAL '30 days' AND status != 'cancelled' GROUP BY payment_date::date) sub`
+    );
+    const avgInflow = parseFloat(avgDailyCollection.rows[0].avg || 0);
+
+    const forecast: any[] = [];
+    let balance = currentCash;
+    for (let d = 0; d < 30; d++) {
+      const date = new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+      const inflow = avgInflow;
+      const outflow = avgInflow * 0.7;
+      balance += inflow - outflow;
+      forecast.push({ date, inflow: Math.round(inflow), outflow: Math.round(outflow), balance: Math.round(balance) });
+    }
+
+    const stressDays = forecast.filter(f => f.balance < 0);
+    res.json({
+      current_cash_position: currentCash,
+      avg_daily_inflow: Math.round(avgInflow),
+      forecast,
+      stress_points: stressDays,
+      insights: stressDays.length > 0
+        ? [`Cash flow stress detected on ${stressDays.length} days in the next 30 days.`]
+        : ['Cash flow appears healthy for the next 30 days.'],
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/ai/budget-advisory", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const result = await pool.query(
+      `SELECT b.financial_year, a.account_name, d.name AS department_name,
+              b.annual_budget, COALESCE(SUM(ba.actual_amount),0) AS total_actual,
+              b.annual_budget - COALESCE(SUM(ba.actual_amount),0) AS remaining,
+              CASE WHEN b.annual_budget > 0 THEN ROUND((COALESCE(SUM(ba.actual_amount),0) / b.annual_budget * 100)::numeric, 1) ELSE 0 END AS utilization_pct
+       FROM fin_budgets b
+       LEFT JOIN fin_budget_actuals ba ON ba.budget_id = b.id
+       LEFT JOIN fin_account_master a ON a.id = b.account_id
+       LEFT JOIN departments d ON d.id = b.department_id
+       WHERE b.org_id = $1 AND b.status = 'approved'
+       GROUP BY b.id, a.account_name, d.name ORDER BY utilization_pct DESC`,
+      [orgId]
+    );
+
+    const overBudget = result.rows.filter((r: any) => parseFloat(r.utilization_pct) > 100);
+    const insights = overBudget.length > 0
+      ? overBudget.map((r: any) => `${r.account_name}${r.department_name ? ` (${r.department_name})` : ''}: ${r.utilization_pct}% utilized - ${parseFloat(r.utilization_pct) > 110 ? 'CRITICAL' : 'WARNING'}`)
+      : ['All budgets within allocated limits.'];
+
+    res.json({ budgets: result.rows, over_budget_count: overBudget.length, insights });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/ai/cost-analysis", async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { from_date, to_date } = req.query;
+    const fd = from_date || '2025-04-01';
+    const td = to_date || new Date().toISOString().slice(0, 10);
+
+    const expenses = await pool.query(
+      `SELECT a.account_name, a.account_code,
+              COALESCE(SUM(jl.debit_amount - jl.credit_amount), 0) AS amount
+       FROM fin_account_master a
+       JOIN fin_journal_lines jl ON jl.account_id = a.id
+       JOIN fin_journal_entries je ON je.id = jl.journal_entry_id AND je.status = 'posted' AND je.entry_date BETWEEN $2 AND $3
+       WHERE a.org_id = $1 AND a.account_type = 'expense' AND a.is_posting_account = true
+       GROUP BY a.id HAVING SUM(jl.debit_amount - jl.credit_amount) > 0
+       ORDER BY amount DESC`,
+      [orgId, fd, td]
+    );
+
+    const totalExpense = expenses.rows.reduce((s: number, r: any) => s + parseFloat(r.amount), 0);
+    const costBreakdown = expenses.rows.map((r: any) => ({
+      ...r,
+      percentage: totalExpense > 0 ? Math.round(parseFloat(r.amount) / totalExpense * 1000) / 10 : 0,
+    }));
+
+    res.json({ cost_breakdown: costBreakdown, total_expense: totalExpense });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+export default router;

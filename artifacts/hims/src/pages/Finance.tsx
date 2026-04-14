@@ -1,0 +1,998 @@
+import { useState, useEffect, useCallback } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+
+const API = import.meta.env.VITE_API_URL || "";
+
+function useFetch<T>(url: string, deps: any[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { accessToken } = useAuth();
+  const load = useCallback(async () => {
+    if (!url) { setLoading(false); return; }
+    setLoading(true);
+    setError(null);
+    const ctrl = new AbortController();
+    try {
+      const r = await fetch(`${API}${url}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: ctrl.signal });
+      if (r.ok) setData(await r.json());
+      else setError(`Request failed (${r.status})`);
+    } catch (e: any) {
+      if (e.name !== "AbortError") setError(e.message || "Network error");
+    }
+    setLoading(false);
+    return () => ctrl.abort();
+  }, [url, accessToken, ...deps]);
+  useEffect(() => { const cleanup = load(); return () => { cleanup?.then?.(fn => fn?.()); }; }, [load]);
+  return { data, loading, error, reload: load };
+}
+
+function formatINR(n: number) {
+  if (!n && n !== 0) return "Rs. 0";
+  return `Rs. ${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+}
+
+function formatDate(d: string) {
+  if (!d) return "-";
+  return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai";
+
+export default function Finance() {
+  const [tab, setTab] = useState<Tab>("dashboard");
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "dashboard", label: "Dashboard" },
+    { id: "coa", label: "Chart of Accounts" },
+    { id: "journals", label: "Journal Entries" },
+    { id: "reports", label: "Reports" },
+    { id: "suppliers", label: "Suppliers" },
+    { id: "purchase-inv", label: "Purchase Invoices" },
+    { id: "vendor-pay", label: "Vendor Payments" },
+    { id: "payroll", label: "Payroll" },
+    { id: "gst", label: "GST" },
+    { id: "tds", label: "TDS" },
+    { id: "assets", label: "Fixed Assets" },
+    { id: "budget", label: "Budget" },
+    { id: "bank-recon", label: "Bank Recon" },
+    { id: "corporate", label: "Corporate" },
+    { id: "ai", label: "AI Insights" },
+  ];
+
+  return (
+    <div className="p-4 space-y-4">
+      <h1 className="text-2xl font-semibold tracking-tight">Finance Module</h1>
+      <div className="flex flex-wrap gap-1 border-b pb-2">
+        {tabs.map(t => (
+          <button key={t.id} onClick={() => setTab(t.id)}
+            className={`px-3 py-1.5 text-sm rounded-t transition-colors ${tab === t.id ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-100"}`}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "dashboard" && <DashboardTab />}
+      {tab === "coa" && <ChartOfAccountsTab />}
+      {tab === "journals" && <JournalEntriesTab />}
+      {tab === "reports" && <ReportsTab />}
+      {tab === "suppliers" && <SuppliersTab />}
+      {tab === "purchase-inv" && <PurchaseInvoicesTab />}
+      {tab === "vendor-pay" && <VendorPaymentsTab />}
+      {tab === "payroll" && <PayrollTab />}
+      {tab === "gst" && <GstTab />}
+      {tab === "tds" && <TdsTab />}
+      {tab === "assets" && <AssetsTab />}
+      {tab === "budget" && <BudgetTab />}
+      {tab === "bank-recon" && <BankReconTab />}
+      {tab === "corporate" && <CorporateTab />}
+      {tab === "ai" && <AiInsightsTab />}
+    </div>
+  );
+}
+
+function KPICard({ title, value, sub }: { title: string; value: string; sub?: string }) {
+  return (
+    <div className="bg-white border rounded-lg p-4 shadow-sm">
+      <p className="text-xs text-gray-500 uppercase tracking-wide">{title}</p>
+      <p className="text-xl font-bold mt-1">{value}</p>
+      {sub && <p className="text-xs text-gray-400 mt-0.5">{sub}</p>}
+    </div>
+  );
+}
+
+function DashboardTab() {
+  const { data: dash } = useFetch<any>("/api/finance/dashboard");
+  const { data: arData } = useFetch<any>("/api/finance/reports/ar-ageing");
+  const { data: apData } = useFetch<any[]>("/api/finance/reports/ap-ageing");
+
+  if (!dash) return <p className="text-sm text-gray-400">Loading...</p>;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <KPICard title="Today Revenue" value={formatINR(dash.today_revenue)}
+          sub={dash.revenue_change_pct ? `${dash.revenue_change_pct > 0 ? "+" : ""}${dash.revenue_change_pct}% vs yesterday` : "No change"} />
+        <KPICard title="Collections" value={formatINR(dash.today_collection)}
+          sub={`${dash.collection_rate}% of revenue`} />
+        <KPICard title="Outstanding" value={formatINR(dash.total_outstanding)} />
+        <KPICard title="Cash Position" value={formatINR(dash.cash_position)} sub="All bank accounts" />
+        <KPICard title="TPA Pending" value={formatINR(dash.tpa_pending)} />
+        <KPICard title="Corporate Due" value={formatINR(dash.corporate_due)} />
+        <KPICard title="Bills Today" value={String(dash.bills_today)} />
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">AR Ageing Summary</h3>
+          {arData?.summary ? (
+            <div className="space-y-2">
+              {Object.entries(arData.summary).map(([bucket, amt]) => (
+                <div key={bucket} className="flex justify-between text-sm">
+                  <span className="text-gray-600">{bucket} days</span>
+                  <span className="font-medium">{formatINR(amt as number)}</span>
+                </div>
+              ))}
+              <div className="border-t pt-2 flex justify-between text-sm font-bold">
+                <span>Total</span>
+                <span>{formatINR(arData.total)}</span>
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">No outstanding receivables</p>}
+        </div>
+
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">AP Outstanding</h3>
+          {apData && apData.length > 0 ? (
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {apData.slice(0, 10).map((r: any) => (
+                <div key={r.id} className="flex justify-between text-sm">
+                  <span className="text-gray-600 truncate max-w-[60%]">{r.supplier_name}</span>
+                  <span className="font-medium">{formatINR(r.amount_outstanding)}</span>
+                </div>
+              ))}
+            </div>
+          ) : <p className="text-sm text-gray-400">No outstanding payables</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChartOfAccountsTab() {
+  const { data: accounts, loading, reload } = useFetch<any[]>("/api/finance/accounts?tree=true");
+  const [showForm, setShowForm] = useState(false);
+  const { accessToken } = useAuth();
+  const [form, setForm] = useState({ account_code: "", account_name: "", account_type: "expense", account_subtype: "", level: 3, is_posting_account: true, parent_account_id: "" });
+
+  const handleSave = async () => {
+    const resp = await fetch(`${API}/api/finance/accounts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ ...form, parent_account_id: form.parent_account_id ? parseInt(form.parent_account_id) : null }),
+    });
+    if (resp.ok) {
+      setShowForm(false);
+      setForm({ account_code: "", account_name: "", account_type: "expense", account_subtype: "", level: 3, is_posting_account: true, parent_account_id: "" });
+      reload();
+    } else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save account"); } }
+  };
+
+  function renderTree(nodes: any[], depth = 0): JSX.Element[] {
+    return nodes.flatMap((n: any) => [
+      <tr key={n.id} className={`text-sm ${n.is_posting_account ? "" : "font-semibold bg-gray-50"}`}>
+        <td className="px-3 py-1.5 border-b" style={{ paddingLeft: `${depth * 20 + 12}px` }}>{n.account_code}</td>
+        <td className="px-3 py-1.5 border-b">{n.account_name}</td>
+        <td className="px-3 py-1.5 border-b capitalize">{n.account_type}</td>
+        <td className="px-3 py-1.5 border-b">{n.account_subtype || "-"}</td>
+        <td className="px-3 py-1.5 border-b text-right">{formatINR(n.current_balance)}</td>
+        <td className="px-3 py-1.5 border-b text-center">{n.is_posting_account ? "Yes" : "-"}</td>
+      </tr>,
+      ...(n.children?.length ? renderTree(n.children, depth + 1) : []),
+    ]);
+  }
+
+  if (loading) return <p className="text-sm text-gray-400">Loading...</p>;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Chart of Accounts</h2>
+        <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">
+          {showForm ? "Cancel" : "+ Add Account"}
+        </button>
+      </div>
+
+      {showForm && (
+        <div className="bg-white border rounded-lg p-4 grid grid-cols-3 gap-3">
+          <input placeholder="Account Code" value={form.account_code} onChange={e => setForm({ ...form, account_code: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Account Name" value={form.account_name} onChange={e => setForm({ ...form, account_name: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <select value={form.account_type} onChange={e => setForm({ ...form, account_type: e.target.value })} className="border rounded px-3 py-1.5 text-sm">
+            <option value="asset">Asset</option><option value="liability">Liability</option><option value="income">Income</option><option value="expense">Expense</option><option value="equity">Equity</option>
+          </select>
+          <input placeholder="Subtype" value={form.account_subtype} onChange={e => setForm({ ...form, account_subtype: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <select value={form.level} onChange={e => setForm({ ...form, level: parseInt(e.target.value) })} className="border rounded px-3 py-1.5 text-sm">
+            <option value={1}>Level 1 - Group</option><option value={2}>Level 2 - Sub-group</option><option value={3}>Level 3 - Ledger</option>
+          </select>
+          <button onClick={handleSave} className="bg-primary text-white rounded px-3 py-1.5 text-sm">Save</button>
+        </div>
+      )}
+
+      <div className="bg-white border rounded-lg overflow-auto max-h-[70vh]">
+        <table className="w-full text-left">
+          <thead className="bg-gray-50 sticky top-0">
+            <tr className="text-xs text-gray-500 uppercase">
+              <th className="px-3 py-2 border-b">Code</th>
+              <th className="px-3 py-2 border-b">Name</th>
+              <th className="px-3 py-2 border-b">Type</th>
+              <th className="px-3 py-2 border-b">Subtype</th>
+              <th className="px-3 py-2 border-b text-right">Balance</th>
+              <th className="px-3 py-2 border-b text-center">Posting</th>
+            </tr>
+          </thead>
+          <tbody>{accounts ? renderTree(accounts) : null}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function JournalEntriesTab() {
+  const { data: journals, loading, reload } = useFetch<any[]>("/api/finance/journals");
+  const [showForm, setShowForm] = useState(false);
+  const [viewId, setViewId] = useState<number | null>(null);
+  const { data: detail } = useFetch<any>(viewId ? `/api/finance/journals/${viewId}` : "", [viewId]);
+  const { data: accounts } = useFetch<any[]>("/api/finance/accounts");
+  const { accessToken } = useAuth();
+
+  const [form, setForm] = useState({ entry_date: new Date().toISOString().slice(0, 10), narration: "", entry_type: "manual", lines: [{ account_id: "", debit_amount: "", credit_amount: "", cost_centre: "" }, { account_id: "", debit_amount: "", credit_amount: "", cost_centre: "" }] });
+
+  const postingAccounts = accounts?.filter((a: any) => a.is_posting_account) || [];
+  const totalDr = form.lines.reduce((s, l) => s + parseFloat(l.debit_amount || "0"), 0);
+  const totalCr = form.lines.reduce((s, l) => s + parseFloat(l.credit_amount || "0"), 0);
+
+  const handleSave = async () => {
+    const lines = form.lines.filter(l => l.account_id && (parseFloat(l.debit_amount || "0") > 0 || parseFloat(l.credit_amount || "0") > 0))
+      .map(l => ({ account_id: parseInt(l.account_id), debit_amount: parseFloat(l.debit_amount || "0"), credit_amount: parseFloat(l.credit_amount || "0"), cost_centre: l.cost_centre || null }));
+    const resp = await fetch(`${API}/api/finance/journals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ ...form, lines }),
+    });
+    if (resp.ok) { setShowForm(false); reload(); }
+    else { try { const err = await resp.json(); alert(err.error || "Failed to save"); } catch { alert("Failed to save journal entry"); } }
+  };
+
+  const postJournal = async (id: number) => {
+    await fetch(`${API}/api/finance/journals/${id}/post`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    reload();
+    if (viewId === id) setViewId(null);
+  };
+
+  const addLine = () => setForm({ ...form, lines: [...form.lines, { account_id: "", debit_amount: "", credit_amount: "", cost_centre: "" }] });
+  const updateLine = (idx: number, field: string, val: string) => {
+    const lines = [...form.lines];
+    (lines[idx] as any)[field] = val;
+    setForm({ ...form, lines });
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Journal Entries</h2>
+        <button onClick={() => { setShowForm(!showForm); setViewId(null); }} className="px-3 py-1.5 text-sm bg-primary text-white rounded">
+          {showForm ? "Cancel" : "+ New Entry"}
+        </button>
+      </div>
+
+      {showForm && (
+        <div className="bg-white border rounded-lg p-4 space-y-3">
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs text-gray-500">Date</label>
+              <input type="date" value={form.entry_date} onChange={e => setForm({ ...form, entry_date: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-500">Type</label>
+              <select value={form.entry_type} onChange={e => setForm({ ...form, entry_type: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
+                <option value="manual">Manual</option><option value="billing">Billing</option><option value="payment">Payment</option><option value="purchase">Purchase</option><option value="payroll">Payroll</option><option value="depreciation">Depreciation</option><option value="adjustment">Adjustment</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-gray-500">Narration</label>
+              <input value={form.narration} onChange={e => setForm({ ...form, narration: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" placeholder="Description of entry" />
+            </div>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-xs text-gray-500 border-b">
+                <th className="py-1 text-left">Account</th>
+                <th className="py-1 text-right w-32">Debit</th>
+                <th className="py-1 text-right w-32">Credit</th>
+                <th className="py-1 text-left w-28">Cost Centre</th>
+              </tr>
+            </thead>
+            <tbody>
+              {form.lines.map((l, i) => (
+                <tr key={i}>
+                  <td className="py-1"><select value={l.account_id} onChange={e => updateLine(i, "account_id", e.target.value)} className="w-full border rounded px-2 py-1 text-sm">
+                    <option value="">Select account...</option>
+                    {postingAccounts.map((a: any) => <option key={a.id} value={a.id}>{a.account_code} - {a.account_name}</option>)}
+                  </select></td>
+                  <td className="py-1"><input type="number" value={l.debit_amount} onChange={e => updateLine(i, "debit_amount", e.target.value)} className="w-full border rounded px-2 py-1 text-sm text-right" placeholder="0" /></td>
+                  <td className="py-1"><input type="number" value={l.credit_amount} onChange={e => updateLine(i, "credit_amount", e.target.value)} className="w-full border rounded px-2 py-1 text-sm text-right" placeholder="0" /></td>
+                  <td className="py-1"><input value={l.cost_centre} onChange={e => updateLine(i, "cost_centre", e.target.value)} className="w-full border rounded px-2 py-1 text-sm" placeholder="OPD/IPD..." /></td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t font-semibold text-sm">
+                <td className="py-1">Totals</td>
+                <td className="py-1 text-right">{formatINR(totalDr)}</td>
+                <td className="py-1 text-right">{formatINR(totalCr)}</td>
+                <td className="py-1">
+                  {Math.abs(totalDr - totalCr) > 0.01 && <span className="text-red-600 text-xs">Diff: {formatINR(totalDr - totalCr)}</span>}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+          <div className="flex gap-2">
+            <button onClick={addLine} className="text-sm text-primary underline">+ Add Line</button>
+            <button onClick={handleSave} disabled={Math.abs(totalDr - totalCr) > 0.01 || !form.narration} className="ml-auto px-4 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-40">Save Draft</button>
+          </div>
+        </div>
+      )}
+
+      {viewId && detail && (
+        <div className="bg-white border rounded-lg p-4 space-y-3">
+          <div className="flex justify-between">
+            <div>
+              <p className="font-semibold">{detail.entry_number}</p>
+              <p className="text-sm text-gray-500">{formatDate(detail.entry_date)} | {detail.entry_type} | Status: <span className={detail.status === 'posted' ? 'text-green-700' : 'text-amber-600'}>{detail.status}</span></p>
+            </div>
+            <button onClick={() => setViewId(null)} className="text-sm text-gray-400 hover:text-gray-600">Close</button>
+          </div>
+          <p className="text-sm">{detail.narration}</p>
+          <table className="w-full text-sm">
+            <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Account</th><th className="py-1 text-right">Debit</th><th className="py-1 text-right">Credit</th></tr></thead>
+            <tbody>
+              {detail.lines?.map((l: any) => (
+                <tr key={l.id} className="border-b">
+                  <td className="py-1">{l.account_code} - {l.account_name}</td>
+                  <td className="py-1 text-right">{parseFloat(l.debit_amount) > 0 ? formatINR(l.debit_amount) : ""}</td>
+                  <td className="py-1 text-right">{parseFloat(l.credit_amount) > 0 ? formatINR(l.credit_amount) : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr className="font-semibold"><td className="py-1">Total</td><td className="py-1 text-right">{formatINR(detail.total_debit)}</td><td className="py-1 text-right">{formatINR(detail.total_credit)}</td></tr></tfoot>
+          </table>
+          {detail.status === "draft" && <button onClick={() => postJournal(detail.id)} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded">Post Entry</button>}
+        </div>
+      )}
+
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50">
+            <tr className="text-xs text-gray-500 uppercase">
+              <th className="px-3 py-2">Entry No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Narration</th><th className="px-3 py-2 text-right">Debit</th><th className="px-3 py-2 text-right">Credit</th><th className="px-3 py-2">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {journals?.map((j: any) => (
+              <tr key={j.id} className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => { setViewId(j.id); setShowForm(false); }}>
+                <td className="px-3 py-2 font-mono text-xs">{j.entry_number}</td>
+                <td className="px-3 py-2">{formatDate(j.entry_date)}</td>
+                <td className="px-3 py-2 capitalize">{j.entry_type}</td>
+                <td className="px-3 py-2 truncate max-w-xs">{j.narration}</td>
+                <td className="px-3 py-2 text-right">{formatINR(j.total_debit)}</td>
+                <td className="px-3 py-2 text-right">{formatINR(j.total_credit)}</td>
+                <td className="px-3 py-2"><span className={`px-2 py-0.5 text-xs rounded ${j.status === 'posted' ? 'bg-green-100 text-green-700' : j.status === 'reversed' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{j.status}</span></td>
+              </tr>
+            ))}
+            {(!journals || journals.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No journal entries yet</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function ReportsTab() {
+  const [report, setReport] = useState<"pl" | "bs" | "tb" | "cf" | "ar" | "dr" | "dept">("pl");
+  const [dateRange, setDateRange] = useState({ from: "2025-04-01", to: new Date().toISOString().slice(0, 10) });
+  const { data: plData } = useFetch<any>(report === "pl" ? `/api/finance/reports/pl?from_date=${dateRange.from}&to_date=${dateRange.to}` : "", [report, dateRange]);
+  const { data: bsData } = useFetch<any>(report === "bs" ? `/api/finance/reports/balance-sheet?as_at=${dateRange.to}` : "", [report, dateRange]);
+  const { data: tbData } = useFetch<any>(report === "tb" ? `/api/finance/reports/trial-balance?from_date=${dateRange.from}&to_date=${dateRange.to}` : "", [report, dateRange]);
+  const { data: cfData } = useFetch<any>(report === "cf" ? `/api/finance/reports/cash-flow?from_date=${dateRange.from}&to_date=${dateRange.to}` : "", [report, dateRange]);
+  const { data: arData } = useFetch<any>(report === "ar" ? `/api/finance/reports/ar-ageing` : "", [report]);
+  const { data: drData } = useFetch<any[]>(report === "dr" ? `/api/finance/reports/doctor-revenue?from_date=${dateRange.from}&to_date=${dateRange.to}` : "", [report, dateRange]);
+  const { data: deptData } = useFetch<any[]>(report === "dept" ? `/api/finance/reports/dept-revenue?from_date=${dateRange.from}&to_date=${dateRange.to}` : "", [report, dateRange]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 items-center">
+        {(["pl", "bs", "tb", "cf", "ar", "dr", "dept"] as const).map(r => (
+          <button key={r} onClick={() => setReport(r)}
+            className={`px-3 py-1 text-sm rounded ${report === r ? "bg-primary text-white" : "bg-gray-100"}`}>
+            {{ pl: "P&L", bs: "Balance Sheet", tb: "Trial Balance", cf: "Cash Flow", ar: "AR Ageing", dr: "Doctor Revenue", dept: "Dept Revenue" }[r]}
+          </button>
+        ))}
+        <div className="ml-auto flex gap-2">
+          <input type="date" value={dateRange.from} onChange={e => setDateRange({ ...dateRange, from: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+          <input type="date" value={dateRange.to} onChange={e => setDateRange({ ...dateRange, to: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+        </div>
+      </div>
+
+      <div className="bg-white border rounded-lg p-4">
+        {report === "pl" && plData && (
+          <div className="space-y-4">
+            <h3 className="font-bold text-lg">Profit & Loss Statement</h3>
+            <p className="text-sm text-gray-500">{formatDate(dateRange.from)} to {formatDate(dateRange.to)}</p>
+            <div className="space-y-1">
+              <p className="font-semibold text-sm text-green-700 border-b pb-1">REVENUE</p>
+              {plData.income?.filter((r: any) => parseFloat(r.amount) !== 0).map((r: any) => (
+                <div key={r.account_code} className="flex justify-between text-sm pl-4">
+                  <span>{r.account_name}</span><span>{formatINR(r.amount)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between font-bold text-sm border-t pt-1"><span>Total Revenue</span><span>{formatINR(plData.total_income)}</span></div>
+            </div>
+            <div className="space-y-1">
+              <p className="font-semibold text-sm text-red-700 border-b pb-1">EXPENSES</p>
+              {plData.expenses?.filter((r: any) => parseFloat(r.amount) !== 0).map((r: any) => (
+                <div key={r.account_code} className="flex justify-between text-sm pl-4">
+                  <span>{r.account_name}</span><span>{formatINR(r.amount)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between font-bold text-sm border-t pt-1"><span>Total Expenses</span><span>{formatINR(plData.total_expense)}</span></div>
+            </div>
+            <div className="border-t-2 border-double pt-2 space-y-1">
+              <div className="flex justify-between text-sm"><span>EBITDA</span><span className="font-bold">{formatINR(plData.ebitda)}</span></div>
+              <div className="flex justify-between text-sm"><span>Depreciation</span><span>({formatINR(plData.depreciation)})</span></div>
+              <div className="flex justify-between text-sm"><span>EBIT</span><span className="font-bold">{formatINR(plData.ebit)}</span></div>
+              <div className="flex justify-between text-sm"><span>Interest</span><span>({formatINR(plData.interest)})</span></div>
+              <div className="flex justify-between font-bold text-base border-t pt-1"><span>Net Profit / (Loss)</span><span className={plData.net_profit >= 0 ? "text-green-700" : "text-red-700"}>{formatINR(plData.net_profit)}</span></div>
+            </div>
+          </div>
+        )}
+
+        {report === "bs" && bsData && (
+          <div className="space-y-4">
+            <h3 className="font-bold text-lg">Balance Sheet</h3>
+            <p className="text-sm text-gray-500">As at {formatDate(dateRange.to)}</p>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div>
+                <p className="font-semibold text-sm border-b pb-1">ASSETS</p>
+                {bsData.assets?.map((r: any) => <div key={r.account_code} className="flex justify-between text-sm pl-2"><span>{r.account_name}</span><span>{formatINR(r.balance || r.current_balance)}</span></div>)}
+                <div className="flex justify-between font-bold text-sm border-t mt-2 pt-1"><span>Total Assets</span><span>{formatINR(bsData.total_assets)}</span></div>
+              </div>
+              <div>
+                <p className="font-semibold text-sm border-b pb-1">LIABILITIES</p>
+                {bsData.liabilities?.map((r: any) => <div key={r.account_code} className="flex justify-between text-sm pl-2"><span>{r.account_name}</span><span>{formatINR(r.balance || r.current_balance)}</span></div>)}
+                <div className="flex justify-between font-bold text-sm border-t mt-2 pt-1"><span>Total Liabilities</span><span>{formatINR(bsData.total_liabilities)}</span></div>
+                <p className="font-semibold text-sm border-b pb-1 mt-4">EQUITY</p>
+                {bsData.equity?.map((r: any) => <div key={r.account_code} className="flex justify-between text-sm pl-2"><span>{r.account_name}</span><span>{formatINR(r.balance || r.current_balance)}</span></div>)}
+                <div className="flex justify-between font-bold text-sm border-t mt-2 pt-1"><span>Total L + E</span><span>{formatINR(bsData.total_liabilities_equity)}</span></div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {report === "tb" && tbData && (
+          <div>
+            <h3 className="font-bold text-lg mb-2">Trial Balance</h3>
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Code</th><th className="py-1 text-left">Account</th><th className="py-1 text-right">Debit</th><th className="py-1 text-right">Credit</th><th className="py-1 text-right">Net</th></tr></thead>
+              <tbody>
+                {tbData.accounts?.map((a: any) => (
+                  <tr key={a.id} className="border-b"><td className="py-1">{a.account_code}</td><td className="py-1">{a.account_name}</td><td className="py-1 text-right">{formatINR(a.total_debit)}</td><td className="py-1 text-right">{formatINR(a.total_credit)}</td><td className="py-1 text-right font-medium">{formatINR(a.net_balance)}</td></tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="font-bold border-t-2"><td colSpan={2}>Totals</td><td className="text-right">{formatINR(tbData.totals?.total_debit)}</td><td className="text-right">{formatINR(tbData.totals?.total_credit)}</td><td></td></tr></tfoot>
+            </table>
+          </div>
+        )}
+
+        {report === "cf" && cfData && (
+          <div className="space-y-3">
+            <h3 className="font-bold text-lg">Cash Flow Statement</h3>
+            <div className="flex justify-between text-sm"><span>Operating Activities</span><span className="font-medium">{formatINR(cfData.operating)}</span></div>
+            <div className="flex justify-between text-sm"><span>Investing Activities</span><span className="font-medium">{formatINR(cfData.investing)}</span></div>
+            <div className="flex justify-between text-sm"><span>Financing Activities</span><span className="font-medium">{formatINR(cfData.financing)}</span></div>
+            <div className="flex justify-between font-bold border-t pt-2"><span>Net Change in Cash</span><span>{formatINR(cfData.net_change)}</span></div>
+          </div>
+        )}
+
+        {report === "ar" && arData && (
+          <div>
+            <h3 className="font-bold text-lg mb-2">Accounts Receivable Ageing</h3>
+            <div className="grid grid-cols-4 gap-4 mb-4">
+              {Object.entries(arData.summary || {}).map(([b, v]) => <KPICard key={b} title={`${b} days`} value={formatINR(v as number)} />)}
+            </div>
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Bill No.</th><th className="py-1 text-left">Patient</th><th className="py-1 text-right">Total</th><th className="py-1 text-right">Outstanding</th><th className="py-1 text-right">Days</th><th className="py-1">Bucket</th></tr></thead>
+              <tbody>
+                {arData.details?.slice(0, 20).map((r: any) => (
+                  <tr key={r.id} className="border-b"><td className="py-1">{r.bill_number}</td><td className="py-1">{r.patient_name}</td><td className="py-1 text-right">{formatINR(r.total_amount)}</td><td className="py-1 text-right font-medium">{formatINR(r.outstanding)}</td><td className="py-1 text-right">{r.days_outstanding}</td><td className="py-1"><span className={`px-2 py-0.5 text-xs rounded ${r.ageing_bucket === '90+' ? 'bg-red-100 text-red-700' : r.ageing_bucket === '61-90' ? 'bg-orange-100 text-orange-700' : r.ageing_bucket === '31-60' ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>{r.ageing_bucket}</span></td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {report === "dr" && drData && (
+          <div>
+            <h3 className="font-bold text-lg mb-2">Doctor Revenue Report</h3>
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Doctor</th><th className="py-1 text-left">Department</th><th className="py-1 text-right">Bills</th><th className="py-1 text-right">Revenue</th><th className="py-1 text-right">Collected</th></tr></thead>
+              <tbody>
+                {drData.map((r: any) => <tr key={r.id} className="border-b"><td className="py-1">{r.doctor_name}</td><td className="py-1">{r.department}</td><td className="py-1 text-right">{r.bill_count}</td><td className="py-1 text-right">{formatINR(r.total_revenue)}</td><td className="py-1 text-right">{formatINR(r.collected)}</td></tr>)}
+                {drData.length === 0 && <tr><td colSpan={5} className="py-4 text-center text-gray-400">No doctor revenue data</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {report === "dept" && deptData && (
+          <div>
+            <h3 className="font-bold text-lg mb-2">Department Revenue Report</h3>
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Department</th><th className="py-1 text-right">Bills</th><th className="py-1 text-right">Revenue</th><th className="py-1 text-right">Collected</th></tr></thead>
+              <tbody>
+                {deptData.map((r: any) => <tr key={r.department} className="border-b"><td className="py-1">{r.department || "Unassigned"}</td><td className="py-1 text-right">{r.bill_count}</td><td className="py-1 text-right">{formatINR(r.total_revenue)}</td><td className="py-1 text-right">{formatINR(r.collected)}</td></tr>)}
+                {deptData.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-gray-400">No department revenue data</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SuppliersTab() {
+  const { data: suppliers, reload } = useFetch<any[]>("/api/finance/suppliers");
+  const [showForm, setShowForm] = useState(false);
+  const { accessToken } = useAuth();
+  const [form, setForm] = useState({ supplier_name: "", supplier_type: "other", gstin: "", pan: "", contact_person: "", email: "", phone: "", address: "", payment_terms_days: "30", tds_applicable: false, tds_section: "", tds_rate: "0" });
+
+  const handleSave = async () => {
+    const resp = await fetch(`${API}/api/finance/suppliers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ ...form, payment_terms_days: parseInt(form.payment_terms_days), tds_rate: parseFloat(form.tds_rate) }),
+    });
+    if (resp.ok) { setShowForm(false); reload(); }
+    else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save supplier"); } }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Suppliers / Vendors</h2>
+        <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">{showForm ? "Cancel" : "+ Add Supplier"}</button>
+      </div>
+      {showForm && (
+        <div className="bg-white border rounded-lg p-4 grid grid-cols-3 gap-3">
+          <input placeholder="Supplier Name *" value={form.supplier_name} onChange={e => setForm({ ...form, supplier_name: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <select value={form.supplier_type} onChange={e => setForm({ ...form, supplier_type: e.target.value })} className="border rounded px-3 py-1.5 text-sm">
+            <option value="medicine">Medicine</option><option value="consumable">Consumable</option><option value="equipment">Equipment</option><option value="service">Service</option><option value="laundry">Laundry</option><option value="housekeeping">Housekeeping</option><option value="food">Food</option><option value="it">IT</option><option value="maintenance">Maintenance</option><option value="other">Other</option>
+          </select>
+          <input placeholder="GSTIN" value={form.gstin} onChange={e => setForm({ ...form, gstin: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="PAN" value={form.pan} onChange={e => setForm({ ...form, pan: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Contact Person" value={form.contact_person} onChange={e => setForm({ ...form, contact_person: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Phone" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Payment Terms (days)" type="number" value={form.payment_terms_days} onChange={e => setForm({ ...form, payment_terms_days: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <div className="flex items-center gap-2"><input type="checkbox" checked={form.tds_applicable} onChange={e => setForm({ ...form, tds_applicable: e.target.checked })} /><span className="text-sm">TDS Applicable</span></div>
+          <button onClick={handleSave} className="bg-primary text-white rounded px-3 py-1.5 text-sm col-span-3">Save Supplier</button>
+        </div>
+      )}
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Code</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Contact</th><th className="px-3 py-2">Phone</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">TDS</th></tr></thead>
+          <tbody>
+            {suppliers?.map((s: any) => (
+              <tr key={s.id} className="border-b hover:bg-gray-50">
+                <td className="px-3 py-2 font-mono text-xs">{s.supplier_code}</td><td className="px-3 py-2">{s.supplier_name}</td><td className="px-3 py-2 capitalize">{s.supplier_type}</td><td className="px-3 py-2">{s.contact_person}</td><td className="px-3 py-2">{s.phone}</td><td className="px-3 py-2 text-right">{formatINR(s.current_outstanding)}</td><td className="px-3 py-2">{s.tds_applicable ? s.tds_section || "Yes" : "-"}</td>
+              </tr>
+            ))}
+            {(!suppliers || suppliers.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No suppliers added yet</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function PurchaseInvoicesTab() {
+  const { data: invoices } = useFetch<any[]>("/api/finance/purchase-invoices");
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">Purchase Invoices</h2>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Ref</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Inv No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">Status</th></tr></thead>
+          <tbody>
+            {invoices?.map((i: any) => (
+              <tr key={i.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{i.system_reference}</td><td className="px-3 py-2">{i.supplier_name}</td><td className="px-3 py-2">{i.invoice_number}</td><td className="px-3 py-2">{formatDate(i.invoice_date)}</td><td className="px-3 py-2 text-right">{formatINR(i.total_amount)}</td><td className="px-3 py-2 text-right">{formatINR(i.amount_outstanding)}</td><td className="px-3 py-2 capitalize">{i.status}</td></tr>
+            ))}
+            {(!invoices || invoices.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No purchase invoices</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function VendorPaymentsTab() {
+  const { data: payments } = useFetch<any[]>("/api/finance/vendor-payments");
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">Vendor Payments</h2>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Payment No.</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Mode</th><th className="px-3 py-2 text-right">Gross</th><th className="px-3 py-2 text-right">TDS</th><th className="px-3 py-2 text-right">Net</th><th className="px-3 py-2">Status</th></tr></thead>
+          <tbody>
+            {payments?.map((p: any) => (
+              <tr key={p.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{p.payment_number}</td><td className="px-3 py-2">{p.supplier_name}</td><td className="px-3 py-2">{formatDate(p.payment_date)}</td><td className="px-3 py-2 uppercase">{p.payment_mode}</td><td className="px-3 py-2 text-right">{formatINR(p.gross_amount)}</td><td className="px-3 py-2 text-right">{formatINR(p.tds_amount)}</td><td className="px-3 py-2 text-right">{formatINR(p.net_amount)}</td><td className="px-3 py-2 capitalize">{p.status}</td></tr>
+            ))}
+            {(!payments || payments.length === 0) && <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No vendor payments</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function PayrollTab() {
+  const { data: runs, reload } = useFetch<any[]>("/api/finance/payroll/summary");
+  const { accessToken } = useAuth();
+  const [showForm, setShowForm] = useState(false);
+  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+
+  const initRun = async () => {
+    const r = await fetch(`${API}/api/finance/payroll/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ payroll_month: month }),
+    });
+    if (r.ok) { setShowForm(false); reload(); }
+  };
+
+  const calcRun = async (id: number) => {
+    await fetch(`${API}/api/finance/payroll/run/${id}/calculate`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    reload();
+  };
+
+  const approveRun = async (id: number) => {
+    await fetch(`${API}/api/finance/payroll/run/${id}/approve`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    reload();
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Payroll Management</h2>
+        <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">{showForm ? "Cancel" : "+ New Payroll Run"}</button>
+      </div>
+      {showForm && (
+        <div className="bg-white border rounded-lg p-4 flex gap-3 items-end">
+          <div><label className="text-xs text-gray-500">Month</label><input type="month" value={month} onChange={e => setMonth(e.target.value)} className="w-full border rounded px-3 py-1.5 text-sm" /></div>
+          <button onClick={initRun} className="px-4 py-1.5 text-sm bg-primary text-white rounded">Create Run</button>
+        </div>
+      )}
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Month</th><th className="px-3 py-2">Employees</th><th className="px-3 py-2 text-right">Gross</th><th className="px-3 py-2 text-right">Deductions</th><th className="px-3 py-2 text-right">Net Salary</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Actions</th></tr></thead>
+          <tbody>
+            {runs?.map((r: any) => (
+              <tr key={r.id} className="border-b">
+                <td className="px-3 py-2">{r.payroll_month}</td><td className="px-3 py-2">{r.employee_count}</td><td className="px-3 py-2 text-right">{formatINR(r.total_gross_salary)}</td><td className="px-3 py-2 text-right">{formatINR(r.total_deductions)}</td><td className="px-3 py-2 text-right font-medium">{formatINR(r.total_net_salary)}</td>
+                <td className="px-3 py-2"><span className={`px-2 py-0.5 text-xs rounded ${r.status === 'processed' ? 'bg-green-100 text-green-700' : r.status === 'approved' ? 'bg-blue-100 text-blue-700' : r.status === 'calculated' ? 'bg-amber-100 text-amber-700' : 'bg-gray-100'}`}>{r.status}</span></td>
+                <td className="px-3 py-2 flex gap-1">
+                  {r.status === "draft" && <button onClick={() => calcRun(r.id)} className="text-xs text-primary underline">Calculate</button>}
+                  {r.status === "calculated" && <button onClick={() => approveRun(r.id)} className="text-xs text-green-600 underline">Approve</button>}
+                </td>
+              </tr>
+            ))}
+            {(!runs || runs.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No payroll runs</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function GstTab() {
+  const { data: gstr3b } = useFetch<any>("/api/finance/gst/gstr3b");
+  const { data: itc } = useFetch<any[]>("/api/finance/gst/itc-summary");
+
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">GST Management</h2>
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">GSTR-3B Summary</h3>
+          {gstr3b ? (
+            <div className="space-y-3">
+              <div><p className="text-xs text-gray-500">Output Tax (Sales)</p>
+                <div className="flex justify-between text-sm"><span>CGST</span><span>{formatINR(gstr3b.output_tax.cgst)}</span></div>
+                <div className="flex justify-between text-sm"><span>SGST</span><span>{formatINR(gstr3b.output_tax.sgst)}</span></div>
+                <div className="flex justify-between text-sm"><span>IGST</span><span>{formatINR(gstr3b.output_tax.igst)}</span></div>
+              </div>
+              <div><p className="text-xs text-gray-500">Input Tax Credit</p>
+                <div className="flex justify-between text-sm"><span>CGST</span><span>{formatINR(gstr3b.input_tax.cgst)}</span></div>
+                <div className="flex justify-between text-sm"><span>SGST</span><span>{formatINR(gstr3b.input_tax.sgst)}</span></div>
+                <div className="flex justify-between text-sm"><span>IGST</span><span>{formatINR(gstr3b.input_tax.igst)}</span></div>
+              </div>
+              <div className="border-t pt-2"><p className="text-xs text-gray-500 font-semibold">Net Payable</p>
+                <div className="flex justify-between text-sm font-bold"><span>CGST</span><span>{formatINR(gstr3b.net_payable.cgst)}</span></div>
+                <div className="flex justify-between text-sm font-bold"><span>SGST</span><span>{formatINR(gstr3b.net_payable.sgst)}</span></div>
+                <div className="flex justify-between text-sm font-bold"><span>IGST</span><span>{formatINR(gstr3b.net_payable.igst)}</span></div>
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">No GST data</p>}
+        </div>
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">ITC Summary</h3>
+          {itc && itc.length > 0 ? (
+            <div className="space-y-2">
+              {itc.map((r: any, i: number) => (
+                <div key={i} className="flex justify-between text-sm"><span>{r.itc_eligible ? (r.itc_claimed ? "ITC Claimed" : "ITC Eligible") : "Not Eligible"}</span><span>{formatINR(r.total_tax)} ({r.count} txns)</span></div>
+              ))}
+            </div>
+          ) : <p className="text-sm text-gray-400">No ITC data</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TdsTab() {
+  const { data: liability } = useFetch<any[]>("/api/finance/tds/liability?financial_year=2026-2027");
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">TDS Management</h2>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Section</th><th className="px-3 py-2">Quarter</th><th className="px-3 py-2 text-right">Deductions</th><th className="px-3 py-2 text-right">Total TDS</th><th className="px-3 py-2 text-right">Paid</th><th className="px-3 py-2 text-right">Pending</th></tr></thead>
+          <tbody>
+            {liability?.map((r: any, i: number) => {
+              const pending = parseFloat(r.total_tds) - parseFloat(r.paid_amount || 0);
+              return (
+                <tr key={i} className="border-b"><td className="px-3 py-2">{r.tds_section}</td><td className="px-3 py-2">{r.quarter}</td><td className="px-3 py-2 text-right">{r.deduction_count}</td><td className="px-3 py-2 text-right">{formatINR(r.total_tds)}</td><td className="px-3 py-2 text-right">{formatINR(r.paid_amount)}</td><td className="px-3 py-2 text-right font-medium">{formatINR(pending)}</td></tr>
+              );
+            })}
+            {(!liability || liability.length === 0) && <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">No TDS transactions</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function AssetsTab() {
+  const { data: assets, reload } = useFetch<any[]>("/api/finance/assets");
+  const { accessToken } = useAuth();
+
+  const runDep = async () => {
+    const r = await fetch(`${API}/api/finance/assets/depreciation/run`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (r.ok) { const d = await r.json(); alert(`Depreciation processed for ${d.assets_processed} assets. Total: Rs. ${Math.round(d.total_depreciation).toLocaleString("en-IN")}`); reload(); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Fixed Assets Register</h2>
+        <button onClick={runDep} className="px-3 py-1.5 text-sm bg-amber-600 text-white rounded">Run Depreciation</button>
+      </div>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Asset No.</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Category</th><th className="px-3 py-2">Dept</th><th className="px-3 py-2 text-right">Cost</th><th className="px-3 py-2 text-right">Acc. Dep.</th><th className="px-3 py-2 text-right">NBV</th><th className="px-3 py-2">Method</th><th className="px-3 py-2">Status</th></tr></thead>
+          <tbody>
+            {assets?.map((a: any) => (
+              <tr key={a.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{a.asset_number}</td><td className="px-3 py-2">{a.asset_name}</td><td className="px-3 py-2 capitalize">{a.asset_category?.replace(/_/g, " ")}</td><td className="px-3 py-2">{a.department_name || "-"}</td><td className="px-3 py-2 text-right">{formatINR(a.purchase_cost)}</td><td className="px-3 py-2 text-right">{formatINR(a.accumulated_depreciation)}</td><td className="px-3 py-2 text-right font-medium">{formatINR(a.net_book_value)}</td><td className="px-3 py-2 uppercase">{a.depreciation_method}</td><td className="px-3 py-2 capitalize">{a.status}</td></tr>
+            ))}
+            {(!assets || assets.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No fixed assets registered</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function BudgetTab() {
+  const { data: budgets } = useFetch<any[]>("/api/finance/budget?financial_year=2026-2027");
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">Budget (FY 2026-2027)</h2>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Account</th><th className="px-3 py-2">Department</th><th className="px-3 py-2">Type</th><th className="px-3 py-2 text-right">Annual</th><th className="px-3 py-2 text-right">Q1</th><th className="px-3 py-2 text-right">Q2</th><th className="px-3 py-2 text-right">Q3</th><th className="px-3 py-2 text-right">Q4</th><th className="px-3 py-2">Status</th></tr></thead>
+          <tbody>
+            {budgets?.map((b: any) => (
+              <tr key={b.id} className="border-b"><td className="px-3 py-2">{b.account_name || b.account_code}</td><td className="px-3 py-2">{b.department_name || "All"}</td><td className="px-3 py-2 capitalize">{b.budget_type}</td><td className="px-3 py-2 text-right font-medium">{formatINR(b.annual_budget)}</td><td className="px-3 py-2 text-right">{formatINR(b.q1_budget)}</td><td className="px-3 py-2 text-right">{formatINR(b.q2_budget)}</td><td className="px-3 py-2 text-right">{formatINR(b.q3_budget)}</td><td className="px-3 py-2 text-right">{formatINR(b.q4_budget)}</td><td className="px-3 py-2 capitalize">{b.status}</td></tr>
+            ))}
+            {(!budgets || budgets.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No budgets created for this FY</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function BankReconTab() {
+  const { data: history } = useFetch<any[]>("/api/finance/bank-recon/history");
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">Bank Reconciliation</h2>
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Bank Account</th><th className="px-3 py-2">Recon Date</th><th className="px-3 py-2 text-right">Bank Balance</th><th className="px-3 py-2 text-right">System Balance</th><th className="px-3 py-2 text-right">Difference</th><th className="px-3 py-2">Status</th></tr></thead>
+          <tbody>
+            {history?.map((h: any) => (
+              <tr key={h.id} className="border-b"><td className="px-3 py-2">{h.bank_name}</td><td className="px-3 py-2">{formatDate(h.reconciliation_date)}</td><td className="px-3 py-2 text-right">{formatINR(h.bank_closing_balance)}</td><td className="px-3 py-2 text-right">{formatINR(h.system_closing_balance)}</td><td className="px-3 py-2 text-right font-medium">{formatINR(h.difference)}</td><td className="px-3 py-2 capitalize">{h.status}</td></tr>
+            ))}
+            {(!history || history.length === 0) && <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">No reconciliations completed</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function CorporateTab() {
+  const { data: corps, reload } = useFetch<any[]>("/api/finance/corporate");
+  const { data: outstanding } = useFetch<any[]>("/api/finance/corporate/outstanding");
+  const [showForm, setShowForm] = useState(false);
+  const { accessToken } = useAuth();
+  const [form, setForm] = useState({ company_name: "", gstin: "", pan: "", hr_contact_name: "", hr_contact_email: "", hr_contact_phone: "", credit_limit: "0", credit_days: "30", discount_percent: "0" });
+
+  const handleSave = async () => {
+    const resp = await fetch(`${API}/api/finance/corporate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ ...form, credit_limit: parseFloat(form.credit_limit), credit_days: parseInt(form.credit_days), discount_percent: parseFloat(form.discount_percent) }),
+    });
+    if (resp.ok) { setShowForm(false); reload(); }
+    else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save corporate client"); } }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Corporate Clients</h2>
+        <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">{showForm ? "Cancel" : "+ Add Corporate"}</button>
+      </div>
+      {showForm && (
+        <div className="bg-white border rounded-lg p-4 grid grid-cols-3 gap-3">
+          <input placeholder="Company Name *" value={form.company_name} onChange={e => setForm({ ...form, company_name: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="GSTIN" value={form.gstin} onChange={e => setForm({ ...form, gstin: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="PAN" value={form.pan} onChange={e => setForm({ ...form, pan: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="HR Contact" value={form.hr_contact_name} onChange={e => setForm({ ...form, hr_contact_name: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="HR Email" value={form.hr_contact_email} onChange={e => setForm({ ...form, hr_contact_email: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="HR Phone" value={form.hr_contact_phone} onChange={e => setForm({ ...form, hr_contact_phone: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Credit Limit" type="number" value={form.credit_limit} onChange={e => setForm({ ...form, credit_limit: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Credit Days" type="number" value={form.credit_days} onChange={e => setForm({ ...form, credit_days: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <input placeholder="Discount %" type="number" value={form.discount_percent} onChange={e => setForm({ ...form, discount_percent: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
+          <button onClick={handleSave} className="bg-primary text-white rounded px-3 py-1.5 text-sm col-span-3">Save</button>
+        </div>
+      )}
+      {outstanding && outstanding.length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {outstanding.map((o: any) => <KPICard key={o.id} title={o.company_name} value={formatINR(o.total_outstanding)} sub={`${o.invoice_count} invoices`} />)}
+        </div>
+      )}
+      <div className="bg-white border rounded-lg overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Code</th><th className="px-3 py-2">Company</th><th className="px-3 py-2">GSTIN</th><th className="px-3 py-2">HR Contact</th><th className="px-3 py-2 text-right">Credit Limit</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">Active</th></tr></thead>
+          <tbody>
+            {corps?.map((c: any) => (
+              <tr key={c.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{c.company_code}</td><td className="px-3 py-2">{c.company_name}</td><td className="px-3 py-2">{c.gstin || "-"}</td><td className="px-3 py-2">{c.hr_contact_name}</td><td className="px-3 py-2 text-right">{formatINR(c.credit_limit)}</td><td className="px-3 py-2 text-right">{formatINR(c.current_outstanding)}</td><td className="px-3 py-2">{c.is_active ? "Yes" : "No"}</td></tr>
+            ))}
+            {(!corps || corps.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No corporate clients</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function AiInsightsTab() {
+  const { data: arRisk } = useFetch<any>("/api/finance/ai/ar-risk");
+  const { data: cashFlow } = useFetch<any>("/api/finance/ai/cash-flow-forecast");
+  const { data: budgetAdv } = useFetch<any>("/api/finance/ai/budget-advisory");
+  const { accessToken } = useAuth();
+
+  const [forecastLoading, setForecastLoading] = useState(false);
+  const [forecastData, setForecastData] = useState<any>(null);
+
+  const loadForecast = useCallback(async () => {
+    setForecastLoading(true);
+    try {
+      const r = await fetch(`${API}/api/finance/ai/revenue-forecast`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({}),
+      });
+      if (r.ok) setForecastData(await r.json());
+    } catch (e) {}
+    setForecastLoading(false);
+  }, [accessToken]);
+
+  useEffect(() => { loadForecast(); }, [loadForecast]);
+
+  return (
+    <div className="space-y-6">
+      <h2 className="font-semibold">AI-Powered Financial Insights</h2>
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">Revenue Forecast (30 days)</h3>
+          {forecastData ? (
+            <div className="space-y-2">
+              <div className="flex justify-between text-sm"><span>Avg Daily Revenue</span><span className="font-bold">{formatINR(forecastData.avg_daily_revenue)}</span></div>
+              <div className="flex justify-between text-sm"><span>30-Day Forecast</span><span className="font-bold">{formatINR(forecastData.forecast_30_days)}</span></div>
+              <div className="flex justify-between text-sm text-gray-500"><span>Range</span><span>{formatINR(forecastData.forecast_range?.lower)} - {formatINR(forecastData.forecast_range?.upper)}</span></div>
+              <div className="flex justify-between text-sm text-gray-500"><span>Confidence</span><span>{Math.round((forecastData.confidence || 0) * 100)}%</span></div>
+              <div className="mt-2 pt-2 border-t">
+                {forecastData.insights?.map((i: string, idx: number) => <p key={idx} className="text-xs text-gray-600">{i}</p>)}
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">{forecastLoading ? "Generating forecast..." : "No forecast available"}</p>}
+        </div>
+
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">AR Risk Analysis</h3>
+          {arRisk ? (
+            <div className="space-y-2">
+              <div className="flex justify-between text-sm"><span>Total at Risk</span><span className="font-bold text-red-600">{formatINR(arRisk.total_at_risk)}</span></div>
+              <div className="flex justify-between text-sm"><span>High Risk Bills</span><span>{arRisk.high_risk_bills?.length || 0}</span></div>
+              <div className="mt-2 pt-2 border-t">
+                {arRisk.insights?.map((i: string, idx: number) => <p key={idx} className="text-xs text-gray-600">{i}</p>)}
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">Loading...</p>}
+        </div>
+
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">Cash Flow Forecast</h3>
+          {cashFlow ? (
+            <div className="space-y-2">
+              <div className="flex justify-between text-sm"><span>Current Cash</span><span className="font-bold">{formatINR(cashFlow.current_cash_position)}</span></div>
+              <div className="flex justify-between text-sm"><span>Avg Daily Inflow</span><span>{formatINR(cashFlow.avg_daily_inflow)}</span></div>
+              <div className="flex justify-between text-sm"><span>Stress Points</span><span>{cashFlow.stress_points?.length || 0} days</span></div>
+              <div className="mt-2 pt-2 border-t">
+                {cashFlow.insights?.map((i: string, idx: number) => <p key={idx} className="text-xs text-gray-600">{i}</p>)}
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">Loading...</p>}
+        </div>
+
+        <div className="bg-white border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-3">Budget Advisory</h3>
+          {budgetAdv ? (
+            <div className="space-y-2">
+              <div className="flex justify-between text-sm"><span>Over-Budget Items</span><span className={budgetAdv.over_budget_count > 0 ? "font-bold text-red-600" : ""}>{budgetAdv.over_budget_count}</span></div>
+              <div className="mt-2 pt-2 border-t">
+                {budgetAdv.insights?.map((i: string, idx: number) => <p key={idx} className="text-xs text-gray-600">{i}</p>)}
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-400">Loading...</p>}
+        </div>
+      </div>
+    </div>
+  );
+}

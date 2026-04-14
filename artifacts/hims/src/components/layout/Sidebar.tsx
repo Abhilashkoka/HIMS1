@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Calendar,
   GitBranch,
+  Landmark,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
@@ -70,6 +71,7 @@ const MODULE_MAP: Record<string, string> = {
   "/pharmacy": "pharmacy",
   "/tpa-insurance": "tpa_master",
   "/billing": "billing",
+  "/finance": "billing",
   "/financial-reports": "billing",
   "/blood-bank": "blood_bank",
   "/fleet": "fleet",
@@ -100,6 +102,7 @@ const navigation = [
   { name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
   { name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
   { name: "Billing", href: "/billing", icon: CreditCard },
+  { name: "Finance", href: "/finance", icon: Landmark },
   { name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
