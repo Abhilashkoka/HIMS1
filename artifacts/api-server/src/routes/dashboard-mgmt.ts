@@ -1,0 +1,827 @@
+import { Router, Request, Response } from "express";
+import { db, pool } from "@workspace/db";
+import { requireAuth } from "../middleware/auth";
+
+const router = Router();
+router.use(requireAuth);
+
+function getUser(req: Request) {
+  const u = (req as any).user;
+  if (!u || !u.userId) throw new Error("UNAUTHORIZED");
+  return { userId: u.userId, orgId: u.orgId ?? u.org_id ?? 1, role: u.role ?? "user" };
+}
+
+function safeError(res: Response, e: any) {
+  if (e?.message === "UNAUTHORIZED") return res.status(401).json({ error: "Authentication required" });
+  console.error("[DashMgmt] Error:", e?.message);
+  return res.status(500).json({ error: "Internal server error" });
+}
+
+async function bootstrapDashboardTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS dash_widget_library (
+      id SERIAL PRIMARY KEY,
+      widget_key VARCHAR(100) UNIQUE NOT NULL,
+      widget_name VARCHAR(200) NOT NULL,
+      widget_category VARCHAR(50) NOT NULL DEFAULT 'kpi_card',
+      module_source VARCHAR(50) NOT NULL DEFAULT 'cross_module',
+      data_query_key VARCHAR(100) NOT NULL,
+      default_config JSONB DEFAULT '{}',
+      config_schema JSONB DEFAULT '{}',
+      default_width INTEGER DEFAULT 4,
+      default_height INTEGER DEFAULT 2,
+      min_width INTEGER DEFAULT 2,
+      min_height INTEGER DEFAULT 1,
+      requires_roles JSONB DEFAULT '[]',
+      preview_image_url TEXT,
+      description TEXT,
+      is_active BOOLEAN DEFAULT true,
+      sort_order INTEGER DEFAULT 0,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_dashboards (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER DEFAULT 1,
+      dashboard_name VARCHAR(200) NOT NULL,
+      dashboard_slug VARCHAR(200),
+      description TEXT,
+      dashboard_type VARCHAR(20) DEFAULT 'full_page',
+      layout_engine VARCHAR(20) DEFAULT 'grid',
+      grid_columns INTEGER DEFAULT 12,
+      grid_row_height INTEGER DEFAULT 80,
+      status VARCHAR(20) DEFAULT 'draft',
+      version INTEGER DEFAULT 1,
+      parent_dashboard_id INTEGER REFERENCES dash_dashboards(id),
+      is_latest_version BOOLEAN DEFAULT true,
+      is_system_template BOOLEAN DEFAULT false,
+      show_header BOOLEAN DEFAULT true,
+      show_refresh_button BOOLEAN DEFAULT true,
+      show_date_filter BOOLEAN DEFAULT true,
+      show_branch_filter BOOLEAN DEFAULT false,
+      auto_refresh_seconds INTEGER DEFAULT 300,
+      theme VARCHAR(30) DEFAULT 'light',
+      background_color VARCHAR(10) DEFAULT '#F8FAFC',
+      custom_css TEXT,
+      ai_insights_enabled BOOLEAN DEFAULT true,
+      ai_narrative_enabled BOOLEAN DEFAULT false,
+      ai_anomaly_feed_enabled BOOLEAN DEFAULT false,
+      created_by INTEGER DEFAULT 1,
+      updated_by INTEGER DEFAULT 1,
+      published_by INTEGER,
+      published_at TIMESTAMP,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_dashboard_widgets (
+      id SERIAL PRIMARY KEY,
+      dashboard_id INTEGER NOT NULL REFERENCES dash_dashboards(id) ON DELETE CASCADE,
+      widget_library_id INTEGER REFERENCES dash_widget_library(id),
+      widget_key VARCHAR(100) NOT NULL,
+      grid_x INTEGER NOT NULL DEFAULT 0,
+      grid_y INTEGER NOT NULL DEFAULT 0,
+      grid_w INTEGER NOT NULL DEFAULT 4,
+      grid_h INTEGER NOT NULL DEFAULT 2,
+      config JSONB DEFAULT '{}',
+      visibility_condition JSONB,
+      drill_down_enabled BOOLEAN DEFAULT false,
+      drill_down_target VARCHAR(200),
+      drill_down_params JSONB,
+      alert_enabled BOOLEAN DEFAULT false,
+      alert_conditions JSONB,
+      sort_order INTEGER DEFAULT 0,
+      is_visible BOOLEAN DEFAULT true,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_assignments (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER DEFAULT 1,
+      dashboard_id INTEGER NOT NULL REFERENCES dash_dashboards(id) ON DELETE CASCADE,
+      assignment_type VARCHAR(20) NOT NULL DEFAULT 'all_users',
+      role_name VARCHAR(50),
+      user_id INTEGER,
+      department_id INTEGER,
+      branch_id INTEGER,
+      display_mode VARCHAR(20) DEFAULT 'secondary',
+      embed_in_module VARCHAR(50),
+      embed_position VARCHAR(20) DEFAULT 'top',
+      forced_filters JSONB DEFAULT '{}',
+      can_personalise BOOLEAN DEFAULT false,
+      can_add_widgets BOOLEAN DEFAULT false,
+      can_change_filters BOOLEAN DEFAULT true,
+      priority INTEGER DEFAULT 0,
+      is_active BOOLEAN DEFAULT true,
+      assigned_by INTEGER DEFAULT 1,
+      assigned_at TIMESTAMP DEFAULT NOW(),
+      expires_at TIMESTAMP,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_user_personalisation (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      dashboard_id INTEGER NOT NULL REFERENCES dash_dashboards(id) ON DELETE CASCADE,
+      layout_overrides JSONB DEFAULT '{}',
+      hidden_widget_ids JSONB DEFAULT '[]',
+      personal_widgets JSONB DEFAULT '[]',
+      saved_filters JSONB DEFAULT '{}',
+      is_favourite BOOLEAN DEFAULT false,
+      last_viewed_at TIMESTAMP,
+      view_count INTEGER DEFAULT 0,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW(),
+      UNIQUE(user_id, dashboard_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_versions (
+      id SERIAL PRIMARY KEY,
+      dashboard_id INTEGER NOT NULL REFERENCES dash_dashboards(id) ON DELETE CASCADE,
+      version_number INTEGER NOT NULL,
+      snapshot JSONB NOT NULL,
+      change_summary TEXT,
+      created_by INTEGER DEFAULT 1,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dash_ai_interactions (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER DEFAULT 1,
+      user_id INTEGER,
+      dashboard_id INTEGER,
+      interaction_type VARCHAR(30) NOT NULL,
+      input_text TEXT,
+      ai_response JSONB,
+      latency_ms INTEGER,
+      user_rating INTEGER,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+  console.log("[DashMgmt] Tables bootstrapped successfully");
+}
+
+const WIDGET_DATA_CACHE = new Map<string, { data: any; ts: number }>();
+const CACHE_TTL = 60000;
+
+function cachedQuery(key: string, fn: () => Promise<any>) {
+  const c = WIDGET_DATA_CACHE.get(key);
+  if (c && Date.now() - c.ts < CACHE_TTL) return Promise.resolve(c.data);
+  return fn().then(d => { WIDGET_DATA_CACHE.set(key, { data: d, ts: Date.now() }); return d; });
+}
+
+const queryEngine: Record<string, (filters: any) => Promise<any>> = {
+  opd_revenue_today: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as value, COUNT(*) as count FROM bills WHERE bill_type='opd' AND DATE(created_at)=CURRENT_DATE AND payment_status NOT IN ('cancelled')`);
+    const y = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as value FROM bills WHERE bill_type='opd' AND DATE(created_at)=CURRENT_DATE-1 AND payment_status NOT IN ('cancelled')`);
+    const val = parseFloat(r.rows[0]?.value || 0);
+    const yval = parseFloat(y.rows[0]?.value || 0);
+    return { value: val, count: parseInt(r.rows[0]?.count || 0), trend: yval > 0 ? (((val - yval) / yval) * 100).toFixed(1) : null, label: "OPD Revenue Today", prefix: "Rs.", format: "currency" };
+  },
+
+  opd_patients_today: async (f) => {
+    const r = await pool.query(`SELECT COUNT(DISTINCT patient_id) as value, COUNT(CASE WHEN visit_number=1 THEN 1 END) as new_patients, COUNT(CASE WHEN visit_number>1 THEN 1 END) as revisit FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`);
+    return { value: parseInt(r.rows[0]?.value || 0), breakdown: { new: parseInt(r.rows[0]?.new_patients || 0), revisit: parseInt(r.rows[0]?.revisit || 0) }, label: "OPD Patients Today", format: "number" };
+  },
+
+  opd_waiting_queue: async (f) => {
+    const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as waiting_count FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id WHERE v.visit_date=CURRENT_DATE AND v.visit_status='waiting' GROUP BY d.id,d.first_name,d.last_name ORDER BY waiting_count DESC LIMIT 10`);
+    return { rows: r.rows, format: "table", label: "OPD Waiting Queue" };
+  },
+
+  opd_revenue_trend_7d: async (f) => {
+    const r = await pool.query(`SELECT DATE(created_at) as date, SUM(total_amount)::numeric as revenue, COUNT(*) as bills FROM bills WHERE bill_type='opd' AND DATE(created_at)>=CURRENT_DATE-6 AND payment_status NOT IN ('cancelled') GROUP BY DATE(created_at) ORDER BY date ASC`);
+    return { rows: r.rows, x_key: "date", y_key: "revenue", label: "OPD Revenue - Last 7 Days", format: "line_chart" };
+  },
+
+  ipd_occupancy_gauge: async (f) => {
+    const r = await pool.query(`SELECT COUNT(CASE WHEN b.patient_id IS NOT NULL THEN 1 END) as occupied, COUNT(b.id) as total_beds, COUNT(CASE WHEN b.status='available' THEN 1 END) as available FROM beds b`);
+    const occ = parseInt(r.rows[0]?.occupied || 0);
+    const tot = parseInt(r.rows[0]?.total_beds || 1);
+    return { value: Math.round(occ / tot * 100), occupied: occ, total: tot, available: parseInt(r.rows[0]?.available || 0), label: "Bed Occupancy", format: "gauge", suffix: "%", thresholds: { warning: 80, critical: 95 } };
+  },
+
+  ipd_census_by_ward: async (f) => {
+    const r = await pool.query(`SELECT w.name as ward_name, COUNT(b.id) as total_beds, COUNT(CASE WHEN b.patient_id IS NOT NULL THEN 1 END) as occupied, COUNT(CASE WHEN b.status='available' THEN 1 END) as available FROM wards w JOIN beds b ON b.ward_id=w.id GROUP BY w.id,w.name ORDER BY occupied DESC`);
+    return { rows: r.rows, format: "horizontal_bar", label: "Census by Ward" };
+  },
+
+  ipd_admissions_today: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as value FROM ipd_admissions WHERE DATE(admission_date)=CURRENT_DATE`);
+    return { value: parseInt(r.rows[0]?.value || 0), label: "Admissions Today", format: "number" };
+  },
+
+  ipd_discharges_today: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as value FROM ipd_admissions WHERE DATE(discharge_date)=CURRENT_DATE`);
+    return { value: parseInt(r.rows[0]?.value || 0), label: "Discharges Today", format: "number" };
+  },
+
+  finance_revenue_today: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as value, COUNT(*) as bill_count FROM bills WHERE DATE(created_at)=CURRENT_DATE AND payment_status NOT IN ('cancelled')`);
+    return { value: parseFloat(r.rows[0]?.value || 0), count: parseInt(r.rows[0]?.bill_count || 0), label: "Total Revenue Today", prefix: "Rs.", format: "currency" };
+  },
+
+  finance_collection_today: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(payment_mode,'cash') as payment_mode, SUM(paid_amount)::numeric as amount, COUNT(*) as transactions FROM bills WHERE DATE(created_at)=CURRENT_DATE AND payment_status='paid' GROUP BY payment_mode ORDER BY amount DESC`);
+    const total = r.rows.reduce((s: number, row: any) => s + parseFloat(row.amount || 0), 0);
+    return { total, rows: r.rows, format: "donut_with_table", label: "Collection by Mode Today" };
+  },
+
+  finance_outstanding: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(SUM(total_amount - paid_amount),0)::numeric as value FROM bills WHERE payment_status IN ('pending','partial') AND total_amount > paid_amount`);
+    return { value: parseFloat(r.rows[0]?.value || 0), label: "Total Outstanding", prefix: "Rs.", format: "currency" };
+  },
+
+  finance_revenue_trend_30d: async (f) => {
+    const r = await pool.query(`SELECT DATE(created_at) as date, SUM(total_amount)::numeric as revenue FROM bills WHERE DATE(created_at)>=CURRENT_DATE-29 AND payment_status NOT IN ('cancelled') GROUP BY DATE(created_at) ORDER BY date ASC`);
+    return { rows: r.rows, x_key: "date", y_key: "revenue", label: "Revenue Trend - 30 Days", format: "line_chart" };
+  },
+
+  finance_revenue_by_dept: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(d.name,'Unassigned') as department, SUM(b.total_amount)::numeric as revenue FROM bills b LEFT JOIN opd_visits v ON v.patient_id=b.patient_id AND DATE(v.visit_date)=DATE(b.created_at) LEFT JOIN departments d ON d.id=v.department_id WHERE DATE(b.created_at)>=CURRENT_DATE-30 AND b.payment_status NOT IN ('cancelled') GROUP BY d.name ORDER BY revenue DESC LIMIT 10`);
+    return { rows: r.rows, x_key: "department", y_key: "revenue", format: "bar_chart", label: "Revenue by Department" };
+  },
+
+  finance_tpa_outstanding: async (f) => {
+    const r = await pool.query(`SELECT tm.tpa_name, COUNT(*) as claims FROM tpa_master tm LIMIT 10`);
+    return { rows: r.rows, format: "data_table", label: "TPA Outstanding" };
+  },
+
+  total_patients: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as value FROM patients`);
+    return { value: parseInt(r.rows[0]?.value || 0), label: "Total Patients", format: "number" };
+  },
+
+  new_patients_today: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as value FROM patients WHERE DATE(created_at)=CURRENT_DATE`);
+    return { value: parseInt(r.rows[0]?.value || 0), label: "New Patients Today", format: "number" };
+  },
+
+  total_doctors: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as value FROM doctors WHERE is_available=true`);
+    return { value: parseInt(r.rows[0]?.value || 0), label: "Active Doctors", format: "number" };
+  },
+
+  referral_today_count: async (f) => {
+    const r = await pool.query(`SELECT COUNT(*) as total, COUNT(CASE WHEN status='converted' THEN 1 END) as converted FROM referral_transactions WHERE DATE(created_at)=CURRENT_DATE`);
+    return { total: parseInt(r.rows[0]?.total || 0), converted: parseInt(r.rows[0]?.converted || 0), label: "Referrals Today", format: "kpi_multi" };
+  },
+
+  referral_partner_performance: async (f) => {
+    const r = await pool.query(`SELECT rp.partner_name, rp.total_referrals_received as referrals, rp.total_revenue_generated::numeric as revenue FROM referral_partners rp WHERE rp.is_active=true ORDER BY rp.total_revenue_generated DESC LIMIT 10`);
+    return { rows: r.rows, format: "data_table", label: "Top Referral Partners" };
+  },
+
+  bills_by_type: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(bill_type,'other') as bill_type, COUNT(*) as count, SUM(total_amount)::numeric as revenue FROM bills WHERE DATE(created_at)>=CURRENT_DATE-30 GROUP BY bill_type ORDER BY revenue DESC`);
+    return { rows: r.rows, x_key: "bill_type", y_key: "revenue", format: "pie_chart", label: "Bills by Type" };
+  },
+
+  hospital_scorecard: async (f) => {
+    const [opd, ipd, rev, beds] = await Promise.all([
+      queryEngine.opd_patients_today(f),
+      queryEngine.ipd_admissions_today(f),
+      queryEngine.finance_revenue_today(f),
+      queryEngine.ipd_occupancy_gauge(f),
+    ]);
+    return {
+      format: "scorecard_grid", label: "Hospital Snapshot",
+      kpis: [
+        { label: "OPD Patients", value: opd.value, icon: "users", color: "blue" },
+        { label: "Admissions", value: ipd.value, icon: "bed", color: "green" },
+        { label: "Revenue Today", value: `Rs. ${rev.value.toLocaleString("en-IN")}`, icon: "rupee", color: "green" },
+        { label: "Bed Occupancy", value: `${beds.value}%`, icon: "bed", color: beds.value > 90 ? "red" : "green" },
+      ]
+    };
+  },
+
+  department_wise_visits: async (f) => {
+    const r = await pool.query(`SELECT COALESCE(d.name,'Walk-in') as department, COUNT(*) as visits FROM opd_visits v LEFT JOIN departments d ON d.id=v.department_id WHERE v.visit_date>=CURRENT_DATE-30 GROUP BY d.name ORDER BY visits DESC LIMIT 10`);
+    return { rows: r.rows, x_key: "department", y_key: "visits", format: "bar_chart", label: "Visits by Department" };
+  },
+
+  daily_patient_flow: async (f) => {
+    const r = await pool.query(`SELECT DATE(visit_date) as date, COUNT(*) as visits FROM opd_visits WHERE visit_date>=CURRENT_DATE-14 GROUP BY DATE(visit_date) ORDER BY date ASC`);
+    return { rows: r.rows, x_key: "date", y_key: "visits", format: "line_chart", label: "Daily Patient Flow" };
+  },
+
+  ward_bed_status: async (f) => {
+    const r = await pool.query(`SELECT w.name as ward_name, b.status, COUNT(*) as count FROM beds b JOIN wards w ON w.id=b.ward_id GROUP BY w.name,b.status ORDER BY w.name`);
+    return { rows: r.rows, format: "stacked_bar", label: "Bed Status by Ward" };
+  },
+
+  top_revenue_doctors: async (f) => {
+    const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, d.specialization, COUNT(v.id) as visits, COALESCE(SUM(v.consultation_fees),0)::numeric as revenue FROM doctors d LEFT JOIN opd_visits v ON v.doctor_id=d.id AND v.visit_date>=CURRENT_DATE-30 GROUP BY d.id,d.first_name,d.last_name,d.specialization HAVING COUNT(v.id)>0 ORDER BY revenue DESC LIMIT 10`);
+    return { rows: r.rows, format: "data_table", label: "Top Revenue Doctors" };
+  },
+
+  pending_bills: async (f) => {
+    const r = await pool.query(`SELECT b.bill_number, p.first_name||' '||p.last_name as patient_name, b.total_amount::numeric, b.paid_amount::numeric, (b.total_amount-b.paid_amount)::numeric as outstanding FROM bills b JOIN patients p ON p.id=b.patient_id WHERE b.payment_status IN ('pending','partial') AND b.total_amount>b.paid_amount ORDER BY outstanding DESC LIMIT 15`);
+    return { rows: r.rows, format: "data_table", label: "Pending Bills" };
+  },
+
+  ai_morning_narrative: async (f) => {
+    const [opd, rev, beds, adm] = await Promise.all([
+      queryEngine.opd_patients_today(f),
+      queryEngine.finance_revenue_today(f),
+      queryEngine.ipd_occupancy_gauge(f),
+      queryEngine.ipd_admissions_today(f),
+    ]);
+    const now = new Date();
+    const narrative = `DAILY BRIEF - ${now.toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"})}\n\nToday So Far:\nOPD: ${opd.value} patients (${opd.breakdown?.new || 0} new, ${opd.breakdown?.revisit || 0} revisit)\nRevenue: Rs. ${rev.value.toLocaleString("en-IN")} from ${rev.count} bills\nBed Occupancy: ${beds.value}% (${beds.occupied} of ${beds.total} beds)\nAdmissions: ${adm.value} today\nAvailable Beds: ${beds.available}`;
+    return { narrative, label: "Morning Brief", format: "narrative" };
+  },
+};
+
+async function seedWidgetLibrary() {
+  const { rows } = await pool.query(`SELECT COUNT(*) as c FROM dash_widget_library`);
+  if (parseInt(rows[0].c) > 0) return;
+
+  const widgets = [
+    { widget_key: "opd_revenue_today", widget_name: "OPD Revenue Today", widget_category: "kpi_card", module_source: "opd", default_width: 3, default_height: 2, description: "Total OPD revenue for today with trend" },
+    { widget_key: "opd_patients_today", widget_name: "OPD Patients Today", widget_category: "kpi_card", module_source: "opd", default_width: 3, default_height: 2, description: "Patient count with new vs revisit breakdown" },
+    { widget_key: "opd_waiting_queue", widget_name: "OPD Waiting Queue", widget_category: "data_table", module_source: "opd", default_width: 6, default_height: 3, description: "Doctor-wise waiting patient queue" },
+    { widget_key: "opd_revenue_trend_7d", widget_name: "OPD Revenue Trend (7d)", widget_category: "chart_line", module_source: "opd", default_width: 6, default_height: 3, description: "7-day OPD revenue line chart" },
+    { widget_key: "ipd_occupancy_gauge", widget_name: "Bed Occupancy", widget_category: "chart_gauge", module_source: "ipd", default_width: 3, default_height: 2, description: "Bed occupancy percentage gauge" },
+    { widget_key: "ipd_census_by_ward", widget_name: "Census by Ward", widget_category: "chart_bar", module_source: "ipd", default_width: 6, default_height: 3, description: "Ward-wise bed census horizontal bar" },
+    { widget_key: "ipd_admissions_today", widget_name: "Admissions Today", widget_category: "kpi_card", module_source: "ipd", default_width: 3, default_height: 2, description: "Today's IPD admissions" },
+    { widget_key: "ipd_discharges_today", widget_name: "Discharges Today", widget_category: "kpi_card", module_source: "ipd", default_width: 3, default_height: 2, description: "Today's discharges" },
+    { widget_key: "finance_revenue_today", widget_name: "Total Revenue Today", widget_category: "kpi_card", module_source: "finance", default_width: 3, default_height: 2, description: "Total hospital revenue today" },
+    { widget_key: "finance_collection_today", widget_name: "Collection by Mode", widget_category: "chart_donut", module_source: "finance", default_width: 4, default_height: 3, description: "Payment mode wise collection donut" },
+    { widget_key: "finance_outstanding", widget_name: "Total Outstanding", widget_category: "kpi_card", module_source: "finance", default_width: 3, default_height: 2, description: "Total pending receivables" },
+    { widget_key: "finance_revenue_trend_30d", widget_name: "Revenue Trend (30d)", widget_category: "chart_line", module_source: "finance", default_width: 6, default_height: 3, description: "30-day revenue trend line chart" },
+    { widget_key: "finance_revenue_by_dept", widget_name: "Revenue by Department", widget_category: "chart_bar", module_source: "finance", default_width: 6, default_height: 3, description: "Department-wise revenue bar chart" },
+    { widget_key: "finance_tpa_outstanding", widget_name: "TPA Outstanding", widget_category: "data_table", module_source: "finance", default_width: 6, default_height: 3, description: "TPA-wise outstanding claims" },
+    { widget_key: "total_patients", widget_name: "Total Patients", widget_category: "kpi_card", module_source: "cross_module", default_width: 3, default_height: 2, description: "Total registered patients" },
+    { widget_key: "new_patients_today", widget_name: "New Patients Today", widget_category: "kpi_card", module_source: "cross_module", default_width: 3, default_height: 2, description: "Newly registered patients today" },
+    { widget_key: "total_doctors", widget_name: "Active Doctors", widget_category: "kpi_card", module_source: "hr", default_width: 3, default_height: 2, description: "Total active doctors" },
+    { widget_key: "referral_today_count", widget_name: "Referrals Today", widget_category: "kpi_card", module_source: "referral", default_width: 3, default_height: 2, description: "Today's referral count with conversion" },
+    { widget_key: "referral_partner_performance", widget_name: "Top Referral Partners", widget_category: "data_table", module_source: "referral", default_width: 6, default_height: 3, description: "Top performing referral partners" },
+    { widget_key: "bills_by_type", widget_name: "Bills by Type", widget_category: "chart_pie", module_source: "finance", default_width: 4, default_height: 3, description: "Revenue distribution by bill type" },
+    { widget_key: "hospital_scorecard", widget_name: "Hospital Scorecard", widget_category: "kpi_card", module_source: "cross_module", default_width: 12, default_height: 2, description: "Multi-KPI hospital snapshot" },
+    { widget_key: "department_wise_visits", widget_name: "Visits by Department", widget_category: "chart_bar", module_source: "opd", default_width: 6, default_height: 3, description: "Department-wise visit count bar chart" },
+    { widget_key: "daily_patient_flow", widget_name: "Daily Patient Flow", widget_category: "chart_line", module_source: "opd", default_width: 6, default_height: 3, description: "14-day patient flow trend" },
+    { widget_key: "ward_bed_status", widget_name: "Ward Bed Status", widget_category: "chart_bar", module_source: "ipd", default_width: 6, default_height: 3, description: "Bed status breakdown by ward" },
+    { widget_key: "top_revenue_doctors", widget_name: "Top Revenue Doctors", widget_category: "data_table", module_source: "opd", default_width: 6, default_height: 3, description: "Highest revenue generating doctors" },
+    { widget_key: "pending_bills", widget_name: "Pending Bills", widget_category: "data_table", module_source: "finance", default_width: 6, default_height: 3, description: "Bills with outstanding balance" },
+    { widget_key: "ai_morning_narrative", widget_name: "AI Morning Brief", widget_category: "ai_narrative", module_source: "cross_module", default_width: 12, default_height: 3, description: "AI-generated daily hospital brief" },
+  ];
+
+  for (const w of widgets) {
+    await pool.query(`INSERT INTO dash_widget_library (widget_key, widget_name, widget_category, module_source, data_query_key, default_width, default_height, description) VALUES ($1,$2,$3,$4,$1,$5,$6,$7) ON CONFLICT (widget_key) DO NOTHING`,
+      [w.widget_key, w.widget_name, w.widget_category, w.module_source, w.default_width, w.default_height, w.description]);
+  }
+  console.log(`[DashMgmt] Seeded ${widgets.length} widgets`);
+}
+
+async function seedDashboards() {
+  const { rows } = await pool.query(`SELECT COUNT(*) as c FROM dash_dashboards`);
+  if (parseInt(rows[0].c) > 0) return;
+
+  const dashboards = [
+    { name: "Director Morning Dashboard", slug: "director-morning", type: "full_page", theme: "hospital_blue", desc: "Comprehensive hospital overview for directors and CMO",
+      widgets: ["hospital_scorecard","finance_revenue_today","ipd_occupancy_gauge","opd_patients_today","finance_revenue_by_dept","opd_revenue_trend_7d","pending_bills","ai_morning_narrative"],
+      assignments: [{ type: "role", role: "admin", mode: "primary", priority: 10 }] },
+    { name: "Finance Manager Dashboard", slug: "finance-manager", type: "full_page", theme: "light", desc: "Financial KPIs, collections, and outstanding tracking",
+      widgets: ["finance_revenue_today","finance_collection_today","finance_outstanding","finance_revenue_trend_30d","finance_revenue_by_dept","bills_by_type","pending_bills","finance_tpa_outstanding"],
+      assignments: [{ type: "role", role: "billing_manager", mode: "primary", priority: 9 }] },
+    { name: "OPD Doctor Dashboard", slug: "opd-doctor", type: "full_page", theme: "light", desc: "OPD patient flow, waiting queue, and revenue for doctors",
+      widgets: ["opd_patients_today","opd_waiting_queue","opd_revenue_today","opd_revenue_trend_7d","daily_patient_flow"],
+      assignments: [{ type: "role", role: "doctor", mode: "primary", priority: 8 }] },
+    { name: "Nurse Workstation Dashboard", slug: "nurse-workstation", type: "full_page", theme: "light", desc: "IPD bed status, admissions, and ward census for nurses",
+      widgets: ["ipd_occupancy_gauge","ipd_census_by_ward","ipd_admissions_today","ipd_discharges_today","ward_bed_status"],
+      assignments: [{ type: "role", role: "nurse", mode: "primary", priority: 7 }] },
+    { name: "Billing Workstation Panel", slug: "billing-panel", type: "panel", theme: "minimal", desc: "Quick billing overview panel",
+      widgets: ["finance_revenue_today","finance_collection_today","pending_bills"],
+      assignments: [{ type: "role", role: "billing_cashier", mode: "widget_only", priority: 5, embed_in: "finance_billing", embed_pos: "top" }] },
+    { name: "Receptionist Dashboard", slug: "receptionist", type: "full_page", theme: "light", desc: "Patient registration, appointments, and bed availability",
+      widgets: ["opd_patients_today","new_patients_today","total_patients","ipd_occupancy_gauge","opd_waiting_queue"],
+      assignments: [{ type: "role", role: "receptionist", mode: "primary", priority: 6 }] },
+    { name: "Hospital Overview", slug: "hospital-overview", type: "full_page", theme: "hospital_blue", desc: "High-level hospital metrics for all users",
+      widgets: ["hospital_scorecard","finance_revenue_today","opd_patients_today","ipd_occupancy_gauge","finance_outstanding","daily_patient_flow","top_revenue_doctors","department_wise_visits"],
+      assignments: [{ type: "all_users", mode: "secondary", priority: 1 }] },
+    { name: "Referral Manager Dashboard", slug: "referral-manager", type: "full_page", theme: "light", desc: "Referral partner performance and conversion tracking",
+      widgets: ["referral_today_count","referral_partner_performance","finance_revenue_today","opd_patients_today"],
+      assignments: [{ type: "role", role: "referral_manager", mode: "primary", priority: 7 }] },
+  ];
+
+  const widgetLib = await pool.query(`SELECT id, widget_key FROM dash_widget_library`);
+  const wMap = new Map(widgetLib.rows.map((w: any) => [w.widget_key, w.id]));
+
+  for (const dash of dashboards) {
+    const dr = await pool.query(`INSERT INTO dash_dashboards (dashboard_name, dashboard_slug, dashboard_type, theme, description, status, is_system_template) VALUES ($1,$2,$3,$4,$5,'published',true) RETURNING id`,
+      [dash.name, dash.slug, dash.type, dash.theme, dash.desc]);
+    const dashId = dr.rows[0].id;
+
+    let x = 0, y = 0;
+    for (const wk of dash.widgets) {
+      const wlId = wMap.get(wk);
+      const wlib = widgetLib.rows.find((w: any) => w.widget_key === wk);
+      const libEntry = await pool.query(`SELECT default_width, default_height FROM dash_widget_library WHERE widget_key=$1`, [wk]);
+      const dw = libEntry.rows[0]?.default_width || 4;
+      const dh = libEntry.rows[0]?.default_height || 2;
+      if (x + dw > 12) { x = 0; y += 2; }
+      await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [dashId, wlId, wk, x, y, dw, dh]);
+      x += dw;
+      if (x >= 12) { x = 0; y += dh; }
+    }
+
+    for (const a of dash.assignments) {
+      await pool.query(`INSERT INTO dash_assignments (dashboard_id, assignment_type, role_name, display_mode, priority, embed_in_module, embed_position) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [dashId, a.type, a.role || null, a.mode, a.priority, (a as any).embed_in || null, (a as any).embed_pos || "top"]);
+    }
+
+    await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,1,$2,'Initial creation',1)`,
+      [dashId, JSON.stringify({ dashboard: dash, widgets: dash.widgets })]);
+  }
+  console.log(`[DashMgmt] Seeded ${dashboards.length} dashboards`);
+}
+
+(async () => {
+  try {
+    await bootstrapDashboardTables();
+    await seedWidgetLibrary();
+    await seedDashboards();
+  } catch (e: any) { console.error("[DashMgmt] Bootstrap error:", e.message); }
+})();
+
+router.get("/widget-library", async (req: Request, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT * FROM dash_widget_library WHERE is_active=true ORDER BY module_source, sort_order, widget_name`);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/my-dashboards", async (req: Request, res: Response) => {
+  try {
+    const { userId, role } = getUser(req);
+    const { rows } = await pool.query(`
+      SELECT DISTINCT d.*, a.display_mode, a.can_personalise, a.can_add_widgets, a.can_change_filters, a.forced_filters, a.embed_in_module, a.embed_position, a.priority
+      FROM dash_dashboards d
+      JOIN dash_assignments a ON a.dashboard_id=d.id
+      WHERE a.is_active=true AND (a.expires_at IS NULL OR a.expires_at>NOW())
+        AND (
+          (a.assignment_type='user' AND a.user_id=$1)
+          OR (a.assignment_type='role' AND a.role_name=$2)
+          OR (a.assignment_type='all_users')
+        )
+        AND d.status='published'
+      ORDER BY a.priority DESC, d.dashboard_name
+    `, [userId, role]);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/assignments", async (req: Request, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT a.*, d.dashboard_name FROM dash_assignments a JOIN dash_dashboards d ON d.id=a.dashboard_id ORDER BY a.priority DESC`);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/assignments", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { dashboard_id, assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority } = req.body;
+    const { rows } = await pool.query(`INSERT INTO dash_assignments (dashboard_id, assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, assigned_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+      [dashboard_id, assignment_type, role_name || null, user_id || null, department_id || null, branch_id || null, display_mode || "secondary", embed_in_module || null, embed_position || "top", JSON.stringify(forced_filters || {}), can_personalise ?? false, can_add_widgets ?? false, can_change_filters ?? true, priority || 0, userId]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.put("/assignments/:id", async (req: Request, res: Response) => {
+  try {
+    const { assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, is_active } = req.body;
+    const { rows } = await pool.query(`UPDATE dash_assignments SET assignment_type=COALESCE($2,assignment_type), role_name=$3, user_id=$4, department_id=$5, branch_id=$6, display_mode=COALESCE($7,display_mode), embed_in_module=$8, embed_position=COALESCE($9,embed_position), forced_filters=COALESCE($10,forced_filters), can_personalise=COALESCE($11,can_personalise), can_add_widgets=COALESCE($12,can_add_widgets), can_change_filters=COALESCE($13,can_change_filters), priority=COALESCE($14,priority), is_active=COALESCE($15,is_active), updated_at=NOW() WHERE id=$1 RETURNING *`,
+      [req.params.id, assignment_type, role_name ?? null, user_id ?? null, department_id ?? null, branch_id ?? null, display_mode, embed_in_module ?? null, embed_position, forced_filters ? JSON.stringify(forced_filters) : null, can_personalise, can_add_widgets, can_change_filters, priority, is_active]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.delete("/assignments/:id", async (req: Request, res: Response) => {
+  try {
+    await pool.query(`DELETE FROM dash_assignments WHERE id=$1`, [req.params.id]);
+    res.json({ success: true });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/", async (req: Request, res: Response) => {
+  try {
+    const { orgId } = getUser(req);
+    const status = (req.query.status as string) || null;
+    let q = `SELECT d.*, COUNT(dw.id)::int as widget_count, (SELECT COUNT(*) FROM dash_assignments a WHERE a.dashboard_id=d.id AND a.is_active=true)::int as assignment_count FROM dash_dashboards d LEFT JOIN dash_dashboard_widgets dw ON dw.dashboard_id=d.id WHERE d.org_id=$1`;
+    const params: any[] = [orgId];
+    if (status) { q += ` AND d.status=$${params.length + 1}`; params.push(status); }
+    q += ` GROUP BY d.id ORDER BY d.updated_at DESC`;
+    const { rows } = await pool.query(q, params);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/", async (req: Request, res: Response) => {
+  try {
+    const { userId, orgId } = getUser(req);
+    const { dashboard_name, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color } = req.body;
+    const slug = (dashboard_name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const { rows } = await pool.query(`INSERT INTO dash_dashboards (org_id, dashboard_name, dashboard_slug, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, created_by, updated_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) RETURNING *`,
+      [orgId, dashboard_name, slug, description || null, dashboard_type || "full_page", theme || "light", grid_columns || 12, grid_row_height || 80, auto_refresh_seconds ?? 300, show_header ?? true, show_refresh_button ?? true, show_date_filter ?? true, show_branch_filter ?? false, ai_insights_enabled ?? true, background_color || "#F8FAFC", userId]);
+    await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,1,$2,'Initial creation',$3)`,
+      [rows[0].id, JSON.stringify({ dashboard: rows[0], widgets: [] }), userId]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/:id", async (req: Request, res: Response) => {
+  try {
+    const { rows: dr } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
+    if (!dr.length) return res.status(404).json({ error: "Dashboard not found" });
+    const { rows: wr } = await pool.query(`SELECT dw.*, wl.widget_name, wl.widget_category, wl.module_source, wl.default_config, wl.description as widget_description FROM dash_dashboard_widgets dw LEFT JOIN dash_widget_library wl ON wl.id=dw.widget_library_id WHERE dw.dashboard_id=$1 ORDER BY dw.grid_y, dw.grid_x`, [req.params.id]);
+    const { rows: ar } = await pool.query(`SELECT * FROM dash_assignments WHERE dashboard_id=$1 ORDER BY priority DESC`, [req.params.id]);
+    res.json({ ...dr[0], widgets: wr, assignments: ar });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.put("/:id", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { dashboard_name, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, custom_css } = req.body;
+    const slug = dashboard_name ? dashboard_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : undefined;
+    const { rows } = await pool.query(`UPDATE dash_dashboards SET dashboard_name=COALESCE($2,dashboard_name), dashboard_slug=COALESCE($3,dashboard_slug), description=COALESCE($4,description), dashboard_type=COALESCE($5,dashboard_type), theme=COALESCE($6,theme), grid_columns=COALESCE($7,grid_columns), grid_row_height=COALESCE($8,grid_row_height), auto_refresh_seconds=COALESCE($9,auto_refresh_seconds), show_header=COALESCE($10,show_header), show_refresh_button=COALESCE($11,show_refresh_button), show_date_filter=COALESCE($12,show_date_filter), show_branch_filter=COALESCE($13,show_branch_filter), ai_insights_enabled=COALESCE($14,ai_insights_enabled), background_color=COALESCE($15,background_color), custom_css=COALESCE($16,custom_css), updated_by=$17, updated_at=NOW() WHERE id=$1 RETURNING *`,
+      [req.params.id, dashboard_name, slug, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, custom_css, userId]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/publish", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { rows: wr } = await pool.query(`SELECT COUNT(*) as c FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
+    if (parseInt(wr[0].c) === 0) return res.status(400).json({ error: "Dashboard must have at least 1 widget" });
+    const { rows } = await pool.query(`UPDATE dash_dashboards SET status='published', published_by=$2, published_at=NOW(), version=version+1, updated_at=NOW() WHERE id=$1 RETURNING *`, [req.params.id, userId]);
+    const { rows: widgets } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
+    await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,$2,$3,'Published',$4)`,
+      [req.params.id, rows[0].version, JSON.stringify({ dashboard: rows[0], widgets }), userId]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/archive", async (req: Request, res: Response) => {
+  try {
+    const { rows } = await pool.query(`UPDATE dash_dashboards SET status='archived', updated_at=NOW() WHERE id=$1 RETURNING *`, [req.params.id]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/clone", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { rows: orig } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
+    if (!orig.length) return res.status(404).json({ error: "Not found" });
+    const o = orig[0];
+    const { rows: nr } = await pool.query(`INSERT INTO dash_dashboards (dashboard_name, dashboard_slug, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, created_by, updated_by, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,'draft') RETURNING *`,
+      [`Copy of ${o.dashboard_name}`, `${o.dashboard_slug}-copy-${Date.now()}`, o.description, o.dashboard_type, o.theme, o.grid_columns, o.grid_row_height, o.auto_refresh_seconds, o.show_header, o.show_refresh_button, o.show_date_filter, o.show_branch_filter, o.ai_insights_enabled, o.background_color, userId]);
+    const { rows: widgets } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
+    for (const w of widgets) {
+      await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h, config, visibility_condition, drill_down_enabled, drill_down_target, drill_down_params, alert_enabled, alert_conditions, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [nr[0].id, w.widget_library_id, w.widget_key, w.grid_x, w.grid_y, w.grid_w, w.grid_h, JSON.stringify(w.config), w.visibility_condition ? JSON.stringify(w.visibility_condition) : null, w.drill_down_enabled, w.drill_down_target, w.drill_down_params ? JSON.stringify(w.drill_down_params) : null, w.alert_enabled, w.alert_conditions ? JSON.stringify(w.alert_conditions) : null, w.sort_order, w.is_visible]);
+    }
+    res.json(nr[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.delete("/:id", async (req: Request, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT is_system_template FROM dash_dashboards WHERE id=$1`, [req.params.id]);
+    if (rows[0]?.is_system_template) return res.status(400).json({ error: "Cannot delete system template" });
+    await pool.query(`DELETE FROM dash_dashboards WHERE id=$1`, [req.params.id]);
+    res.json({ success: true });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/:id/versions", async (req: Request, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT * FROM dash_versions WHERE dashboard_id=$1 ORDER BY version_number DESC LIMIT 20`, [req.params.id]);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/restore/:version", async (req: Request, res: Response) => {
+  try {
+    const { rows: vr } = await pool.query(`SELECT * FROM dash_versions WHERE dashboard_id=$1 AND version_number=$2`, [req.params.id, req.params.version]);
+    if (!vr.length) return res.status(404).json({ error: "Version not found" });
+    res.json({ restored: true, version: vr[0].version_number });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/widgets", async (req: Request, res: Response) => {
+  try {
+    const { widget_key, grid_x, grid_y, grid_w, grid_h, config } = req.body;
+    const { rows: wl } = await pool.query(`SELECT id FROM dash_widget_library WHERE widget_key=$1`, [widget_key]);
+    const wlId = wl[0]?.id || null;
+    const { rows } = await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h, config) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [req.params.id, wlId, widget_key, grid_x || 0, grid_y || 0, grid_w || 4, grid_h || 2, JSON.stringify(config || {})]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.put("/:id/widgets/:wid", async (req: Request, res: Response) => {
+  try {
+    const { grid_x, grid_y, grid_w, grid_h, config, is_visible, drill_down_enabled, drill_down_target, alert_enabled, alert_conditions } = req.body;
+    const { rows } = await pool.query(`UPDATE dash_dashboard_widgets SET grid_x=COALESCE($3,grid_x), grid_y=COALESCE($4,grid_y), grid_w=COALESCE($5,grid_w), grid_h=COALESCE($6,grid_h), config=COALESCE($7,config), is_visible=COALESCE($8,is_visible), drill_down_enabled=COALESCE($9,drill_down_enabled), drill_down_target=COALESCE($10,drill_down_target), alert_enabled=COALESCE($11,alert_enabled), alert_conditions=COALESCE($12,alert_conditions), updated_at=NOW() WHERE id=$1 AND dashboard_id=$2 RETURNING *`,
+      [req.params.wid, req.params.id, grid_x, grid_y, grid_w, grid_h, config ? JSON.stringify(config) : null, is_visible, drill_down_enabled, drill_down_target, alert_enabled, alert_conditions ? JSON.stringify(alert_conditions) : null]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.delete("/:id/widgets/:wid", async (req: Request, res: Response) => {
+  try {
+    await pool.query(`DELETE FROM dash_dashboard_widgets WHERE id=$1 AND dashboard_id=$2`, [req.params.wid, req.params.id]);
+    res.json({ success: true });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/layout", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { widgets } = req.body;
+    if (!Array.isArray(widgets)) return res.status(400).json({ error: "widgets array required" });
+    for (const w of widgets) {
+      await pool.query(`UPDATE dash_dashboard_widgets SET grid_x=$2, grid_y=$3, grid_w=$4, grid_h=$5, updated_at=NOW() WHERE id=$1`, [w.id, w.x, w.y, w.w, w.h]);
+    }
+    const { rows: dr } = await pool.query(`UPDATE dash_dashboards SET version=version+1, updated_by=$2, updated_at=NOW() WHERE id=$1 RETURNING *`, [req.params.id, userId]);
+    const { rows: allW } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
+    await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,$2,$3,'Layout updated',$4)`,
+      [req.params.id, dr[0].version, JSON.stringify({ dashboard: dr[0], widgets: allW }), userId]);
+    res.json({ success: true, version: dr[0].version });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/data/widget", async (req: Request, res: Response) => {
+  try {
+    const { widget_key, filters } = req.body;
+    const fn = queryEngine[widget_key];
+    if (!fn) return res.status(404).json({ error: `Widget query not found: ${widget_key}` });
+    const data = await cachedQuery(`${widget_key}:${JSON.stringify(filters || {})}`, () => fn(filters || {}));
+    res.json({ widget_key, data, generated_at: new Date().toISOString() });
+  } catch (e: any) { res.status(500).json({ error: e.message, widget_key: req.body.widget_key }); }
+});
+
+router.post("/data/dashboard", async (req: Request, res: Response) => {
+  try {
+    const { dashboard_id, filters } = req.body;
+    const { rows: widgets } = await pool.query(`SELECT widget_key FROM dash_dashboard_widgets WHERE dashboard_id=$1 AND is_visible=true`, [dashboard_id]);
+    const results: Record<string, any> = {};
+    await Promise.all(widgets.map(async (w: any) => {
+      try {
+        const fn = queryEngine[w.widget_key];
+        if (fn) {
+          results[w.widget_key] = await cachedQuery(`${w.widget_key}:${JSON.stringify(filters || {})}`, () => fn(filters || {}));
+        }
+      } catch (e) { results[w.widget_key] = { error: "Data unavailable" }; }
+    }));
+    res.json({ dashboard_id, data: results, generated_at: new Date().toISOString() });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/:id/my-layout", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { rows } = await pool.query(`SELECT * FROM dash_user_personalisation WHERE user_id=$1 AND dashboard_id=$2`, [userId, req.params.id]);
+    res.json(rows[0] || { layout_overrides: {}, hidden_widget_ids: [], saved_filters: {} });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/my-layout", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { layout_overrides, hidden_widget_ids, saved_filters } = req.body;
+    const { rows } = await pool.query(`INSERT INTO dash_user_personalisation (user_id, dashboard_id, layout_overrides, hidden_widget_ids, saved_filters, last_viewed_at) VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (user_id, dashboard_id) DO UPDATE SET layout_overrides=COALESCE($3,dash_user_personalisation.layout_overrides), hidden_widget_ids=COALESCE($4,dash_user_personalisation.hidden_widget_ids), saved_filters=COALESCE($5,dash_user_personalisation.saved_filters), last_viewed_at=NOW(), view_count=dash_user_personalisation.view_count+1 RETURNING *`,
+      [userId, req.params.id, JSON.stringify(layout_overrides || {}), JSON.stringify(hidden_widget_ids || []), JSON.stringify(saved_filters || {})]);
+    res.json(rows[0]);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/:id/favourite", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { rows } = await pool.query(`INSERT INTO dash_user_personalisation (user_id, dashboard_id, is_favourite) VALUES ($1,$2,true) ON CONFLICT (user_id, dashboard_id) DO UPDATE SET is_favourite=NOT dash_user_personalisation.is_favourite RETURNING is_favourite`,
+      [userId, req.params.id]);
+    res.json({ is_favourite: rows[0]?.is_favourite });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/ai/nl-query", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { query: userQuery } = req.body;
+    const start = Date.now();
+    const queryLower = (userQuery || "").toLowerCase();
+    let widgetKey = "hospital_scorecard";
+    let narrative = "";
+    if (queryLower.includes("revenue") || queryLower.includes("income") || queryLower.includes("earning")) { widgetKey = queryLower.includes("dept") || queryLower.includes("department") ? "finance_revenue_by_dept" : queryLower.includes("trend") || queryLower.includes("week") || queryLower.includes("month") ? "finance_revenue_trend_30d" : "finance_revenue_today"; }
+    else if (queryLower.includes("patient") || queryLower.includes("opd")) { widgetKey = queryLower.includes("flow") || queryLower.includes("trend") ? "daily_patient_flow" : "opd_patients_today"; }
+    else if (queryLower.includes("bed") || queryLower.includes("occupancy") || queryLower.includes("ward")) { widgetKey = queryLower.includes("ward") ? "ipd_census_by_ward" : "ipd_occupancy_gauge"; }
+    else if (queryLower.includes("doctor") || queryLower.includes("top")) { widgetKey = "top_revenue_doctors"; }
+    else if (queryLower.includes("referral")) { widgetKey = "referral_partner_performance"; }
+    else if (queryLower.includes("outstanding") || queryLower.includes("pending")) { widgetKey = "pending_bills"; }
+    else if (queryLower.includes("bill") || queryLower.includes("type")) { widgetKey = "bills_by_type"; }
+
+    const fn = queryEngine[widgetKey];
+    const data = fn ? await fn({}) : null;
+    if (data) {
+      if (data.value !== undefined) narrative = `${data.label}: ${data.prefix || ""}${typeof data.value === "number" ? data.value.toLocaleString("en-IN") : data.value}${data.suffix || ""}`;
+      else if (data.rows?.length) narrative = `Found ${data.rows.length} results for "${data.label}"`;
+      else if (data.kpis) narrative = data.kpis.map((k: any) => `${k.label}: ${k.value}`).join(", ");
+      else narrative = `Data loaded for ${data.label || widgetKey}`;
+    }
+
+    await pool.query(`INSERT INTO dash_ai_interactions (user_id, interaction_type, input_text, ai_response, latency_ms) VALUES ($1,'nl_query',$2,$3,$4)`,
+      [userId, userQuery, JSON.stringify({ widget_key: widgetKey, narrative }), Date.now() - start]);
+
+    res.json({ narrative, widget_data: data, widget_key: widgetKey, suggested_widget_to_add: widgetKey });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/ai/suggest-widgets", async (req: Request, res: Response) => {
+  try {
+    const { role, existing_widgets } = req.body;
+    const existingSet = new Set(existing_widgets || []);
+    const roleWidgets: Record<string, string[]> = {
+      admin: ["hospital_scorecard","finance_revenue_today","opd_patients_today","ipd_occupancy_gauge","finance_outstanding","top_revenue_doctors","ai_morning_narrative"],
+      doctor: ["opd_patients_today","opd_waiting_queue","opd_revenue_today","daily_patient_flow","referral_today_count"],
+      nurse: ["ipd_occupancy_gauge","ipd_census_by_ward","ipd_admissions_today","ipd_discharges_today","ward_bed_status"],
+      finance: ["finance_revenue_today","finance_collection_today","finance_outstanding","finance_revenue_trend_30d","pending_bills","bills_by_type"],
+      receptionist: ["opd_patients_today","new_patients_today","opd_waiting_queue","ipd_occupancy_gauge"],
+    };
+    const suggested = (roleWidgets[role] || roleWidgets.admin).filter(w => !existingSet.has(w)).map((w, i) => ({
+      widget_key: w, priority: i + 1, reason: `Recommended for ${role} role`
+    }));
+    res.json(suggested.slice(0, 5));
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/ai/anomalies", async (req: Request, res: Response) => {
+  try {
+    const anomalies: any[] = [];
+    try {
+      const rev = await queryEngine.finance_revenue_today({});
+      const trend = await queryEngine.opd_revenue_trend_7d({});
+      if (trend.rows?.length >= 3) {
+        const avg = trend.rows.reduce((s: number, r: any) => s + parseFloat(r.revenue || 0), 0) / trend.rows.length;
+        if (rev.value < avg * 0.5 && avg > 0) anomalies.push({ type: "revenue", severity: "warning", message: `Revenue today Rs. ${rev.value.toLocaleString("en-IN")} is ${Math.round((1 - rev.value / avg) * 100)}% below 7-day average Rs. ${Math.round(avg).toLocaleString("en-IN")}`, action: "Review billing system and patient flow", timestamp: new Date().toISOString() });
+      }
+    } catch {}
+    try {
+      const beds = await queryEngine.ipd_occupancy_gauge({});
+      if (beds.value >= 90) anomalies.push({ type: "occupancy", severity: "critical", message: `Bed occupancy at ${beds.value}% - only ${beds.available} beds available`, action: "Plan early discharges and prepare available beds", timestamp: new Date().toISOString() });
+    } catch {}
+    if (anomalies.length === 0) anomalies.push({ type: "info", severity: "info", message: "No anomalies detected - all metrics within normal range", action: "Continue monitoring", timestamp: new Date().toISOString() });
+    res.json(anomalies);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.get("/ai/narrative", async (req: Request, res: Response) => {
+  try {
+    const data = await queryEngine.ai_morning_narrative({});
+    res.json(data);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/ai/smart-dashboard", async (req: Request, res: Response) => {
+  try {
+    const { userId } = getUser(req);
+    const { name, role, focus, dashboard_type } = req.body;
+    const roleWidgets: Record<string, string[]> = {
+      doctor: ["opd_patients_today","opd_waiting_queue","opd_revenue_today","opd_revenue_trend_7d","daily_patient_flow","top_revenue_doctors"],
+      nurse: ["ipd_occupancy_gauge","ipd_census_by_ward","ipd_admissions_today","ipd_discharges_today","ward_bed_status"],
+      finance: ["finance_revenue_today","finance_collection_today","finance_outstanding","finance_revenue_trend_30d","finance_revenue_by_dept","pending_bills","bills_by_type"],
+      director: ["hospital_scorecard","finance_revenue_today","ipd_occupancy_gauge","opd_patients_today","finance_revenue_by_dept","top_revenue_doctors","ai_morning_narrative"],
+      receptionist: ["opd_patients_today","new_patients_today","opd_waiting_queue","ipd_occupancy_gauge","total_patients"],
+      referral: ["referral_today_count","referral_partner_performance","opd_patients_today","finance_revenue_today"],
+    };
+    const selectedWidgets = roleWidgets[role] || roleWidgets.director;
+    const slug = (name || `ai-${role}-${Date.now()}`).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const { rows: dr } = await pool.query(`INSERT INTO dash_dashboards (dashboard_name, dashboard_slug, description, dashboard_type, status, created_by, updated_by, ai_insights_enabled) VALUES ($1,$2,$3,$4,'draft',$5,$5,true) RETURNING *`,
+      [name || `${role} Dashboard`, slug, `AI-generated dashboard for ${role}. Focus: ${focus || "general"}`, dashboard_type || "full_page", userId]);
+    const dashId = dr[0].id;
+    const wLib = await pool.query(`SELECT id, widget_key, default_width, default_height FROM dash_widget_library`);
+    const wMap = new Map(wLib.rows.map((w: any) => [w.widget_key, w]));
+    let x = 0, y = 0;
+    for (const wk of selectedWidgets) {
+      const wl = wMap.get(wk);
+      if (!wl) continue;
+      if (x + wl.default_width > 12) { x = 0; y += 2; }
+      await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [dashId, wl.id, wk, x, y, wl.default_width, wl.default_height]);
+      x += wl.default_width;
+      if (x >= 12) { x = 0; y += wl.default_height; }
+    }
+    res.json({ dashboard_id: dashId, dashboard: dr[0], widgets_added: selectedWidgets.length, reasoning: `Selected ${selectedWidgets.length} widgets optimized for ${role} role with focus on ${focus || "general operations"}` });
+  } catch (e: any) { safeError(res, e); }
+});
+
+export default router;

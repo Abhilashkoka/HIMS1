@@ -86,6 +86,7 @@ import procedureMasterRouter from "./procedure-master";
 import referralRouter from "./referral";
 import aiHubRouter from "./ai-hub";
 import financeRouter from "./finance";
+import dashboardMgmtRouter from "./dashboard-mgmt";
 
 const router: IRouter = Router();
 
@@ -176,5 +177,6 @@ router.use(procedureMasterRouter);
 router.use(referralRouter);
 router.use(aiHubRouter);
 router.use(financeRouter);
+router.use("/dashboards", dashboardMgmtRouter);
 
 export default router;

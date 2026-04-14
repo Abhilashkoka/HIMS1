@@ -1,0 +1,1821 @@
+════════════════════════════════════════════════════════════════
+HMIS DASHBOARD MANAGEMENT MODULE — COMPLETE REPLIT PROMPT
+Dashboard Designer + Registry + Renderer + AI
+Node.js + Express + React + PostgreSQL + Sequelize
+════════════════════════════════════════════════════════════════
+
+Continue extending the existing HMIS application.
+DO NOT rebuild any existing modules.
+Build ONE new module: DASHBOARD MANAGEMENT
+
+This module has 4 major components:
+  1. Dashboard Designer (drag-drop canvas builder)
+  2. Dashboard Registry (manage, version, publish)
+  3. Dashboard Renderer (display to assigned users)
+  4. AI Layer (smart widgets, insights, NL query)
+
+DESIGN PRINCIPLES:
+  A. Any dashboard can be FULL PAGE or PANEL (embeddable)
+  B. Panels can be injected into ANY existing module screen
+  C. Role assignment is multi-level:
+     System Role | Individual User | Department | Branch
+  D. Every widget pulls LIVE data from existing HMIS tables
+  E. No hardcoded data — all widgets use query engine
+  F. AI features degrade gracefully if AI service down
+  G. Dashboard configs stored as JSON — portable + versionable
+  H. Mobile-responsive: dashboards work on tablet + phone
+
+════════════════════════════════════════════════════════════════
+## SECTION 1: DATABASE MODELS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+1.1 WIDGET LIBRARY (Master catalogue of available widgets)
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/WidgetLibrary.js
+
+Fields:
+  id
+  widget_key          STRING UNIQUE
+                      // 'opd_revenue_today'
+                      // 'ipd_occupancy_gauge'
+                      // 'tpa_outstanding_table'
+  widget_name         STRING
+                      // 'OPD Revenue Today'
+  widget_category     ENUM:
+                      'kpi_card' | 'chart_bar' |
+                      'chart_line' | 'chart_pie' |
+                      'chart_donut' | 'chart_area' |
+                      'chart_gauge' | 'chart_heatmap' |
+                      'chart_funnel' | 'chart_scatter' |
+                      'data_table' | 'data_list' |
+                      'alert_panel' | 'countdown_timer' |
+                      'progress_bar' | 'map_view' |
+                      'calendar_view' | 'text_block' |
+                      'divider' | 'ai_insight_card' |
+                      'ai_narrative' | 'ai_forecast_card' |
+                      'nl_query_box' | 'anomaly_feed'
+  
+  module_source       STRING
+                      // 'opd'|'ipd'|'finance'|'pharmacy'|
+                      // 'lab'|'radiology'|'hr'|'referral'|
+                      // 'procedure'|'inventory'|'cross_module'
+  
+  data_query_key      STRING
+                      // key in queryEngine.js
+                      // maps to actual SQL query function
+  
+  default_config      JSONB
+                      // default size, colors, title
+                      // refresh interval, chart type options
+  
+  config_schema       JSONB
+                      // JSON Schema of all configurable options
+                      // used to render config panel in designer
+  
+  default_width       INTEGER DEFAULT 4
+                      // in grid units (max 12)
+  default_height      INTEGER DEFAULT 2
+                      // in grid units
+  min_width           INTEGER DEFAULT 2
+  min_height          INTEGER DEFAULT 1
+  
+  requires_roles      JSONB DEFAULT []
+                      // [] = available to all
+                      // ['finance'] = finance roles only
+  
+  preview_image_url   STRING nullable
+  description         TEXT
+  is_active           BOOLEAN DEFAULT true
+  sort_order          INTEGER DEFAULT 0
+  created_at, updated_at
+
+─────────────────────────────────────────────────────────────
+1.2 DASHBOARD (Master record for each dashboard)
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/Dashboard.js
+
+Fields:
+  id, org_id
+  dashboard_name      STRING NOT NULL
+  dashboard_slug      STRING UNIQUE per org
+                      // 'director-morning-view'
+  description         TEXT nullable
+  dashboard_type      ENUM:
+                      'full_page' | 'panel' | 'hybrid'
+                      // full_page = standalone page
+                      // panel = embeddable in other screens
+                      // hybrid = both modes supported
+  
+  thumbnail_url       STRING nullable
+                      // screenshot of dashboard
+  
+  // Layout engine
+  layout_engine       ENUM: 'grid' | 'freeform'
+                      DEFAULT 'grid'
+  grid_columns        INTEGER DEFAULT 12
+  grid_row_height     INTEGER DEFAULT 80
+                      // pixels per grid row
+  
+  // State
+  status              ENUM:
+                      'draft' | 'published' |
+                      'archived' | 'template'
+  
+  // Versioning
+  version             INTEGER DEFAULT 1
+  parent_dashboard_id FK → Dashboard nullable
+                      // for version history
+  is_latest_version   BOOLEAN DEFAULT true
+  
+  // Template
+  is_system_template  BOOLEAN DEFAULT false
+                      // built-in templates (seed data)
+  is_public_template  BOOLEAN DEFAULT false
+                      // shareable across orgs (future)
+  
+  // Display options
+  show_header         BOOLEAN DEFAULT true
+  show_refresh_button BOOLEAN DEFAULT true
+  show_date_filter    BOOLEAN DEFAULT true
+  show_branch_filter  BOOLEAN DEFAULT false
+  auto_refresh_seconds INTEGER DEFAULT 300
+                      // 0 = no auto refresh
+  
+  // Background + theme
+  theme               ENUM:
+                      'light' | 'dark' | 'hospital_blue' |
+                      'minimal' | 'high_contrast'
+                      DEFAULT 'light'
+  background_color    STRING DEFAULT '#F8FAFC'
+  custom_css          TEXT nullable
+                      // advanced users can add custom CSS
+  
+  // AI settings
+  ai_insights_enabled BOOLEAN DEFAULT true
+  ai_narrative_enabled BOOLEAN DEFAULT false
+  ai_anomaly_feed_enabled BOOLEAN DEFAULT false
+  
+  created_by          FK → Users
+  updated_by          FK → Users
+  published_by        FK → Users nullable
+  published_at        DATE nullable
+  created_at, updated_at
+
+─────────────────────────────────────────────────────────────
+1.3 DASHBOARD WIDGET INSTANCE
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/DashboardWidget.js
+
+Fields:
+  id
+  dashboard_id        FK → Dashboard
+  widget_library_id   FK → WidgetLibrary
+  widget_key          STRING
+                      // copy from library for fast access
+  
+  // Position + size on grid
+  grid_x              INTEGER NOT NULL // column start (0-11)
+  grid_y              INTEGER NOT NULL // row start
+  grid_w              INTEGER NOT NULL // width in cols
+  grid_h              INTEGER NOT NULL // height in rows
+  
+  // Widget configuration (overrides defaults)
+  config              JSONB NOT NULL DEFAULT {}
+  // {
+  //   title: 'OPD Revenue - Today',
+  //   subtitle: 'vs Yesterday',
+  //   color_scheme: 'blue',
+  //   show_trend: true,
+  //   date_range: 'today',
+  //   department_filter: 'all',
+  //   chart_type: 'bar',
+  //   show_legend: true,
+  //   decimal_places: 0,
+  //   prefix: '₹',
+  //   suffix: '',
+  //   thresholds: {warning: 50000, critical: 20000},
+  //   custom_title_font_size: 14,
+  //   data_limit: 10,
+  //   sort_by: 'desc'
+  // }
+  
+  // Visibility rules
+  visibility_condition JSONB nullable
+  // {type: 'time', from: '09:00', to: '17:00'}
+  // {type: 'day_of_week', days: [1,2,3,4,5]}
+  // {type: 'metric_threshold', metric: 'occupancy',
+  //  operator: '>', value: 80}
+  
+  // Drill-down
+  drill_down_enabled  BOOLEAN DEFAULT false
+  drill_down_target   STRING nullable
+                      // route to navigate on click
+                      // '/ipd/admissions?filter=...'
+  drill_down_params   JSONB nullable
+  
+  // Alerts
+  alert_enabled       BOOLEAN DEFAULT false
+  alert_conditions    JSONB nullable
+  // [{operator: '>', threshold: 90,
+  //   message: 'Occupancy critical!',
+  //   severity: 'critical'}]
+  
+  sort_order          INTEGER DEFAULT 0
+  is_visible          BOOLEAN DEFAULT true
+  created_at, updated_at
+
+─────────────────────────────────────────────────────────────
+1.4 DASHBOARD ASSIGNMENT
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/DashboardAssignment.js
+
+Fields:
+  id, org_id
+  dashboard_id        FK → Dashboard
+  
+  // Assignment target (one of these is set)
+  assignment_type     ENUM:
+                      'role' | 'user' | 'department' |
+                      'branch' | 'all_users'
+  
+  role_name           STRING nullable
+                      // 'doctor'|'nurse'|'receptionist'|
+                      // 'finance'|'director'|'lab_tech'|
+                      // 'pharmacist'|'admin'|'hr_manager'|
+                      // 'billing_staff'|'referral_manager'
+  user_id             FK → Users nullable
+  department_id       FK → Departments nullable
+  branch_id           INTEGER nullable
+  
+  // How it appears for assignee
+  display_mode        ENUM:
+                      'primary' | 'secondary' | 'widget_only'
+                      // primary = default dashboard on login
+                      // secondary = accessible from menu
+                      // widget_only = panel only
+  
+  // Embed target (for panel/widget_only mode)
+  embed_in_module     STRING nullable
+                      // 'opd_consultation' | 'ipd_ward' |
+                      // 'finance_billing' | 'pharmacy_dispense'
+  embed_position      ENUM:
+                      'top' | 'bottom' | 'sidebar' |
+                      'modal' | 'tab'
+                      DEFAULT 'top'
+  
+  // Filters enforced for this assignment
+  forced_filters      JSONB DEFAULT {}
+                      // {branch_id: 2} — finance staff
+                      //   only see their branch data
+                      // {department_id: 5} — dept head
+                      //   only sees their dept
+  
+  // Permissions for the assignee
+  can_personalise     BOOLEAN DEFAULT false
+                      // can user move/resize widgets?
+  can_add_widgets     BOOLEAN DEFAULT false
+                      // can user add their own widgets?
+  can_change_filters  BOOLEAN DEFAULT true
+  
+  // Priority (if user has multiple assignments)
+  priority            INTEGER DEFAULT 0
+                      // higher = shown first
+  
+  is_active           BOOLEAN DEFAULT true
+  assigned_by         FK → Users
+  assigned_at         DATE
+  expires_at          DATE nullable
+  created_at, updated_at
+
+─────────────────────────────────────────────────────────────
+1.5 USER PERSONALISATION
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/UserDashboardPersonalisation.js
+
+Fields:
+  id
+  user_id             FK → Users
+  dashboard_id        FK → Dashboard
+  
+  // Personal layout overrides
+  layout_overrides    JSONB DEFAULT {}
+                      // widget_id → {x, y, w, h}
+                      // user moved/resized widgets
+  
+  // Hidden widgets
+  hidden_widget_ids   JSONB DEFAULT []
+  
+  // Personal widgets added
+  personal_widgets    JSONB DEFAULT []
+                      // same structure as DashboardWidget
+                      // but only visible to this user
+  
+  // Filter preferences
+  saved_filters       JSONB DEFAULT {}
+                      // {date_range: 'last_7_days',
+                      //  department_id: 3}
+  
+  // Favourites
+  is_favourite        BOOLEAN DEFAULT false
+  
+  // Last viewed
+  last_viewed_at      DATE nullable
+  view_count          INTEGER DEFAULT 0
+  
+  created_at, updated_at
+
+─────────────────────────────────────────────────────────────
+1.6 DASHBOARD VERSION HISTORY
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/DashboardVersion.js
+
+Fields:
+  id
+  dashboard_id        FK → Dashboard
+  version_number      INTEGER
+  snapshot            JSONB NOT NULL
+                      // complete dashboard config snapshot
+                      // {dashboard: {...}, widgets: [...]}
+  change_summary      TEXT
+                      // "Added TPA outstanding widget,
+                      //  moved revenue chart to top"
+  created_by          FK → Users
+  created_at          TIMESTAMP
+
+─────────────────────────────────────────────────────────────
+1.7 AI DASHBOARD INTERACTIONS LOG
+─────────────────────────────────────────────────────────────
+
+File: /src/models/dashboard/AiDashboardInteraction.js
+
+Fields:
+  id, org_id
+  user_id             FK → Users
+  dashboard_id        FK → Dashboard nullable
+  interaction_type    ENUM:
+                      'nl_query' | 'layout_suggestion' |
+                      'anomaly_detection' | 'insight_generation' |
+                      'widget_suggestion' | 'narrative_generation'
+  input_text          TEXT nullable
+  ai_response         JSONB
+  latency_ms          INTEGER
+  user_rating         INTEGER nullable // 1-5 (thumbs up/down)
+  created_at          TIMESTAMP
+
+═══════════════════════════════════════════════════════════
+## SECTION 2: QUERY ENGINE
+## The heart of the module — all widget data comes from here
+═══════════════════════════════════════════════════════════
+
+Create: /src/services/dashboard/queryEngine.js
+
+This file maps widget_key → SQL query function.
+Every widget calls this. Supports: filters, date range,
+branch_id, department_id, forced_filters.
+
+```javascript
+const { sequelize } = require('../../models');
+const { QueryTypes } = require('sequelize');
+
+const queryEngine = {
+
+  // ── OPD WIDGETS ─────────────────────────────────
+
+  opd_revenue_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COALESCE(SUM(total_amount), 0) as value,
+        COUNT(*) as count,
+        COALESCE(
+          (SELECT SUM(total_amount)
+           FROM bills
+           WHERE bill_type = 'opd'
+             AND bill_date = CURRENT_DATE - 1
+             AND org_id = :org_id
+             ${branch_id ? 'AND branch_id = :branch_id' : ''}
+             AND status NOT IN ('cancelled')),
+          0
+        ) as yesterday_value
+      FROM bills
+      WHERE bill_type = 'opd'
+        AND bill_date = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status NOT IN ('cancelled')
+    `, {
+      replacements: { org_id, branch_id },
+      type: QueryTypes.SELECT
+    });
+    return {
+      value: parseFloat(result.value),
+      count: parseInt(result.count),
+      trend: result.yesterday_value > 0
+        ? ((result.value - result.yesterday_value)
+            / result.yesterday_value * 100).toFixed(1)
+        : null,
+      label: 'OPD Revenue Today',
+      prefix: '₹',
+      format: 'currency'
+    };
+  },
+
+  opd_patients_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(DISTINCT patient_id) as value,
+        COUNT(DISTINCT CASE
+          WHEN visit_number = 1 THEN patient_id
+        END) as new_patients,
+        COUNT(DISTINCT CASE
+          WHEN visit_number > 1 THEN patient_id
+        END) as revisit_patients
+      FROM opd_visits
+      WHERE visit_date = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status != 'cancelled'
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      value: parseInt(result.value),
+      breakdown: {
+        new: parseInt(result.new_patients),
+        revisit: parseInt(result.revisit_patients)
+      },
+      label: 'OPD Patients Today',
+      format: 'number'
+    };
+  },
+
+  opd_waiting_queue: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        d.name as doctor_name,
+        COUNT(v.id) as waiting_count,
+        MIN(v.token_number) as next_token,
+        AVG(
+          EXTRACT(EPOCH FROM
+            (NOW() - v.check_in_time))/60
+        )::INT as avg_wait_minutes
+      FROM opd_visits v
+      JOIN doctors d ON d.id = v.doctor_id
+      WHERE v.visit_date = CURRENT_DATE
+        AND v.status = 'waiting'
+        AND v.org_id = :org_id
+        ${branch_id ? 'AND v.branch_id = :branch_id' : ''}
+      GROUP BY d.id, d.name
+      ORDER BY waiting_count DESC
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return { rows, format: 'table' };
+  },
+
+  opd_revenue_trend_7d: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        bill_date as date,
+        SUM(total_amount) as revenue,
+        COUNT(*) as bills
+      FROM bills
+      WHERE bill_type = 'opd'
+        AND bill_date >= CURRENT_DATE - 6
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status NOT IN ('cancelled')
+      GROUP BY bill_date
+      ORDER BY bill_date ASC
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      rows,
+      x_key: 'date',
+      y_key: 'revenue',
+      label: 'OPD Revenue — Last 7 Days',
+      format: 'line_chart'
+    };
+  },
+
+  // ── IPD WIDGETS ──────────────────────────────────
+
+  ipd_occupancy_gauge: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(CASE WHEN ia.status = 'admitted'
+              THEN 1 END) as occupied,
+        COUNT(b.id) as total_beds,
+        COUNT(CASE WHEN b.status = 'available'
+              THEN 1 END) as available,
+        COUNT(CASE WHEN b.status = 'cleaning'
+              THEN 1 END) as cleaning
+      FROM beds b
+      LEFT JOIN ipd_admissions ia
+        ON ia.bed_id = b.id
+        AND ia.status = 'admitted'
+      WHERE b.org_id = :org_id
+        ${branch_id ? 'AND b.branch_id = :branch_id' : ''}
+        AND b.is_active = true
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    const occupancy_pct = result.total_beds > 0
+      ? Math.round(result.occupied / result.total_beds * 100)
+      : 0;
+    return {
+      value: occupancy_pct,
+      occupied: parseInt(result.occupied),
+      total: parseInt(result.total_beds),
+      available: parseInt(result.available),
+      cleaning: parseInt(result.cleaning),
+      label: 'Bed Occupancy',
+      format: 'gauge',
+      thresholds: { warning: 80, critical: 95 },
+      suffix: '%'
+    };
+  },
+
+  ipd_census_by_ward: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        w.ward_name,
+        COUNT(b.id) as total_beds,
+        COUNT(CASE WHEN ia.status = 'admitted'
+              THEN 1 END) as occupied,
+        COUNT(CASE WHEN b.status = 'available'
+              THEN 1 END) as available
+      FROM wards w
+      JOIN beds b ON b.ward_id = w.id
+      LEFT JOIN ipd_admissions ia
+        ON ia.bed_id = b.id
+        AND ia.status = 'admitted'
+      WHERE w.org_id = :org_id
+        ${branch_id ? 'AND w.branch_id = :branch_id' : ''}
+        AND w.is_active = true
+      GROUP BY w.id, w.ward_name
+      ORDER BY occupied DESC
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return { rows, format: 'horizontal_bar' };
+  },
+
+  ipd_admissions_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(*) as value,
+        COUNT(CASE WHEN admission_type = 'emergency'
+              THEN 1 END) as emergency,
+        COUNT(CASE WHEN admission_type = 'elective'
+              THEN 1 END) as elective
+      FROM ipd_admissions
+      WHERE DATE(admission_date) = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      value: parseInt(result.value),
+      breakdown: {
+        emergency: parseInt(result.emergency),
+        elective: parseInt(result.elective)
+      },
+      label: 'Admissions Today',
+      format: 'kpi_with_breakdown'
+    };
+  },
+
+  ipd_avg_los: async (filters) => {
+    const { branch_id, org_id, date_from, date_to } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        AVG(
+          EXTRACT(EPOCH FROM
+            (COALESCE(discharge_date, NOW())
+              - admission_date)) / 86400
+        )::DECIMAL(5,1) as avg_los_days,
+        COUNT(*) as patient_count
+      FROM ipd_admissions
+      WHERE admission_date BETWEEN
+            :date_from::DATE AND :date_to::DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status IN ('admitted', 'discharged')
+    `, {
+      replacements: {
+        org_id, branch_id,
+        date_from: date_from || 'CURRENT_DATE - 30',
+        date_to: date_to || 'CURRENT_DATE'
+      },
+      type: QueryTypes.SELECT
+    });
+    return {
+      value: parseFloat(result.avg_los_days) || 0,
+      label: 'Average Length of Stay',
+      format: 'number',
+      suffix: ' days',
+      decimal_places: 1
+    };
+  },
+
+  ipd_mews_alerts: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        p.name as patient_name,
+        p.uhid,
+        b.bed_number,
+        w.ward_name,
+        v.mews_score,
+        v.alert_level,
+        v.recorded_at
+      FROM vitals_records v
+      JOIN ipd_admissions ia ON ia.id = v.admission_id
+      JOIN patients p ON p.id = ia.patient_id
+      JOIN beds b ON b.id = ia.bed_id
+      JOIN wards w ON w.id = b.ward_id
+      WHERE v.alert_level IN ('high', 'critical')
+        AND v.is_latest = true
+        AND ia.status = 'admitted'
+        AND ia.org_id = :org_id
+        ${branch_id ? 'AND ia.branch_id = :branch_id' : ''}
+      ORDER BY v.mews_score DESC
+      LIMIT 10
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      rows,
+      format: 'alert_table',
+      label: 'MEWS Alerts — Active',
+      alert_column: 'alert_level'
+    };
+  },
+
+  // ── FINANCE WIDGETS ──────────────────────────────
+
+  finance_revenue_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COALESCE(SUM(total_amount), 0) as value,
+        COUNT(*) as bill_count
+      FROM bills
+      WHERE bill_date = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status NOT IN ('cancelled', 'draft')
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      value: parseFloat(result.value),
+      count: parseInt(result.bill_count),
+      label: 'Total Revenue Today',
+      prefix: '₹',
+      format: 'currency'
+    };
+  },
+
+  finance_collection_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        payment_mode,
+        SUM(amount) as amount,
+        COUNT(*) as transactions
+      FROM payments
+      WHERE DATE(payment_date) = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status NOT IN ('refunded', 'bounced')
+      GROUP BY payment_mode
+      ORDER BY amount DESC
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    const total = rows.reduce(
+      (s, r) => s + parseFloat(r.amount), 0
+    );
+    return {
+      total,
+      rows,
+      format: 'donut_with_table',
+      label: 'Collection by Mode Today'
+    };
+  },
+
+  finance_tpa_outstanding: async (filters) => {
+    const { org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        tm.tpa_name,
+        COUNT(tp.id) as claims,
+        SUM(tp.final_claim_amount) as amount,
+        MAX(AGE(NOW(), tp.claim_submitted_date))
+          ::TEXT as max_age,
+        SUM(CASE WHEN AGE(NOW(),
+            tp.claim_submitted_date) > INTERVAL '60 days'
+            THEN tp.final_claim_amount ELSE 0
+        END) as amount_60plus
+      FROM tpa_preauth tp
+      JOIN tpa_master tm ON tm.id = tp.tpa_id
+      WHERE tp.preauth_status = 'claim_submitted'
+        AND tp.settlement_date IS NULL
+        AND tp.org_id = :org_id
+      GROUP BY tm.id, tm.tpa_name
+      ORDER BY amount DESC
+    `, { replacements: { org_id },
+         type: QueryTypes.SELECT });
+    return {
+      rows,
+      format: 'data_table',
+      label: 'TPA Outstanding',
+      highlight_column: 'amount_60plus'
+    };
+  },
+
+  finance_revenue_by_dept: async (filters) => {
+    const { branch_id, org_id, date_from, date_to } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        bi.cost_centre as department,
+        SUM(bi.net_amount) as revenue
+      FROM bill_items bi
+      JOIN bills b ON b.id = bi.bill_id
+      WHERE b.bill_date BETWEEN :date_from AND :date_to
+        AND b.org_id = :org_id
+        ${branch_id ? 'AND b.branch_id = :branch_id' : ''}
+        AND b.status NOT IN ('cancelled', 'draft')
+      GROUP BY bi.cost_centre
+      ORDER BY revenue DESC
+    `, {
+      replacements: {
+        org_id, branch_id,
+        date_from: date_from || new Date(
+          new Date().getFullYear(),
+          new Date().getMonth(), 1
+        ).toISOString().split('T'),
+        date_to: date_to || new Date()
+          .toISOString().split('T')
+      },
+      type: QueryTypes.SELECT
+    });
+    return {
+      rows,
+      x_key: 'department',
+      y_key: 'revenue',
+      format: 'bar_chart',
+      label: 'Revenue by Department'
+    };
+  },
+
+  // ── PHARMACY WIDGETS ─────────────────────────────
+
+  pharmacy_dispensing_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(*) as prescriptions,
+        SUM(total_amount) as revenue,
+        COUNT(CASE WHEN patient_type = 'opd'
+              THEN 1 END) as opd_count,
+        COUNT(CASE WHEN patient_type = 'ipd'
+              THEN 1 END) as ipd_count
+      FROM pharmacy_dispenses
+      WHERE DATE(dispensed_at) = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+        AND status = 'dispensed'
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      value: parseInt(result.prescriptions),
+      revenue: parseFloat(result.revenue),
+      breakdown: {
+        opd: parseInt(result.opd_count),
+        ipd: parseInt(result.ipd_count)
+      },
+      label: 'Dispensing Today',
+      format: 'kpi_with_breakdown'
+    };
+  },
+
+  pharmacy_low_stock_alerts: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const rows = await sequelize.query(`
+      SELECT
+        m.medicine_name,
+        m.category,
+        s.current_stock,
+        s.reorder_level,
+        s.unit,
+        CASE
+          WHEN s.current_stock = 0 THEN 'out_of_stock'
+          WHEN s.current_stock <= s.reorder_level * 0.5
+            THEN 'critical'
+          ELSE 'low'
+        END as alert_level
+      FROM medicine_stock s
+      JOIN medicine_master m ON m.id = s.medicine_id
+      WHERE s.current_stock <= s.reorder_level
+        AND s.org_id = :org_id
+        ${branch_id ? 'AND s.branch_id = :branch_id' : ''}
+      ORDER BY alert_level DESC, s.current_stock ASC
+      LIMIT 15
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      rows,
+      format: 'alert_list',
+      label: 'Low Stock Alerts',
+      alert_column: 'alert_level'
+    };
+  },
+
+  // ── LAB WIDGETS ──────────────────────────────────
+
+  lab_turnaround_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(*) as total_tests,
+        COUNT(CASE WHEN status = 'resulted'
+              THEN 1 END) as resulted,
+        COUNT(CASE WHEN status = 'pending'
+              THEN 1 END) as pending,
+        AVG(CASE WHEN status = 'resulted'
+            THEN EXTRACT(EPOCH FROM
+              (resulted_at - ordered_at)) / 60
+        END)::INT as avg_tat_minutes
+      FROM lab_orders
+      WHERE DATE(ordered_at) = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      total: parseInt(result.total_tests),
+      resulted: parseInt(result.resulted),
+      pending: parseInt(result.pending),
+      avg_tat: parseInt(result.avg_tat_minutes),
+      completion_pct: result.total_tests > 0
+        ? Math.round(
+            result.resulted / result.total_tests * 100
+          )
+        : 0,
+      label: 'Lab TAT Today',
+      format: 'progress_kpi'
+    };
+  },
+
+  // ── HR WIDGETS ───────────────────────────────────
+
+  hr_attendance_today: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(DISTINCT e.id) as total_employees,
+        COUNT(DISTINCT CASE WHEN a.status = 'present'
+          THEN a.employee_id END) as present,
+        COUNT(DISTINCT CASE WHEN a.status = 'absent'
+          THEN a.employee_id END) as absent,
+        COUNT(DISTINCT CASE WHEN a.status = 'late'
+          THEN a.employee_id END) as late
+      FROM employees e
+      LEFT JOIN attendance a
+        ON a.employee_id = e.id
+        AND a.attendance_date = CURRENT_DATE
+      WHERE e.org_id = :org_id
+        ${branch_id ? 'AND e.branch_id = :branch_id' : ''}
+        AND e.status = 'active'
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      value: parseInt(result.present),
+      total: parseInt(result.total_employees),
+      absent: parseInt(result.absent),
+      late: parseInt(result.late),
+      attendance_pct: result.total_employees > 0
+        ? Math.round(
+            result.present / result.total_employees * 100
+          )
+        : 0,
+      label: 'Staff Attendance Today',
+      format: 'gauge_with_breakdown'
+    };
+  },
+
+  // ── REFERRAL WIDGETS ─────────────────────────────
+
+  referral_today_count: async (filters) => {
+    const { branch_id, org_id } = filters;
+    const [result] = await sequelize.query(`
+      SELECT
+        COUNT(*) as total,
+        COUNT(CASE WHEN status = 'converted'
+              THEN 1 END) as converted,
+        COUNT(CASE WHEN urgency = 'urgent'
+              THEN 1 END) as urgent,
+        COALESCE(
+          COUNT(CASE WHEN status = 'converted'
+          THEN 1 END) * 100.0 / NULLIF(COUNT(*), 0),
+        0)::INT as conversion_rate
+      FROM referrals
+      WHERE DATE(referred_date) = CURRENT_DATE
+        AND org_id = :org_id
+        ${branch_id ? 'AND branch_id = :branch_id' : ''}
+    `, { replacements: { org_id, branch_id },
+         type: QueryTypes.SELECT });
+    return {
+      total: parseInt(result.total),
+      converted: parseInt(result.converted),
+      urgent: parseInt(result.urgent),
+      conversion_rate: parseInt(result.conversion_rate),
+      label: 'Referrals Today',
+      format: 'kpi_multi'
+    };
+  },
+
+  // ── CROSS-MODULE WIDGETS ─────────────────────────
+
+  hospital_score_card: async (filters) => {
+    // One widget — multiple KPIs from all modules
+    const { org_id, branch_id } = filters;
+    // Run multiple sub-queries in parallel
+    const [opd, ipd, rev, lab, pharma] =
+    await Promise.all([
+      queryEngine.opd_patients_today(filters),
+      queryEngine.ipd_occupancy_gauge(filters),
+      queryEngine.finance_revenue_today(filters),
+      queryEngine.lab_turnaround_today(filters),
+      queryEngine.pharmacy_dispensing_today(filters)
+    ]);
+    return {
+      format: 'scorecard_grid',
+      label: 'Hospital Snapshot',
+      kpis: [
+        { label: 'OPD Patients', value: opd.value,
+          icon: 'users', color: 'blue' },
+        { label: 'Bed Occupancy',
+          value: `${ipd.value}%`,
+          icon: 'bed', color: ipd.value > 90
+                              ? 'red' : 'green' },
+        { label: 'Revenue Today',
+          value: `₹${rev.value.toLocaleString('en-IN')}`,
+          icon: 'rupee', color: 'green' },
+        { label: 'Lab TAT',
+          value: `${lab.avg_tat} min`,
+          icon: 'flask', color: lab.avg_tat > 120
+                                ? 'orange' : 'green' },
+        { label: 'Rx Dispensed',
+          value: pharma.value,
+          icon: 'pill', color: 'purple' }
+      ]
+    };
+  }
+
+  // ADD: 40+ more widget query functions for all modules
+  // Following same pattern as above
+  // Each returns: {value, label, format, ...data}
+};
+
+module.exports = queryEngine;
+```
+
+════════════════════════════════════════════════════════════════
+## SECTION 3: BACKEND ROUTES + CONTROLLERS
+════════════════════════════════════════════════════════════════
+
+Create: /src/routes/dashboardRoutes.js
+Mount at: /api/dashboards
+
+─────────────────────────────────────────────────────────────
+ROUTES:
+─────────────────────────────────────────────────────────────
+
+// ── DESIGNER (Admin only) ────────────────────────
+GET    /api/dashboards/widget-library        getWidgetLibrary
+GET    /api/dashboards                       getDashboards
+POST   /api/dashboards                       createDashboard
+GET    /api/dashboards/:id                   getDashboard
+PUT    /api/dashboards/:id                   updateDashboard
+POST   /api/dashboards/:id/publish           publishDashboard
+POST   /api/dashboards/:id/archive           archiveDashboard
+POST   /api/dashboards/:id/clone             cloneDashboard
+DELETE /api/dashboards/:id                   deleteDashboard
+GET    /api/dashboards/:id/versions          getVersionHistory
+POST   /api/dashboards/:id/restore/:version  restoreVersion
+POST   /api/dashboards/:id/screenshot        saveThumbnail
+
+// ── WIDGETS ──────────────────────────────────────
+POST   /api/dashboards/:id/widgets           addWidget
+PUT    /api/dashboards/:id/widgets/:wid      updateWidget
+DELETE /api/dashboards/:id/widgets/:wid      removeWidget
+POST   /api/dashboards/:id/layout            saveLayout
+
+// ── ASSIGNMENTS ──────────────────────────────────
+GET    /api/dashboards/assignments           getAssignments
+POST   /api/dashboards/assignments           createAssignment
+PUT    /api/dashboards/assignments/:id       updateAssignment
+DELETE /api/dashboards/assignments/:id       deleteAssignment
+GET    /api/dashboards/my-dashboards         getMyDashboards
+       // returns dashboards assigned to current user
+
+// ── DATA (Live widget data) ───────────────────────
+POST   /api/dashboards/data/widget           getWidgetData
+       // {widget_key, filters, config}
+POST   /api/dashboards/data/dashboard        getDashboardData
+       // {dashboard_id, filters}
+       // fetches ALL widget data in parallel
+
+// ── PERSONALISATION ──────────────────────────────
+GET    /api/dashboards/:id/my-layout         getMyLayout
+POST   /api/dashboards/:id/my-layout         saveMyLayout
+POST   /api/dashboards/:id/favourite         toggleFavourite
+
+// ── AI ───────────────────────────────────────────
+POST   /api/dashboards/ai/nl-query           nlQuery
+POST   /api/dashboards/ai/suggest-widgets    suggestWidgets
+POST   /api/dashboards/ai/layout-advice      getLayoutAdvice
+GET    /api/dashboards/ai/anomalies          getAnomalies
+GET    /api/dashboards/ai/narrative          generateNarrative
+POST   /api/dashboards/ai/smart-dashboard    generateSmartDashboard
+
+─────────────────────────────────────────────────────────────
+CONTROLLER: /src/controllers/dashboardController.js
+─────────────────────────────────────────────────────────────
+
+createDashboard:
+  1. Create Dashboard record
+  2. Create initial DashboardVersion snapshot
+  3. Return: dashboard with empty widget list
+
+saveLayout:
+  Body: {widgets: [{id, x, y, w, h}]}
+  1. Validate: all widget_ids belong to this dashboard
+  2. Update: grid_x, grid_y, grid_w, grid_h for each
+  3. Snapshot: save new version
+  4. Return: updated layout
+
+publishDashboard:
+  1. Validate: has at least 1 widget
+  2. status → 'published'
+  3. published_by + published_at saved
+  4. Save version snapshot with note: "Published"
+
+getMyDashboards:
+  1. Get current user: id + role + department_id + branch_id
+  2. Query assignments:
+     WHERE (assignment_type = 'user' AND user_id = me)
+       OR (assignment_type = 'role' AND role_name = my_role)
+       OR (assignment_type = 'department'
+           AND department_id = my_dept)
+       OR (assignment_type = 'branch'
+           AND branch_id = my_branch)
+       OR (assignment_type = 'all_users')
+     AND is_active = true
+     AND (expires_at IS NULL OR expires_at > NOW())
+     ORDER BY priority DESC
+  3. Return: dashboards ordered by priority
+     With: display_mode, can_personalise,
+           forced_filters, embed_in_module
+
+getDashboardData:
+  1. Get dashboard + all widgets
+  2. Run ALL widget queries in parallel (Promise.all)
+  3. Apply forced_filters from assignment
+  4. Return: {widget_id: data} map
+  5. Each widget: data + generated_at timestamp
+
+getWidgetData:
+  1. Lookup: queryEngine[widget_key]
+  2. Merge: request filters + forced_filters
+  3. Execute query
+  4. Return: data + metadata
+
+cloneDashboard:
+  1. Copy: dashboard record (status → 'draft')
+  2. Copy: all widget instances
+  3. Clear: assignments (clone starts unassigned)
+  4. Name: "Copy of [original name]"
+  5. Return: new dashboard id
+
+════════════════════════════════════════════════════════════════
+## SECTION 4: AI CONTROLLER
+════════════════════════════════════════════════════════════════
+
+Create: /src/controllers/dashboardAiController.js
+
+─────────────────────────────────────────────────────────────
+4.1 NATURAL LANGUAGE QUERY
+─────────────────────────────────────────────────────────────
+
+nlQuery:
+  User types: "Show me OPD revenue for last week
+               broken down by doctor"
+  
+  1. Send to MedGemma:
+     Task: nl_to_dashboard_query
+     Input: {
+       user_query: "Show me OPD revenue...",
+       available_widgets: widgetLibrary keys + descriptions,
+       available_filters: ['date_range', 'doctor_id',
+                           'department', 'branch_id'],
+       user_role: currentUser.role,
+       org_context: "Hospital HMIS"
+     }
+  
+  2. MedGemma returns:
+     {
+       intent: "revenue_analysis",
+       suggested_widget: "opd_revenue_by_doctor",
+       filters: {
+         date_range: "last_7_days",
+         group_by: "doctor"
+       },
+       sql_suggestion: null,
+       narrative_response: "Here is OPD revenue
+         for the last 7 days grouped by doctor..."
+     }
+  
+  3. Execute: queryEngine with suggested filters
+  4. Return:
+     {
+       narrative: "OPD revenue last 7 days: ₹4.2L total.
+                   Top performer: Dr. Reddy (₹1.1L, 26%).
+                   Monday was highest: ₹78,000.",
+       widget_data: {rows: [...]},
+       chart_type: "bar",
+       suggested_widget_to_add: "opd_revenue_by_doctor"
+     }
+  5. Log to AiDashboardInteraction
+
+─────────────────────────────────────────────────────────────
+4.2 WIDGET SUGGESTIONS FOR ROLE
+─────────────────────────────────────────────────────────────
+
+suggestWidgets:
+  Input: {role: 'finance_manager', existing_widgets: [...]}
+  
+  1. Build context:
+     Role profile: finance_manager →
+       Primary concerns: revenue, collections, AR, TPA
+       Secondary: occupancy, patient volume
+       Should NOT see: clinical notes, prescriptions
+  
+  2. MedGemma:
+     Task: suggest_dashboard_widgets
+     Input: {role, existing_widgets, widget_library}
+  
+  3. Returns:
+     [
+       {
+         widget_key: 'finance_tpa_outstanding',
+         reason: 'Critical for finance managers —
+                  TPA aging directly impacts cash flow',
+         priority: 1,
+         suggested_position: 'top_row'
+       },
+       {
+         widget_key: 'finance_revenue_by_dept',
+         reason: 'Department P&L overview',
+         priority: 2
+       },
+       {
+         widget_key: 'ar_ageing_summary',
+         reason: 'Monitor outstanding receivables',
+         priority: 3
+       }
+     ]
+
+─────────────────────────────────────────────────────────────
+4.3 ANOMALY DETECTION FEED
+─────────────────────────────────────────────────────────────
+
+getAnomalies:
+  Runs on schedule (every 15 mins) + on-demand
+  
+  Checks multiple patterns simultaneously:
+  
+  REVENUE ANOMALIES:
+  "Revenue today: ₹1.8L vs 7-day average ₹3.2L
+   That's 44% below average at this time of day.
+   Possible: System issue / weekend effect / public holiday
+   Action: Check if billing system is working normally"
+  
+  OCCUPANCY ANOMALIES:
+  "ICU occupancy 100% — 3 patients waiting for ICU bed.
+   Predicted: 2 discharges in next 4 hours (Dr. Reddy's cases)
+   Action: Prepare ICU beds 4 and 7 for cleaning"
+  
+  LAB ANOMALIES:
+  "Lab TAT for CBC spiked: 240 mins vs usual 45 mins.
+   Technician on duty: R. Kumar. 12 pending CBCs.
+   Possible: Machine issue or staff shortage"
+  
+  PHARMACY ANOMALIES:
+  "Paracetamol 500mg: 800 units dispensed today vs
+   usual 120 units. Possible data entry error.
+   Alert: Pharmacist review required."
+  
+  MEWS ANOMALIES:
+  "4 patients with MEWS ≥ 5 simultaneously — unusual.
+   Ward B: 3 patients. ICU: 1 patient.
+   Consider: Rapid response team standby alert."
+  
+  Returns: [{type, severity, message, action, timestamp}]
+  Displayed as: live feed widget on dashboard
+
+─────────────────────────────────────────────────────────────
+4.4 SMART DASHBOARD GENERATOR
+─────────────────────────────────────────────────────────────
+
+generateSmartDashboard:
+  Input: {
+    role: 'nursing_supervisor',
+    name: 'ICU Nursing Dashboard',
+    focus: 'patient monitoring and staff'
+  }
+  
+  AI auto-builds complete dashboard:
+  
+  1. Role analysis:
+     nursing_supervisor → ICU focus →
+       Needs: MEWS alerts, bed status, vitals trend,
+              pending tasks, nurse assignments,
+              medication due alerts
+  
+  2. MedGemma selects widgets + positions:
+     Layout returned:
+     Row 1 (full width): MEWS Alerts table
+     Row 2: Bed Occupancy gauge | Pending Tasks |
+             Medications Due
+     Row 3 (full width): ICU Census by ward
+     Row 4: Vitals trend chart | Staff present
+  
+  3. Create: dashboard record
+  4. Create: all DashboardWidget records
+  5. Set: optimal layout (x, y, w, h per widget)
+  6. Status: 'draft' (admin reviews before publishing)
+  7. Return: new dashboard_id + preview config
+
+─────────────────────────────────────────────────────────────
+4.5 AI NARRATIVE GENERATOR
+─────────────────────────────────────────────────────────────
+
+generateNarrative:
+  Morning brief narrative (7 AM daily):
+  
+  1. Collect: all KPIs for yesterday + this morning
+  2. MedGemma:
+     Task: generate_hospital_daily_brief
+     Input: all KPI data
+  
+  3. Output example:
+     "GOOD MORNING — Daily Brief — 14 April 2026
+     
+      Yesterday Summary:
+      OPD: 284 patients (↑12% vs last Monday)
+      Revenue: ₹4.18L (target: ₹4.0L ✅ +4.5%)
+      IPD: 8 new admissions | 6 discharges
+      Bed occupancy: 84% — normal range
+      Lab: 342 tests | avg TAT 38 min (target <60 ✅)
+      
+      Today So Far (as of 8:45 AM):
+      OPD: 23 patients registered | 8 waiting
+      Beds available: 12 (8 in general, 3 semi-pvt, 1 ICU)
+      ⚠️ MEWS alert: 1 patient — Ward B, Bed 12
+      ⚠️ Low stock: Insulin Glargine 100U (12 units left)
+      
+      Today's Focus:
+      • 3 TPA pre-auths pending response (>24hrs)
+      • 2 unbilled IPD discharges from yesterday
+      • Payroll processing due this week
+      • NABH internal audit scheduled: 16 April"
+
+════════════════════════════════════════════════════════════════
+## SECTION 5: REACT FRONTEND
+════════════════════════════════════════════════════════════════
+
+Create: /client/src/components/dashboard/
+  DashboardDesigner.jsx          (drag-drop builder)
+  DashboardRenderer.jsx          (display to users)
+  DashboardRegistry.jsx          (manage all dashboards)
+  DashboardAssignment.jsx        (assign to roles/users)
+  WidgetPalette.jsx              (widget library sidebar)
+  WidgetConfigPanel.jsx          (configure selected widget)
+  WidgetRenderer.jsx             (renders any widget type)
+  widgets/
+    KpiCard.jsx
+    BarChart.jsx
+    LineChart.jsx
+    PieChart.jsx
+    DonutChart.jsx
+    GaugeChart.jsx
+    HeatmapChart.jsx
+    DataTable.jsx
+    AlertPanel.jsx
+    AlertList.jsx
+    ProgressKpi.jsx
+    ScorecardGrid.jsx
+    AiInsightCard.jsx
+    AiNarrativeCard.jsx
+    AiForecastCard.jsx
+    NlQueryBox.jsx
+    AnomalyFeed.jsx
+    TextBlock.jsx
+  DashboardNlQueryBar.jsx        (floating AI query bar)
+  SmartDashboardGenerator.jsx    (AI-build wizard)
+  DashboardVersionHistory.jsx
+
+─────────────────────────────────────────────────────────────
+SCREEN 1: DashboardDesigner.jsx
+─────────────────────────────────────────────────────────────
+
+Use: react-grid-layout for drag-drop + resize
+Use: recharts for all charts
+Use: react-color for color pickers
+
+LAYOUT:
+┌────────────────────────────────────────────────────────┐
+│ TOOLBAR                                                │
+│ [← Back] [Dashboard Name ✏️] [Theme ▼] [Preview]      │
+│ [Save Draft] [Publish] [Version History] [Clone]       │
+├───────────┬────────────────────────────────────────────┤
+│ WIDGET    │ CANVAS (drag-drop grid)                    │
+│ PALETTE   │                                            │
+│           │ ┌─────────────┐  ┌──────────┐             │
+│ 🔍 Search  │ │  KPI Card   │  │ Bar Chart│             │
+│           │ │  OPD Rev    │  │  Dept    │             │
+│ KPI Cards │ │  ₹4.2L  ↑8% │  │  Revenue │             │
+│ ─────────  │ └─────────────┘  └──────────┘             │
+│ [Rev Today]│                                            │
+│ [Patients] │ ┌────────────────────────────────────┐    │
+│ [Occupancy]│ │  Alert Table — MEWS Alerts          │    │
+│ [Lab TAT]  │ │  Patient | Ward | Score | Level     │    │
+│            │ └────────────────────────────────────┘    │
+│ Charts     │                                            │
+│ ─────────  │  [+ Drop widget here]                     │
+│ [Bar Chart]│                                            │
+│ [Line]     ├────────────────────────────────────────────┤
+│ [Pie]      │ CONFIG PANEL (shows when widget selected) │
+│ [Gauge]    │ Title: [OPD Revenue Today ✏️]              │
+│            │ Color: [🔵] Size: [4×2 ▼]                │
+│ Tables     │ Date range: [Today ▼]                     │
+│ ─────────  │ Show trend: [✅]                           │
+│ [Data Table│ Threshold warning: [₹50,000]              │
+│ [Alert List│ Drill-down: [/finance/billing ✏️]         │
+│            │                                            │
+│ AI Widgets │ [Apply Config] [Remove Widget]            │
+│ ─────────  │                                            │
+│ [AI Insight│                                            │
+│ [NL Query] │                                            │
+│ [Forecast] │                                            │
+│ [Anomaly]  │                                            │
+└───────────┴────────────────────────────────────────────┘
+
+DRAG-DROP IMPLEMENTATION:
+  react-grid-layout GridLayout component
+  Each widget: draggable + resizable
+  Snap to grid: 12 columns
+  Min size: enforced from widget_library
+  Collision detection: auto-push widgets down
+  
+  On drag end: save new positions to state
+  On [Save Draft]: POST /api/dashboards/:id/layout
+  
+  WIDGET PALETTE (left sidebar):
+  Categorised list of all available widgets
+  Search filter: instant filter by name
+  Drag from palette → drop on canvas
+  Each item: preview thumbnail + name + module tag
+  
+  AI SUGGESTION BANNER:
+  "🤖 Based on this role, consider adding:
+   TPA Outstanding + AR Ageing widgets
+   [Add Both] [Dismiss]"
+  
+  CONFIG PANEL (right side, appears on widget click):
+  Renders form based on widget's config_schema
+  Title | Colors | Date range | Filters
+  Thresholds | Drill-down URL | Alert conditions
+  Live preview: widget updates as config changes
+
+─────────────────────────────────────────────────────────────
+SCREEN 2: DashboardRenderer.jsx
+─────────────────────────────────────────────────────────────
+
+USE CASE: This is what every user sees
+Either full page OR embedded as panel in any module
+
+FULL PAGE MODE:
+┌────────────────────────────────────────────────────────┐
+│ [Dashboard Name]          [🔄 Refresh] [⚡ AI Query]   │
+│ Branch: [All ▼]  Date: [Today ▼]  Dept: [All ▼]       │
+├────────────────────────────────────────────────────────┤
+│                                                        │
+│  All widgets rendered as per layout                    │
+│  Each widget: auto-fetches its data on mount           │
+│  Loading: skeleton placeholder                         │
+│  Error: "Data unavailable" placeholder                 │
+│                                                        │
+│  Alerts: pulsing red border on critical widgets        │
+│  Trends: green/red arrows on KPI cards                 │
+│  Drill-down: click widget → navigate to module         │
+│                                                        │
+│  AI NARRATIVE BAR (if enabled):                        │
+│  "📋 Morning Brief: Revenue +4.5% vs target.           │
+│   ⚠️ 1 MEWS alert in Ward B..."                        │
+│  [Read Full Brief]                                     │
+│                                                        │
+└────────────────────────────────────────────────────────┘
+
+AUTO-REFRESH:
+  Dashboard auto_refresh_seconds setting drives this
+  Countdown timer shows next refresh
+  Manual refresh: immediate
+  Each widget: independent refresh cycle possible
+
+PERSONALISATION (if can_personalise = true):
+  [Edit My Layout] button appears
+  User can: drag/resize/hide widgets
+  Changes saved to UserDashboardPersonalisation
+  [Reset to Default] button to undo personalisation
+
+PANEL MODE (embedded in another module screen):
+  Same component, mode='panel' prop
+  Renders only widgets designated for this module
+  No header, no filters (uses parent page filters)
+  Compact layout
+
+─────────────────────────────────────────────────────────────
+SCREEN 3: DashboardRegistry.jsx (Admin)
+─────────────────────────────────────────────────────────────
+
+LIST VIEW:
+┌────────────────────────────────────────────────────────┐
+│ DASHBOARD REGISTRY                    [+ New Dashboard]│
+│                                      [🤖 AI Generate]  │
+│ Search: [__________] Filter: [All Status ▼]           │
+│                                                        │
+│ ┌────────────────────────────────────────────────────┐ │
+│ │ 📊 Director Morning Dashboard                      │ │
+│ │ Status: ✅ Published | Type: Full Page              │ │
+│ │ Widgets: 14 | Assigned to: Director, CMO (2 roles) │ │
+│ │ Last updated: 12 Apr by Admin                      │ │
+│ │ [View] [Edit] [Clone] [Assign] [Archive]           │ │
+│ └────────────────────────────────────────────────────┘ │
+│ ┌────────────────────────────────────────────────────┐ │
+│ │ 💊 Pharmacy Dashboard                              │ │
+│ │ Status: ✅ Published | Type: Hybrid                 │ │
+│ │ Widgets: 8 | Assigned to: Pharmacist (1 role)      │ │
+│ │ [View] [Edit] [Clone] [Assign] [Archive]           │ │
+│ └────────────────────────────────────────────────────┘ │
+│ ┌────────────────────────────────────────────────────┐ │
+│ │ 🏥 IPD Ward Panel (embeddable)                     │ │
+│ │ Status: 🟡 Draft | Type: Panel                     │ │
+│ │ Widgets: 5 | Assigned to: 0                        │ │
+│ │ [View] [Edit] [Publish] [Clone] [Delete]           │ │
+│ └────────────────────────────────────────────────────┘ │
+└────────────────────────────────────────────────────────┘
+
+─────────────────────────────────────────────────────────────
+SCREEN 4: DashboardAssignment.jsx (Admin)
+─────────────────────────────────────────────────────────────
+
+TWO VIEWS:
+  View A: By Dashboard → who is it assigned to?
+  View B: By User/Role → what dashboards do they see?
+
+VIEW A — DASHBOARD ASSIGNMENT:
+  Dashboard: [Director Morning Dashboard ▼]
+  
+  CURRENT ASSIGNMENTS:
+  ┌──────────────┬────────┬──────────┬────────────────┐
+  │ Assigned To  │ Mode   │ Priority │ Actions        │
+  ├──────────────┼────────┼──────────┼────────────────┤
+  │ Role: director│Primary│ 10       │ [Edit][Remove] │
+  │ Role: cmo    │Primary│ 9        │ [Edit][Remove] │
+  │ User: Ravi K │Secondary│ 5      │ [Edit][Remove] │
+  └──────────────┴────────┴──────────┴────────────────┘
+  
+  [+ Add Assignment]
+  
+  ADD ASSIGNMENT MODAL:
+  Assign to: ○ Role ● User ○ Department ○ Branch ○ All
+  Role: [Director ▼]
+  Display mode: ● Primary ○ Secondary ○ Widget only
+  Can personalise: [✅]
+  Can add widgets: [☐]
+  Forced filters: Branch [All ▼]
+  Expiry: [No expiry ▼]
+  Priority: [10]
+  [Save Assignment]
+
+VIEW B — USER DASHBOARD VIEW:
+  User: [Search user ▼]
+  Shows: all dashboards this user would see + their source
+  Effective order: sorted by priority
+
+─────────────────────────────────────────────────────────────
+SCREEN 5: SmartDashboardGenerator.jsx (AI Wizard)
+─────────────────────────────────────────────────────────────
+
+WIZARD — 3 STEPS:
+
+STEP 1: Who is this for?
+  ┌─────────────────────────────────────────────────┐
+  │ 🤖 AI Dashboard Generator                      │
+  │                                                 │
+  │ Dashboard Name: [ICU Nursing Dashboard ✏️]     │
+  │                                                 │
+  │ For Role:                                       │
+  │ ○ Doctor  ● Nurse  ○ Pharmacist  ○ Finance      │
+  │ ○ Lab     ○ Receptionist  ○ Director  ○ Custom  │
+  │                                                 │
+  │ Focus Area (optional):                          │
+  │ [ICU + patient monitoring _________]            │
+  │                                                 │
+  │ Dashboard Type:                                 │
+  │ ● Full Page  ○ Panel (embeddable)               │
+  │                                                 │
+  │                             [Next →]            │
+  └─────────────────────────────────────────────────┘
+
+STEP 2: AI Analysing...
+  ┌─────────────────────────────────────────────────┐
+  │ 🤖 Analysing role requirements...               │
+  │                                                 │
+  │ ✅ Role profile: Nursing Supervisor — ICU focus │
+  │ ✅ Identified 12 relevant KPIs                  │
+  │ ✅ Optimal layout calculated                    │
+  │ ✅ 9 widgets selected                           │
+  │                                                 │
+  │ AI REASONING:                                   │
+  │ "For ICU nursing, MEWS alerts are critical —    │
+  │  placed prominently at top. Bed status and      │
+  │  pending medications are equally urgent.        │
+  │  Vitals trends help track patient progress.     │
+  │  Staff assignment widget helps manage shifts."  │
+  │                                                 │
+  │                             [View Preview →]    │
+  └─────────────────────────────────────────────────┘
+
+STEP 3: Preview + Create
+  Full dashboard preview with all AI-selected widgets
+  User can: remove any widget before creating
+  [Edit in Designer] [Create Dashboard]
+
+─────────────────────────────────────────────────────────────
+SCREEN 6: NlQueryBox.jsx (Floating AI Widget)
+─────────────────────────────────────────────────────────────
+
+FLOATING BUTTON on every dashboard:
+  Bottom right: [⚡ Ask AI]
+  
+  OPENS:
+  ┌─────────────────────────────────────────────────┐
+  │ ⚡ Ask your data anything                       │
+  │                                                 │
+  │ [What was the IPD revenue last week?_________]  │
+  │                                              [→]│
+  │                                                 │
+  │ SUGGESTIONS:                                    │
+  │ "Show me top 5 revenue-generating doctors"      │
+  │ "Which ward has highest MEWS alerts this week?" │
+  │ "Compare this month vs last month revenue"      │
+  │ "Which TPA has highest rejection rate?"         │
+  │                                                 │
+  │ LAST RESULT:                                    │
+  │ IPD Revenue Last Week: ₹18.4L                   │
+  │ Peak day: Tuesday ₹3.8L                         │
+  │ [Show as chart] [Add to dashboard]              │
+  └─────────────────────────────────────────────────┘
+
+════════════════════════════════════════════════════════════════
+## SECTION 6: SEED DATA
+════════════════════════════════════════════════════════════════
+
+File: /src/seeders/dashboardSeedData.js
+
+Seed the following 12 pre-built dashboards:
+
+1. DIRECTOR MORNING DASHBOARD
+   Widgets: Hospital scorecard | Revenue today |
+   Bed occupancy gauge | MEWS alerts |
+   Revenue by department (bar) |
+   OPD patients today | TPA outstanding |
+   AI morning narrative
+   Type: full_page | Theme: hospital_blue
+   Assigned to: director, cmo
+
+2. FINANCE MANAGER DASHBOARD
+   Widgets: Revenue today | Collection by mode |
+   TPA outstanding table | AR ageing |
+   Corporate outstanding | Budget vs actual (bar) |
+   Revenue trend 30d (line) | Pending approvals |
+   AI anomaly feed | Cash flow forecast
+   Type: full_page
+   Assigned to: finance_manager, finance_head
+
+3. OPD DOCTOR DASHBOARD
+   Widgets: My patients today | Waiting queue |
+   My revenue today | Pending lab results |
+   Pending prescriptions | My appointments
+   Type: full_page
+   Assigned to: doctor
+   Forced filters: doctor_id = self
+
+4. NURSE WORKSTATION DASHBOARD
+   Widgets: MEWS alerts | Bed status by ward |
+   Medications due | Vitals pending |
+   Pending discharge checklist | Admissions today
+   Type: full_page
+   Assigned to: nurse, nursing_supervisor
+
+5. BILLING WORKSTATION PANEL
+   Widgets: Pending bills | Collection today |
+   Unbilled discharges | Pending approvals
+   Type: panel
+   Embed in: finance_billing
+   Embed position: top
+   Assigned to: billing_staff
+
+6. PHARMACIST DASHBOARD
+   Widgets: Dispensing today | Low stock alerts |
+   Expiring medicines | Revenue today |
+   Pending prescriptions | Drug interaction flags
+   Type: full_page
+   Assigned to: pharmacist
+
+7. LAB TECHNICIAN DASHBOARD
+   Widgets: Pending tests | TAT today | Results today |
+   Critical values | Equipment status
+   Type: full_page
+   Assigned to: lab_technician, lab_manager
+
+8. IPD WARD DASHBOARD (PANEL)
+   Widgets: Bed occupancy | Census by ward |
+   MEWS alerts | Admissions/discharges today |
+   Pending vitals
+   Type: panel
+   Embed in: ipd_ward_view
+   Assigned to: nurse, doctor, ward_manager
+
+9. HR MANAGER DASHBOARD
+   Widgets: Attendance today | Leave summary |
+   Staff by department | Payroll due | Overtime |
+   Vacant positions | Contract expiry alerts
+   Type: full_page
+   Assigned to: hr_manager
+
+10. REFERRAL MANAGER DASHBOARD
+    Widgets: Referrals today | Conversion rate |
+    Top referring doctors | Pending incentives |
+    Churn risk partners | Revenue from referrals
+    Type: full_page
+    Assigned to: referral_manager
+
+11. CMO / MEDICAL DIRECTOR DASHBOARD
+    Widgets: Hospital scorecard | MEWS alerts |
+    NABH compliance indicators | Infection control |
+    Adverse events | Quality metrics | Dept-wise occupancy
+    Type: full_page
+    Assigned to: cmo, medical_director
+
+12. RECEPTIONIST DASHBOARD
+    Widgets: Today's appointments | Walk-ins |
+    Waiting queue all doctors | Bed availability |
+    OPD tokens issued | Pending registrations
+    Type: full_page
+    Assigned to: receptionist
+
+Also seed: WidgetLibrary with 50+ widgets
+covering all modules and categories above.
+
+════════════════════════════════════════════════════════════════
+## SECTION 7: INTEGRATION INTO EXISTING MODULES
+════════════════════════════════════════════════════════════════
+
+After building the module, integrate into existing screens:
+
+1. ALL MODULE SIDEBARS:
+   Add: Dashboard tab
+   When opened: loads assigned dashboards for user
+   One click: switch between primary/secondary dashboards
+
+2. OPD CONSULTATION SCREEN (top of page):
+   Add: DashboardRenderer mode='panel'
+   embed_in_module = 'opd_consultation'
+   Shows: doctor's waiting queue + my stats widget
+
+3. IPD WARD VIEW:
+   Add: DashboardRenderer mode='panel'
+   embed_in_module = 'ipd_ward_view'
+   Shows: MEWS alerts + bed status panel
+
+4. FINANCE BILLING SCREEN:
+   Add: DashboardRenderer mode='panel'
+   embed_in_module = 'finance_billing'
+   Shows: collection summary + pending bills panel
+
+5. MAIN NAVIGATION:
+   Add: 📊 Dashboards menu item
+   Shows: all assigned dashboards in tabs
+   Primary dashboard: loads by default on login
+
+6. LOGIN REDIRECT:
+   After login: redirect to user's primary dashboard
+   (or to default module if no primary assigned)
+
+════════════════════════════════════════════════════════════════
+## SECTION 8: FILE STRUCTURE
+════════════════════════════════════════════════════════════════
+
+/src/
+  models/dashboard/
+    Dashboard.js
+    DashboardWidget.js
+    WidgetLibrary.js
+    DashboardAssignment.js
+    UserDashboardPersonalisation.js
+    DashboardVersion.js
+    AiDashboardInteraction.js
+  
+  services/dashboard/
+    queryEngine.js          (all widget data queries)
+    dashboardService.js     (business logic)
+    widgetDataCache.js      (Redis-like in-memory cache)
+  
+  controllers/
+    dashboardController.js
+    dashboardAiController.js
+  
+  routes/
+    dashboardRoutes.js
+
+/client/src/components/dashboard/
+  DashboardDesigner.jsx
+  DashboardRenderer.jsx
+  DashboardRegistry.jsx
+  DashboardAssignment.jsx
+  SmartDashboardGenerator.jsx
+  DashboardVersionHistory.jsx
+  WidgetPalette.jsx
+  WidgetConfigPanel.jsx
+  WidgetRenderer.jsx
+  NlQueryBox.jsx
+  widgets/
+    (all widget components listed above)
+
+New NPM packages needed:
+  react-grid-layout    (drag-drop grid)
+  recharts             (charts)
+  react-color          (color picker in designer)
+  date-fns             (date formatting in widgets)
+  react-countup        (animated number KPIs)
+
+════════════════════════════════════════════════════════════════
+## RULES FOR IMPLEMENTATION
+════════════════════════════════════════════════════════════════
+
+1. queryEngine.js: every function MUST use real HMIS tables
+   Do NOT create dummy data anywhere
+
+2. DashboardRenderer: each widget fetches data independently
+   One failing widget must NOT break other widgets
+   Each widget: its own try/catch + error state
+
+3. Designer: changes auto-save every 30 seconds
+   Unsaved changes: warn before leaving page
+
+4. Performance: getDashboardData runs ALL queries in parallel
+   Target: full dashboard data load < 2 seconds
+
+5. Mobile: DashboardRenderer must work on 768px+ screens
+   Stacks to 1-column on mobile
+
+6. Role filters: ALWAYS applied — user cannot bypass
+   forced_filters from DashboardAssignment
+
+7. Seed data: run after all migrations complete
+   node src/seeders/runDashboardSeed.js
+
+8. AI features: always show "AI unavailable" gracefully
+   Never block dashboard load if AI service is down
+
+9. Version history: save snapshot on every publish
+   Keep last 20 versions per dashboard
+
+10. Widget data cache: cache results for 60 seconds
+    (configurable per widget)
+    Prevents N×M database queries on refresh
+════════════════════════════════════════════════════════════════

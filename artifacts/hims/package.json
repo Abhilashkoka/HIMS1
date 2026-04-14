@@ -77,11 +77,13 @@
     "zod": "catalog:"
   },
   "dependencies": {
+    "@types/react-grid-layout": "^2.1.0",
     "file-saver": "^2.0.5",
     "html5-qrcode": "^2.3.8",
     "jsbarcode": "^3.12.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.7",
+    "react-grid-layout": "^2.2.3",
     "xlsx": "^0.18.5"
   }
 }
