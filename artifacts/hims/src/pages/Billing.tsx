@@ -1670,6 +1670,10 @@ function BillCreation() {
   const [patientContext, setPatientContext] = useState<any>(null);
   const [referralPartner, setReferralPartner] = useState<any>(null);
   const [referralSearch, setReferralSearch] = useState("");
+  const [showAddReferrer, setShowAddReferrer] = useState(false);
+  const [newReferrer, setNewReferrer] = useState({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+  const [addingReferrer, setAddingReferrer] = useState(false);
+  const [referrerError, setReferrerError] = useState("");
 
   const patientIdRef = React.useRef<number | null>(null);
 
@@ -1884,6 +1888,37 @@ function BillCreation() {
     queryFn: () => referralSearch.length >= 2 ? apiFetch(`/referral/partners/search?q=${encodeURIComponent(referralSearch)}`) : Promise.resolve([]),
     enabled: referralSearch.length >= 2,
   });
+
+  const quickAddReferrer = async () => {
+    if (!newReferrer.doctor_name.trim() || !newReferrer.phone.trim()) {
+      setReferrerError("Doctor name and phone are required");
+      return;
+    }
+    try {
+      setAddingReferrer(true);
+      setReferrerError("");
+      const res = await fetch(`${API}/referral/partners/quick-add`, {
+        method: "POST",
+        headers: { ...authHeaders() },
+        body: JSON.stringify(newReferrer),
+      });
+      const d = await res.json();
+      if (res.ok && d.id) {
+        setReferralPartner(d);
+        setShowAddReferrer(false);
+        setNewReferrer({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+        setReferralSearch("");
+      } else if (res.status === 409 && d.existing) {
+        setReferralPartner(d.existing);
+        setShowAddReferrer(false);
+        setNewReferrer({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+        setReferralSearch("");
+        toast({ title: "Existing partner selected", description: d.error });
+      } else {
+        setReferrerError(d.error || "Failed to add referrer");
+      }
+    } catch (e: any) { setReferrerError(e.message || "Network error"); } finally { setAddingReferrer(false); }
+  };
 
   const createMutation = useMutation({
     mutationFn: (data: any) => apiFetch("/billing/engine/bills", { method: "POST", body: JSON.stringify(data) }),
@@ -2230,6 +2265,39 @@ function BillCreation() {
                   </div>
                   <Button variant="ghost" size="sm" onClick={() => { setReferralPartner(null); setReferralSearch(""); }} className="text-xs h-7">Clear</Button>
                 </div>
+              ) : showAddReferrer ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium">Add Referring Doctor</span>
+                    <Button variant="ghost" size="sm" onClick={() => { setShowAddReferrer(false); setReferrerError(""); }} className="text-xs h-6">Back</Button>
+                  </div>
+                  {referrerError && <div className="text-xs text-red-600 bg-red-50 px-2 py-1 rounded">{referrerError}</div>}
+                  <Input placeholder="Doctor Name *" value={newReferrer.doctor_name}
+                    onChange={(e) => setNewReferrer({ ...newReferrer, doctor_name: e.target.value })} />
+                  <Input placeholder="Phone *" value={newReferrer.phone}
+                    onChange={(e) => setNewReferrer({ ...newReferrer, phone: e.target.value })} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input placeholder="City" value={newReferrer.city}
+                      onChange={(e) => setNewReferrer({ ...newReferrer, city: e.target.value })} />
+                    <Input placeholder="Specialisation" value={newReferrer.specialisation}
+                      onChange={(e) => setNewReferrer({ ...newReferrer, specialisation: e.target.value })} />
+                  </div>
+                  <Input placeholder="Registration No." value={newReferrer.registration_number}
+                    onChange={(e) => setNewReferrer({ ...newReferrer, registration_number: e.target.value })} />
+                  <label className="flex items-center gap-2 text-xs text-gray-600">
+                    <input type="checkbox" checked={newReferrer.is_rmp}
+                      onChange={(e) => setNewReferrer({ ...newReferrer, is_rmp: e.target.checked })} />
+                    Registered Medical Practitioner (RMP)
+                  </label>
+                  {newReferrer.is_rmp && (
+                    <div className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded">
+                      Per NMC regulations, incentive payments to RMPs are permanently blocked.
+                    </div>
+                  )}
+                  <Button onClick={quickAddReferrer} disabled={addingReferrer} className="w-full" size="sm">
+                    {addingReferrer ? "Adding..." : "Add & Select Doctor"}
+                  </Button>
+                </div>
               ) : (
                 <div className="relative">
                   <Input type="text" value={referralSearch} placeholder="Search referral partner..."
@@ -2246,6 +2314,10 @@ function BillCreation() {
                       ))}
                     </div>
                   )}
+                  <button onClick={() => setShowAddReferrer(true)}
+                    className="mt-1.5 text-xs text-blue-600 hover:underline">
+                    + Add New Referring Doctor
+                  </button>
                 </div>
               )}
             </CardContent>

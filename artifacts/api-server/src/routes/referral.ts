@@ -512,6 +512,44 @@ router.get("/referral/partners/search", requireAuth, async (req: Request, res: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
+router.post("/referral/partners/quick-add", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const u = getUser(req);
+    const { doctor_name, phone, city, specialisation, registration_number, is_rmp } = req.body;
+    if (!doctor_name || !phone) {
+      res.status(400).json({ error: "Doctor name and phone are required" });
+      return;
+    }
+
+    const dupCheck = await pool.query(
+      `SELECT id, partner_name, partner_code FROM referral_partners WHERE org_id = $1 AND phone = $2 AND is_active = TRUE LIMIT 1`,
+      [u.orgId, phone]
+    );
+    if (dupCheck.rows.length > 0) {
+      res.status(409).json({ error: `A partner already exists with this phone number: ${dupCheck.rows[0].partner_name} (${dupCheck.rows[0].partner_code})`, existing: dupCheck.rows[0] });
+      return;
+    }
+
+    const year = new Date().getFullYear();
+    const branchCode = `BR${String(u.branchId || 1).padStart(2, '0')}`;
+    const { rows: seqRows } = await pool.query(`SELECT COUNT(*) + 1 as seq FROM referral_partners WHERE org_id = $1`, [u.orgId]);
+    const partnerCode = `REF/${branchCode}/${year}/${String(seqRows[0].seq).padStart(5, '0')}`;
+
+    const { rows } = await pool.query(`
+      INSERT INTO referral_partners (org_id, branch_id, partner_code, partner_name, partner_type, contact_person, phone, city, specialisation, registration_number, is_rmp, nmc_registration_number, created_by)
+      VALUES ($1, $2, $3, $4, 'doctor_gp', $5, $6, $7, $8, $9, $10, $11, $12)
+      RETURNING *
+    `, [u.orgId, u.branchId || 1, partnerCode, doctor_name, doctor_name, phone, city || null, specialisation || null, registration_number || null, is_rmp || false, is_rmp ? registration_number : null, u.id]);
+
+    if (is_rmp) {
+      await pool.query(`INSERT INTO compliance_audit_log (org_id, event_type, partner_id, user_id, event_description, severity) VALUES ($1, 'rmp_attempt', $2, $3, $4, 'warning')`,
+        [u.orgId, rows[0].id, u.id, `Quick-add RMP partner: ${doctor_name}. Incentive payments permanently blocked per NMC regulations.`]);
+    }
+
+    res.status(201).json(rows[0]);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
 router.get("/referral/partners", requireAuth, async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rp");

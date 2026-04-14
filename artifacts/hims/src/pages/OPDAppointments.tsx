@@ -493,6 +493,42 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
   patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading,
   referralSearch, setReferralSearch, referralResults, setReferralResults, searchReferralPartners }: any) {
   const [showInlineRegistration, setShowInlineRegistration] = useState(false);
+  const [showAddReferrer, setShowAddReferrer] = useState(false);
+  const [newReferrer, setNewReferrer] = useState({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+  const [addingReferrer, setAddingReferrer] = useState(false);
+  const [referrerError, setReferrerError] = useState("");
+
+  const quickAddReferrer = async () => {
+    if (!newReferrer.doctor_name.trim() || !newReferrer.phone.trim()) {
+      setReferrerError("Doctor name and phone are required");
+      return;
+    }
+    try {
+      setAddingReferrer(true);
+      setReferrerError("");
+      const r = await authFetch(`${API}/api/referral/partners/quick-add`, {
+        method: "POST",
+        body: JSON.stringify(newReferrer),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        setData({ ...data, referral_partner: d, appointment_type: "referral" });
+        setShowAddReferrer(false);
+        setNewReferrer({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+        setReferralSearch("");
+        setReferralResults([]);
+      } else if (r.status === 409 && d.existing) {
+        setData({ ...data, referral_partner: d.existing, appointment_type: "referral" });
+        setShowAddReferrer(false);
+        setNewReferrer({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
+        setReferralSearch("");
+        setReferralResults([]);
+      } else {
+        setReferrerError(d.error || "Failed to add referrer");
+      }
+    } catch { setReferrerError("Network error"); } finally { setAddingReferrer(false); }
+  };
+
   const filteredDoctors = data.department_id
     ? doctors.filter((d: any) => String(d.department_id) === String(data.department_id))
     : doctors;
@@ -679,6 +715,45 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
                     <button onClick={() => { setData({ ...data, referral_partner: null }); setReferralSearch(""); setReferralResults([]); }}
                       className="text-xs text-green-600 hover:underline">Clear</button>
                   </div>
+                ) : showAddReferrer ? (
+                  <div className="border border-blue-200 bg-blue-50/30 rounded-lg p-3 space-y-2">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-sm font-medium text-gray-700">Add New Referring Doctor</span>
+                      <button onClick={() => { setShowAddReferrer(false); setReferrerError(""); }} className="text-xs text-blue-600 hover:underline">Back to Search</button>
+                    </div>
+                    {referrerError && <div className="text-xs text-red-600 bg-red-50 px-2 py-1 rounded">{referrerError}</div>}
+                    <div className="grid grid-cols-2 gap-2">
+                      <input type="text" placeholder="Doctor Name *" value={newReferrer.doctor_name}
+                        onChange={e => setNewReferrer({ ...newReferrer, doctor_name: e.target.value })}
+                        className="col-span-2 px-2 py-1.5 border border-gray-300 rounded text-sm" />
+                      <input type="text" placeholder="Phone *" value={newReferrer.phone}
+                        onChange={e => setNewReferrer({ ...newReferrer, phone: e.target.value })}
+                        className="px-2 py-1.5 border border-gray-300 rounded text-sm" />
+                      <input type="text" placeholder="City" value={newReferrer.city}
+                        onChange={e => setNewReferrer({ ...newReferrer, city: e.target.value })}
+                        className="px-2 py-1.5 border border-gray-300 rounded text-sm" />
+                      <input type="text" placeholder="Specialisation" value={newReferrer.specialisation}
+                        onChange={e => setNewReferrer({ ...newReferrer, specialisation: e.target.value })}
+                        className="px-2 py-1.5 border border-gray-300 rounded text-sm" />
+                      <input type="text" placeholder="Registration No." value={newReferrer.registration_number}
+                        onChange={e => setNewReferrer({ ...newReferrer, registration_number: e.target.value })}
+                        className="px-2 py-1.5 border border-gray-300 rounded text-sm" />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-gray-600">
+                      <input type="checkbox" checked={newReferrer.is_rmp}
+                        onChange={e => setNewReferrer({ ...newReferrer, is_rmp: e.target.checked })} />
+                      Registered Medical Practitioner (RMP)
+                    </label>
+                    {newReferrer.is_rmp && (
+                      <div className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded">
+                        Per NMC regulations, incentive payments to RMPs are permanently blocked.
+                      </div>
+                    )}
+                    <button onClick={quickAddReferrer} disabled={addingReferrer}
+                      className="w-full px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 disabled:opacity-50">
+                      {addingReferrer ? "Adding..." : "Add & Select Doctor"}
+                    </button>
+                  </div>
                 ) : (
                   <div className="relative">
                     <input type="text" value={referralSearch}
@@ -697,6 +772,10 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
                         ))}
                       </div>
                     )}
+                    <button onClick={() => setShowAddReferrer(true)}
+                      className="mt-1.5 text-xs text-blue-600 hover:underline">
+                      + Add New Referring Doctor
+                    </button>
                   </div>
                 )}
               </div>
