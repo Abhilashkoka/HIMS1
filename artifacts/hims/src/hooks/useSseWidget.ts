@@ -4,6 +4,7 @@ const API = import.meta.env.VITE_API_URL || "";
 
 const sseConnections = new Map<number, EventSource>();
 const sseSubscribers = new Map<number, Map<string, Set<(data: any) => void>>>();
+const sseRetryCount = new Map<number, number>();
 
 const getOrCreateSse = (dashboardId: number, widgetKeys: string[], token: string): EventSource => {
   if (sseConnections.has(dashboardId)) {
@@ -15,9 +16,15 @@ const getOrCreateSse = (dashboardId: number, widgetKeys: string[], token: string
 
   const es = new EventSource(url);
   sseConnections.set(dashboardId, es);
-  sseSubscribers.set(dashboardId, new Map());
+  if (!sseSubscribers.has(dashboardId)) {
+    sseSubscribers.set(dashboardId, new Map());
+  }
+  if (!sseRetryCount.has(dashboardId)) {
+    sseRetryCount.set(dashboardId, 0);
+  }
 
   es.addEventListener("widget_data", (e: MessageEvent) => {
+    sseRetryCount.set(dashboardId, 0);
     const { widget_key, data } = JSON.parse(e.data);
     const subs = sseSubscribers.get(dashboardId)?.get(widget_key);
     subs?.forEach((cb) => cb(data));
@@ -26,9 +33,18 @@ const getOrCreateSse = (dashboardId: number, widgetKeys: string[], token: string
   es.onerror = () => {
     es.close();
     sseConnections.delete(dashboardId);
+    const retries = (sseRetryCount.get(dashboardId) || 0) + 1;
+    sseRetryCount.set(dashboardId, retries);
+    if (retries > 5) {
+      sseRetryCount.delete(dashboardId);
+      return;
+    }
+    const delay = Math.min(5000 * Math.pow(2, retries - 1), 60000);
     setTimeout(() => {
-      getOrCreateSse(dashboardId, widgetKeys, token);
-    }, 5000);
+      if (sseSubscribers.has(dashboardId)) {
+        getOrCreateSse(dashboardId, widgetKeys, token);
+      }
+    }, delay);
   };
 
   return es;

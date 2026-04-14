@@ -137,10 +137,13 @@ export default function RealtimeDashboardRenderer({
     apiFetch(`/api/dashboards/${dashboardId}`, accessToken)
       .then((res: any) => {
         setDashboard(res.dashboard || res);
-        setWidgets(res.widgets || res.dashboard?.widgets || []);
+        const w = res.widgets || res.dashboard?.widgets || [];
+        setWidgets(w);
+        (window as any).__dashboardWidgetKeys = w.map((wi: any) => wi.widget_key);
         setLoading(false);
       })
       .catch(() => setLoading(false));
+    return () => { (window as any).__dashboardWidgetKeys = undefined; };
   }, [dashboardId, accessToken]);
 
   useEffect(() => {
