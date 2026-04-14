@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -59,36 +59,89 @@ const useSseWidget = (
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pollingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (!dashboardId || !widgetKey || !token) return;
+    if (!widgetKey || !token) return;
+    mountedRef.current = true;
 
-    getOrCreateSse(dashboardId, allDashboardWidgetKeys, token);
+    const fetchViaRest = async () => {
+      try {
+        const res = await fetch(`${API}/api/dashboards/data/widget`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ widget_key: widgetKey, filters: {} }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!mountedRef.current) return;
+        setData(json?.data ?? json);
+        setError(null);
+        setIsLoading(false);
+        setLastUpdated(new Date());
+      } catch (e: any) {
+        if (!mountedRef.current) return;
+        setError(e.message);
+        setIsLoading(false);
+      }
+    };
 
-    const subscribers = sseSubscribers.get(dashboardId);
-    if (!subscribers) return;
+    fetchViaRest();
 
-    if (!subscribers.has(widgetKey)) {
-      subscribers.set(widgetKey, new Set());
+    const startPollingFallback = () => {
+      if (pollingRef.current) clearTimeout(pollingRef.current);
+      pollingRef.current = setTimeout(async () => {
+        if (!mountedRef.current) return;
+        await fetchViaRest();
+        if (mountedRef.current) startPollingFallback();
+      }, 60000);
+    };
+    startPollingFallback();
+
+    if (dashboardId && allDashboardWidgetKeys.length > 0) {
+      getOrCreateSse(dashboardId, allDashboardWidgetKeys, token);
+
+      const subscribers = sseSubscribers.get(dashboardId);
+      if (subscribers) {
+        if (!subscribers.has(widgetKey)) {
+          subscribers.set(widgetKey, new Set());
+        }
+
+        const handler = (newData: any) => {
+          if (!mountedRef.current) return;
+          setData(newData);
+          setIsLoading(false);
+          setLastUpdated(new Date());
+          setError(null);
+          if (pollingRef.current) clearTimeout(pollingRef.current);
+        };
+        subscribers.get(widgetKey)!.add(handler);
+
+        return () => {
+          mountedRef.current = false;
+          if (pollingRef.current) clearTimeout(pollingRef.current);
+          subscribers.get(widgetKey)?.delete(handler);
+
+          let totalSubs = 0;
+          subscribers.forEach((s) => (totalSubs += s.size));
+          if (totalSubs === 0) {
+            sseConnections.get(dashboardId)?.close();
+            sseConnections.delete(dashboardId);
+            sseSubscribers.delete(dashboardId);
+          }
+        };
+      }
     }
 
-    const handler = (newData: any) => {
-      setData(newData);
-      setIsLoading(false);
-      setLastUpdated(new Date());
-    };
-    subscribers.get(widgetKey)!.add(handler);
-
     return () => {
-      subscribers.get(widgetKey)?.delete(handler);
-
-      let totalSubs = 0;
-      subscribers.forEach((s) => (totalSubs += s.size));
-      if (totalSubs === 0) {
-        sseConnections.get(dashboardId)?.close();
-        sseConnections.delete(dashboardId);
-        sseSubscribers.delete(dashboardId);
-      }
+      mountedRef.current = false;
+      if (pollingRef.current) clearTimeout(pollingRef.current);
     };
   }, [dashboardId, widgetKey, token]);
 
@@ -96,6 +149,7 @@ const useSseWidget = (
     data,
     isLoading: isLoading && !data,
     lastUpdated,
+    error,
   };
 };
 

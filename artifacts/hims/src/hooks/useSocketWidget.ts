@@ -54,6 +54,27 @@ const useSocketWidget = (widgetKey: string | null, token: string | null) => {
 
   useEffect(() => {
     if (!widgetKey || !token) return;
+    let mounted = true;
+
+    const fetchInitial = async () => {
+      try {
+        const res = await fetch(`${API}/api/dashboards/data/widget`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ widget_key: widgetKey, filters: {} }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!mounted) return;
+        setData(json?.data ?? json);
+        setIsLoading(false);
+        setLastUpdated(new Date());
+      } catch {
+        if (mounted) setIsLoading(false);
+      }
+    };
+    fetchInitial();
 
     const socket = getSharedSocket(token);
     socketRefCount++;
@@ -63,12 +84,13 @@ const useSocketWidget = (widgetKey: string | null, token: string | null) => {
     }
 
     const handler = (newData: any, alertUrgency?: string) => {
+      if (!mounted) return;
       setData(newData);
       setIsLoading(false);
       setLastUpdated(new Date());
       setIsLive(true);
       setUrgency(alertUrgency || null);
-      setTimeout(() => setIsLive(false), 3000);
+      setTimeout(() => { if (mounted) setIsLive(false); }, 3000);
     };
 
     socketListeners.get(widgetKey)!.add(handler);
@@ -76,6 +98,7 @@ const useSocketWidget = (widgetKey: string | null, token: string | null) => {
     socket.emit("subscribe_widgets", { widget_keys: [widgetKey] });
 
     return () => {
+      mounted = false;
       socketListeners.get(widgetKey)?.delete(handler);
       socketRefCount--;
 
