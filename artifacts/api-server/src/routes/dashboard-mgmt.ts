@@ -164,13 +164,64 @@ async function bootstrapDashboardTables() {
   console.log("[DashMgmt] Tables bootstrapped successfully");
 }
 
-const WIDGET_DATA_CACHE = new Map<string, { data: any; ts: number }>();
-const CACHE_TTL = 60000;
+class WidgetDataCache {
+  private cache = new Map<string, { data: any; timestamp: number }>();
+  private widgetTtl: Record<string, number> = {
+    opd_waiting_queue: 15,
+    ipd_mews_alerts: 15,
+    lab_critical_values_today: 15,
+    pharmacy_low_stock_alerts: 300,
+    finance_revenue_trend_12m: 300,
+    finance_tpa_outstanding: 300,
+    hr_attendance_today: 60,
+    pharmacy_expiring_medicines: 300,
+  };
+  private defaultTtl = 60;
 
-function cachedQuery(key: string, fn: () => Promise<any>) {
-  const c = WIDGET_DATA_CACHE.get(key);
-  if (c && Date.now() - c.ts < CACHE_TTL) return Promise.resolve(c.data);
-  return fn().then(d => { WIDGET_DATA_CACHE.set(key, { data: d, ts: Date.now() }); return d; });
+  getCacheKey(widgetKey: string, filters: any) {
+    return `${widgetKey}:${JSON.stringify(filters || {})}`;
+  }
+
+  get(widgetKey: string, filters: any) {
+    const key = this.getCacheKey(widgetKey, filters);
+    const entry = this.cache.get(key);
+    if (!entry) return null;
+    const ttl = (this.widgetTtl[widgetKey] || this.defaultTtl) * 1000;
+    if (Date.now() - entry.timestamp > ttl) {
+      this.cache.delete(key);
+      return null;
+    }
+    return entry.data;
+  }
+
+  set(widgetKey: string, filters: any, data: any) {
+    const key = this.getCacheKey(widgetKey, filters);
+    this.cache.set(key, { data: { ...data, generated_at: new Date() }, timestamp: Date.now() });
+  }
+
+  invalidate(widgetKey: string) {
+    for (const [key] of this.cache) {
+      if (key.startsWith(`${widgetKey}:`)) this.cache.delete(key);
+    }
+  }
+
+  cleanup() {
+    for (const [key, entry] of this.cache) {
+      if (Date.now() - entry.timestamp > 600000) this.cache.delete(key);
+    }
+  }
+
+  stats() { return { entries: this.cache.size }; }
+}
+
+const widgetCache = new WidgetDataCache();
+
+setInterval(() => widgetCache.cleanup(), 600000);
+
+function cachedQuery(widgetKey: string, fn: () => Promise<any>, filters: any = {}) {
+  const cached = widgetCache.get(widgetKey, filters);
+  if (cached) return Promise.resolve(cached);
+  return fn().then(d => { widgetCache.set(widgetKey, filters, d); return d; });
 }
 
 const queryEngine: Record<string, (filters: any) => Promise<any>> = {
@@ -334,6 +385,202 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
     const narrative = `DAILY BRIEF - ${now.toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"})}\n\nToday So Far:\nOPD: ${opd.value} patients (${opd.breakdown?.new || 0} new, ${opd.breakdown?.revisit || 0} revisit)\nRevenue: Rs. ${rev.value.toLocaleString("en-IN")} from ${rev.count} bills\nBed Occupancy: ${beds.value}% (${beds.occupied} of ${beds.total} beds)\nAdmissions: ${adm.value} today\nAvailable Beds: ${beds.available}`;
     return { narrative, label: "Morning Brief", format: "narrative" };
   },
+
+  opd_doctor_revenue_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE AND b.payment_status NOT IN ('cancelled') WHERE v.visit_date=CURRENT_DATE GROUP BY d.id,d.first_name,d.last_name ORDER BY revenue DESC LIMIT 10`);
+      return { rows: r.rows, format: "horizontal_bar", x_key: "doctor_name", y_key: "revenue", label: "Doctor Revenue Today" };
+    } catch { return { rows: [], format: "horizontal_bar", label: "Doctor Revenue Today" }; }
+  },
+
+  opd_department_split_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(dept.name,'Walk-in') as department, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v LEFT JOIN departments dept ON dept.id=v.department_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE WHERE v.visit_date=CURRENT_DATE GROUP BY dept.name ORDER BY patients DESC`);
+      return { rows: r.rows, x_key: "department", y_key: "patients", format: "pie_chart", label: "OPD Department Split" };
+    } catch { return { rows: [], format: "pie_chart", label: "OPD Department Split" }; }
+  },
+
+  opd_appointment_vs_walkin: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COUNT(CASE WHEN appointment_id IS NOT NULL THEN 1 END) as scheduled, COUNT(CASE WHEN appointment_id IS NULL THEN 1 END) as walkin FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`);
+      const sched = parseInt(r.rows[0]?.scheduled || 0);
+      const walk = parseInt(r.rows[0]?.walkin || 0);
+      return { rows: [{ name: "Scheduled", value: sched }, { name: "Walk-in", value: walk }], total: sched + walk, format: "donut_with_table", label: "Appointment vs Walk-in" };
+    } catch { return { rows: [], total: 0, format: "donut_with_table", label: "Appointment vs Walk-in" }; }
+  },
+
+  opd_avg_consultation_time: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - started_at))/60),0)::INT as avg_minutes, COUNT(*) as completed FROM opd_visits WHERE visit_date=CURRENT_DATE AND visit_status='completed' AND completed_at IS NOT NULL AND started_at IS NOT NULL`);
+      return { value: parseInt(r.rows[0]?.avg_minutes || 0), breakdown: { completed: parseInt(r.rows[0]?.completed || 0) }, label: "Avg Consultation Time", format: "kpi_with_breakdown", suffix: " min" };
+    } catch { return { value: 0, breakdown: {}, label: "Avg Consultation Time", format: "kpi_with_breakdown" }; }
+  },
+
+  ipd_pending_discharges: async (f) => {
+    try {
+      const r = await pool.query(`SELECT p.first_name||' '||p.last_name as patient_name, p.uhid, b.bed_number, w.name as ward_name, d.first_name||' '||d.last_name as doctor_name FROM ipd_admissions ia JOIN patients p ON p.id=ia.patient_id JOIN beds b ON b.id=ia.bed_id JOIN wards w ON w.id=b.ward_id LEFT JOIN doctors d ON d.id=ia.doctor_id WHERE ia.status='admitted' AND ia.expected_discharge IS NOT NULL AND ia.expected_discharge < CURRENT_DATE LIMIT 15`);
+      return { rows: r.rows, format: "alert_table", alert_column: "overdue", label: "Pending Discharges" };
+    } catch { return { rows: [], format: "alert_table", label: "Pending Discharges" }; }
+  },
+
+  ipd_admissions_trend_30d: async (f) => {
+    try {
+      const r = await pool.query(`SELECT DATE(admission_date) as date, COUNT(*) as admissions FROM ipd_admissions WHERE admission_date>=CURRENT_DATE-29 GROUP BY DATE(admission_date) ORDER BY date ASC`);
+      return { rows: r.rows, x_key: "date", y_key: "admissions", format: "line_chart", label: "Admissions Trend (30d)" };
+    } catch { return { rows: [], format: "line_chart", label: "Admissions Trend (30d)" }; }
+  },
+
+  ipd_revenue_by_ward: async (f) => {
+    try {
+      const r = await pool.query(`SELECT w.name as ward_name, COUNT(DISTINCT ia.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM wards w JOIN beds bd ON bd.ward_id=w.id LEFT JOIN ipd_admissions ia ON ia.bed_id=bd.id LEFT JOIN bills b ON b.patient_id=ia.patient_id AND DATE(b.created_at)>=CURRENT_DATE-29 AND b.payment_status NOT IN ('cancelled') GROUP BY w.id,w.name ORDER BY revenue DESC`);
+      return { rows: r.rows, x_key: "ward_name", y_key: "revenue", format: "bar_chart", label: "Revenue by Ward" };
+    } catch { return { rows: [], format: "bar_chart", label: "Revenue by Ward" }; }
+  },
+
+  finance_ar_ageing_summary: async (f) => {
+    try {
+      const r = await pool.query(`SELECT SUM(CASE WHEN AGE(NOW(),created_at) <= INTERVAL '30 days' THEN (total_amount-paid_amount) ELSE 0 END)::numeric as bucket_0_30, SUM(CASE WHEN AGE(NOW(),created_at) BETWEEN INTERVAL '31 days' AND INTERVAL '60 days' THEN (total_amount-paid_amount) ELSE 0 END)::numeric as bucket_31_60, SUM(CASE WHEN AGE(NOW(),created_at) BETWEEN INTERVAL '61 days' AND INTERVAL '90 days' THEN (total_amount-paid_amount) ELSE 0 END)::numeric as bucket_61_90, SUM(CASE WHEN AGE(NOW(),created_at) > INTERVAL '90 days' THEN (total_amount-paid_amount) ELSE 0 END)::numeric as bucket_90plus, SUM(total_amount-paid_amount)::numeric as total_outstanding FROM bills WHERE (total_amount-paid_amount)>0 AND payment_status NOT IN ('cancelled','paid')`);
+      const row = r.rows[0] || {};
+      return { rows: [{ label: "0-30 days", value: parseFloat(row.bucket_0_30 || 0) }, { label: "31-60 days", value: parseFloat(row.bucket_31_60 || 0) }, { label: "61-90 days", value: parseFloat(row.bucket_61_90 || 0) }, { label: "90+ days", value: parseFloat(row.bucket_90plus || 0) }], x_key: "label", y_key: "value", format: "bar_chart", label: "AR Ageing Summary", prefix: "Rs." };
+    } catch { return { rows: [], format: "bar_chart", label: "AR Ageing Summary" }; }
+  },
+
+  finance_revenue_trend_12m: async (f) => {
+    try {
+      const r = await pool.query(`SELECT TO_CHAR(DATE_TRUNC('month', created_at), 'Mon YYYY') as month, SUM(total_amount)::numeric as revenue, COUNT(*) as bills FROM bills WHERE created_at>=CURRENT_DATE - INTERVAL '11 months' AND payment_status NOT IN ('cancelled') GROUP BY DATE_TRUNC('month', created_at), TO_CHAR(DATE_TRUNC('month', created_at), 'Mon YYYY') ORDER BY DATE_TRUNC('month', created_at) ASC`);
+      return { rows: r.rows, x_key: "month", y_key: "revenue", format: "bar_chart", label: "Revenue Trend (12 months)" };
+    } catch { return { rows: [], format: "bar_chart", label: "Revenue Trend (12 months)" }; }
+  },
+
+  finance_collection_vs_billing_7d: async (f) => {
+    try {
+      const r = await pool.query(`SELECT d.dt::date as date, COALESCE(SUM(b.total_amount),0)::numeric as billed, COALESCE(SUM(b.paid_amount),0)::numeric as collected FROM generate_series(CURRENT_DATE-6, CURRENT_DATE, '1 day') d(dt) LEFT JOIN bills b ON DATE(b.created_at)=d.dt AND b.payment_status NOT IN ('cancelled') GROUP BY d.dt ORDER BY d.dt ASC`);
+      return { rows: r.rows, x_key: "date", y_key: "billed", format: "line_chart", label: "Billing vs Collection (7d)" };
+    } catch { return { rows: [], format: "line_chart", label: "Billing vs Collection (7d)" }; }
+  },
+
+  finance_monthly_pl_summary: async (f) => {
+    try {
+      const revR = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as revenue, COUNT(*) as bill_count FROM bills WHERE DATE_TRUNC('month',created_at)=DATE_TRUNC('month',CURRENT_DATE) AND payment_status NOT IN ('cancelled')`);
+      const lastR = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as revenue FROM bills WHERE DATE_TRUNC('month',created_at)=DATE_TRUNC('month',CURRENT_DATE - INTERVAL '1 month') AND payment_status NOT IN ('cancelled')`);
+      const rev = parseFloat(revR.rows[0]?.revenue || 0);
+      const lastRev = parseFloat(lastR.rows[0]?.revenue || 0);
+      const billCount = parseInt(revR.rows[0]?.bill_count || 0);
+      const vsPct = lastRev > 0 ? (((rev - lastRev) / lastRev) * 100).toFixed(1) : "0";
+      return { format: "scorecard_grid", label: "Monthly P&L Summary", kpis: [
+        { label: "Revenue", value: `Rs. ${rev.toLocaleString("en-IN")}`, color: "blue" },
+        { label: "vs Last Month", value: `${parseFloat(vsPct) >= 0 ? "+" : ""}${vsPct}%`, color: parseFloat(vsPct) >= 0 ? "green" : "red" },
+        { label: "Last Month", value: `Rs. ${lastRev.toLocaleString("en-IN")}`, color: "purple" },
+        { label: "Bills This Month", value: String(billCount), color: "orange" },
+      ]};
+    } catch { return { format: "scorecard_grid", label: "Monthly P&L Summary", kpis: [] }; }
+  },
+
+  pharmacy_revenue_trend_7d: async (f) => {
+    try {
+      const r = await pool.query(`SELECT DATE(created_at) as date, SUM(total_amount)::numeric as revenue, COUNT(*) as prescriptions FROM bills WHERE bill_type='pharmacy' AND DATE(created_at)>=CURRENT_DATE-6 AND payment_status NOT IN ('cancelled') GROUP BY DATE(created_at) ORDER BY date ASC`);
+      return { rows: r.rows, x_key: "date", y_key: "revenue", format: "line_chart", label: "Pharmacy Revenue (7d)" };
+    } catch { return { rows: [], format: "line_chart", label: "Pharmacy Revenue (7d)" }; }
+  },
+
+  pharmacy_top_medicines_dispensed: async (f) => {
+    try {
+      const r = await pool.query(`SELECT m.name as medicine_name, COUNT(*) as qty_dispensed FROM pharmacy_dispenses pd JOIN medicines m ON m.id=pd.medicine_id WHERE pd.created_at>=CURRENT_DATE-29 GROUP BY m.id,m.name ORDER BY qty_dispensed DESC LIMIT 10`);
+      return { rows: r.rows, x_key: "medicine_name", y_key: "qty_dispensed", format: "bar_chart", label: "Top Medicines Dispensed" };
+    } catch { return { rows: [], format: "bar_chart", label: "Top Medicines Dispensed" }; }
+  },
+
+  pharmacy_pending_prescriptions: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COUNT(*) as value FROM pharmacy_dispenses WHERE status='pending'`);
+      return { value: parseInt(r.rows[0]?.value || 0), label: "Pending Prescriptions", format: "kpi_with_breakdown", breakdown: { pending: parseInt(r.rows[0]?.value || 0) } };
+    } catch { return { value: 0, format: "kpi_with_breakdown", label: "Pending Prescriptions", breakdown: {} }; }
+  },
+
+  lab_test_volume_by_category: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(lt.category,'General') as category, COUNT(lo.id) as total, COUNT(CASE WHEN lo.status='resulted' OR lo.status='completed' THEN 1 END) as resulted FROM lab_orders lo LEFT JOIN lab_tests lt ON lt.id=lo.test_id WHERE DATE(lo.created_at)=CURRENT_DATE GROUP BY lt.category`);
+      return { rows: r.rows, format: "horizontal_bar", label: "Lab Volume by Category" };
+    } catch { return { rows: [], format: "horizontal_bar", label: "Lab Volume by Category" }; }
+  },
+
+  lab_critical_values_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT p.first_name||' '||p.last_name as patient_name, p.uhid, lt.name as test_name, lr.result_value, lr.reference_range FROM lab_results lr JOIN lab_orders lo ON lo.id=lr.lab_order_id LEFT JOIN lab_tests lt ON lt.id=lo.test_id JOIN patients p ON p.id=lo.patient_id WHERE lr.is_critical=true AND DATE(lr.created_at)=CURRENT_DATE ORDER BY lr.created_at DESC LIMIT 10`);
+      return { rows: r.rows, format: "alert_table", alert_column: "critical_flag", label: "Critical Lab Values" };
+    } catch { return { rows: [], format: "alert_table", label: "Critical Lab Values" }; }
+  },
+
+  lab_revenue_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as value, COUNT(DISTINCT id) as bills FROM bills WHERE bill_type='lab' AND DATE(created_at)=CURRENT_DATE AND payment_status NOT IN ('cancelled')`);
+      return { value: parseFloat(r.rows[0]?.value || 0), count: parseInt(r.rows[0]?.bills || 0), label: "Lab Revenue Today", prefix: "Rs.", format: "currency" };
+    } catch { return { value: 0, count: 0, label: "Lab Revenue Today", prefix: "Rs.", format: "currency" }; }
+  },
+
+  hr_attendance_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COUNT(*) as total, COUNT(CASE WHEN check_in_time IS NOT NULL THEN 1 END) as present FROM employees e LEFT JOIN attendance a ON a.employee_id=e.id AND a.attendance_date=CURRENT_DATE WHERE e.status='active'`);
+      const total = parseInt(r.rows[0]?.total || 0);
+      const present = parseInt(r.rows[0]?.present || 0);
+      const pct = total > 0 ? Math.round((present / total) * 100) : 0;
+      return { value: pct, breakdown: { present, absent: total - present, total }, label: "Attendance Today", format: "kpi_with_breakdown", suffix: "%" };
+    } catch { return { value: 0, breakdown: {}, label: "Attendance Today", format: "kpi_with_breakdown" }; }
+  },
+
+  hr_attendance_by_department: async (f) => {
+    try {
+      const r = await pool.query(`SELECT d.name as department, COUNT(e.id) as total, COUNT(CASE WHEN a.check_in_time IS NOT NULL THEN 1 END) as present, ROUND(COUNT(CASE WHEN a.check_in_time IS NOT NULL THEN 1 END)*100.0/NULLIF(COUNT(e.id),0)) as attendance_pct FROM departments d JOIN employees e ON e.department_id=d.id LEFT JOIN attendance a ON a.employee_id=e.id AND a.attendance_date=CURRENT_DATE WHERE e.status='active' GROUP BY d.id,d.name ORDER BY attendance_pct ASC`);
+      return { rows: r.rows, format: "horizontal_bar", label: "Attendance by Department" };
+    } catch { return { rows: [], format: "horizontal_bar", label: "Attendance by Department" }; }
+  },
+
+  hospital_revenue_mix_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(bill_type,'other') as name, SUM(total_amount)::numeric as amount, COUNT(*) as bills FROM bills WHERE DATE(created_at)=CURRENT_DATE AND payment_status NOT IN ('cancelled') GROUP BY bill_type ORDER BY amount DESC`);
+      const total = r.rows.reduce((s: number, row: any) => s + parseFloat(row.amount || 0), 0);
+      return { rows: r.rows, total, format: "donut_with_table", label: "Revenue Mix Today" };
+    } catch { return { rows: [], total: 0, format: "donut_with_table", label: "Revenue Mix Today" }; }
+  },
+
+  hospital_patient_journey_funnel: async (f) => {
+    try {
+      const [opd, lab, ipd, rx] = await Promise.all([
+        pool.query(`SELECT COUNT(*) as c FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`),
+        pool.query(`SELECT COUNT(*) as c FROM lab_orders WHERE DATE(created_at)=CURRENT_DATE`),
+        pool.query(`SELECT COUNT(*) as c FROM ipd_admissions WHERE DATE(admission_date)=CURRENT_DATE`),
+        pool.query(`SELECT COUNT(*) as c FROM pharmacy_dispenses WHERE DATE(created_at)=CURRENT_DATE AND status='dispensed'`),
+      ]);
+      return { format: "scorecard_grid", label: "Patient Journey Funnel", kpis: [
+        { label: "OPD Visits", value: parseInt(opd.rows[0]?.c || 0), color: "blue" },
+        { label: "Lab Orders", value: parseInt(lab.rows[0]?.c || 0), color: "purple" },
+        { label: "Admissions", value: parseInt(ipd.rows[0]?.c || 0), color: "green" },
+        { label: "Rx Dispensed", value: parseInt(rx.rows[0]?.c || 0), color: "orange" },
+      ]};
+    } catch { return { format: "scorecard_grid", label: "Patient Journey Funnel", kpis: [] }; }
+  },
+
+  hospital_quality_indicators: async (f) => {
+    try {
+      const [opdTime, labTat, emergAdm] = await Promise.all([
+        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-started_at))/60)),0) as v FROM opd_visits WHERE visit_date=CURRENT_DATE AND visit_status='completed' AND completed_at IS NOT NULL AND started_at IS NOT NULL`),
+        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (lr.created_at-lo.created_at))/60)),0) as v FROM lab_results lr JOIN lab_orders lo ON lo.id=lr.lab_order_id WHERE DATE(lr.created_at)=CURRENT_DATE`),
+        pool.query(`SELECT COUNT(*) as c FROM ipd_admissions WHERE admission_type='emergency' AND DATE(admission_date)=CURRENT_DATE`),
+      ]);
+      return { format: "scorecard_grid", label: "Quality Indicators", kpis: [
+        { label: "Avg OPD Time", value: `${opdTime.rows[0]?.v || 0} min`, color: "blue" },
+        { label: "Avg Lab TAT", value: `${labTat.rows[0]?.v || 0} min`, color: "purple" },
+        { label: "Emergency Adm", value: parseInt(emergAdm.rows[0]?.c || 0), color: "red" },
+      ]};
+    } catch { return { format: "scorecard_grid", label: "Quality Indicators", kpis: [] }; }
+  },
+
+  referral_conversion_trend: async (f) => {
+    try {
+      const r = await pool.query(`SELECT TO_CHAR(DATE_TRUNC('week', created_at), 'DD Mon') as week, COUNT(*) as total, COUNT(CASE WHEN status='converted' THEN 1 END) as converted, ROUND(COUNT(CASE WHEN status='converted' THEN 1 END)*100.0/NULLIF(COUNT(*),0)) as rate FROM referral_transactions WHERE created_at>=CURRENT_DATE-56 GROUP BY DATE_TRUNC('week', created_at) ORDER BY DATE_TRUNC('week', created_at) ASC`);
+      return { rows: r.rows, x_key: "week", y_key: "rate", format: "line_chart", label: "Referral Conversion Trend" };
+    } catch { return { rows: [], format: "line_chart", label: "Referral Conversion Trend" }; }
+  },
 };
 
 async function seedWidgetLibrary() {
@@ -368,6 +615,29 @@ async function seedWidgetLibrary() {
     { widget_key: "top_revenue_doctors", widget_name: "Top Revenue Doctors", widget_category: "data_table", module_source: "opd", default_width: 6, default_height: 3, description: "Highest revenue generating doctors" },
     { widget_key: "pending_bills", widget_name: "Pending Bills", widget_category: "data_table", module_source: "finance", default_width: 6, default_height: 3, description: "Bills with outstanding balance" },
     { widget_key: "ai_morning_narrative", widget_name: "AI Morning Brief", widget_category: "ai_narrative", module_source: "cross_module", default_width: 12, default_height: 3, description: "AI-generated daily hospital brief" },
+    { widget_key: "opd_doctor_revenue_today", widget_name: "Doctor Revenue Today", widget_category: "chart_bar", module_source: "opd", default_width: 6, default_height: 3, description: "Revenue by doctor today" },
+    { widget_key: "opd_department_split_today", widget_name: "OPD Department Split", widget_category: "chart_pie", module_source: "opd", default_width: 4, default_height: 3, description: "Department-wise OPD distribution" },
+    { widget_key: "opd_appointment_vs_walkin", widget_name: "Appointment vs Walk-in", widget_category: "chart_pie", module_source: "opd", default_width: 4, default_height: 3, description: "Scheduled vs walk-in ratio" },
+    { widget_key: "opd_avg_consultation_time", widget_name: "Avg Consultation Time", widget_category: "kpi", module_source: "opd", default_width: 3, default_height: 2, description: "Average OPD consultation duration" },
+    { widget_key: "ipd_pending_discharges", widget_name: "Pending Discharges", widget_category: "alert_table", module_source: "ipd", default_width: 6, default_height: 3, description: "Overdue discharge list" },
+    { widget_key: "ipd_admissions_trend_30d", widget_name: "Admissions Trend (30d)", widget_category: "chart_line", module_source: "ipd", default_width: 6, default_height: 3, description: "30-day admission trend" },
+    { widget_key: "ipd_revenue_by_ward", widget_name: "Revenue by Ward", widget_category: "chart_bar", module_source: "ipd", default_width: 6, default_height: 3, description: "Ward-wise revenue breakdown" },
+    { widget_key: "finance_ar_ageing_summary", widget_name: "AR Ageing Summary", widget_category: "chart_bar", module_source: "finance", default_width: 6, default_height: 3, description: "Accounts receivable ageing buckets" },
+    { widget_key: "finance_revenue_trend_12m", widget_name: "Revenue Trend (12m)", widget_category: "chart_line", module_source: "finance", default_width: 6, default_height: 3, description: "12-month revenue trend" },
+    { widget_key: "finance_collection_vs_billing_7d", widget_name: "Collection vs Billing (7d)", widget_category: "chart_line", module_source: "finance", default_width: 6, default_height: 3, description: "7-day billing vs collection comparison" },
+    { widget_key: "finance_monthly_pl_summary", widget_name: "Monthly P&L Summary", widget_category: "scorecard", module_source: "finance", default_width: 6, default_height: 3, description: "Monthly profit and loss overview" },
+    { widget_key: "pharmacy_revenue_trend_7d", widget_name: "Pharmacy Revenue (7d)", widget_category: "chart_line", module_source: "pharmacy", default_width: 6, default_height: 3, description: "7-day pharmacy revenue trend" },
+    { widget_key: "pharmacy_top_medicines_dispensed", widget_name: "Top Medicines Dispensed", widget_category: "chart_bar", module_source: "pharmacy", default_width: 6, default_height: 3, description: "Most dispensed medicines (30d)" },
+    { widget_key: "pharmacy_pending_prescriptions", widget_name: "Pending Prescriptions", widget_category: "kpi", module_source: "pharmacy", default_width: 3, default_height: 2, description: "Prescriptions awaiting dispensing" },
+    { widget_key: "lab_test_volume_by_category", widget_name: "Lab Volume by Category", widget_category: "chart_bar", module_source: "lab", default_width: 6, default_height: 3, description: "Test volume by category" },
+    { widget_key: "lab_critical_values_today", widget_name: "Critical Lab Values", widget_category: "alert_table", module_source: "lab", default_width: 6, default_height: 3, description: "Critical lab results today" },
+    { widget_key: "lab_revenue_today", widget_name: "Lab Revenue Today", widget_category: "kpi", module_source: "lab", default_width: 3, default_height: 2, description: "Lab department revenue" },
+    { widget_key: "hr_attendance_today", widget_name: "Attendance Today", widget_category: "kpi", module_source: "hr", default_width: 3, default_height: 2, description: "Today's staff attendance rate" },
+    { widget_key: "hr_attendance_by_department", widget_name: "Attendance by Department", widget_category: "chart_bar", module_source: "hr", default_width: 6, default_height: 3, description: "Department-wise attendance" },
+    { widget_key: "hospital_revenue_mix_today", widget_name: "Revenue Mix Today", widget_category: "chart_pie", module_source: "cross_module", default_width: 4, default_height: 3, description: "Revenue breakdown by service type" },
+    { widget_key: "hospital_patient_journey_funnel", widget_name: "Patient Journey Funnel", widget_category: "scorecard", module_source: "cross_module", default_width: 6, default_height: 2, description: "OPD to discharge patient funnel" },
+    { widget_key: "hospital_quality_indicators", widget_name: "Quality Indicators", widget_category: "scorecard", module_source: "cross_module", default_width: 6, default_height: 2, description: "Key quality metrics" },
+    { widget_key: "referral_conversion_trend", widget_name: "Referral Conversion Trend", widget_category: "chart_line", module_source: "referral", default_width: 6, default_height: 3, description: "Weekly referral conversion rate" },
   ];
 
   for (const w of widgets) {
@@ -665,7 +935,7 @@ router.post("/data/widget", async (req: Request, res: Response) => {
     const { widget_key, filters } = req.body;
     const fn = queryEngine[widget_key];
     if (!fn) return res.status(404).json({ error: `Widget query not found: ${widget_key}` });
-    const data = await cachedQuery(`${widget_key}:${JSON.stringify(filters || {})}`, () => fn(filters || {}));
+    const data = await cachedQuery(widget_key, () => fn(filters || {}), filters);
     res.json({ widget_key, data, generated_at: new Date().toISOString() });
   } catch (e: any) { res.status(500).json({ error: e.message, widget_key: req.body.widget_key }); }
 });
@@ -675,11 +945,11 @@ router.post("/data/dashboard", async (req: Request, res: Response) => {
     const { dashboard_id, filters } = req.body;
     const { rows: widgets } = await pool.query(`SELECT widget_key FROM dash_dashboard_widgets WHERE dashboard_id=$1 AND is_visible=true`, [dashboard_id]);
     const results: Record<string, any> = {};
-    await Promise.all(widgets.map(async (w: any) => {
+    await Promise.allSettled(widgets.map(async (w: any) => {
       try {
         const fn = queryEngine[w.widget_key];
         if (fn) {
-          results[w.widget_key] = await cachedQuery(`${w.widget_key}:${JSON.stringify(filters || {})}`, () => fn(filters || {}));
+          results[w.widget_key] = await cachedQuery(w.widget_key, () => fn(filters || {}), filters);
         }
       } catch (e) { results[w.widget_key] = { error: "Data unavailable" }; }
     }));

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import GridLayout from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
+import WidgetRenderer from "@/components/dashboard/WidgetRenderer";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -544,8 +545,14 @@ function DashboardRenderer({ dashboardId }: { dashboardId: number }) {
 
       <div className="grid grid-cols-12 gap-3 auto-rows-[80px]">
         {widgets.filter((w: any) => w.is_visible).map((w: any) => (
-          <div key={w.id} className="bg-white border rounded-lg p-3 overflow-hidden shadow-sm" style={{ gridColumn: `span ${w.grid_w}`, gridRow: `span ${w.grid_h}` }}>
-            <WidgetCard widgetKey={w.widget_key} data={widgetData[w.widget_key]} category={w.widget_category} />
+          <div key={w.id} className="overflow-hidden shadow-sm" style={{ gridColumn: `span ${w.grid_w}`, gridRow: `span ${w.grid_h}` }}>
+            <WidgetRenderer
+              widget={{ ...w, config: { title: w.widget_name || w.widget_key, ...(w.config || {}) } }}
+              data={widgetData[w.widget_key]}
+              isLoading={loading && !widgetData[w.widget_key]}
+              error={widgetData[w.widget_key]?.error || null}
+              onRefresh={loadData}
+            />
           </div>
         ))}
       </div>
@@ -567,7 +574,11 @@ function DashboardRenderer({ dashboardId }: { dashboardId: number }) {
               <p className="text-sm font-medium">{nlResult.narrative}</p>
               {nlResult.widget_data && (
                 <div className="mt-2 max-h-48 overflow-auto">
-                  <WidgetCard widgetKey={nlResult.widget_key} data={nlResult.widget_data} />
+                  <WidgetRenderer
+                    widget={{ config: { title: nlResult.widget_key }, widget_key: nlResult.widget_key }}
+                    data={nlResult.widget_data}
+                    isLoading={false}
+                  />
                 </div>
               )}
             </div>

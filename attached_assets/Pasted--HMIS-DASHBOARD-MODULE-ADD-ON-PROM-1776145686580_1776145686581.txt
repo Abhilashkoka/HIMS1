@@ -1,0 +1,3025 @@
+════════════════════════════════════════════════════════════════
+HMIS DASHBOARD MODULE — ADD-ON PROMPT
+Part 2: Widget Renderer Components + Query Engine (50+ widgets)
+ADD-ON to existing Dashboard Management Module
+════════════════════════════════════════════════════════════════
+
+This is an ADD-ON to the existing Dashboard Management Module.
+DO NOT recreate any models, routes, or controllers already built.
+DO NOT touch: Dashboard.js, DashboardWidget.js,
+               dashboardController.js, or dashboardRoutes.js
+
+This prompt ONLY builds:
+  A. /client/src/components/dashboard/widgets/ — all components
+  B. /client/src/components/dashboard/WidgetRenderer.jsx
+  C. /src/services/dashboard/queryEngine.js — all 50+ queries
+  D. /src/services/dashboard/widgetDataCache.js
+  E. Widget seed data additions to WidgetLibrary
+
+NPM PACKAGES REQUIRED (install if not present):
+  recharts
+  react-grid-layout
+  react-countup
+  react-color
+  date-fns
+  react-tooltip
+
+════════════════════════════════════════════════════════════════
+## PART A: WIDGET BASE ARCHITECTURE
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+A.1 WidgetWrapper.jsx — Shell that wraps ALL widgets
+─────────────────────────────────────────────────────────────
+
+File: /client/src/components/dashboard/widgets/WidgetWrapper.jsx
+
+This is the universal shell. Every single widget is wrapped
+in this component. It handles:
+  • Loading state (skeleton)
+  • Error state (graceful fallback)
+  • Widget header (title + subtitle + actions)
+  • Auto-refresh countdown
+  • Alert border (if threshold breached)
+  • Drill-down click handler
+  • Last updated timestamp
+  • Resize observer (tells widget its available size)
+
+```jsx
+import React, { useState, useEffect, useRef,
+                  useCallback } from 'react';
+import { RefreshCw, AlertTriangle, Maximize2,
+         MoreVertical, ExternalLink,
+         Clock } from 'lucide-react';
+
+const WidgetWrapper = ({
+  widget,           // DashboardWidget instance
+  data,             // data from queryEngine
+  isLoading,        // loading state
+  error,            // error message or null
+  onRefresh,        // () => void
+  onDrillDown,      // (route) => void
+  isDesignMode,     // bool — in designer, disable actions
+  onConfigClick,    // () => void — designer only
+  className = ''
+}) => {
+
+  const [isAlerted, setIsAlerted] = useState(false);
+  const wrapperRef = useRef(null);
+  const [dimensions, setDimensions] = useState(
+    { width: 0, height: 0 }
+  );
+
+  // Resize observer — passes actual pixel size to widget
+  useEffect(() => {
+    if (!wrapperRef.current) return;
+    const ro = new ResizeObserver(entries => {
+      const { width, height } =
+        entries.contentRect;
+      setDimensions({ width, height });
+    });
+    ro.observe(wrapperRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  // Check alert conditions
+  useEffect(() => {
+    if (!widget.alert_enabled ||
+        !widget.alert_conditions ||
+        !data) return;
+    const value = data.value ?? data.total ?? 0;
+    const alerted = widget.alert_conditions.some(cond => {
+      if (cond.operator === '>') return value > cond.threshold;
+      if (cond.operator === '<') return value < cond.threshold;
+      if (cond.operator === '>=') return value >= cond.threshold;
+      if (cond.operator === '<=') return value <= cond.threshold;
+      return false;
+    });
+    setIsAlerted(alerted);
+  }, [data, widget.alert_conditions,
+      widget.alert_enabled]);
+
+  const config = widget.config || {};
+  const title = config.title || widget.widget_key;
+  const subtitle = config.subtitle || '';
+
+  // Alert border color
+  const alertClass = isAlerted
+    ? 'border-2 border-red-500 shadow-red-100 shadow-lg'
+    : 'border border-gray-200';
+
+  // LOADING STATE
+  if (isLoading) {
+    return (
+      <div className={`
+        bg-white rounded-xl p-4 h-full
+        ${alertClass} ${className}
+        animate-pulse
+      `}>
+        <div className="h-4 bg-gray-200 rounded w-3/4 mb-3"/>
+        <div className="h-3 bg-gray-100 rounded w-1/2 mb-6"/>
+        <div className="h-24 bg-gray-100 rounded"/>
+      </div>
+    );
+  }
+
+  // ERROR STATE
+  if (error) {
+    return (
+      <div className={`
+        bg-white rounded-xl p-4 h-full
+        border border-gray-200 ${className}
+      `}>
+        <p className="text-xs font-semibold
+                      text-gray-500 mb-2">
+          {title}
+        </p>
+        <div className="flex flex-col items-center
+                        justify-center h-3/4 gap-2">
+          <AlertTriangle
+            className="text-amber-400" size={28}/>
+          <p className="text-xs text-gray-400
+                        text-center">
+            Data unavailable
+          </p>
+          <button
+            onClick={onRefresh}
+            className="text-xs text-blue-500
+                       hover:underline"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={wrapperRef}
+      className={`
+        bg-white rounded-xl flex flex-col
+        h-full overflow-hidden
+        transition-all duration-200
+        ${alertClass}
+        ${isAlerted ? 'animate-pulse-slow' : ''}
+        ${isDesignMode
+          ? 'cursor-move hover:ring-2 hover:ring-blue-400'
+          : ''}
+        ${widget.drill_down_enabled && !isDesignMode
+          ? 'cursor-pointer'
+          : ''}
+        ${className}
+      `}
+      onClick={() => {
+        if (widget.drill_down_enabled &&
+            !isDesignMode && onDrillDown) {
+          onDrillDown(widget.drill_down_target);
+        }
+        if (isDesignMode && onConfigClick) {
+          onConfigClick();
+        }
+      }}
+    >
+      {/* HEADER */}
+      <div className="flex items-start justify-between
+                      px-4 pt-3 pb-1 flex-shrink-0">
+        <div className="flex-1 min-w-0">
+          <h3 className="text-xs font-semibold
+                         text-gray-600 truncate"
+              style={{
+                fontSize: config.custom_title_font_size
+                          || 12
+              }}>
+            {title}
+          </h3>
+          {subtitle && (
+            <p className="text-[10px] text-gray-400
+                          truncate mt-0.5">
+              {subtitle}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-1
+                        flex-shrink-0 ml-2">
+          {isAlerted && (
+            <span className="flex items-center gap-1
+                             bg-red-50 text-red-600
+                             text-[10px] px-1.5 py-0.5
+                             rounded-full font-medium">
+              <AlertTriangle size={10}/>
+              Alert
+            </span>
+          )}
+          {!isDesignMode && (
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onRefresh();
+              }}
+              className="text-gray-300 hover:text-gray-500
+                         transition-colors"
+              title="Refresh widget"
+            >
+              <RefreshCw size={12}/>
+            </button>
+          )}
+          {widget.drill_down_enabled && !isDesignMode && (
+            <ExternalLink
+              size={12}
+              className="text-gray-300"/>
+          )}
+          {isDesignMode && (
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onConfigClick && onConfigClick();
+              }}
+              className="text-gray-300 hover:text-blue-500"
+            >
+              <MoreVertical size={12}/>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* CONTENT AREA — passed to child widget */}
+      <div className="flex-1 overflow-hidden px-4 pb-3">
+        {React.Children.map(
+          React.Children.toArray(
+            typeof children === 'function'
+              ? children(dimensions)
+              : children
+          ),
+          child => child
+        )}
+      </div>
+
+      {/* FOOTER: last updated */}
+      {data?.generated_at && !isDesignMode && (
+        <div className="px-4 pb-1.5 flex items-center
+                        gap-1 flex-shrink-0">
+          <Clock size={9} className="text-gray-300"/>
+          <span className="text-[9px] text-gray-300">
+            {new Date(data.generated_at)
+              .toLocaleTimeString('en-IN', {
+                hour: '2-digit',
+                minute: '2-digit'
+              })}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default WidgetWrapper;
+```
+
+─────────────────────────────────────────────────────────────
+A.2 WidgetRenderer.jsx — Master Router
+─────────────────────────────────────────────────────────────
+
+File: /client/src/components/dashboard/WidgetRenderer.jsx
+
+This is the single file that maps widget_category →
+the correct React component.
+DashboardRenderer calls ONLY this — never individual widgets.
+
+```jsx
+import React, { Suspense, lazy } from 'react';
+
+// Lazy-load all widget components for performance
+const KpiCard         = lazy(() =>
+  import('./widgets/KpiCard'));
+const KpiWithBreakdown = lazy(() =>
+  import('./widgets/KpiWithBreakdown'));
+const KpiMulti        = lazy(() =>
+  import('./widgets/KpiMulti'));
+const ScorecardGrid   = lazy(() =>
+  import('./widgets/ScorecardGrid'));
+const BarChartWidget  = lazy(() =>
+  import('./widgets/BarChartWidget'));
+const LineChartWidget = lazy(() =>
+  import('./widgets/LineChartWidget'));
+const AreaChartWidget = lazy(() =>
+  import('./widgets/AreaChartWidget'));
+const PieChartWidget  = lazy(() =>
+  import('./widgets/PieChartWidget'));
+const DonutWithTable  = lazy(() =>
+  import('./widgets/DonutWithTable'));
+const GaugeWidget     = lazy(() =>
+  import('./widgets/GaugeWidget'));
+const GaugeWithBreakdown = lazy(() =>
+  import('./widgets/GaugeWithBreakdown'));
+const HeatmapWidget   = lazy(() =>
+  import('./widgets/HeatmapWidget'));
+const DataTableWidget = lazy(() =>
+  import('./widgets/DataTableWidget'));
+const AlertTableWidget = lazy(() =>
+  import('./widgets/AlertTableWidget'));
+const AlertListWidget = lazy(() =>
+  import('./widgets/AlertListWidget'));
+const ProgressKpi     = lazy(() =>
+  import('./widgets/ProgressKpi'));
+const HorizontalBar   = lazy(() =>
+  import('./widgets/HorizontalBar'));
+const AiInsightCard   = lazy(() =>
+  import('./widgets/AiInsightCard'));
+const AiNarrativeCard = lazy(() =>
+  import('./widgets/AiNarrativeCard'));
+const AiForecastCard  = lazy(() =>
+  import('./widgets/AiForecastCard'));
+const NlQueryBox      = lazy(() =>
+  import('./widgets/NlQueryBox'));
+const AnomalyFeed     = lazy(() =>
+  import('./widgets/AnomalyFeed'));
+const TextBlock       = lazy(() =>
+  import('./widgets/TextBlock'));
+const CountdownTimer  = lazy(() =>
+  import('./widgets/CountdownTimer'));
+const CalendarWidget  = lazy(() =>
+  import('./widgets/CalendarWidget'));
+
+// Map format → component
+const FORMAT_MAP = {
+  'currency':           KpiCard,
+  'number':             KpiCard,
+  'kpi_with_breakdown': KpiWithBreakdown,
+  'kpi_multi':          KpiMulti,
+  'scorecard_grid':     ScorecardGrid,
+  'bar_chart':          BarChartWidget,
+  'line_chart':         LineChartWidget,
+  'area_chart':         AreaChartWidget,
+  'pie_chart':          PieChartWidget,
+  'donut_with_table':   DonutWithTable,
+  'gauge':              GaugeWidget,
+  'gauge_with_breakdown': GaugeWithBreakdown,
+  'heatmap':            HeatmapWidget,
+  'data_table':         DataTableWidget,
+  'alert_table':        AlertTableWidget,
+  'alert_list':         AlertListWidget,
+  'progress_kpi':       ProgressKpi,
+  'horizontal_bar':     HorizontalBar,
+  'ai_insight':         AiInsightCard,
+  'ai_narrative':       AiNarrativeCard,
+  'ai_forecast':        AiForecastCard,
+  'nl_query':           NlQueryBox,
+  'anomaly_feed':       AnomalyFeed,
+  'text_block':         TextBlock,
+  'countdown':          CountdownTimer,
+  'calendar':           CalendarWidget,
+};
+
+const WidgetRenderer = ({
+  widget,
+  data,
+  isLoading,
+  error,
+  onRefresh,
+  onDrillDown,
+  isDesignMode = false,
+  onConfigClick,
+  dimensions = {}
+}) => {
+  if (!data && !isLoading && !error) return null;
+
+  const format = data?.format || 'number';
+  const Component = FORMAT_MAP[format] || KpiCard;
+
+  return (
+    <Suspense fallback={
+      <div className="h-full w-full animate-pulse
+                      bg-gray-100 rounded-xl"/>
+    }>
+      <Component
+        widget={widget}
+        data={data}
+        isLoading={isLoading}
+        error={error}
+        onRefresh={onRefresh}
+        onDrillDown={onDrillDown}
+        isDesignMode={isDesignMode}
+        onConfigClick={onConfigClick}
+        dimensions={dimensions}
+      />
+    </Suspense>
+  );
+};
+
+export default WidgetRenderer;
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: ALL WIDGET COMPONENTS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+B.1 KpiCard.jsx — Single number KPI
+─────────────────────────────────────────────────────────────
+
+File: /client/src/components/dashboard/widgets/KpiCard.jsx
+
+```jsx
+import React from 'react';
+import CountUp from 'react-countup';
+import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import WidgetWrapper from './WidgetWrapper';
+
+// Color palette for KPI cards
+const COLOR_SCHEMES = {
+  blue:   { bg: 'bg-blue-50',  text: 'text-blue-700',
+            icon: 'text-blue-400', border: 'border-blue-100' },
+  green:  { bg: 'bg-green-50', text: 'text-green-700',
+            icon: 'text-green-400', border: 'border-green-100' },
+  red:    { bg: 'bg-red-50',   text: 'text-red-700',
+            icon: 'text-red-400', border: 'border-red-100' },
+  orange: { bg: 'bg-orange-50',text: 'text-orange-700',
+            icon: 'text-orange-400', border: 'border-orange-100' },
+  purple: { bg: 'bg-purple-50',text: 'text-purple-700',
+            icon: 'text-purple-400', border: 'border-purple-100' },
+  teal:   { bg: 'bg-teal-50',  text: 'text-teal-700',
+            icon: 'text-teal-400', border: 'border-teal-100' },
+};
+
+const ICONS = {
+  rupee: '₹', users: '👥', bed: '🛏',
+  flask: '🧪', pill: '💊', heart: '❤️',
+  chart: '📊', clock: '⏱', alert: '⚠️',
+};
+
+const KpiCard = ({ widget, data, isLoading,
+                   error, onRefresh,
+                   onDrillDown, isDesignMode,
+                   onConfigClick }) => {
+  const config = widget?.config || {};
+  const scheme = COLOR_SCHEMES[
+    config.color_scheme || 'blue'
+  ];
+
+  const value = data?.value ?? 0;
+  const trend = parseFloat(data?.trend ?? 0);
+  const prefix = config.prefix || data?.prefix || '';
+  const suffix = config.suffix || data?.suffix || '';
+  const decimals = config.decimal_places ?? 0;
+  const format = data?.format || 'number';
+
+  // Format large numbers: ₹12,34,567 → ₹12.3L
+  const formatValue = (val) => {
+    if (format === 'currency') {
+      if (val >= 10000000)
+        return `${(val/10000000).toFixed(2)} Cr`;
+      if (val >= 100000)
+        return `${(val/100000).toFixed(1)}L`;
+      if (val >= 1000)
+        return `${(val/1000).toFixed(1)}K`;
+    }
+    return val.toFixed(decimals);
+  };
+
+  return (
+    <WidgetWrapper
+      widget={widget}
+      data={data}
+      isLoading={isLoading}
+      error={error}
+      onRefresh={onRefresh}
+      onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}
+    >
+      <div className={`
+        rounded-lg p-3 h-full
+        flex flex-col justify-between
+        ${scheme.bg}
+      `}>
+        {/* ICON */}
+        {config.icon && (
+          <span className="text-2xl mb-1">
+            {ICONS[config.icon] || config.icon}
+          </span>
+        )}
+
+        {/* MAIN VALUE */}
+        <div>
+          <div className={`
+            font-bold leading-tight
+            ${scheme.text}
+          `} style={{ fontSize: 'clamp(20px, 4vw, 32px)' }}>
+            {prefix}
+            <CountUp
+              end={parseFloat(value)}
+              duration={1.5}
+              decimals={decimals}
+              formattingFn={
+                format === 'currency'
+                  ? formatValue
+                  : undefined
+              }
+              separator=","
+              useEasing
+            />
+            {format !== 'currency' && suffix}
+          </div>
+
+          {/* TREND */}
+          {data?.trend !== null &&
+           data?.trend !== undefined && (
+            <div className="flex items-center gap-1 mt-1">
+              {trend > 0
+                ? <TrendingUp size={13}
+                    className="text-green-500"/>
+                : trend < 0
+                ? <TrendingDown size={13}
+                    className="text-red-500"/>
+                : <Minus size={13}
+                    className="text-gray-400"/>
+              }
+              <span className={`text-xs font-medium ${
+                trend > 0 ? 'text-green-600'
+                : trend < 0 ? 'text-red-600'
+                : 'text-gray-400'
+              }`}>
+                {Math.abs(trend)}% vs yesterday
+              </span>
+            </div>
+          )}
+
+          {/* SUB-LABEL */}
+          {data?.count !== undefined && (
+            <p className={`
+              text-[11px] mt-1 ${scheme.icon}
+            `}>
+              {data.count} transactions
+            </p>
+          )}
+        </div>
+      </div>
+    </WidgetWrapper>
+  );
+};
+
+export default KpiCard;
+```
+
+─────────────────────────────────────────────────────────────
+B.2 KpiWithBreakdown.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/KpiWithBreakdown.jsx
+
+```jsx
+import React from 'react';
+import CountUp from 'react-countup';
+import WidgetWrapper from './WidgetWrapper';
+
+const KpiWithBreakdown = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const config = widget?.config || {};
+  const value = data?.value ?? 0;
+  const breakdown = data?.breakdown || {};
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex flex-col h-full justify-between">
+
+        {/* MAIN NUMBER */}
+        <div className="text-center py-2">
+          <div className="text-4xl font-bold
+                          text-gray-800 leading-none">
+            <CountUp end={value} duration={1.2}
+                     separator=","/>
+          </div>
+          <p className="text-xs text-gray-400 mt-1">
+            {data?.label}
+          </p>
+        </div>
+
+        {/* BREAKDOWN PILLS */}
+        <div className="grid grid-cols-2 gap-2">
+          {Object.entries(breakdown).map(([key, val]) => (
+            <div key={key}
+              className="bg-gray-50 rounded-lg p-2
+                         text-center">
+              <div className="text-lg font-bold
+                              text-gray-700">
+                <CountUp end={val} duration={1}/>
+              </div>
+              <div className="text-[10px] text-gray-400
+                              capitalize">
+                {key}
+              </div>
+            </div>
+          ))}
+        </div>
+
+      </div>
+    </WidgetWrapper>
+  );
+};
+
+export default KpiWithBreakdown;
+```
+
+─────────────────────────────────────────────────────────────
+B.3 ScorecardGrid.jsx — Multi-KPI scorecard
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/ScorecardGrid.jsx
+
+```jsx
+import React from 'react';
+import CountUp from 'react-countup';
+import WidgetWrapper from './WidgetWrapper';
+
+const COLOR_MAP = {
+  blue: 'bg-blue-50 text-blue-700',
+  green: 'bg-green-50 text-green-700',
+  red: 'bg-red-50 text-red-700',
+  orange: 'bg-orange-50 text-orange-700',
+  purple: 'bg-purple-50 text-purple-700',
+};
+
+const EMOJI_MAP = {
+  users: '👥', bed: '🛏️', rupee: '💰',
+  flask: '🧪', pill: '💊', heart: '❤️‍🩹',
+  chart: '📊', clock: '⏱', alert: '🚨',
+  doctor: '👨‍⚕️', nurse: '👩‍⚕️', calendar: '📅',
+};
+
+const ScorecardGrid = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const kpis = data?.kpis || [];
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="grid grid-cols-2 gap-2 h-full">
+        {kpis.map((kpi, i) => (
+          <div key={i}
+            className={`
+              rounded-lg p-2 flex flex-col
+              justify-between
+              ${COLOR_MAP[kpi.color] || COLOR_MAP.blue}
+            `}>
+            <div className="flex items-center
+                            justify-between">
+              <span className="text-lg">
+                {EMOJI_MAP[kpi.icon] || '📊'}
+              </span>
+            </div>
+            <div>
+              <div className="text-lg font-bold
+                              leading-none">
+                {kpi.value}
+              </div>
+              <div className="text-[10px] opacity-70
+                              mt-0.5 leading-tight">
+                {kpi.label}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default ScorecardGrid;
+```
+
+─────────────────────────────────────────────────────────────
+B.4 BarChartWidget.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/BarChartWidget.jsx
+
+```jsx
+import React from 'react';
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid,
+  Tooltip, ResponsiveContainer, Cell, Legend
+} from 'recharts';
+import WidgetWrapper from './WidgetWrapper';
+import { format } from 'date-fns';
+
+const CHART_COLORS = [
+  '#3B82F6','#10B981','#F59E0B','#EF4444',
+  '#8B5CF6','#06B6D4','#F97316','#84CC16'
+];
+
+// Custom tooltip — Indian currency format
+const CustomTooltip = ({ active, payload,
+                          label, prefix }) => {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="bg-white border border-gray-200
+                    rounded-lg shadow-lg p-2 text-xs">
+      <p className="font-semibold text-gray-700 mb-1">
+        {label}
+      </p>
+      {payload.map((p, i) => (
+        <p key={i} style={{ color: p.color }}>
+          {p.name}: {prefix || ''}
+          {typeof p.value === 'number'
+            ? p.value >= 100000
+              ? `${(p.value/100000).toFixed(1)}L`
+              : p.value.toLocaleString('en-IN')
+            : p.value}
+        </p>
+      ))}
+    </div>
+  );
+};
+
+const BarChartWidget = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const config = widget?.config || {};
+  const rows = data?.rows || [];
+  const xKey = data?.x_key || 'label';
+  const yKey = data?.y_key || 'value';
+  const prefix = config.prefix || data?.prefix || '';
+  const showLegend = config.show_legend ?? false;
+  const colorSingle = config.color || CHART_COLORS;
+
+  // Format x-axis labels (shorten dates)
+  const formatXAxis = (val) => {
+    if (!val) return '';
+    // If looks like a date
+    if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      try {
+        return format(new Date(val), 'd MMM');
+      } catch { return val; }
+    }
+    // Truncate long strings
+    return String(val).length > 10
+      ? String(val).slice(0, 9) + '…'
+      : val;
+  };
+
+  const formatYAxis = (val) => {
+    if (val >= 1000000) return `${(val/1000000).toFixed(1)}M`;
+    if (val >= 100000) return `${(val/100000).toFixed(1)}L`;
+    if (val >= 1000) return `${(val/1000).toFixed(0)}K`;
+    return val;
+  };
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="w-full h-full min-h-[120px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart
+            data={rows}
+            margin={{ top: 4, right: 8,
+                      left: -16, bottom: 0 }}
+          >
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke="#F3F4F6"
+              vertical={false}
+            />
+            <XAxis
+              dataKey={xKey}
+              tickFormatter={formatXAxis}
+              tick={{ fontSize: 10, fill: '#9CA3AF' }}
+              axisLine={false}
+              tickLine={false}
+            />
+            <YAxis
+              tickFormatter={formatYAxis}
+              tick={{ fontSize: 10, fill: '#9CA3AF' }}
+              axisLine={false}
+              tickLine={false}
+              width={40}
+            />
+            <Tooltip
+              content={
+                <CustomTooltip prefix={prefix}/>
+              }
+            />
+            {showLegend && (
+              <Legend
+                wrapperStyle={{ fontSize: 10 }}/>
+            )}
+            <Bar
+              dataKey={yKey}
+              radius={}
+              maxBarSize={48}
+            >
+              {config.multi_color
+                ? rows.map((_, i) => (
+                    <Cell key={i}
+                      fill={CHART_COLORS[
+                        i % CHART_COLORS.length
+                      ]}/>
+                  ))
+                : <Cell fill={colorSingle}/>
+              }
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default BarChartWidget;
+```
+
+─────────────────────────────────────────────────────────────
+B.5 LineChartWidget.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/LineChartWidget.jsx
+
+```jsx
+import React from 'react';
+import {
+  LineChart, Line, XAxis, YAxis,
+  CartesianGrid, Tooltip,
+  ResponsiveContainer, ReferenceLine
+} from 'recharts';
+import WidgetWrapper from './WidgetWrapper';
+import { format } from 'date-fns';
+
+const LineChartWidget = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const config = widget?.config || {};
+  const rows = data?.rows || [];
+  const xKey = data?.x_key || 'date';
+  const yKey = data?.y_key || 'value';
+  const lineColor = config.color || '#3B82F6';
+  const showArea = config.show_area ?? false;
+
+  const formatX = (val) => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(val))) {
+      try { return format(new Date(val), 'd MMM'); }
+      catch { return val; }
+    }
+    return val;
+  };
+
+  const formatY = (val) => {
+    if (val >= 100000)
+      return `${(val/100000).toFixed(1)}L`;
+    if (val >= 1000)
+      return `${(val/1000).toFixed(0)}K`;
+    return val;
+  };
+
+  const avg = rows.length
+    ? rows.reduce((s, r) =>
+        s + parseFloat(r[yKey] || 0), 0
+      ) / rows.length
+    : 0;
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="w-full h-full min-h-[100px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart
+            data={rows}
+            margin={{ top: 4, right: 8,
+                      left: -16, bottom: 0 }}
+          >
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke="#F3F4F6"
+              vertical={false}
+            />
+            <XAxis
+              dataKey={xKey}
+              tickFormatter={formatX}
+              tick={{ fontSize: 10, fill: '#9CA3AF' }}
+              axisLine={false} tickLine={false}
+            />
+            <YAxis
+              tickFormatter={formatY}
+              tick={{ fontSize: 10, fill: '#9CA3AF' }}
+              axisLine={false} tickLine={false}
+              width={40}
+            />
+            <Tooltip
+              formatter={(val) => [
+                val >= 100000
+                  ? `₹${(val/100000).toFixed(1)}L`
+                  : val.toLocaleString('en-IN'),
+                data?.label || yKey
+              ]}
+              labelFormatter={formatX}
+              contentStyle={{
+                fontSize: 11,
+                border: '1px solid #E5E7EB',
+                borderRadius: 8
+              }}
+            />
+            {config.show_average && (
+              <ReferenceLine
+                y={avg}
+                stroke="#9CA3AF"
+                strokeDasharray="4 4"
+                label={{
+                  value: 'Avg',
+                  fontSize: 9,
+                  fill: '#9CA3AF'
+                }}
+              />
+            )}
+            <Line
+              type="monotone"
+              dataKey={yKey}
+              stroke={lineColor}
+              strokeWidth={2}
+              dot={{ r: 3, fill: lineColor }}
+              activeDot={{ r: 5 }}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default LineChartWidget;
+```
+
+─────────────────────────────────────────────────────────────
+B.6 GaugeWidget.jsx — Semicircle gauge
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/GaugeWidget.jsx
+
+```jsx
+import React from 'react';
+import { PieChart, Pie, Cell } from 'recharts';
+import WidgetWrapper from './WidgetWrapper';
+
+const GaugeWidget = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const config = widget?.config || {};
+  const value = data?.value ?? 0;
+  const suffix = config.suffix || data?.suffix || '%';
+  const thresholds = config.thresholds
+    || data?.thresholds
+    || { warning: 70, critical: 90 };
+  const occupied = data?.occupied ?? 0;
+  const total = data?.total ?? 0;
+  const available = data?.available ?? 0;
+
+  // Gauge color by threshold
+  const gaugeColor =
+    value >= thresholds.critical ? '#EF4444' :
+    value >= thresholds.warning  ? '#F59E0B' :
+    '#10B981';
+
+  // Data for half-pie gauge
+  const gaugeData = [
+    { value: value },
+    { value: 100 - value }
+  ];
+
+  const getStatusText = () => {
+    if (value >= thresholds.critical)
+      return { text: 'Critical', color: '#EF4444' };
+    if (value >= thresholds.warning)
+      return { text: 'High', color: '#F59E0B' };
+    return { text: 'Normal', color: '#10B981' };
+  };
+
+  const status = getStatusText();
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex flex-col items-center
+                      justify-center h-full">
+        {/* GAUGE */}
+        <div className="relative">
+          <PieChart width={160} height={90}>
+            <Pie
+              data={gaugeData}
+              startAngle={180}
+              endAngle={0}
+              innerRadius={55}
+              outerRadius={75}
+              dataKey="value"
+              strokeWidth={0}
+            >
+              <Cell fill={gaugeColor}/>
+              <Cell fill="#F3F4F6"/>
+            </Pie>
+          </PieChart>
+
+          {/* CENTER TEXT */}
+          <div className="absolute inset-0
+                          flex flex-col items-center
+                          justify-end pb-1">
+            <span className="text-2xl font-bold
+                             text-gray-800 leading-none">
+              {value}{suffix}
+            </span>
+            <span className="text-[10px] font-medium"
+                  style={{ color: status.color }}>
+              {status.text}
+            </span>
+          </div>
+        </div>
+
+        {/* LEGEND */}
+        {total > 0 && (
+          <div className="flex gap-4 mt-1">
+            <div className="text-center">
+              <div className="text-sm font-bold
+                              text-gray-700">
+                {occupied}
+              </div>
+              <div className="text-[10px] text-gray-400">
+                Occupied
+              </div>
+            </div>
+            <div className="text-center">
+              <div className="text-sm font-bold
+                              text-green-600">
+                {available}
+              </div>
+              <div className="text-[10px] text-gray-400">
+                Free
+              </div>
+            </div>
+            <div className="text-center">
+              <div className="text-sm font-bold
+                              text-gray-500">
+                {total}
+              </div>
+              <div className="text-[10px] text-gray-400">
+                Total
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default GaugeWidget;
+```
+
+─────────────────────────────────────────────────────────────
+B.7 DonutWithTable.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/DonutWithTable.jsx
+
+```jsx
+import React from 'react';
+import { PieChart, Pie, Cell,
+         Tooltip, ResponsiveContainer } from 'recharts';
+import WidgetWrapper from './WidgetWrapper';
+
+const COLORS = ['#3B82F6','#10B981','#F59E0B',
+                '#EF4444','#8B5CF6','#06B6D4'];
+
+const LABELS = {
+  cash: 'Cash', upi: 'UPI', card: 'Card',
+  cheque: 'Cheque', neft: 'NEFT',
+  tpa_cashless: 'TPA', corporate_credit: 'Corporate',
+  govt_scheme: 'Govt'
+};
+
+const DonutWithTable = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const rows = data?.rows || [];
+  const total = data?.total ?? 0;
+
+  const fmt = (val) => {
+    const n = parseFloat(val);
+    if (n >= 100000)
+      return `₹${(n/100000).toFixed(1)}L`;
+    if (n >= 1000)
+      return `₹${(n/1000).toFixed(0)}K`;
+    return `₹${n.toLocaleString('en-IN')}`;
+  };
+
+  const pieData = rows.map(r => ({
+    name: LABELS[r.payment_mode]
+          || r.payment_mode || r.name,
+    value: parseFloat(r.amount || r.value || 0)
+  }));
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex gap-3 h-full
+                      items-center">
+        {/* DONUT */}
+        <div className="flex-shrink-0 relative">
+          <PieChart width={90} height={90}>
+            <Pie
+              data={pieData}
+              innerRadius={28}
+              outerRadius={42}
+              dataKey="value"
+              strokeWidth={2}
+              stroke="#fff"
+            >
+              {pieData.map((_, i) => (
+                <Cell key={i}
+                  fill={COLORS[i % COLORS.length]}/>
+              ))}
+            </Pie>
+            <Tooltip
+              formatter={(val) => fmt(val)}
+              contentStyle={{ fontSize: 10 }}
+            />
+          </PieChart>
+          {/* Total in center */}
+          <div className="absolute inset-0
+                          flex items-center
+                          justify-center">
+            <span className="text-[10px] font-bold
+                             text-gray-600">
+              {fmt(total)}
+            </span>
+          </div>
+        </div>
+
+        {/* TABLE */}
+        <div className="flex-1 overflow-y-auto
+                        max-h-full">
+          {rows.slice(0, 6).map((r, i) => {
+            const amt = parseFloat(
+              r.amount || r.value || 0
+            );
+            const pct = total > 0
+              ? Math.round(amt/total*100) : 0;
+            return (
+              <div key={i}
+                className="flex items-center
+                           justify-between mb-1.5">
+                <div className="flex items-center
+                                gap-1.5 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full
+                               flex-shrink-0"
+                    style={{
+                      background: COLORS[
+                        i % COLORS.length
+                      ]
+                    }}
+                  />
+                  <span className="text-[11px]
+                                   text-gray-600
+                                   truncate">
+                    {LABELS[r.payment_mode]
+                     || r.payment_mode
+                     || r.name}
+                  </span>
+                </div>
+                <div className="flex items-center
+                                gap-2 flex-shrink-0">
+                  <span className="text-[11px]
+                                   font-semibold
+                                   text-gray-700">
+                    {fmt(amt)}
+                  </span>
+                  <span className="text-[10px]
+                                   text-gray-400 w-7
+                                   text-right">
+                    {pct}%
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default DonutWithTable;
+```
+
+─────────────────────────────────────────────────────────────
+B.8 AlertTableWidget.jsx — MEWS / critical alerts
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/AlertTableWidget.jsx
+
+```jsx
+import React from 'react';
+import WidgetWrapper from './WidgetWrapper';
+import { AlertCircle, AlertTriangle, Info } from 'lucide-react';
+
+const LEVEL_CONFIG = {
+  critical: {
+    bg: 'bg-red-50', text: 'text-red-700',
+    border: 'border-red-200',
+    icon: <AlertCircle size={12}
+            className="text-red-500"/>,
+    badge: 'bg-red-100 text-red-700'
+  },
+  high: {
+    bg: 'bg-orange-50', text: 'text-orange-700',
+    border: 'border-orange-200',
+    icon: <AlertTriangle size={12}
+            className="text-orange-500"/>,
+    badge: 'bg-orange-100 text-orange-700'
+  },
+  medium: {
+    bg: 'bg-yellow-50', text: 'text-yellow-700',
+    border: 'border-yellow-200',
+    icon: <Info size={12}
+            className="text-yellow-500"/>,
+    badge: 'bg-yellow-100 text-yellow-700'
+  },
+  low: {
+    bg: 'bg-gray-50', text: 'text-gray-600',
+    border: 'border-gray-200',
+    icon: <Info size={12}
+            className="text-gray-400"/>,
+    badge: 'bg-gray-100 text-gray-600'
+  }
+};
+
+const AlertTableWidget = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const rows = data?.rows || [];
+  const alertCol = data?.alert_column || 'alert_level';
+
+  if (rows.length === 0) {
+    return (
+      <WidgetWrapper widget={widget} data={data}
+        isLoading={isLoading} error={error}
+        onRefresh={onRefresh} onDrillDown={onDrillDown}
+        isDesignMode={isDesignMode}
+        onConfigClick={onConfigClick}>
+        <div className="flex items-center justify-center
+                        h-full">
+          <div className="text-center">
+            <div className="text-3xl mb-2">✅</div>
+            <p className="text-xs text-gray-400">
+              No active alerts
+            </p>
+          </div>
+        </div>
+      </WidgetWrapper>
+    );
+  }
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="overflow-y-auto h-full
+                      space-y-1.5">
+        {rows.map((row, i) => {
+          const level = (row[alertCol] || 'medium')
+            .toLowerCase();
+          const lvl = LEVEL_CONFIG[level]
+                      || LEVEL_CONFIG.medium;
+          return (
+            <div key={i}
+              className={`
+                flex items-center gap-2
+                rounded-lg px-2 py-1.5
+                border ${lvl.bg} ${lvl.border}
+              `}>
+              <div className="flex-shrink-0">
+                {lvl.icon}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className={`
+                  text-[11px] font-medium
+                  truncate ${lvl.text}
+                `}>
+                  {row.patient_name || row.name
+                   || row.description}
+                </p>
+                <p className="text-[10px]
+                              text-gray-400 truncate">
+                  {[row.ward_name, row.bed_number]
+                    .filter(Boolean).join(' -  ')}
+                </p>
+              </div>
+              {row.mews_score !== undefined && (
+                <span className={`
+                  text-xs font-bold px-1.5 py-0.5
+                  rounded ${lvl.badge}
+                  flex-shrink-0
+                `}>
+                  {row.mews_score}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default AlertTableWidget;
+```
+
+─────────────────────────────────────────────────────────────
+B.9 DataTableWidget.jsx — Generic scrollable table
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/DataTableWidget.jsx
+
+```jsx
+import React, { useState } from 'react';
+import WidgetWrapper from './WidgetWrapper';
+
+const DataTableWidget = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const rows = data?.rows || [];
+  const config = widget?.config || {};
+  const highlightCol = data?.highlight_column;
+  const limit = config.data_limit || 10;
+
+  // Auto-derive columns from first row
+  const columns = rows.length
+    ? Object.keys(rows)
+    : [];
+
+  const formatCell = (col, val) => {
+    if (val === null || val === undefined) return '—';
+    const v = String(val);
+    // Currency columns
+    if (['amount','revenue','total','outstanding',
+         'amount_60plus'].includes(col)
+        && !isNaN(parseFloat(val))) {
+      const n = parseFloat(val);
+      if (n >= 100000)
+        return `₹${(n/100000).toFixed(1)}L`;
+      if (n >= 1000)
+        return `₹${(n/1000).toFixed(0)}K`;
+      return `₹${n.toLocaleString('en-IN')}`;
+    }
+    // Long strings
+    return v.length > 20 ? v.slice(0, 19) + '…' : v;
+  };
+
+  const formatHeader = (col) =>
+    col.split('_')
+       .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+       .join(' ');
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="overflow-auto h-full">
+        <table className="w-full text-[11px]
+                          border-collapse">
+          <thead>
+            <tr className="border-b border-gray-100">
+              {columns.map(col => (
+                <th key={col}
+                  className="text-left text-[10px]
+                             font-semibold text-gray-400
+                             pb-1.5 pr-3 whitespace-nowrap">
+                  {formatHeader(col)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, limit).map((row, i) => (
+              <tr key={i}
+                className="border-b border-gray-50
+                           hover:bg-gray-50
+                           transition-colors">
+                {columns.map(col => (
+                  <td key={col}
+                    className={`
+                      py-1.5 pr-3 whitespace-nowrap
+                      ${col === highlightCol &&
+                        parseFloat(row[col]) > 0
+                        ? 'text-red-600 font-semibold'
+                        : 'text-gray-700'}
+                    `}>
+                    {formatCell(col, row[col])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rows.length > limit && (
+          <p className="text-[10px] text-gray-400
+                        text-center pt-1">
+            +{rows.length - limit} more rows
+          </p>
+        )}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default DataTableWidget;
+```
+
+─────────────────────────────────────────────────────────────
+B.10 ProgressKpi.jsx — Lab TAT / completion tracking
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/ProgressKpi.jsx
+
+```jsx
+import React from 'react';
+import WidgetWrapper from './WidgetWrapper';
+import CountUp from 'react-countup';
+
+const ProgressKpi = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const pct = data?.completion_pct ?? 0;
+  const total = data?.total ?? 0;
+  const resulted = data?.resulted ?? 0;
+  const pending = data?.pending ?? 0;
+  const avgTat = data?.avg_tat ?? 0;
+
+  const barColor =
+    pct >= 90 ? '#10B981' :
+    pct >= 70 ? '#F59E0B' : '#EF4444';
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex flex-col
+                      justify-between h-full">
+        {/* COMPLETION BAR */}
+        <div>
+          <div className="flex justify-between
+                          items-center mb-1">
+            <span className="text-xs text-gray-500">
+              Completion
+            </span>
+            <span className="text-sm font-bold"
+                  style={{ color: barColor }}>
+              {pct}%
+            </span>
+          </div>
+          <div className="w-full bg-gray-100
+                          rounded-full h-2.5">
+            <div
+              className="h-2.5 rounded-full
+                         transition-all duration-1000"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: barColor
+              }}
+            />
+          </div>
+        </div>
+
+        {/* STATS ROW */}
+        <div className="grid grid-cols-3 gap-2 mt-2">
+          <div className="text-center bg-blue-50
+                          rounded-lg py-1.5">
+            <div className="text-base font-bold
+                            text-blue-700">
+              <CountUp end={total} duration={1}/>
+            </div>
+            <div className="text-[10px]
+                            text-blue-400">Total</div>
+          </div>
+          <div className="text-center bg-green-50
+                          rounded-lg py-1.5">
+            <div className="text-base font-bold
+                            text-green-700">
+              <CountUp end={resulted} duration={1}/>
+            </div>
+            <div className="text-[10px]
+                            text-green-400">Done</div>
+          </div>
+          <div className="text-center bg-orange-50
+                          rounded-lg py-1.5">
+            <div className="text-base font-bold
+                            text-orange-700">
+              <CountUp end={pending} duration={1}/>
+            </div>
+            <div className="text-[10px]
+                            text-orange-400">Pending</div>
+          </div>
+        </div>
+
+        {/* TAT */}
+        {avgTat > 0 && (
+          <div className="mt-2 flex items-center
+                          justify-between bg-gray-50
+                          rounded-lg px-3 py-1.5">
+            <span className="text-[11px] text-gray-500">
+              Avg TAT
+            </span>
+            <span className={`
+              text-sm font-bold
+              ${avgTat > 120 ? 'text-red-600'
+                : avgTat > 60 ? 'text-amber-600'
+                : 'text-green-600'}
+            `}>
+              {avgTat} min
+            </span>
+          </div>
+        )}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default ProgressKpi;
+```
+
+─────────────────────────────────────────────────────────────
+B.11 HorizontalBar.jsx — Ward census
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/HorizontalBar.jsx
+
+```jsx
+import React from 'react';
+import WidgetWrapper from './WidgetWrapper';
+
+const HorizontalBar = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const rows = data?.rows || [];
+  const config = widget?.config || {};
+  const max = Math.max(
+    ...rows.map(r => parseInt(r.total_beds || 0)),
+    1
+  );
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="space-y-2 overflow-y-auto h-full">
+        {rows.map((row, i) => {
+          const occ = parseInt(row.occupied || 0);
+          const total = parseInt(row.total_beds || 0);
+          const pct = total > 0
+            ? Math.round(occ/total * 100) : 0;
+          const barColor =
+            pct >= 95 ? '#EF4444' :
+            pct >= 80 ? '#F59E0B' : '#10B981';
+
+          return (
+            <div key={i}>
+              <div className="flex justify-between
+                              items-center mb-0.5">
+                <span className="text-[11px]
+                                 text-gray-600
+                                 font-medium truncate
+                                 max-w-[120px]">
+                  {row.ward_name}
+                </span>
+                <span className="text-[10px]
+                                 text-gray-400">
+                  {occ}/{total}
+                  <span className="ml-1 font-semibold"
+                        style={{ color: barColor }}>
+                    {pct}%
+                  </span>
+                </span>
+              </div>
+              <div className="w-full bg-gray-100
+                              rounded-full h-1.5">
+                <div
+                  className="h-1.5 rounded-full
+                             transition-all duration-700"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor: barColor
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default HorizontalBar;
+```
+
+─────────────────────────────────────────────────────────────
+B.12 AnomalyFeed.jsx — Live AI anomaly alerts
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/AnomalyFeed.jsx
+
+```jsx
+import React, { useState, useEffect } from 'react';
+import WidgetWrapper from './WidgetWrapper';
+import { AlertCircle, AlertTriangle,
+         Info, CheckCircle } from 'lucide-react';
+import axios from 'axios';
+
+const SEVERITY = {
+  critical: {
+    icon: <AlertCircle size={13}
+            className="text-red-500 flex-shrink-0"/>,
+    bg: 'bg-red-50 border-red-100',
+    time: 'text-red-300'
+  },
+  warning: {
+    icon: <AlertTriangle size={13}
+            className="text-amber-500 flex-shrink-0"/>,
+    bg: 'bg-amber-50 border-amber-100',
+    time: 'text-amber-300'
+  },
+  info: {
+    icon: <Info size={13}
+            className="text-blue-400 flex-shrink-0"/>,
+    bg: 'bg-blue-50 border-blue-100',
+    time: 'text-blue-300'
+  }
+};
+
+const AnomalyFeed = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const [anomalies, setAnomalies] = useState(
+    data?.rows || []
+  );
+
+  useEffect(() => {
+    if (data?.rows) setAnomalies(data.rows);
+  }, [data]);
+
+  // Poll every 5 minutes for new anomalies
+  useEffect(() => {
+    if (isDesignMode) return;
+    const interval = setInterval(async () => {
+      try {
+        const res = await axios.get(
+          '/api/dashboards/ai/anomalies'
+        );
+        setAnomalies(res.data.anomalies || []);
+      } catch {}
+    }, 300000);
+    return () => clearInterval(interval);
+  }, [isDesignMode]);
+
+  const timeAgo = (ts) => {
+    if (!ts) return '';
+    const diff = Math.floor(
+      (Date.now() - new Date(ts)) / 60000
+    );
+    if (diff < 1) return 'just now';
+    if (diff < 60) return `${diff}m ago`;
+    return `${Math.floor(diff/60)}h ago`;
+  };
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      {anomalies.length === 0 ? (
+        <div className="flex flex-col items-center
+                        justify-center h-full gap-2">
+          <CheckCircle size={28}
+            className="text-green-400"/>
+          <p className="text-xs text-gray-400">
+            No anomalies detected
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2 overflow-y-auto h-full">
+          {anomalies.map((a, i) => {
+            const sev = SEVERITY[a.severity]
+                        || SEVERITY.info;
+            return (
+              <div key={i}
+                className={`
+                  rounded-lg border p-2
+                  flex items-start gap-2
+                  ${sev.bg}
+                `}>
+                {sev.icon}
+                <div className="flex-1 min-w-0">
+                  <p className="text-[11px]
+                               text-gray-700
+                               font-medium leading-snug">
+                    {a.message}
+                  </p>
+                  {a.action && (
+                    <p className="text-[10px]
+                                 text-gray-500 mt-0.5
+                                 leading-snug">
+                      → {a.action}
+                    </p>
+                  )}
+                  <p className={`
+                    text-[9px] mt-0.5 ${sev.time}
+                  `}>
+                    {a.type} -  {timeAgo(a.timestamp)}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+    </WidgetWrapper>
+  );
+};
+
+export default AnomalyFeed;
+```
+
+─────────────────────────────────────────────────────────────
+B.13 AiNarrativeCard.jsx — Morning brief / daily summary
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/AiNarrativeCard.jsx
+
+```jsx
+import React, { useState } from 'react';
+import WidgetWrapper from './WidgetWrapper';
+import { Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+
+const AiNarrativeCard = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const narrative = data?.narrative || '';
+  const preview = narrative.slice(0, 200);
+  const hasMore = narrative.length > 200;
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="h-full flex flex-col">
+        {/* AI BADGE */}
+        <div className="flex items-center gap-1.5
+                        mb-2 flex-shrink-0">
+          <div className="w-5 h-5 rounded-full
+                          bg-purple-100 flex items-center
+                          justify-center">
+            <Sparkles size={10}
+              className="text-purple-600"/>
+          </div>
+          <span className="text-[10px] font-medium
+                           text-purple-600">
+            AI Morning Brief
+          </span>
+          <span className="text-[9px] text-gray-400 ml-auto">
+            Generated {new Date().toLocaleTimeString(
+              'en-IN', {
+                hour: '2-digit',
+                minute: '2-digit'
+              }
+            )}
+          </span>
+        </div>
+
+        {/* NARRATIVE TEXT */}
+        <div className="flex-1 overflow-y-auto">
+          <p className="text-[11px] text-gray-600
+                        leading-relaxed whitespace-pre-line">
+            {expanded ? narrative : preview}
+            {!expanded && hasMore && '...'}
+          </p>
+        </div>
+
+        {/* EXPAND BUTTON */}
+        {hasMore && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded(!expanded);
+            }}
+            className="flex items-center gap-1
+                       text-[10px] text-purple-500
+                       hover:text-purple-700 mt-1
+                       flex-shrink-0"
+          >
+            {expanded
+              ? <><ChevronUp size={11}/>Show less</>
+              : <><ChevronDown size={11}/>Read full brief</>
+            }
+          </button>
+        )}
+      </div>
+
+    </WidgetWrapper>
+  );
+};
+
+export default AiNarrativeCard;
+```
+
+─────────────────────────────────────────────────────────────
+B.14 AiForecastCard.jsx — Revenue/cash forecast
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/AiForecastCard.jsx
+
+```jsx
+import React from 'react';
+import {
+  AreaChart, Area, XAxis, YAxis,
+  CartesianGrid, Tooltip,
+  ResponsiveContainer, ReferenceLine
+} from 'recharts';
+import WidgetWrapper from './WidgetWrapper';
+import { Sparkles } from 'lucide-react';
+import { format } from 'date-fns';
+
+const AiForecastCard = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const forecast = data?.forecast ?? 0;
+  const range = data?.range || {};
+  const rows = data?.rows || [];
+  const trend = data?.trend_pct ?? 0;
+  const summary = data?.summary || '';
+
+  const fmt = (v) => {
+    if (v >= 10000000)
+      return `₹${(v/10000000).toFixed(2)}Cr`;
+    if (v >= 100000)
+      return `₹${(v/100000).toFixed(1)}L`;
+    return `₹${v.toLocaleString('en-IN')}`;
+  };
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex flex-col h-full gap-2">
+
+        {/* FORECAST SUMMARY ROW */}
+        <div className="flex items-start
+                        justify-between flex-shrink-0">
+          <div>
+            <div className="text-2xl font-bold
+                            text-gray-800">
+              {fmt(forecast)}
+            </div>
+            <div className="text-[10px] text-gray-400">
+              Forecast this month
+            </div>
+          </div>
+          <div className="text-right">
+            <div className={`
+              text-sm font-semibold
+              ${trend >= 0 ? 'text-green-600'
+                           : 'text-red-600'}
+            `}>
+              {trend >= 0 ? '+' : ''}{trend}%
+            </div>
+            <div className="text-[10px] text-gray-400">
+              vs last month
+            </div>
+          </div>
+        </div>
+
+        {/* RANGE */}
+        {range.low && range.high && (
+          <div className="flex items-center gap-2
+                          bg-blue-50 rounded-lg
+                          px-2 py-1 flex-shrink-0">
+            <Sparkles size={10}
+              className="text-blue-500"/>
+            <span className="text-[10px] text-blue-600">
+              AI range: {fmt(range.low)} — {fmt(range.high)}
+            </span>
+          </div>
+        )}
+
+        {/* FORECAST CHART */}
+        {rows.length > 0 && (
+          <div className="flex-1 min-h-[80px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={rows}
+                margin={{ top: 4, right: 4,
+                          left: -20, bottom: 0 }}>
+                <defs>
+                  <linearGradient
+                    id="fcast" x1="0" y1="0"
+                    x2="0" y2="1">
+                    <stop offset="5%"
+                      stopColor="#3B82F6"
+                      stopOpacity={0.2}/>
+                    <stop offset="95%"
+                      stopColor="#3B82F6"
+                      stopOpacity={0}/>
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  stroke="#F3F4F6"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={v => {
+                    try {
+                      return format(new Date(v), 'd');
+                    } catch { return v; }
+                  }}
+                  tick={{ fontSize: 9,
+                          fill: '#9CA3AF' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis hide/>
+                <Tooltip
+                  formatter={(v) => [fmt(v), 'Revenue']}
+                  contentStyle={{ fontSize: 10 }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="revenue"
+                  stroke="#3B82F6"
+                  strokeWidth={1.5}
+                  fill="url(#fcast)"
+                  strokeDasharray={
+                    // Dashed for forecast period
+                    "4 4"
+                  }
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+
+        {/* AI SUMMARY */}
+        {summary && (
+          <p className="text-[10px] text-gray-500
+                        leading-relaxed flex-shrink-0
+                        border-t border-gray-100 pt-1">
+            {summary}
+          </p>
+        )}
+
+      </div>
+    </WidgetWrapper>
+  );
+};
+
+export default AiForecastCard;
+```
+
+─────────────────────────────────────────────────────────────
+B.15 NlQueryBox.jsx — Natural language AI query widget
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/NlQueryBox.jsx
+
+```jsx
+import React, { useState, useRef } from 'react';
+import WidgetWrapper from './WidgetWrapper';
+import { Sparkles, Send, Loader } from 'lucide-react';
+import axios from 'axios';
+import BarChartWidget from './BarChartWidget';
+import DataTableWidget from './DataTableWidget';
+
+const SUGGESTIONS = [
+  'OPD revenue last 7 days',
+  'Top 5 doctors by revenue',
+  'Which TPA has highest rejection rate?',
+  'Compare this month vs last month',
+  'Current bed occupancy by ward',
+  'Low stock medicines today',
+];
+
+const NlQueryBox = ({
+  widget, data, isLoading, error,
+  onRefresh, onDrillDown,
+  isDesignMode, onConfigClick
+}) => {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [aiError, setAiError] = useState(null);
+  const inputRef = useRef(null);
+
+  const handleQuery = async (q) => {
+    const text = q || query;
+    if (!text.trim()) return;
+    setLoading(true);
+    setAiError(null);
+    setResult(null);
+    try {
+      const res = await axios.post(
+        '/api/dashboards/ai/nl-query',
+        { query: text }
+      );
+      setResult(res.data);
+      setQuery('');
+    } catch (e) {
+      setAiError('AI unavailable — try again');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <WidgetWrapper widget={widget} data={data}
+      isLoading={isLoading} error={error}
+      onRefresh={onRefresh} onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+      onConfigClick={onConfigClick}>
+
+      <div className="flex flex-col h-full gap-2">
+
+        {/* QUERY INPUT */}
+        <div className="flex items-center gap-2
+                        bg-gray-50 rounded-xl px-3
+                        py-2 border border-gray-200
+                        focus-within:border-purple-400
+                        flex-shrink-0">
+          <Sparkles size={14}
+            className="text-purple-400 flex-shrink-0"/>
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') handleQuery();
+            }}
+            placeholder="Ask anything about your data..."
+            className="flex-1 bg-transparent text-xs
+                       outline-none text-gray-700
+                       placeholder-gray-400"
+            disabled={loading || isDesignMode}
+          />
+          <button
+            onClick={() => handleQuery()}
+            disabled={loading || !query.trim()
+                      || isDesignMode}
+            className="text-purple-500
+                       hover:text-purple-700
+                       disabled:opacity-40"
+          >
+            {loading
+              ? <Loader size={14}
+                  className="animate-spin"/>
+              : <Send size={14}/>}
+          </button>
+        </div>
+
+        {/* SUGGESTIONS */}
+        {!result && !loading && (
+          <div className="flex flex-wrap gap-1
+                          flex-shrink-0">
+            {SUGGESTIONS.slice(0, 4).map((s, i) => (
+              <button
+                key={i}
+                onClick={() => handleQuery(s)}
+                disabled={isDesignMode}
+                className="text-[10px] bg-purple-50
+                           text-purple-600 px-2 py-0.5
+                           rounded-full hover:bg-purple-100
+                           transition-colors"
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* RESULT */}
+        {result && (
+          <div className="flex-1 overflow-y-auto">
+            {/* NARRATIVE */}
+            {result.narrative && (
+              <p className="text-[11px] text-gray-600
+                            leading-relaxed mb-2
+                            bg-purple-50 rounded-lg
+                            px-2 py-1.5">
+                {result.narrative}
+              </p>
+            )}
+            {/* CHART or TABLE */}
+            {result.widget_data?.rows?.length > 0 && (
+              <div className="h-32">
+                {result.chart_type === 'bar'
+                  ? <BarChartWidget
+                      widget={{
+                        config: { color: '#8B5CF6' }
+                      }}
+                      data={{
+                        rows: result.widget_data.rows,
+                        x_key: result.widget_data.x_key
+                                || 'label',
+                        y_key: result.widget_data.y_key
+                                || 'value',
+                        format: 'bar_chart'
+                      }}
+                      isLoading={false}
+                    />
+                  : <DataTableWidget
+                      widget={{ config: {} }}
+                      data={{
+                        rows: result.widget_data.rows,
+                        format: 'data_table'
+                      }}
+                      isLoading={false}
+                    />
+                }
+              </div>
+            )}
+            {/* ADD TO DASHBOARD */}
+            {result.suggested_widget_to_add && (
+              <button className="text-[10px] text-blue-500
+                                 hover:underline mt-1">
+                + Add this widget to dashboard
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* ERROR */}
+        {aiError && (
+          <p className="text-[10px] text-red-500">
+            {aiError}
+          </p>
+        )}
+
+      </div>
+    </WidgetWrapper>
+  );
+};
+
+export default NlQueryBox;
+```
+
+═══════════════════════════════════════════════════════════
+## PART C: QUERY ENGINE — ALL 50+ WIDGET QUERIES
+═══════════════════════════════════════════════════════════
+
+File: /src/services/dashboard/queryEngine.js
+EXTENDS the existing queryEngine.js built in Part 1.
+ADD the following functions to the existing module.exports.
+
+─────────────────────────────────────────────────────────────
+GROUP 1: OPD (8 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built in main prompt (keep):
+  opd_revenue_today ✅
+  opd_patients_today ✅
+  opd_waiting_queue ✅
+  opd_revenue_trend_7d ✅
+
+  // ADD THESE:
+
+  opd_doctor_revenue_today:
+  SELECT d.name as doctor_name,
+         COUNT(v.id) as patients,
+         COALESCE(SUM(b.total_amount),0) as revenue
+  FROM opd_visits v
+  JOIN doctors d ON d.id = v.doctor_id
+  LEFT JOIN bills b ON b.visit_id = v.id
+    AND b.status NOT IN ('cancelled','draft')
+  WHERE v.visit_date = CURRENT_DATE
+    AND v.org_id = :org_id
+    [AND v.branch_id = :branch_id]
+  GROUP BY d.id, d.name
+  ORDER BY revenue DESC
+  LIMIT 10
+  → format: horizontal_bar
+    x_key: doctor_name, y_key: revenue
+
+  opd_department_split_today:
+  SELECT v.department,
+         COUNT(v.id) as patients,
+         COALESCE(SUM(b.total_amount),0) as revenue
+  FROM opd_visits v
+  LEFT JOIN bills b ON b.visit_id = v.id
+  WHERE v.visit_date = CURRENT_DATE
+    AND v.org_id = :org_id
+  GROUP BY v.department
+  ORDER BY patients DESC
+  → format: pie_chart
+    x_key: department, y_key: patients
+
+  opd_appointment_vs_walkin:
+  SELECT
+    COUNT(CASE WHEN appointment_id IS NOT NULL
+          THEN 1 END) as scheduled,
+    COUNT(CASE WHEN appointment_id IS NULL
+          THEN 1 END) as walkin
+  FROM opd_visits
+  WHERE visit_date = CURRENT_DATE
+    AND org_id = :org_id
+  → format: donut_with_table
+
+  opd_avg_consultation_time:
+  SELECT
+    AVG(
+      EXTRACT(EPOCH FROM
+        (completed_at - started_at)) / 60
+    )::INT as avg_minutes,
+    COUNT(*) as completed
+  FROM opd_visits
+  WHERE visit_date = CURRENT_DATE
+    AND status = 'completed'
+    AND org_id = :org_id
+  → format: kpi_with_breakdown
+
+─────────────────────────────────────────────────────────────
+GROUP 2: IPD (8 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  ipd_occupancy_gauge ✅
+  ipd_census_by_ward ✅
+  ipd_admissions_today ✅
+  ipd_avg_los ✅
+  ipd_mews_alerts ✅
+
+  // ADD THESE:
+
+  ipd_discharges_today:
+  SELECT COUNT(*) as value,
+         COUNT(CASE WHEN discharge_type = 'normal'
+               THEN 1 END) as normal,
+         COUNT(CASE WHEN discharge_type = 'lama'
+               THEN 1 END) as lama,
+         COUNT(CASE WHEN discharge_type = 'death'
+               THEN 1 END) as deaths
+  FROM ipd_admissions
+  WHERE DATE(discharge_date) = CURRENT_DATE
+    AND org_id = :org_id
+  → format: kpi_with_breakdown
+
+  ipd_pending_discharges:
+  SELECT p.name as patient_name,
+         p.uhid, b.bed_number, w.ward_name,
+         d.name as doctor_name,
+         AGE(NOW(), ia.expected_discharge_date)
+           ::TEXT as overdue,
+         ia.expected_discharge_date
+  FROM ipd_admissions ia
+  JOIN patients p ON p.id = ia.patient_id
+  JOIN beds b ON b.id = ia.bed_id
+  JOIN wards w ON w.id = b.ward_id
+  JOIN doctors d ON d.id = ia.primary_doctor_id
+  WHERE ia.status = 'admitted'
+    AND ia.expected_discharge_date < CURRENT_DATE
+    AND ia.org_id = :org_id
+  ORDER BY ia.expected_discharge_date ASC
+  → format: alert_table
+    alert_column: 'overdue'
+
+  ipd_admissions_trend_30d:
+  SELECT DATE(admission_date) as date,
+         COUNT(*) as admissions,
+         COUNT(CASE WHEN discharge_date IS NOT NULL
+               AND DATE(discharge_date) = DATE(admission_date)
+               THEN 1 END) as same_day_discharge
+  FROM ipd_admissions
+  WHERE admission_date >= CURRENT_DATE - 29
+    AND org_id = :org_id
+  GROUP BY DATE(admission_date)
+  ORDER BY date ASC
+  → format: area_chart
+    x_key: date, y_key: admissions
+
+  ipd_revenue_by_ward:
+  SELECT w.ward_name,
+         COALESCE(SUM(b.total_amount),0) as revenue,
+         COUNT(DISTINCT ia.id) as patients
+  FROM wards w
+  JOIN beds bd ON bd.ward_id = w.id
+  JOIN ipd_admissions ia ON ia.bed_id = bd.id
+  LEFT JOIN bills b ON b.admission_id = ia.id
+    AND b.status NOT IN ('cancelled','draft')
+  WHERE ia.admission_date >= CURRENT_DATE - 29
+    AND ia.org_id = :org_id
+  GROUP BY w.id, w.ward_name
+  ORDER BY revenue DESC
+  → format: bar_chart
+
+─────────────────────────────────────────────────────────────
+GROUP 3: FINANCE (10 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  finance_revenue_today ✅
+  finance_collection_today ✅
+  finance_tpa_outstanding ✅
+  finance_revenue_by_dept ✅
+
+  // ADD THESE:
+
+  finance_ar_ageing_summary:
+  SELECT
+    SUM(CASE WHEN AGE(NOW(),b.bill_date)
+        <= INTERVAL '30 days'
+        THEN b.amount_outstanding ELSE 0
+    END) as bucket_0_30,
+    SUM(CASE WHEN AGE(NOW(),b.bill_date)
+        BETWEEN INTERVAL '31 days'
+            AND INTERVAL '60 days'
+        THEN b.amount_outstanding ELSE 0
+    END) as bucket_31_60,
+    SUM(CASE WHEN AGE(NOW(),b.bill_date)
+        BETWEEN INTERVAL '61 days'
+            AND INTERVAL '90 days'
+        THEN b.amount_outstanding ELSE 0
+    END) as bucket_61_90,
+    SUM(CASE WHEN AGE(NOW(),b.bill_date)
+        > INTERVAL '90 days'
+        THEN b.amount_outstanding ELSE 0
+    END) as bucket_90plus,
+    SUM(b.amount_outstanding) as total_outstanding
+  FROM bills b
+  WHERE b.amount_outstanding > 0
+    AND b.org_id = :org_id
+    AND b.status NOT IN ('cancelled','draft')
+  → format: bar_chart (4 buckets)
+
+  finance_revenue_trend_12m:
+  SELECT
+    TO_CHAR(DATE_TRUNC('month', bill_date),
+            'Mon YYYY') as month,
+    DATE_TRUNC('month', bill_date) as month_date,
+    SUM(total_amount) as revenue,
+    COUNT(*) as bills
+  FROM bills
+  WHERE bill_date >= CURRENT_DATE - INTERVAL '11 months'
+    AND org_id = :org_id
+    AND status NOT IN ('cancelled','draft')
+  GROUP BY DATE_TRUNC('month', bill_date)
+  ORDER BY month_date ASC
+  → format: bar_chart, x_key: month, y_key: revenue
+
+  finance_collection_vs_billing_7d:
+  SELECT d.dt as date,
+    COALESCE(b.billed, 0) as billed,
+    COALESCE(p.collected, 0) as collected
+  FROM generate_series(
+    CURRENT_DATE - 6, CURRENT_DATE, '1 day'
+  ) d(dt)
+  LEFT JOIN (
+    SELECT bill_date, SUM(total_amount) as billed
+    FROM bills
+    WHERE org_id = :org_id
+      AND status NOT IN ('cancelled','draft')
+    GROUP BY bill_date
+  ) b ON b.bill_date = d.dt
+  LEFT JOIN (
+    SELECT DATE(payment_date), SUM(amount) as collected
+    FROM payments
+    WHERE org_id = :org_id
+      AND status NOT IN ('refunded','bounced')
+    GROUP BY DATE(payment_date)
+  ) p ON p.date = d.dt
+  ORDER BY d.dt ASC
+  → format: line_chart (dual series)
+
+  finance_budget_variance:
+  SELECT
+    a.account_name,
+    ba.budget_amount,
+    ba.actual_amount,
+    ba.variance_percent,
+    CASE
+      WHEN ba.variance_percent > 10 THEN 'over'
+      WHEN ba.variance_percent < -10 THEN 'under'
+      ELSE 'on_track'
+    END as status
+  FROM budget_actuals ba
+  JOIN account_masters a ON a.id = ba.account_id
+  WHERE ba.period_id = :current_period_id
+    AND ba.org_id = :org_id
+  ORDER BY ABS(ba.variance_percent) DESC
+  LIMIT 10
+  → format: data_table
+
+  finance_cash_position:
+  SELECT
+    a.account_name,
+    a.current_balance as balance,
+    a.bank_name
+  FROM account_masters a
+  WHERE a.is_bank_account = true
+    AND a.org_id = :org_id
+    AND a.is_active = true
+  ORDER BY balance DESC
+  → Returns total + per-account breakdown
+  → format: kpi_with_breakdown
+
+  finance_tds_liability:
+  SELECT
+    tds_section,
+    SUM(tds_amount) as amount,
+    COUNT(*) as transactions
+  FROM tds_transactions
+  WHERE EXTRACT(MONTH FROM transaction_date) =
+        EXTRACT(MONTH FROM CURRENT_DATE)
+    AND EXTRACT(YEAR FROM transaction_date) =
+        EXTRACT(YEAR FROM CURRENT_DATE)
+    AND challan_number IS NULL
+    AND org_id = :org_id
+  GROUP BY tds_section
+  → format: data_table (pending TDS to pay)
+
+  finance_monthly_pl_summary:
+  → Runs getPLStatement for current month
+  → Returns: total_revenue, total_expense,
+             gross_profit, net_profit,
+             ebitda_margin, vs_last_month_pct
+  → format: scorecard_grid
+
+─────────────────────────────────────────────────────────────
+GROUP 4: PHARMACY (6 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  pharmacy_dispensing_today ✅
+  pharmacy_low_stock_alerts ✅
+
+  // ADD THESE:
+
+  pharmacy_revenue_trend_7d:
+  SELECT DATE(dispensed_at) as date,
+         SUM(total_amount) as revenue,
+         COUNT(*) as prescriptions
+  FROM pharmacy_dispenses
+  WHERE dispensed_at >= CURRENT_DATE - 6
+    AND status = 'dispensed'
+    AND org_id = :org_id
+  GROUP BY DATE(dispensed_at)
+  ORDER BY date ASC
+  → format: line_chart
+
+  pharmacy_expiring_medicines:
+  SELECT m.medicine_name, m.category,
+         s.current_stock, s.unit,
+         ms.expiry_date,
+         EXTRACT(DAY FROM
+           (ms.expiry_date - CURRENT_DATE))::INT
+           as days_to_expiry
+  FROM medicine_stock_batches ms
+  JOIN medicine_stock s ON s.id = ms.stock_id
+  JOIN medicine_master m ON m.id = s.medicine_id
+  WHERE ms.expiry_date <= CURRENT_DATE + 60
+    AND ms.expiry_date >= CURRENT_DATE
+    AND s.org_id = :org_id
+  ORDER BY ms.expiry_date ASC
+  LIMIT 15
+  → format: alert_list
+
+  pharmacy_top_medicines_dispensed:
+  SELECT m.medicine_name,
+         SUM(pd.quantity) as qty_dispensed,
+         SUM(pd.amount) as revenue
+  FROM pharmacy_dispense_items pd
+  JOIN medicine_master m ON m.id = pd.medicine_id
+  JOIN pharmacy_dispenses p ON p.id = pd.dispense_id
+  WHERE p.dispensed_at >= CURRENT_DATE - 29
+    AND p.status = 'dispensed'
+    AND p.org_id = :org_id
+  GROUP BY m.id, m.medicine_name
+  ORDER BY qty_dispensed DESC
+  LIMIT 10
+  → format: bar_chart, multi_color: true
+
+  pharmacy_pending_prescriptions:
+  SELECT COUNT(*) as value,
+         COUNT(CASE WHEN urgency = 'urgent'
+               THEN 1 END) as urgent,
+         MIN(created_at)::TEXT as oldest
+  FROM pharmacy_dispenses
+  WHERE status = 'pending'
+    AND org_id = :org_id
+  → format: kpi_with_breakdown
+
+─────────────────────────────────────────────────────────────
+GROUP 5: LAB (5 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  lab_turnaround_today ✅
+
+  // ADD THESE:
+
+  lab_test_volume_by_category:
+  SELECT lt.category,
+         COUNT(lo.id) as total,
+         COUNT(CASE WHEN lo.status = 'resulted'
+               THEN 1 END) as resulted
+  FROM lab_orders lo
+  JOIN lab_tests lt ON lt.id = lo.test_id
+  WHERE DATE(lo.ordered_at) = CURRENT_DATE
+    AND lo.org_id = :org_id
+  GROUP BY lt.category
+  → format: horizontal_bar
+
+  lab_critical_values_today:
+  SELECT p.name as patient_name, p.uhid,
+         lt.test_name,
+         lr.result_value, lr.reference_range,
+         lr.critical_flag,
+         lr.resulted_at
+  FROM lab_results lr
+  JOIN lab_orders lo ON lo.id = lr.order_id
+  JOIN lab_tests lt ON lt.id = lo.test_id
+  JOIN patients p ON p.id = lo.patient_id
+  WHERE lr.critical_flag = true
+    AND DATE(lr.resulted_at) = CURRENT_DATE
+    AND lo.org_id = :org_id
+  ORDER BY lr.resulted_at DESC
+  → format: alert_table
+
+  lab_tat_by_test_category:
+  SELECT lt.category,
+         AVG(
+           EXTRACT(EPOCH FROM
+             (lr.resulted_at - lo.ordered_at))/60
+         )::INT as avg_tat_minutes,
+         COUNT(*) as tests
+  FROM lab_orders lo
+  JOIN lab_tests lt ON lt.id = lo.test_id
+  JOIN lab_results lr ON lr.order_id = lo.id
+  WHERE lo.ordered_at >= CURRENT_DATE - 6
+    AND lo.org_id = :org_id
+  GROUP BY lt.category
+  ORDER BY avg_tat_minutes DESC
+  → format: horizontal_bar
+
+  lab_revenue_today:
+  SELECT COALESCE(SUM(b.total_amount),0) as value,
+         COUNT(DISTINCT b.id) as bills
+  FROM bills b
+  WHERE b.bill_type = 'lab'
+    AND b.bill_date = CURRENT_DATE
+    AND b.org_id = :org_id
+    AND b.status NOT IN ('cancelled','draft')
+  → format: currency (KPI card)
+
+─────────────────────────────────────────────────────────────
+GROUP 6: HR / STAFF (5 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  hr_attendance_today ✅
+
+  // ADD THESE:
+
+  hr_attendance_by_department:
+  SELECT d.name as department,
+         COUNT(e.id) as total,
+         COUNT(CASE WHEN a.status = 'present'
+               THEN 1 END) as present,
+         ROUND(
+           COUNT(CASE WHEN a.status = 'present'
+                 THEN 1 END) * 100.0 /
+           NULLIF(COUNT(e.id), 0)
+         ) as attendance_pct
+  FROM departments d
+  JOIN employees e ON e.department_id = d.id
+  LEFT JOIN attendance a
+    ON a.employee_id = e.id
+    AND a.attendance_date = CURRENT_DATE
+  WHERE e.org_id = :org_id
+    AND e.status = 'active'
+  GROUP BY d.id, d.name
+  ORDER BY attendance_pct ASC
+  → format: horizontal_bar (lowest first = alert)
+
+  hr_leave_summary_today:
+  SELECT leave_type,
+         COUNT(*) as employees
+  FROM leave_requests
+  WHERE :today BETWEEN from_date AND to_date
+    AND status = 'approved'
+    AND org_id = :org_id
+  GROUP BY leave_type
+  → format: donut_with_table
+
+  hr_upcoming_payroll:
+  SELECT
+    SUM(net_salary) as value,
+    COUNT(*) as employee_count,
+    MAX(DATE_TRUNC('month', CURRENT_DATE)
+        + INTERVAL '1 month'
+        - INTERVAL '1 day')::TEXT as pay_date
+  FROM employees e
+  JOIN salary_structures ss ON ss.employee_id = e.id
+  WHERE e.status = 'active'
+    AND e.org_id = :org_id
+  → format: kpi_with_breakdown
+
+  hr_contract_expiry_alerts:
+  SELECT e.name as employee_name,
+         e.designation,
+         e.contract_end_date,
+         EXTRACT(DAY FROM
+           (e.contract_end_date - CURRENT_DATE))::INT
+           as days_remaining
+  FROM employees e
+  WHERE e.contract_end_date BETWEEN
+        CURRENT_DATE AND CURRENT_DATE + 30
+    AND e.status = 'active'
+    AND e.org_id = :org_id
+  ORDER BY days_remaining ASC
+  → format: alert_list
+
+─────────────────────────────────────────────────────────────
+GROUP 7: REFERRALS (4 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  referral_today_count ✅
+
+  // ADD THESE:
+
+  referral_top_partners_month:
+  SELECT rp.partner_name,
+         COUNT(r.id) as referrals,
+         COUNT(CASE WHEN r.status = 'converted'
+               THEN 1 END) as converted,
+         COALESCE(SUM(b.total_amount),0) as revenue
+  FROM referrals r
+  JOIN referral_partners rp ON rp.id = r.partner_id
+  LEFT JOIN bills b ON b.visit_id = r.visit_id
+  WHERE r.referred_date >= DATE_TRUNC('month',CURRENT_DATE)
+    AND r.org_id = :org_id
+  GROUP BY rp.id, rp.partner_name
+  ORDER BY revenue DESC
+  LIMIT 10
+  → format: data_table
+
+  referral_conversion_trend:
+  SELECT
+    TO_CHAR(DATE_TRUNC('week', referred_date),
+            'DD Mon') as week,
+    COUNT(*) as total,
+    COUNT(CASE WHEN status = 'converted'
+          THEN 1 END) as converted,
+    ROUND(
+      COUNT(CASE WHEN status = 'converted'
+            THEN 1 END)*100.0/NULLIF(COUNT(*),0)
+    ) as rate
+  FROM referrals
+  WHERE referred_date >= CURRENT_DATE - 56
+    AND org_id = :org_id
+  GROUP BY DATE_TRUNC('week', referred_date)
+  ORDER BY week ASC
+  → format: line_chart, x_key: week, y_key: rate
+
+  referral_incentive_pending:
+  SELECT rp.partner_name,
+         COUNT(ri.id) as pending_count,
+         SUM(ri.incentive_amount) as pending_amount
+  FROM referral_incentives ri
+  JOIN referral_partners rp ON rp.id = ri.partner_id
+  WHERE ri.payment_status = 'pending'
+    AND ri.org_id = :org_id
+  GROUP BY rp.id, rp.partner_name
+  ORDER BY pending_amount DESC
+  → format: data_table
+
+─────────────────────────────────────────────────────────────
+GROUP 8: CROSS-MODULE (6 queries)
+─────────────────────────────────────────────────────────────
+
+  // Already built (keep):
+  hospital_score_card ✅
+
+  // ADD THESE:
+
+  hospital_revenue_mix_today:
+  SELECT bill_type,
+         SUM(total_amount) as revenue,
+         COUNT(*) as bills
+  FROM bills
+  WHERE bill_date = CURRENT_DATE
+    AND org_id = :org_id
+    AND status NOT IN ('cancelled','draft')
+  GROUP BY bill_type
+  ORDER BY revenue DESC
+  → format: pie_chart
+
+  hospital_patient_journey_funnel:
+  SELECT
+    (SELECT COUNT(*) FROM opd_visits
+     WHERE visit_date = CURRENT_DATE
+       AND org_id = :org_id) as opd_visits,
+    (SELECT COUNT(*) FROM lab_orders
+     WHERE DATE(ordered_at) = CURRENT_DATE
+       AND org_id = :org_id) as lab_orders,
+    (SELECT COUNT(*) FROM ipd_admissions
+     WHERE DATE(admission_date) = CURRENT_DATE
+       AND org_id = :org_id) as ipd_admissions,
+    (SELECT COUNT(*) FROM pharmacy_dispenses
+     WHERE DATE(dispensed_at) = CURRENT_DATE
+       AND status = 'dispensed'
+       AND org_id = :org_id) as rx_dispensed
+  → format: scorecard_grid
+
+  hospital_quality_indicators:
+  SELECT
+    (SELECT ROUND(AVG(
+      EXTRACT(EPOCH FROM (completed_at - started_at))/60
+    ))
+     FROM opd_visits
+     WHERE visit_date = CURRENT_DATE
+       AND status = 'completed'
+       AND org_id = :org_id) as avg_opd_time_min,
+
+    (SELECT ROUND(AVG(
+      EXTRACT(EPOCH FROM (resulted_at - ordered_at))/60
+    ))
+     FROM lab_results lr
+     JOIN lab_orders lo ON lo.id = lr.order_id
+     WHERE DATE(lr.resulted_at) = CURRENT_DATE
+       AND lo.org_id = :org_id) as avg_lab_tat_min,
+
+    (SELECT COUNT(*) FROM ipd_admissions
+     WHERE admission_type = 'emergency'
+       AND DATE(admission_date) = CURRENT_DATE
+       AND org_id = :org_id) as emergency_admissions_today,
+
+    (SELECT COUNT(*) FROM ipd_admissions
+     WHERE DATE(discharge_date) = CURRENT_DATE
+       AND discharge_type = 'lama'
+       AND org_id = :org_id) as lama_today
+  → format: scorecard_grid
+
+  revenue_target_gauge:
+  SELECT
+    COALESCE(SUM(total_amount),0) as actual,
+    (SELECT budget_amount / 30.0 -- daily target
+     FROM budgets
+     WHERE financial_year = :fy
+       AND account_id = (
+         SELECT id FROM account_masters
+         WHERE account_code = '4000'
+           AND org_id = :org_id LIMIT 1
+       )
+     LIMIT 1) as daily_target
+  FROM bills
+  WHERE bill_date = CURRENT_DATE
+    AND org_id = :org_id
+    AND status NOT IN ('cancelled','draft')
+  → Calculate: pct of daily target achieved
+  → format: gauge
+
+  nabh_compliance_snapshot:
+  -- Checks key NABH indicators from various modules:
+  -- Consent forms signed, incident reports filed,
+  -- Drug charts up to date, infection control logs
+  SELECT
+    'Consent forms today' as indicator,
+    COUNT(*) as value,
+    CASE WHEN COUNT(*) >= (
+      SELECT COUNT(*) FROM ipd_admissions
+      WHERE DATE(admission_date) = CURRENT_DATE
+        AND org_id = :org_id
+    ) THEN 'compliant' ELSE 'non_compliant'
+    END as status
+  FROM consent_forms
+  WHERE DATE(signed_at) = CURRENT_DATE
+    AND org_id = :org_id
+  UNION ALL
+  ... (additional NABH checks)
+  → format: alert_list
+
+═══════════════════════════════════════════════════════════
+## PART D: WIDGET DATA CACHE
+═══════════════════════════════════════════════════════════
+
+File: /src/services/dashboard/widgetDataCache.js
+
+In-memory cache for widget data.
+Prevents 50 widgets × many users = database flood.
+
+```javascript
+class WidgetDataCache {
+  constructor() {
+    this.cache = new Map();
+    this.ttl = {
+      default: 60,         // 60 seconds
+      slow_changing: 300,  // 5 minutes
+      realtime: 15,        // 15 seconds
+    };
+    
+    // Per-widget TTL overrides (seconds)
+    this.widgetTtl = {
+      opd_waiting_queue:        15,  // realtime
+      ipd_mews_alerts:          15,  // realtime
+      pharmacy_low_stock_alerts: 300, // slow
+      finance_revenue_trend_12m: 300, // slow
+      hr_attendance_today:       60,
+      finance_tpa_outstanding:   300,
+      lab_critical_values_today: 15,
+    };
+  }
+
+  getCacheKey(widget_key, filters) {
+    return `${widget_key}:${JSON.stringify(filters)}`;
+  }
+
+  get(widget_key, filters) {
+    const key = this.getCacheKey(widget_key, filters);
+    const entry = this.cache.get(key);
+    if (!entry) return null;
+    const ttl = (this.widgetTtl[widget_key]
+                 || this.ttl.default) * 1000;
+    if (Date.now() - entry.timestamp > ttl) {
+      this.cache.delete(key);
+      return null;
+    }
+    return entry.data;
+  }
+
+  set(widget_key, filters, data) {
+    const key = this.getCacheKey(widget_key, filters);
+    this.cache.set(key, {
+      data: { ...data, generated_at: new Date() },
+      timestamp: Date.now()
+    });
+  }
+
+  invalidate(widget_key) {
+    // Clear all entries for a widget key
+    for (const [key] of this.cache) {
+      if (key.startsWith(`${widget_key}:`)) {
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  invalidateOrg(org_id) {
+    // Clear all cached data for an org
+    // Called when major data changes occur
+    for (const [key] of this.cache) {
+      if (key.includes(`"org_id":${org_id}`)) {
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  stats() {
+    return {
+      entries: this.cache.size,
+      keys: [...this.cache.keys()]
+    };
+  }
+}
+
+// Singleton instance
+const cache = new WidgetDataCache();
+
+// Auto-cleanup every 10 minutes
+setInterval(() => {
+  for (const [key, entry] of cache.cache) {
+    const widget_key = key.split(':');
+    const ttl = (cache.widgetTtl[widget_key]
+                 || cache.ttl.default) * 1000;
+    if (Date.now() - entry.timestamp > ttl * 2) {
+      cache.cache.delete(key);
+    }
+  }
+}, 600000);
+
+module.exports = cache;
+```
+
+─────────────────────────────────────────────────────────────
+INTEGRATE CACHE in getDashboardData controller:
+─────────────────────────────────────────────────────────────
+
+In dashboardController.js → getDashboardData:
+REPLACE direct queryEngine calls with:
+
+```javascript
+const cache = require('../services/dashboard/widgetDataCache');
+const queryEngine = require('../services/dashboard/queryEngine');
+
+// For each widget in dashboard:
+const getWidgetDataCached = async (widget, filters) => {
+  const key = widget.widget_key;
+  
+  // Check cache first
+  const cached = cache.get(key, filters);
+  if (cached) return cached;
+  
+  // Query database
+  const fn = queryEngine[key];
+  if (!fn) return { error: 'Widget not found' };
+  
+  try {
+    const data = await fn(filters);
+    cache.set(key, filters, data);
+    return data;
+  } catch (err) {
+    console.error(`Widget ${key} error:`, err.message);
+    return { error: 'Data unavailable' };
+  }
+};
+
+// Run ALL widgets in parallel:
+const results = await Promise.allSettled(
+  widgets
