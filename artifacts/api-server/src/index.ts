@@ -1,8 +1,10 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { bootstrapAiTables } from "./services/ai-bootstrap";
+import { seedDoctors } from "./seed/doctors-seed";
 
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
+seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 
 const rawPort = process.env["PORT"];
 
