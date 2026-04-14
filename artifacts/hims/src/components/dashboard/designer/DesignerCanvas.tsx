@@ -35,7 +35,7 @@ function WidgetToolbar({ onConfig, onDelete, onDuplicate, onHide, onLock, isLock
 
 function EmptyDropZone() {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center border-2 border-dashed border-gray-300 rounded-2xl m-4 bg-gray-50/50">
+    <div className="absolute inset-0 flex flex-col items-center justify-center border-2 border-dashed border-gray-300 rounded-2xl m-4 bg-gray-50/50 pointer-events-none">
       <p className="text-sm font-medium text-gray-500">Drag widgets from the palette to get started</p>
       <p className="text-xs text-gray-400 mt-1">Or use AI to auto-generate a layout</p>
     </div>
@@ -58,12 +58,13 @@ interface DesignerCanvasProps {
   showGrid: boolean;
   theme: string;
   containerWidth: number;
+  droppingItem?: { i: string; w: number; h: number };
 }
 
 export default function DesignerCanvas({
   dashboard, widgets, widgetData, onLayoutChange, onWidgetConfig, onWidgetDelete,
   onWidgetDuplicate, onWidgetHide, onWidgetLock, onDropFromPalette,
-  selectedWidgetId, onWidgetSelect, showGrid, theme, containerWidth,
+  selectedWidgetId, onWidgetSelect, showGrid, theme, containerWidth, droppingItem,
 }: DesignerCanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -94,6 +95,7 @@ export default function DesignerCanvas({
   }, [onLayoutChange]);
 
   const handleDrop = useCallback((_layout: any, item: any, e: DragEvent) => {
+    setIsDragOver(false);
     const paletteData = e.dataTransfer?.getData("application/widget-palette");
     if (!paletteData) return;
     const widgetLibraryItem = JSON.parse(paletteData);
@@ -148,6 +150,7 @@ export default function DesignerCanvas({
         useCSSTransforms={true}
         draggableHandle=".drag-handle"
         resizeHandles={["se", "sw", "s", "e"] as any}
+        droppingItem={droppingItem}
       >
         {visibleWidgets.map(widget => (
           <div

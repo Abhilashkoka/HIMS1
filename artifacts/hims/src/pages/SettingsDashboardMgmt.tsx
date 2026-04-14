@@ -213,6 +213,7 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
   const [breakpoint, setBreakpoint] = useState("desktop");
   const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [undoState, setUndoState] = useState({ canUndo: false, canRedo: false });
+  const [droppingItem, setDroppingItem] = useState<{ i: string; w: number; h: number } | undefined>(undefined);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const containerWidth = useContainerWidth(containerRef, 1200);
@@ -293,6 +294,7 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
   }, [widgets, pushHistory]);
 
   const handleDropFromPalette = useCallback(async (libraryItem: any, position: { x: number; y: number; w: number; h: number }) => {
+    setDroppingItem(undefined);
     if (!accessToken) return;
     try {
       const res = await apiFetch(`/api/dashboards/${dashboardId}/widgets`, accessToken, {
@@ -433,7 +435,8 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
       />
       <div className="flex flex-1 overflow-hidden">
         <WidgetPalette
-          widgetLibrary={widgetLib || []} existingWidgets={widgets} onDragStart={() => {}}
+          widgetLibrary={widgetLib || []} existingWidgets={widgets}
+          onDragStart={(item: any) => setDroppingItem({ i: "__dropping-elem__", w: item.default_width || 4, h: item.default_height || 2 })}
           onAiSuggest={handleAiSuggest} aiSuggestions={aiSuggestions} currentRole={dashboard.created_for_role}
         />
         <div ref={containerRef} className="flex-1 overflow-auto p-4">
@@ -446,6 +449,7 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
               onDropFromPalette={handleDropFromPalette} selectedWidgetId={selectedWidgetId}
               onWidgetSelect={setSelectedWidgetId} showGrid={showGrid} theme={dashboard.theme}
               containerWidth={Math.max(300, containerWidth - 32)}
+              droppingItem={droppingItem}
             />
           </div>
         </div>
