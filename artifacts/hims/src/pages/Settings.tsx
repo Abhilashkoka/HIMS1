@@ -25,12 +25,10 @@ import {
   Users,
   Globe,
   ClipboardList,
-  LayoutDashboard,
 } from "lucide-react";
 import SettingsOrganization from "./SettingsOrganization";
 import { lazy, Suspense } from "react";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
-const SettingsDashboardMgmt = lazy(() => import("./SettingsDashboardMgmt"));
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -129,10 +127,6 @@ export default function Settings() {
           <TabsTrigger value="procedure-master" className="text-xs" data-testid="tab-procedure-master">
             <ClipboardList className="h-3.5 w-3.5 mr-1.5" />
             Procedure Masters
-          </TabsTrigger>
-          <TabsTrigger value="dashboard-mgmt" className="text-xs" data-testid="tab-dashboard-mgmt">
-            <LayoutDashboard className="h-3.5 w-3.5 mr-1.5" />
-            Dashboard Mgmt
           </TabsTrigger>
         </TabsList>
 
@@ -895,19 +889,6 @@ export default function Settings() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="dashboard-mgmt">
-          <Card>
-            <CardHeader>
-              <CardTitle>Dashboard Management</CardTitle>
-              <CardDescription>Design, configure, and assign dashboards. Create custom layouts from 27+ widgets, assign by role or department, and use AI to generate intelligent dashboards.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Suspense fallback={<div className="text-sm text-gray-500 py-4">Loading...</div>}>
-                <SettingsDashboardMgmt />
-              </Suspense>
-            </CardContent>
-          </Card>
-        </TabsContent>
       </Tabs>
     </div>
   );

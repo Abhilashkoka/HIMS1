@@ -80,6 +80,7 @@ const MODULE_MAP: Record<string, string> = {
   "/hr": "hr",
   "/admin": "settings",
   "/referral-management": "referral",
+  "/dashboard-management": "settings",
   "/settings": "settings",
 };
 
@@ -106,6 +107,7 @@ const navigation = [
   { name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
   { name: "Budget Control", href: "/budget-control", icon: Wallet },
   { name: "Human Resources", href: "/hr", icon: Building2 },
+  { name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
   { name: "Administration", href: "/admin", icon: Shield },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
