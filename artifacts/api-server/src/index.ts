@@ -1,5 +1,8 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { bootstrapAiTables } from "./services/ai-bootstrap";
+
+bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 
 const rawPort = process.env["PORT"];
 
