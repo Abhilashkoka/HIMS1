@@ -108,7 +108,9 @@ export default function WidgetBuilder() {
   useEffect(() => {
     if (!accessToken) return;
     fetch(`${API}/api/dashboards/custom-widgets/schema`, { headers: { Authorization: `Bearer ${accessToken}` } })
-      .then(r => r.json()).then(setSchema).catch(() => {});
+      .then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); })
+      .then(data => { if (data?.tables && data?.categories) setSchema(data); })
+      .catch(() => {});
     loadSavedWidgets();
   }, [accessToken]);
 
@@ -116,11 +118,14 @@ export default function WidgetBuilder() {
     if (!accessToken) return;
     try {
       const r = await fetch(`${API}/api/dashboards/custom-widgets`, { headers: { Authorization: `Bearer ${accessToken}` } });
-      if (r.ok) setSavedWidgets(await r.json());
+      if (r.ok) {
+        const data = await r.json();
+        if (Array.isArray(data)) setSavedWidgets(data);
+      }
     } catch {}
   }, [accessToken]);
 
-  const selectedTable = useMemo(() => schema?.tables.find(t => t.table === def.source_table), [schema, def.source_table]);
+  const selectedTable = useMemo(() => schema?.tables?.find(t => t.table === def.source_table), [schema, def.source_table]);
   const numericColumns = useMemo(() => selectedTable?.columns.filter(c => ["numeric", "integer"].includes(c.type)) || [], [selectedTable]);
   const textColumns = useMemo(() => selectedTable?.columns.filter(c => ["text", "boolean"].includes(c.type)) || [], [selectedTable]);
   const dateColumns = useMemo(() => selectedTable?.columns.filter(c => ["date", "timestamp"].includes(c.type)) || [], [selectedTable]);
@@ -249,8 +254,8 @@ export default function WidgetBuilder() {
                   </div>
                 </div>
                 <div className="flex gap-3 mt-2 text-xs text-gray-400">
-                  <span>{schema.categories.find(c => c.value === cw.widget_category)?.label || cw.widget_category}</span>
-                  <span>{schema.tables.find(t => t.table === cw.source_table)?.label || cw.source_table}</span>
+                  <span>{schema?.categories?.find(c => c.value === cw.widget_category)?.label || cw.widget_category}</span>
+                  <span>{schema?.tables?.find(t => t.table === cw.source_table)?.label || cw.source_table}</span>
                   <span>{cw.metric_aggregate}({cw.metric_column})</span>
                   <span>{cw.date_range?.replace(/_/g, " ")}</span>
                   <span className="text-gray-300">{cw.widget_key}</span>
@@ -544,7 +549,7 @@ export default function WidgetBuilder() {
             <p className="text-xs font-medium text-gray-500 mb-1">Widget Summary</p>
             <div className="grid grid-cols-3 gap-2 text-xs text-gray-600">
               <div><span className="text-gray-400">Name:</span> {def.widget_name}</div>
-              <div><span className="text-gray-400">Type:</span> {schema.categories.find(c => c.value === def.widget_category)?.label}</div>
+              <div><span className="text-gray-400">Type:</span> {schema?.categories?.find(c => c.value === def.widget_category)?.label}</div>
               <div><span className="text-gray-400">Table:</span> {selectedTable?.label}</div>
               <div><span className="text-gray-400">Metric:</span> {def.metric_aggregate}({def.metric_column})</div>
               {def.group_by_column && <div><span className="text-gray-400">Group:</span> {def.group_by_column}</div>}
