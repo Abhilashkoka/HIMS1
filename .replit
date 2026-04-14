@@ -34,6 +34,10 @@ args = "Roster Optimizer Service"
 task = "workflow.run"
 args = "Vision Service"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "ML Prediction Service"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -66,6 +70,18 @@ author = "agent"
 task = "shell.exec"
 args = "cd artifacts/vision-service && python main.py"
 waitForPort = 8099
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "ML Prediction Service"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd artifacts/ml-service && python main.py"
+waitForPort = 8002
 
 [workflows.workflow.metadata]
 outputType = "console"
