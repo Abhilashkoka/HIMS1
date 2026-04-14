@@ -85,6 +85,7 @@
     "jspdf-autotable": "^5.0.7",
     "react-countup": "^6.5.3",
     "react-grid-layout": "^2.2.3",
+    "socket.io-client": "^4.8.3",
     "xlsx": "^0.18.5"
   }
 }

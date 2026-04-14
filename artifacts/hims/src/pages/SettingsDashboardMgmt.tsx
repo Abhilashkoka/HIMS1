@@ -10,6 +10,7 @@ import ConfigPanel from "@/components/dashboard/designer/ConfigPanel";
 import DesignerToolbar from "@/components/dashboard/designer/DesignerToolbar";
 import { UndoRedoManager } from "@/components/dashboard/designer/UndoRedoManager";
 import PersonaliseMode from "@/components/dashboard/personalisation/PersonaliseMode";
+import RealtimeDashboardRenderer from "@/components/dashboard/RealtimeDashboardRenderer";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -588,129 +589,7 @@ function WidgetCard({ widgetKey, data, category }: { widgetKey: string; data: an
 }
 
 function DashboardRenderer({ dashboardId }: { dashboardId: number }) {
-  const { data: dashboard } = useFetch<any>(`/api/dashboards/${dashboardId}`, [dashboardId]);
-  const { accessToken } = useAuth();
-  const [widgetData, setWidgetData] = useState<Record<string, any>>({});
-  const [loading, setLoading] = useState(true);
-  const [nlQuery, setNlQuery] = useState("");
-  const [nlResult, setNlResult] = useState<any>(null);
-  const [nlLoading, setNlLoading] = useState(false);
-  const [personaliseMode, setPersonaliseMode] = useState(false);
-  const [personalisation, setPersonalisation] = useState<any>(null);
-  const personaliseContainerRef = useRef<HTMLDivElement>(null);
-  const personaliseWidth = useContainerWidth(personaliseContainerRef, 1200);
-
-  useEffect(() => {
-    if (!dashboardId || !accessToken) return;
-    apiFetch(`/api/dashboards/${dashboardId}/my-layout`, accessToken)
-      .then((r: any) => setPersonalisation(r))
-      .catch(() => {});
-  }, [dashboardId, accessToken]);
-
-  const loadData = useCallback(async () => {
-    if (!dashboard) return;
-    setLoading(true);
-    try {
-      const r = await apiFetch("/api/dashboards/data/dashboard", accessToken!, { method: "POST", body: JSON.stringify({ dashboard_id: dashboardId }) });
-      setWidgetData(r.data || {});
-    } catch (e: any) { console.error("[DashRenderer] Load error:", e?.message); }
-    setLoading(false);
-  }, [dashboard, dashboardId, accessToken]);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  useEffect(() => {
-    if (!dashboard?.auto_refresh_seconds || dashboard.auto_refresh_seconds <= 0) return;
-    const iv = setInterval(loadData, dashboard.auto_refresh_seconds * 1000);
-    return () => clearInterval(iv);
-  }, [dashboard, loadData]);
-
-  const handleNlQuery = async () => {
-    if (!nlQuery.trim()) return;
-    setNlLoading(true);
-    try {
-      const r = await apiFetch("/api/dashboards/ai/nl-query", accessToken!, { method: "POST", body: JSON.stringify({ query: nlQuery }) });
-      setNlResult(r);
-    } catch (e: any) { setNlResult({ narrative: e?.message || "Query failed" }); }
-    setNlLoading(false);
-  };
-
-  if (!dashboard) return <p className="text-sm text-gray-400">Loading...</p>;
-
-  const widgets = dashboard.widgets || [];
-
-  return (
-    <div className="space-y-4">
-      {dashboard.show_header && (
-        <div className="flex justify-between items-center">
-          <div>
-            <h3 className="font-semibold text-lg">{dashboard.dashboard_name}</h3>
-            {dashboard.description && <p className="text-sm text-gray-500">{dashboard.description}</p>}
-          </div>
-          <div className="flex gap-2">
-            {dashboard.show_refresh_button && <button onClick={loadData} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50">{loading ? "Loading..." : "Refresh"}</button>}
-            <button onClick={() => { setPersonaliseMode(true); }} className="px-3 py-1.5 text-sm border rounded hover:bg-amber-50 text-amber-700 border-amber-200">Personalise</button>
-          </div>
-        </div>
-      )}
-
-      {personaliseMode ? (
-        <div ref={personaliseContainerRef}>
-          <PersonaliseMode
-            dashboard={dashboard}
-            widgets={widgets}
-            personalisation={personalisation}
-            widgetData={Object.fromEntries(widgets.map((w: any) => [w.id, widgetData[w.widget_key]]))}
-            onExitPersonalise={() => setPersonaliseMode(false)}
-            containerWidth={personaliseWidth}
-          />
-        </div>
-      ) : (
-        <div className="grid grid-cols-12 gap-3 auto-rows-[80px]">
-          {widgets.filter((w: any) => w.is_visible).map((w: any) => (
-            <div key={w.id} className="overflow-hidden shadow-sm" style={{ gridColumn: `span ${w.grid_w}`, gridRow: `span ${w.grid_h}` }}>
-              <WidgetRenderer
-                widget={{ ...w, config: { title: w.widget_name || w.widget_key, ...(w.config || {}) } }}
-                data={widgetData[w.widget_key]}
-                isLoading={loading && !widgetData[w.widget_key]}
-                error={widgetData[w.widget_key]?.error || null}
-                onRefresh={loadData}
-              />
-            </div>
-          ))}
-        </div>
-      )}
-
-      {dashboard.ai_insights_enabled && (
-        <div className="bg-white border rounded-lg p-4">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Ask AI</p>
-          <div className="flex gap-2">
-            <input value={nlQuery} onChange={e => setNlQuery(e.target.value)} onKeyDown={e => e.key === "Enter" && handleNlQuery()} placeholder="Ask your data anything... e.g. 'Show me revenue trend' or 'Which department has highest visits?'" className="flex-1 border rounded px-3 py-1.5 text-sm" />
-            <button onClick={handleNlQuery} disabled={nlLoading || !nlQuery.trim()} className="px-4 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-40">{nlLoading ? "..." : "Ask"}</button>
-          </div>
-          <div className="flex gap-2 mt-2">
-            {["Revenue today", "Bed occupancy", "Top doctors", "Patient flow", "Outstanding bills"].map(s => (
-              <button key={s} onClick={() => { setNlQuery(s); }} className="text-xs px-2 py-1 bg-gray-50 rounded hover:bg-gray-100">{s}</button>
-            ))}
-          </div>
-          {nlResult && (
-            <div className="mt-3 p-3 bg-gray-50 rounded">
-              <p className="text-sm font-medium">{nlResult.narrative}</p>
-              {nlResult.widget_data && (
-                <div className="mt-2 max-h-48 overflow-auto">
-                  <WidgetRenderer
-                    widget={{ config: { title: nlResult.widget_key }, widget_key: nlResult.widget_key }}
-                    data={nlResult.widget_data}
-                    isLoading={false}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  return <RealtimeDashboardRenderer dashboardId={dashboardId} />;
 }
 
 function AssignmentManager() {

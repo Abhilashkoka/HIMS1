@@ -1,7 +1,10 @@
+import { createServer } from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { bootstrapAiTables } from "./services/ai-bootstrap";
 import { seedDoctors } from "./seed/doctors-seed";
+import { initSocketServer } from "./realtime/socketServer";
+import sseRouter from "./realtime/sseRouter";
 
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
@@ -20,11 +23,12 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-app.listen(port, (err) => {
-  if (err) {
-    logger.error({ err }, "Error listening on port");
-    process.exit(1);
-  }
+app.use("/api/dashboards/sse", sseRouter);
 
+const httpServer = createServer(app);
+
+initSocketServer(httpServer);
+
+httpServer.listen(port, () => {
   logger.info({ port }, "Server listening");
 });

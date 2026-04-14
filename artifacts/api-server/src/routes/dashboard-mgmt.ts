@@ -1101,4 +1101,5 @@ router.post("/ai/smart-dashboard", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
+export { queryEngine, widgetCache };
 export default router;

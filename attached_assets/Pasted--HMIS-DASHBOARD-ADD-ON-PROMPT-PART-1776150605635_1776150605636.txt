@@ -1,0 +1,1943 @@
+════════════════════════════════════════════════════════════════
+HMIS DASHBOARD — ADD-ON PROMPT PART 4
+Real-Time Data Integration for Dashboard Widgets
+ADD-ON to existing Dashboard Module (Parts 1, 2, 3)
+════════════════════════════════════════════════════════════════
+
+This ADD-ON builds a 3-tier real-time strategy:
+  Tier 1 — WebSocket (Socket.IO): Critical live widgets
+           MEWS alerts, OPD queue, bed occupancy
+           Update every 10–15 seconds via server push
+
+  Tier 2 — Server-Sent Events (SSE): Medium widgets
+           Revenue counters, lab TAT, pharmacy stock
+           Server pushes one-way when data changes
+
+  Tier 3 — Smart Polling: Slow-changing widgets
+           Monthly trends, finance reports, HR
+           Polls on a per-widget configurable interval
+           Uses widgetDataCache (Part 2) to avoid DB flood
+
+ARCHITECTURE RULE:
+  Each widget's widget_key determines which tier it uses.
+  This is declared in REALTIME_TIER_MAP (see below).
+  WidgetRenderer auto-selects the right data strategy.
+  DashboardRenderer orchestrates all 3 tiers together.
+
+NEW FILES:
+  /src/
+    realtime/
+      socketServer.js        ← Socket.IO server setup
+      sseRouter.js           ← SSE endpoint router
+      realtimeEmitter.js     ← Event emitter (shared)
+      realtimeTriggers.js    ← DB change → emit events
+
+  /client/src/
+    hooks/
+      useWidgetData.js       ← Master data hook (all tiers)
+      useSocketWidget.js     ← Tier 1: Socket.IO hook
+      useSseWidget.js        ← Tier 2: SSE hook
+      usePollingWidget.js    ← Tier 3: Polling hook
+      useRealtimeDashboard.js ← Orchestrator hook
+
+    components/dashboard/
+      RealtimeDashboardRenderer.jsx ← New renderer
+      widgets/RealtimeIndicator.jsx ← Live badge
+
+MODIFY (extend only, do NOT overwrite):
+  /src/app.js                ← Attach Socket.IO to server
+  /src/routes/dashboardRoutes.js ← Add SSE route
+
+PACKAGES REQUIRED:
+  socket.io       (server)
+  socket.io-client (client)
+
+════════════════════════════════════════════════════════════════
+## PART A: REALTIME TIER MAP
+════════════════════════════════════════════════════════════════
+
+This is the single source of truth for which widget
+uses which real-time strategy.
+Used by BOTH server (what to emit) and client (what to subscribe).
+
+File: /src/realtime/realtimeTierMap.js
+      AND copy to /client/src/config/realtimeTierMap.js
+
+```javascript
+// ─────────────────────────────────────────────────────
+// TIER 1: SOCKET.IO (Server push, ~10-15 sec)
+// Use for: patient safety, live queues, critical alerts
+// ─────────────────────────────────────────────────────
+const SOCKET_WIDGETS = new Set([
+  'opd_waiting_queue',        // OPD queue count
+  'ipd_mews_alerts',          // MEWS critical patients
+  'ipd_occupancy_gauge',      // Bed occupancy %
+  'ipd_census_by_ward',       // Ward-wise bed status
+  'ipd_pending_discharges',   // Overdue discharges
+  'lab_critical_values_today',// Critical lab results
+  'pharmacy_low_stock_alerts',// Stock hitting minimum
+  'anomaly_feed',             // AI anomaly feed
+  'hospital_score_card',      // Live hospital KPIs
+]);
+
+// Interval at which server pushes (milliseconds)
+const SOCKET_PUSH_INTERVAL = {
+  'opd_waiting_queue':         10000, // 10s
+  'ipd_mews_alerts':           10000, // 10s — patient safety
+  'ipd_occupancy_gauge':       15000, // 15s
+  'ipd_census_by_ward':        15000, // 15s
+  'ipd_pending_discharges':    30000, // 30s
+  'lab_critical_values_today': 10000, // 10s
+  'pharmacy_low_stock_alerts': 60000, // 1 min
+  'anomaly_feed':              30000, // 30s
+  'hospital_score_card':       15000, // 15s
+};
+
+// ─────────────────────────────────────────────────────
+// TIER 2: SSE (Server-Sent Events, push on change)
+// Use for: revenue counters, TAT tracking, moderate urgency
+// ─────────────────────────────────────────────────────
+const SSE_WIDGETS = new Set([
+  'finance_revenue_today',      // Today's revenue
+  'finance_collection_today',   // Cash collected today
+  'opd_revenue_today',          // OPD billing today
+  'opd_patients_today',         // OPD count today
+  'lab_turnaround_today',       // Lab TAT
+  'ipd_admissions_today',       // IPD admissions
+  'ipd_discharges_today',       // IPD discharges
+  'pharmacy_dispensing_today',  // Rx dispensed
+  'pharmacy_pending_prescriptions', // Pending Rx
+  'hr_attendance_today',        // Attendance count
+  'referral_today_count',       // Referrals today
+  'revenue_target_gauge',       // Target vs actual
+]);
+
+// SSE channel names — server emits on these channels
+// when relevant DB records are inserted/updated
+const SSE_CHANNEL_MAP = {
+  'finance_revenue_today':      'billing_updated',
+  'finance_collection_today':   'payment_received',
+  'opd_revenue_today':          'billing_updated',
+  'opd_patients_today':         'opd_visit_created',
+  'lab_turnaround_today':       'lab_result_created',
+  'ipd_admissions_today':       'ipd_admission_created',
+  'ipd_discharges_today':       'ipd_discharge_created',
+  'pharmacy_dispensing_today':  'pharmacy_dispensed',
+  'pharmacy_pending_prescriptions': 'pharmacy_dispensed',
+  'hr_attendance_today':        'attendance_marked',
+  'referral_today_count':       'referral_created',
+  'revenue_target_gauge':       'billing_updated',
+};
+
+// ─────────────────────────────────────────────────────
+// TIER 3: SMART POLLING (intervals in seconds)
+// Use for: trends, aggregates, slow-changing data
+// ─────────────────────────────────────────────────────
+const POLLING_INTERVALS = {
+  // Finance — 5 min
+  'finance_ar_ageing_summary':       300,
+  'finance_revenue_trend_12m':       300,
+  'finance_collection_vs_billing_7d':300,
+  'finance_budget_variance':         300,
+  'finance_cash_position':           300,
+  'finance_tds_liability':           300,
+  'finance_monthly_pl_summary':      300,
+  'finance_tpa_outstanding':         300,
+
+  // OPD — 1 min
+  'opd_revenue_trend_7d':            60,
+  'opd_doctor_revenue_today':        60,
+  'opd_department_split_today':      60,
+  'opd_appointment_vs_walkin':       60,
+  'opd_avg_consultation_time':       60,
+
+  // IPD — 1-2 min
+  'ipd_avg_los':                     120,
+  'ipd_admissions_trend_30d':        120,
+  'ipd_revenue_by_ward':             120,
+
+  // Pharmacy — 2 min
+  'pharmacy_revenue_trend_7d':       120,
+  'pharmacy_expiring_medicines':     120,
+  'pharmacy_top_medicines_dispensed':120,
+
+  // Lab — 1 min
+  'lab_test_volume_by_category':     60,
+  'lab_tat_by_test_category':        60,
+  'lab_revenue_today':               60,
+
+  // HR — 5 min
+  'hr_attendance_by_department':     300,
+  'hr_leave_summary_today':          300,
+  'hr_upcoming_payroll':             300,
+  'hr_contract_expiry_alerts':       300,
+
+  // Referral — 2 min
+  'referral_top_partners_month':     120,
+  'referral_conversion_trend':       120,
+  'referral_incentive_pending':      120,
+
+  // Cross-module — 2 min
+  'hospital_revenue_mix_today':      120,
+  'hospital_patient_journey_funnel': 120,
+  'hospital_quality_indicators':     120,
+  'nabh_compliance_snapshot':        300,
+
+  // AI widgets — 5 min
+  'ai_narrative':                    300,
+  'ai_forecast_card':                300,
+  'scorecard_grid':                  120,
+
+  // Default fallback
+  '_default':                        300,
+};
+
+// Helper: get tier for a widget key
+const getWidgetTier = (widget_key) => {
+  if (SOCKET_WIDGETS.has(widget_key)) return 'socket';
+  if (SSE_WIDGETS.has(widget_key))    return 'sse';
+  return 'polling';
+};
+
+module.exports = {
+  SOCKET_WIDGETS,
+  SOCKET_PUSH_INTERVAL,
+  SSE_WIDGETS,
+  SSE_CHANNEL_MAP,
+  POLLING_INTERVALS,
+  getWidgetTier
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: SERVER — SOCKET.IO + SSE + TRIGGERS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+B.1 realtimeEmitter.js — Shared Event Bus
+─────────────────────────────────────────────────────────────
+
+File: /src/realtime/realtimeEmitter.js
+
+```javascript
+// Lightweight Node.js EventEmitter.
+// Acts as the internal message bus.
+// DB hooks/triggers emit here.
+// Socket.IO and SSE both LISTEN here.
+
+const EventEmitter = require('events');
+
+class RealtimeEmitter extends EventEmitter {
+  constructor() {
+    super();
+    this.setMaxListeners(100); // many SSE clients
+  }
+
+  // Emit a DB change event
+  // eventName: e.g. 'billing_updated'
+  // payload: { org_id, branch_id, record }
+  emitChange(eventName, payload) {
+    this.emit(eventName, {
+      ...payload,
+      timestamp: new Date().toISOString()
+    });
+  }
+}
+
+// Singleton — shared across all files
+const emitter = new RealtimeEmitter();
+module.exports = emitter;
+```
+
+─────────────────────────────────────────────────────────────
+B.2 realtimeTriggers.js — DB Change Hooks
+─────────────────────────────────────────────────────────────
+
+File: /src/realtime/realtimeTriggers.js
+
+```javascript
+// Call these functions from your existing
+// controllers AFTER each DB write operation.
+// They emit events to the realtime emitter,
+// which triggers Socket.IO push + SSE push.
+//
+// DO NOT use DB polling here — hook into
+// existing controller save/create actions.
+
+const emitter = require('./realtimeEmitter');
+
+// ── Call from billController.js → after bill created/updated
+const onBillingUpdated = (orgId, branchId, bill) => {
+  emitter.emitChange('billing_updated', {
+    org_id: orgId,
+    branch_id: branchId,
+    amount: bill.total_amount,
+    bill_type: bill.bill_type
+  });
+};
+
+// ── Call from paymentController.js → after payment saved
+const onPaymentReceived = (orgId, branchId, payment) => {
+  emitter.emitChange('payment_received', {
+    org_id: orgId,
+    branch_id: branchId,
+    amount: payment.amount,
+    payment_mode: payment.payment_mode
+  });
+};
+
+// ── Call from opdController.js → after visit created
+const onOpdVisitCreated = (orgId, branchId) => {
+  emitter.emitChange('opd_visit_created', {
+    org_id: orgId,
+    branch_id: branchId
+  });
+};
+
+// ── Call from ipdController.js → after admission
+const onIpdAdmissionCreated = (orgId, branchId) => {
+  emitter.emitChange('ipd_admission_created', {
+    org_id: orgId,
+    branch_id: branchId
+  });
+};
+
+// ── Call from ipdController.js → after discharge
+const onIpdDischargeCreated = (orgId, branchId) => {
+  emitter.emitChange('ipd_discharge_created', {
+    org_id: orgId,
+    branch_id: branchId
+  });
+};
+
+// ── Call from labController.js → after result saved
+const onLabResultCreated = (orgId, branchId,
+                             isCritical) => {
+  emitter.emitChange('lab_result_created', {
+    org_id: orgId,
+    branch_id: branchId,
+    is_critical: isCritical
+  });
+};
+
+// ── Call from pharmacyController.js → after dispense
+const onPharmacyDispensed = (orgId, branchId) => {
+  emitter.emitChange('pharmacy_dispensed', {
+    org_id: orgId,
+    branch_id: branchId
+  });
+};
+
+// ── Call from attendanceController.js → after mark
+const onAttendanceMarked = (orgId) => {
+  emitter.emitChange('attendance_marked', {
+    org_id: orgId
+  });
+};
+
+// ── Call from referralController.js → after create
+const onReferralCreated = (orgId) => {
+  emitter.emitChange('referral_created', {
+    org_id: orgId
+  });
+};
+
+// ── Call from mewsService.js → after score computed
+const onMewsScoreUpdated = (orgId, patientId,
+                              score, level) => {
+  emitter.emitChange('mews_updated', {
+    org_id: orgId,
+    patient_id: patientId,
+    score,
+    level   // 'normal'|'high'|'critical'
+  });
+};
+
+module.exports = {
+  onBillingUpdated,
+  onPaymentReceived,
+  onOpdVisitCreated,
+  onIpdAdmissionCreated,
+  onIpdDischargeCreated,
+  onLabResultCreated,
+  onPharmacyDispensed,
+  onAttendanceMarked,
+  onReferralCreated,
+  onMewsScoreUpdated,
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.3 socketServer.js — Socket.IO Server
+─────────────────────────────────────────────────────────────
+
+File: /src/realtime/socketServer.js
+
+```javascript
+const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const queryEngine = require('../services/dashboard/queryEngine');
+const cache = require('../services/dashboard/widgetDataCache');
+const emitter = require('./realtimeEmitter');
+const {
+  SOCKET_WIDGETS,
+  SOCKET_PUSH_INTERVAL
+} = require('./realtimeTierMap');
+
+let io;
+
+// ── INIT: Attach to HTTP server ───────────────────
+const initSocketServer = (httpServer) => {
+  io = new Server(httpServer, {
+    cors: {
+      origin: process.env.CLIENT_URL || '*',
+      methods: ['GET', 'POST'],
+      credentials: true
+    },
+    // Fallback to polling if WS unavailable
+    transports: ['websocket', 'polling'],
+    pingTimeout: 60000,
+    pingInterval: 25000
+  });
+
+  // ── AUTH MIDDLEWARE ─────────────────────────────
+  io.use((socket, next) => {
+    const token = socket.handshake.auth?.token
+                  || socket.handshake.query?.token;
+    if (!token) {
+      return next(new Error('Authentication required'));
+    }
+    try {
+      const user = jwt.verify(
+        token, process.env.JWT_SECRET
+      );
+      socket.user = user;  // attach user to socket
+      next();
+    } catch {
+      next(new Error('Invalid token'));
+    }
+  });
+
+  // ── CONNECTION HANDLER ──────────────────────────
+  io.on('connection', (socket) => {
+    const user = socket.user;
+    console.log(
+      `Dashboard WS connected: user ${user.id}`
+      + ` org ${user.org_id}`
+    );
+
+    // Each org gets its own Socket.IO room
+    socket.join(`org_${user.org_id}`);
+
+    // Branch-specific room (if applicable)
+    if (user.branch_id) {
+      socket.join(
+        `org_${user.org_id}_branch_${user.branch_id}`
+      );
+    }
+
+    // ── CLIENT: Subscribe to specific widgets ─────
+    // Client sends: { widget_keys: ['ipd_mews_alerts',
+    //                               'opd_waiting_queue'] }
+    socket.on('subscribe_widgets', (data) => {
+      const { widget_keys = [] } = data;
+      const validKeys = widget_keys.filter(
+        k => SOCKET_WIDGETS.has(k)
+      );
+      // Store subscribed widgets on socket instance
+      socket.subscribedWidgets = new Set(validKeys);
+      // Immediately send current data
+      sendInitialData(socket, validKeys);
+    });
+
+    // ── CLIENT: Unsubscribe ───────────────────────
+    socket.on('unsubscribe_widgets', (data) => {
+      const { widget_keys = [] } = data;
+      widget_keys.forEach(k =>
+        socket.subscribedWidgets?.delete(k)
+      );
+    });
+
+    // ── CLIENT: Manual refresh request ───────────
+    socket.on('refresh_widget', async (data) => {
+      const { widget_key } = data;
+      if (!SOCKET_WIDGETS.has(widget_key)) return;
+      // Invalidate cache and re-fetch
+      cache.invalidate(widget_key);
+      const freshData = await fetchWidgetData(
+        widget_key,
+        { org_id: user.org_id,
+          branch_id: user.branch_id }
+      );
+      socket.emit('widget_update', {
+        widget_key,
+        data: freshData,
+        source: 'manual_refresh'
+      });
+    });
+
+    // ── HEARTBEAT ─────────────────────────────────
+    socket.on('ping_dashboard', () => {
+      socket.emit('pong_dashboard', {
+        server_time: new Date().toISOString()
+      });
+    });
+
+    socket.on('disconnect', (reason) => {
+      console.log(
+        `Dashboard WS disconnected: ${user.id}`
+        + ` reason: ${reason}`
+      );
+    });
+  });
+
+  // ── SERVER-SIDE PUSH INTERVALS ──────────────────
+  // For each Tier 1 widget, set up a push loop
+  // that queries DB and broadcasts to all
+  // subscribed org rooms
+
+  SOCKET_WIDGETS.forEach(widget_key => {
+    const interval = SOCKET_PUSH_INTERVAL[widget_key]
+                     || 15000;
+
+    setInterval(async () => {
+      // Get all unique org_ids with active sockets
+      const rooms = io.sockets.adapter.rooms;
+      const orgRooms = [...rooms.keys()].filter(
+        r => r.startsWith('org_')
+             && !r.includes('branch')
+      );
+
+      for (const room of orgRooms) {
+        const org_id = parseInt(
+          room.replace('org_', '')
+        );
+        // Only push if someone in this org
+        // has subscribed to this widget
+        const socketsInRoom = await io.in(room)
+          .fetchSockets();
+        const hasSubscribers = socketsInRoom.some(
+          s => s.subscribedWidgets?.has(widget_key)
+        );
+        if (!hasSubscribers) continue;
+
+        // Fetch fresh data
+        const data = await fetchWidgetData(
+          widget_key, { org_id }
+        );
+
+        // Emit to all sockets in org room
+        // that subscribed to this widget
+        socketsInRoom.forEach(s => {
+          if (s.subscribedWidgets?.has(widget_key)) {
+            s.emit('widget_update', {
+              widget_key,
+              data,
+              source: 'server_push',
+              timestamp: new Date().toISOString()
+            });
+          }
+        });
+      }
+    }, interval);
+  });
+
+  // ── REACTIVE PUSH (event-driven) ────────────────
+  // Immediately push when triggered by DB changes
+  // (via realtimeTriggers.js)
+
+  // MEWS alerts — push immediately on score change
+  emitter.on('mews_updated', async (payload) => {
+    if (payload.level !== 'critical'
+        && payload.level !== 'high') return;
+    const data = await fetchWidgetData(
+      'ipd_mews_alerts',
+      { org_id: payload.org_id }
+    );
+    io.to(`org_${payload.org_id}`)
+      .emit('widget_update', {
+        widget_key: 'ipd_mews_alerts',
+        data,
+        source: 'event_trigger',
+        urgency: payload.level
+      });
+  });
+
+  // Critical lab — push immediately
+  emitter.on('lab_result_created', async (payload) => {
+    if (!payload.is_critical) return;
+    const data = await fetchWidgetData(
+      'lab_critical_values_today',
+      { org_id: payload.org_id }
+    );
+    io.to(`org_${payload.org_id}`)
+      .emit('widget_update', {
+        widget_key: 'lab_critical_values_today',
+        data,
+        source: 'event_trigger',
+        urgency: 'critical'
+      });
+  });
+
+  // OPD queue — push on visit create
+  emitter.on('opd_visit_created', async (payload) => {
+    const data = await fetchWidgetData(
+      'opd_waiting_queue',
+      { org_id: payload.org_id }
+    );
+    io.to(`org_${payload.org_id}`)
+      .emit('widget_update', {
+        widget_key: 'opd_waiting_queue',
+        data,
+        source: 'event_trigger'
+      });
+  });
+
+  return io;
+};
+
+// ── HELPER: Fetch widget data (with cache) ────────
+const fetchWidgetData = async (widget_key, filters) => {
+  const cached = cache.get(widget_key, filters);
+  if (cached) return cached;
+  const fn = queryEngine[widget_key];
+  if (!fn) return null;
+  try {
+    const data = await fn(filters);
+    cache.set(widget_key, filters, data);
+    return data;
+  } catch (e) {
+    console.error(
+      `Socket fetch error [${widget_key}]:`,
+      e.message
+    );
+    return null;
+  }
+};
+
+// Send initial data for all subscribed widgets
+const sendInitialData = async (socket, widget_keys) => {
+  const user = socket.user;
+  await Promise.all(
+    widget_keys.map(async (widget_key) => {
+      const data = await fetchWidgetData(
+        widget_key,
+        { org_id: user.org_id,
+          branch_id: user.branch_id }
+      );
+      socket.emit('widget_update', {
+        widget_key,
+        data,
+        source: 'initial_load'
+      });
+    })
+  );
+};
+
+// Expose io instance for manual emit
+const getIo = () => io;
+
+module.exports = { initSocketServer, getIo };
+```
+
+─────────────────────────────────────────────────────────────
+B.4 sseRouter.js — Server-Sent Events Endpoint
+─────────────────────────────────────────────────────────────
+
+File: /src/realtime/sseRouter.js
+
+```javascript
+const express = require('express');
+const router = express.Router();
+const jwt = require('jsonwebtoken');
+const queryEngine = require('../services/dashboard/queryEngine');
+const cache = require('../services/dashboard/widgetDataCache');
+const emitter = require('./realtimeEmitter');
+const { SSE_CHANNEL_MAP } = require('./realtimeTierMap');
+
+// ── SSE ENDPOINT ──────────────────────────────────
+// GET /api/dashboards/sse/widgets?token=...&keys=...
+//
+// Client opens ONE SSE connection per dashboard.
+// Server pushes updates for ALL Tier 2 widgets.
+// Connection auto-closes when client navigates away.
+
+router.get('/widgets', (req, res) => {
+
+  // ── AUTH ────────────────────────────────────────
+  const token = req.query.token
+                || req.headers.authorization
+                   ?.replace('Bearer ', '');
+  if (!token) {
+    return res.status(401).json({
+      error: 'Auth required'
+    });
+  }
+
+  let user;
+  try {
+    user = jwt.verify(token, process.env.JWT_SECRET);
+  } catch {
+    return res.status(401).json({
+      error: 'Invalid token'
+    });
+  }
+
+  // ── WHICH WIDGETS TO STREAM ─────────────────────
+  const requestedKeys = (req.query.keys || '')
+    .split(',')
+    .filter(Boolean);
+
+  // ── SSE HEADERS ─────────────────────────────────
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  // CORS
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.flushHeaders();
+
+  // ── HELPER: Send SSE event ───────────────────────
+  const sendEvent = (eventName, data) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${eventName}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  // ── SEND INITIAL DATA ────────────────────────────
+  const sendInitial = async () => {
+    await Promise.all(
+      requestedKeys.map(async (widget_key) => {
+        const fn = queryEngine[widget_key];
+        if (!fn) return;
+        try {
+          const data = await fn({
+            org_id: user.org_id,
+            branch_id: user.branch_id
+          });
+          sendEvent('widget_data', {
+            widget_key,
+            data,
+            source: 'initial'
+          });
+        } catch {}
+      })
+    );
+  };
+  sendInitial();
+
+  // ── HEARTBEAT every 30 seconds ──────────────────
+  // Prevents proxy/nginx from closing idle connections
+  const heartbeat = setInterval(() => {
+    if (res.writableEnded) {
+      clearInterval(heartbeat);
+      return;
+    }
+    res.write(`: heartbeat ${Date.now()}\n\n`);
+  }, 30000);
+
+  // ── BUILD LISTENER MAP ───────────────────────────
+  // For each subscribed widget, listen on its
+  // SSE channel and push fresh data on change
+
+  const listeners = {};
+
+  requestedKeys.forEach(widget_key => {
+    const channel = SSE_CHANNEL_MAP[widget_key];
+    if (!channel) return;
+
+    // Same channel can serve multiple widgets
+    // (e.g. billing_updated → revenue + collection)
+    if (!listeners[channel]) {
+      listeners[channel] = [];
+    }
+
+    const handler = async (payload) => {
+      // Only push to correct org
+      if (payload.org_id !== user.org_id) return;
+      if (res.writableEnded) return;
+
+      // Invalidate cache for this widget
+      cache.invalidate(widget_key);
+
+      // Fetch fresh data
+      const fn = queryEngine[widget_key];
+      if (!fn) return;
+      try {
+        const data = await fn({
+          org_id: user.org_id,
+          branch_id: user.branch_id
+        });
+        sendEvent('widget_data', {
+          widget_key,
+          data,
+          source: 'change_push',
+          trigger: channel,
+          timestamp: payload.timestamp
+        });
+      } catch {}
+    };
+
+    listeners[channel].push(handler);
+    emitter.on(channel, handler);
+  });
+
+  // ── CLEANUP on client disconnect ─────────────────
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    // Remove all listeners to prevent memory leaks
+    Object.entries(listeners).forEach(
+      ([channel, handlers]) => {
+        handlers.forEach(h =>
+          emitter.off(channel, h)
+        );
+      }
+    );
+    res.end();
+  });
+});
+
+module.exports = router;
+```
+
+─────────────────────────────────────────────────────────────
+B.5 Wire into app.js
+─────────────────────────────────────────────────────────────
+
+In /src/app.js — ADD after existing setup:
+
+```javascript
+// ── REALTIME SETUP ────────────────────────────────
+const http = require('http');
+const { initSocketServer } = require('./realtime/socketServer');
+const sseRouter = require('./realtime/sseRouter');
+
+// Create HTTP server from Express app
+const httpServer = http.createServer(app);
+
+// Attach Socket.IO
+initSocketServer(httpServer);
+
+// Mount SSE router
+app.use('/api/dashboards/sse', sseRouter);
+
+// IMPORTANT: Replace app.listen() with:
+httpServer.listen(process.env.PORT || 3001, () => {
+  console.log('HMIS server running on',
+    process.env.PORT || 3001);
+});
+```
+
+─────────────────────────────────────────────────────────────
+B.6 Add triggers to existing controllers
+─────────────────────────────────────────────────────────────
+
+In each existing controller, ADD one line after save:
+
+billController.js:
+```javascript
+const triggers = require('../realtime/realtimeTriggers');
+// ... after bill saved:
+triggers.onBillingUpdated(
+  req.user.org_id, req.user.branch_id, bill
+);
+```
+
+paymentController.js:
+```javascript
+triggers.onPaymentReceived(
+  req.user.org_id, req.user.branch_id, payment
+);
+```
+
+opdController.js → createVisit:
+```javascript
+triggers.onOpdVisitCreated(
+  req.user.org_id, req.user.branch_id
+);
+```
+
+ipdController.js → createAdmission:
+```javascript
+triggers.onIpdAdmissionCreated(
+  req.user.org_id, req.user.branch_id
+);
+```
+
+labController.js → saveResult:
+```javascript
+triggers.onLabResultCreated(
+  req.user.org_id, req.user.branch_id,
+  result.critical_flag
+);
+```
+
+pharmacyController.js → dispense:
+```javascript
+triggers.onPharmacyDispensed(
+  req.user.org_id, req.user.branch_id
+);
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: CLIENT HOOKS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+C.1 usePollingWidget.js — Tier 3 Smart Polling
+─────────────────────────────────────────────────────────────
+
+File: /client/src/hooks/usePollingWidget.js
+
+```javascript
+import { useState, useEffect, useRef,
+         useCallback } from 'react';
+import axios from 'axios';
+import { POLLING_INTERVALS } from
+  '../config/realtimeTierMap';
+
+// Smart polling hook with:
+//   - Per-widget configurable interval
+//   - Visibility-aware (pauses when tab hidden)
+//   - Exponential backoff on errors
+//   - Jitter to prevent synchronized requests
+
+const usePollingWidget = (widget_key, filters = {}) => {
+  const [data, setData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
+
+  const timerRef = useRef(null);
+  const errorCountRef = useRef(0);
+  const mountedRef = useRef(true);
+  const filtersKey = JSON.stringify(filters);
+
+  const baseInterval = (
+    POLLING_INTERVALS[widget_key]
+    || POLLING_INTERVALS['_default']
+  ) * 1000;
+
+  // Add jitter (±10%) to prevent thundering herd
+  const getInterval = () => {
+    const jitter = baseInterval * 0.1;
+    return baseInterval
+      + (Math.random() * jitter * 2 - jitter);
+  };
+
+  // Exponential backoff interval on error
+  const getBackoffInterval = (errorCount) => {
+    const backoff = Math.min(
+      baseInterval * Math.pow(2, errorCount),
+      300000  // max 5 minutes
+    );
+    return backoff;
+  };
+
+  const fetchData = useCallback(async () => {
+    // Pause when browser tab is hidden
+    if (document.hidden) return;
+
+    try {
+      const res = await axios.post(
+        '/api/dashboards/data/widget',
+        { widget_key, filters },
+        { timeout: 10000 }
+      );
+
+      if (!mountedRef.current) return;
+
+      setData(res.data);
+      setError(null);
+      setLastUpdated(new Date());
+      setIsLoading(false);
+      errorCountRef.current = 0;
+
+      // Schedule next poll (normal interval)
+      timerRef.current = setTimeout(
+        fetchData, getInterval()
+      );
+    } catch (e) {
+      if (!mountedRef.current) return;
+
+      errorCountRef.current += 1;
+      setError(e.message);
+      setIsLoading(false);
+
+      // Schedule next poll (backoff interval)
+      timerRef.current = setTimeout(
+        fetchData,
+        getBackoffInterval(errorCountRef.current)
+      );
+    }
+  }, [widget_key, filtersKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    errorCountRef.current = 0;
+    setIsLoading(true);
+    setData(null);
+
+    // Initial fetch
+    fetchData();
+
+    // Visibility change handler
+    // Resume polling when tab becomes visible
+    const onVisible = () => {
+      if (!document.hidden) {
+        clearTimeout(timerRef.current);
+        fetchData();
+      }
+    };
+    document.addEventListener(
+      'visibilitychange', onVisible
+    );
+
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(timerRef.current);
+      document.removeEventListener(
+        'visibilitychange', onVisible
+      );
+    };
+  }, [widget_key, filtersKey]);
+
+  return {
+    data,
+    isLoading,
+    error,
+    lastUpdated,
+    refresh: () => {
+      clearTimeout(timerRef.current);
+      fetchData();
+    }
+  };
+};
+
+export default usePollingWidget;
+```
+
+─────────────────────────────────────────────────────────────
+C.2 useSseWidget.js — Tier 2 SSE Hook
+─────────────────────────────────────────────────────────────
+
+File: /client/src/hooks/useSseWidget.js
+
+```javascript
+// NOTE: SSE connections are SHARED per dashboard.
+// One SSE connection for all Tier 2 widgets
+// on the current dashboard — not per-widget.
+// This hook manages a SHARED EventSource.
+// Use useSseDashboard below for per-dashboard use.
+
+import { useState, useEffect, useRef,
+         useCallback } from 'react';
+
+// Shared SSE connections: dashboard_id → EventSource
+const sseConnections = new Map();
+const sseSubscribers = new Map();
+  // dashboard_id → Map<widget_key, Set<callback>>
+
+const getOrCreateSse = (dashboardId,
+                         widgetKeys, token) => {
+
+  if (sseConnections.has(dashboardId)) {
+    return sseConnections.get(dashboardId);
+  }
+
+  const keysParam = widgetKeys.join(',');
+  const url = `/api/dashboards/sse/widgets`
+    + `?token=${token}&keys=${keysParam}`;
+
+  const es = new EventSource(url);
+  sseConnections.set(dashboardId, es);
+  sseSubscribers.set(dashboardId, new Map());
+
+  es.addEventListener('widget_data', (e) => {
+    const { widget_key, data } = JSON.parse(e.data);
+    const subs = sseSubscribers
+      .get(dashboardId)?.get(widget_key);
+    subs?.forEach(cb => cb(data));
+  });
+
+  es.onerror = () => {
+    // Auto-reconnect after 5 seconds
+    sseConnections.delete(dashboardId);
+    setTimeout(() => {
+      getOrCreateSse(dashboardId, widgetKeys, token);
+    }, 5000);
+  };
+
+  return es;
+};
+
+const useSseWidget = (dashboardId, widget_key,
+                       allDashboardWidgetKeys,
+                       token) => {
+  const [data, setData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState(null);
+
+  useEffect(() => {
+    if (!dashboardId || !widget_key || !token) return;
+
+    // Ensure SSE connection exists
+    getOrCreateSse(dashboardId,
+      allDashboardWidgetKeys, token);
+
+    // Subscribe this widget to updates
+    const subscribers = sseSubscribers
+      .get(dashboardId);
+    if (!subscribers.has(widget_key)) {
+      subscribers.set(widget_key, new Set());
+    }
+
+    const handler = (newData) => {
+      setData(newData);
+      setIsLoading(false);
+      setLastUpdated(new Date());
+    };
+    subscribers.get(widget_key).add(handler);
+
+    return () => {
+      // Unsubscribe
+      subscribers.get(widget_key)?.delete(handler);
+
+      // If no more subscribers for this dashboard
+      // close the SSE connection
+      let totalSubs = 0;
+      subscribers.forEach(s =>
+        totalSubs += s.size
+      );
+      if (totalSubs === 0) {
+        sseConnections.get(dashboardId)?.close();
+        sseConnections.delete(dashboardId);
+        sseSubscribers.delete(dashboardId);
+      }
+    };
+  }, [dashboardId, widget_key, token]);
+
+  return {
+    data,
+    isLoading: isLoading && !data,
+    lastUpdated
+  };
+};
+
+export default useSseWidget;
+```
+
+─────────────────────────────────────────────────────────────
+C.3 useSocketWidget.js — Tier 1 Socket.IO Hook
+─────────────────────────────────────────────────────────────
+
+File: /client/src/hooks/useSocketWidget.js
+
+```javascript
+import { useState, useEffect, useRef } from 'react';
+import { io } from 'socket.io-client';
+
+// Shared Socket.IO connection — ONE per browser tab
+// All Tier 1 widgets share the same socket
+
+let sharedSocket = null;
+let socketRefCount = 0;
+const socketListeners = new Map();
+  // widget_key → Set<callback>
+
+const getSharedSocket = (token) => {
+  if (sharedSocket?.connected) return sharedSocket;
+
+  sharedSocket = io(
+    process.env.REACT_APP_API_URL || '',
+    {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 30000,
+      // Exponential backoff with jitter
+      randomizationFactor: 0.5
+    }
+  );
+
+  // Route incoming widget updates to subscribers
+  sharedSocket.on('widget_update', (payload) => {
+    const { widget_key, data, urgency } = payload;
+    const listeners = socketListeners.get(widget_key);
+    if (!listeners) return;
+    listeners.forEach(cb => cb(data, urgency));
+  });
+
+  sharedSocket.on('connect', () => {
+    console.log('Dashboard socket connected');
+    // Re-subscribe all active widgets after reconnect
+    const keys = [...socketListeners.keys()];
+    if (keys.length > 0) {
+      sharedSocket.emit('subscribe_widgets', {
+        widget_keys: keys
+      });
+    }
+  });
+
+  sharedSocket.on('disconnect', (reason) => {
+    console.warn('Dashboard socket disconnected:',
+      reason);
+  });
+
+  return sharedSocket;
+};
+
+const useSocketWidget = (widget_key, token) => {
+  const [data, setData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [isLive, setIsLive] = useState(false);
+  const [urgency, setUrgency] = useState(null);
+    // null | 'high' | 'critical'
+
+  useEffect(() => {
+    if (!widget_key || !token) return;
+
+    const socket = getSharedSocket(token);
+
+    // Add listener for this widget
+    if (!socketListeners.has(widget_key)) {
+      socketListeners.set(widget_key, new Set());
+    }
+
+    const handler = (newData, alertUrgency) => {
+      setData(newData);
+      setIsLoading(false);
+      setLastUpdated(new Date());
+      setIsLive(true);
+      setUrgency(alertUrgency || null);
+      // Flash "live" indicator for 3 seconds
+      setTimeout(() => setIsLive(false), 3000);
+    };
+
+    socketListeners.get(widget_key).add(handler);
+
+    // Subscribe socket to this widget
+    socket.emit('subscribe_widgets', {
+      widget_keys: [widget_key]
+    });
+
+    return () => {
+      // Unsubscribe listener
+      socketListeners.get(widget_key)?.delete(handler);
+
+      // If no more listeners for this key, unsubscribe
+      if (socketListeners.get(widget_key)?.size === 0) {
+        socketListeners.delete(widget_key);
+        socket.emit('unsubscribe_widgets', {
+          widget_keys: [widget_key]
+        });
+      }
+    };
+  }, [widget_key, token]);
+
+  return {
+    data,
+    isLoading: isLoading && !data,
+    lastUpdated,
+    isLive,       // true for 3 sec after each update
+    urgency,      // 'critical' | 'high' | null
+    refresh: () => {
+      sharedSocket?.emit('refresh_widget', {
+        widget_key
+      });
+    }
+  };
+};
+
+export default useSocketWidget;
+```
+
+─────────────────────────────────────────────────────────────
+C.4 useWidgetData.js — Master Data Hook
+─────────────────────────────────────────────────────────────
+
+File: /client/src/hooks/useWidgetData.js
+
+```javascript
+// This is the ONLY hook imported by widgets.
+// Automatically routes to Tier 1/2/3
+// based on realtimeTierMap.
+
+import { useContext } from 'react';
+import { getWidgetTier, SSE_WIDGETS }
+  from '../config/realtimeTierMap';
+import useSocketWidget from './useSocketWidget';
+import useSseWidget from './useSseWidget';
+import usePollingWidget from './usePollingWidget';
+import { AuthContext } from '../context/AuthContext';
+import { DashboardContext } from
+  '../context/DashboardContext';
+
+const useWidgetData = (widget_key, config = {}) => {
+  const { token } = useContext(AuthContext);
+  const { dashboardId, allSseWidgetKeys, filters }
+    = useContext(DashboardContext);
+
+  const tier = getWidgetTier(widget_key);
+
+  // ── TIER 1: SOCKET.IO ─────────────────────────
+  const socketResult = useSocketWidget(
+    tier === 'socket' ? widget_key : null,
+    token
+  );
+
+  // ── TIER 2: SSE ───────────────────────────────
+  const sseResult = useSseWidget(
+    tier === 'sse' ? dashboardId : null,
+    tier === 'sse' ? widget_key : null,
+    allSseWidgetKeys,
+    token
+  );
+
+  // ── TIER 3: POLLING ───────────────────────────
+  const pollResult = usePollingWidget(
+    tier === 'polling' ? widget_key : null,
+    { ...filters, ...(config.filters || {}) }
+  );
+
+  // Return the result for the correct tier
+  switch (tier) {
+    case 'socket':
+      return {
+        ...socketResult,
+        tier: 'socket',
+        isRealtime: true
+      };
+    case 'sse':
+      return {
+        ...sseResult,
+        tier: 'sse',
+        isRealtime: true,
+        refresh: () => {}
+        // SSE auto-refreshes on DB change — no manual
+      };
+    case 'polling':
+    default:
+      return {
+        ...pollResult,
+        tier: 'polling',
+        isRealtime: false
+      };
+  }
+};
+
+export default useWidgetData;
+```
+
+─────────────────────────────────────────────────────────────
+C.5 DashboardContext.js — Shared dashboard state
+─────────────────────────────────────────────────────────────
+
+File: /client/src/context/DashboardContext.js
+
+```javascript
+import React, { createContext, useMemo } from 'react';
+import { SSE_WIDGETS, SSE_CHANNEL_MAP }
+  from '../config/realtimeTierMap';
+
+export const DashboardContext = createContext({
+  dashboardId: null,
+  allSseWidgetKeys: [],
+  filters: {}
+});
+
+// Wrap RealtimeDashboardRenderer with this provider
+export const DashboardProvider = ({
+  dashboardId,
+  widgets = [],
+  filters = {},
+  children
+}) => {
+  // Pre-compute all SSE widget keys for this dashboard
+  const allSseWidgetKeys = useMemo(() =>
+    widgets
+      .map(w => w.widget_key)
+      .filter(k => SSE_WIDGETS.has(k)),
+    [widgets]
+  );
+
+  const value = useMemo(() => ({
+    dashboardId,
+    allSseWidgetKeys,
+    filters
+  }), [dashboardId, allSseWidgetKeys,
+       JSON.stringify(filters)]);
+
+  return (
+    <DashboardContext.Provider value={value}>
+      {children}
+    </DashboardContext.Provider>
+  );
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: REALTIME UI COMPONENTS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+D.1 RealtimeIndicator.jsx — Live badge on widgets
+─────────────────────────────────────────────────────────────
+
+File: .../widgets/RealtimeIndicator.jsx
+
+```jsx
+import React from 'react';
+import { Wifi, WifiOff, Radio } from 'lucide-react';
+
+const RealtimeIndicator = ({
+  tier,         // 'socket' | 'sse' | 'polling'
+  isLive,       // true = just received update
+  urgency,      // 'critical' | 'high' | null
+  lastUpdated,
+  className = ''
+}) => {
+
+  // Urgency badge — for socket critical alerts
+  if (urgency === 'critical') {
+    return (
+      <span className={`
+        inline-flex items-center gap-1
+        bg-red-500 text-white text-[9px]
+        font-bold px-1.5 py-0.5 rounded-full
+        animate-pulse ${className}
+      `}>
+        <Radio size={8}/>
+        CRITICAL
+      </span>
+    );
+  }
+
+  if (urgency === 'high') {
+    return (
+      <span className={`
+        inline-flex items-center gap-1
+        bg-orange-500 text-white text-[9px]
+        font-bold px-1.5 py-0.5 rounded-full
+        ${className}
+      `}>
+        <Radio size={8}/>
+        ALERT
+      </span>
+    );
+  }
+
+  // Live flash (shows for 3 sec after socket/SSE push)
+  if (isLive) {
+    return (
+      <span className={`
+        inline-flex items-center gap-1
+        bg-green-500 text-white text-[9px]
+        font-medium px-1.5 py-0.5 rounded-full
+        transition-all duration-500 ${className}
+      `}>
+        <span className="w-1.5 h-1.5 bg-white
+                         rounded-full
+                         animate-ping"/>
+        LIVE
+      </span>
+    );
+  }
+
+  // Tier indicator (always visible, subtle)
+  const tierConfig = {
+    socket: {
+      icon: <Wifi size={9}/>,
+      label: 'Live',
+      color: 'text-green-500'
+    },
+    sse: {
+      icon: <Radio size={9}/>,
+      label: 'Push',
+      color: 'text-blue-400'
+    },
+    polling: {
+      icon: null,
+      label: lastUpdated
+        ? new Date(lastUpdated)
+            .toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit'
+            })
+        : '',
+      color: 'text-gray-300'
+    }
+  };
+
+  const tc = tierConfig[tier] || tierConfig.polling;
+
+  if (!tc.label) return null;
+
+  return (
+    <span className={`
+      inline-flex items-center gap-0.5
+      text-[9px] ${tc.color} ${className}
+    `}>
+      {tc.icon}
+      {tc.label}
+    </span>
+  );
+};
+
+export default RealtimeIndicator;
+```
+
+─────────────────────────────────────────────────────────────
+D.2 ConnectionStatusBar.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../dashboard/ConnectionStatusBar.jsx
+
+```jsx
+import React, { useState, useEffect } from 'react';
+import { Wifi, WifiOff, Radio } from 'lucide-react';
+import { io } from 'socket.io-client';
+
+const ConnectionStatusBar = ({ token }) => {
+  const [socketStatus, setSocketStatus] =
+    useState('connecting');
+    // 'connecting' | 'connected' | 'disconnected'
+  const [sseStatus, setSseStatus] =
+    useState('active');
+
+  useEffect(() => {
+    // Monitor the shared socket connection
+    const checkSocket = setInterval(() => {
+      const sock = window.__dashboardSocket;
+      if (!sock) {
+        setSocketStatus('disconnected');
+      } else if (sock.connected) {
+        setSocketStatus('connected');
+      } else {
+        setSocketStatus('connecting');
+      }
+    }, 3000);
+
+    // Monitor online/offline
+    const onOnline = () => setSseStatus('active');
+    const onOffline = () =>
+      setSseStatus('offline');
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    return () => {
+      clearInterval(checkSocket);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Don't show anything when all connected
+  if (socketStatus === 'connected'
+      && sseStatus === 'active') return null;
+
+  return (
+    <div className={`
+      fixed bottom-4 right-4 z-50
+      flex items-center gap-2
+      px-4 py-2 rounded-xl shadow-xl
+      text-xs font-medium
+      ${socketStatus === 'disconnected'
+        || sseStatus === 'offline'
+        ? 'bg-red-600 text-white'
+        : 'bg-amber-500 text-white'}
+      transition-all duration-300
+    `}>
+      {socketStatus === 'disconnected'
+       || sseStatus === 'offline'
+        ? <WifiOff size={13}/>
+        : <Wifi size={13}
+            className="animate-pulse"/>
+      }
+      {sseStatus === 'offline'
+        ? 'No internet — data may be outdated'
+        : socketStatus === 'connecting'
+        ? 'Reconnecting live data...'
+        : 'Live data disconnected'
+      }
+    </div>
+  );
+};
+
+export default ConnectionStatusBar;
+```
+
+─────────────────────────────────────────────────────────────
+D.3 Update WidgetWrapper.jsx to show tier indicator
+─────────────────────────────────────────────────────────────
+
+In the existing WidgetWrapper.jsx footer section,
+REPLACE the footer with this (adds tier indicator):
+
+```jsx
+{/* FOOTER: tier indicator + last updated */}
+<div className="px-4 pb-1.5 flex items-center
+                justify-between flex-shrink-0">
+  <RealtimeIndicator
+    tier={data?.tier || 'polling'}
+    isLive={data?.isLive || false}
+    urgency={data?.urgency}
+    lastUpdated={data?.generated_at}
+  />
+  {data?.generated_at && !isDesignMode && (
+    <div className="flex items-center gap-1">
+      <Clock size={9} className="text-gray-300"/>
+      <span className="text-[9px] text-gray-300">
+        {new Date(data.generated_at)
+          .toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          })}
+      </span>
+    </div>
+  )}
+</div>
+```
+
+════════════════════════════════════════════════════════════════
+## PART E: RealtimeDashboardRenderer.jsx
+════════════════════════════════════════════════════════════════
+
+File: /client/src/components/dashboard/
+      RealtimeDashboardRenderer.jsx
+
+This replaces DashboardRenderer for live dashboards.
+Wraps everything in DashboardProvider and uses
+useWidgetData (auto-selects tier per widget).
+
+```jsx
+import React, { useState, useEffect, useContext,
+                  memo, useCallback } from 'react';
+import GridLayout from 'react-grid-layout';
+import { DashboardProvider }
+  from '../../context/DashboardContext';
+import WidgetRenderer from './WidgetRenderer';
+import ConnectionStatusBar
+  from './ConnectionStatusBar';
+import useWidgetData from '../../hooks/useWidgetData';
+import { AuthContext } from '../../context/AuthContext';
+import axios from 'axios';
+
+// ── LIVE WIDGET: auto-selects data tier ───────────
+const LiveWidget = memo(({
+  widget,
+  onDrillDown,
+  isDesignMode
+}) => {
+  // useWidgetData auto-selects Socket/SSE/Polling
+  const {
+    data, isLoading, error,
+    lastUpdated, isLive, urgency, refresh, tier
+  } = useWidgetData(widget.widget_key, {
+    filters: widget.config?.filters || {}
+  });
+
+  // Merge tier + realtime metadata into data object
+  const enrichedData = data
+    ? { ...data, tier, isLive, urgency }
+    : null;
+
+  return (
+    <WidgetRenderer
+      widget={widget}
+      data={enrichedData}
+      isLoading={isLoading}
+      error={error}
+      onRefresh={refresh}
+      onDrillDown={onDrillDown}
+      isDesignMode={isDesignMode}
+    />
+  );
+});
+
+// ── FILTER BAR ────────────────────────────────────
+const FilterBar = ({ dashboard, onFiltersChange }) => {
+  const [dateRange, setDateRange] = useState('today');
+  const [branch, setBranch] = useState('');
+
+  return (
+    <div className="flex items-center gap-3
+                    px-4 py-2 bg-white
+                    border-b border-gray-200
+                    flex-shrink-0">
+      <span className="text-xs font-semibold
+                       text-gray-500">
+        Filters:
+      </span>
+      <select
+        value={dateRange}
+        onChange={e => {
+          setDateRange(e.target.value);
+          onFiltersChange({ date_range: e.target.value,
+                            branch });
+        }}
+        className="text-xs border border-gray-200
+                   rounded-lg px-2 py-1 outline-none
+                   focus:border-blue-400"
+      >
+        <option value="today">Today</option>
+        <option value="yesterday">Yesterday</option>
+        <option value="last_7_days">Last 7 Days</option>
+        <option value="this_month">This Month</option>
+        <option value="last_month">Last Month</option>
+      </select>
+      {dashboard?.show_branch_filter && (
+        <select
+          value={branch}
+          onChange={e => {
+            setBranch(e.target.value);
+            onFiltersChange({ date_range: dateRange,
+                              branch: e.target.value });
+          }}
+          className="text-xs border border-gray-200
+                     rounded-lg px-2 py-1 outline-none
+                     focus:border-blue-400"
+        >
+          <option value="">All Branches</option>
+          {/* Populate from API */}
+        </select>
+      )}
+      <span className="ml-auto text-[10px]
+                       text-gray-400 flex items-center
+                       gap-1">
+        <span className="w-1.5 h-1.5 bg-green-500
+                         rounded-full
+                         animate-pulse inline-block"/>
+        Live
+      </span>
+    </div>
+  );
+};
+
+// ── MAIN RENDERER ─────────────────────────────────
+const RealtimeDashboardRenderer = ({
+  dashboardId,
+  assignment,       // DashboardAssignment record
+  containerWidth,
+  isFullPage = true
+}) => {
+  const { token } = useContext(AuthContext);
+  const [dashboard, setDashboard] = useState(null);
+  const [widgets, setWidgets] = useState([]);
+  const [filters, setFilters] = useState({
+    date_range: 'today'
+  });
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const load = async () => {
+      const res = await axios.get(
+        `/api/dashboards/${dashboardId}`
+      );
+      setDashboard(res.data.dashboard);
+      setWidgets(res.data.widgets);
+      setLoading(false);
+    };
+    load();
+  }, [dashboardId]);
+
+  const handleDrillDown = useCallback((route) => {
+    if (route) window.location.href = route;
+  }, []);
+
+  if (loading || !dashboard) {
+    return (
+      <div className="flex items-center justify-center
+                      h-64">
+        <div className="text-center">
+          <div className="text-3xl mb-2
+                          animate-pulse">📊</div>
+          <p className="text-sm text-gray-400">
+            Loading dashboard...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const layout = widgets
+    .filter(w => w.is_visible)
+    .map(w => ({
+      i: String(w.id),
+      x: w.grid_x, y: w.grid_y,
+      w: w.grid_w, h: w.grid_h,
+      static: true  // read-only in renderer
+    }));
+
+  const THEMES = {
+    light: 'bg-gray-50',
+    dark: 'bg-gray-900',
+    hospital_blue: 'bg-blue-50',
+    minimal: 'bg-white',
+    high_contrast: 'bg-black'
+  };
+
+  return (
+    // Wrap in DashboardProvider —
+    // all LiveWidget children use this context
+    <DashboardProvider
+      dashboardId={dashboardId}
+      widgets={widgets}
+      filters={filters}
+    >
+      <div className={`
+        flex flex-col h-full
+        ${THEMES[dashboard.theme] || THEMES.light}
+      `}
+        style={{
+          background: dashboard.background_color
+        }}
+      >
+        {/* DASHBOARD HEADER */}
+        {dashboard.show_header && (
+          <div className="flex items-center gap-3
+                          px-4 py-3 flex-shrink-0">
+            <h1 className="text-base font-bold
+                           text-gray-800 flex-1">
+              {dashboard.dashboard_name}
+            </h1>
+          </div>
+        )}
+
+        {/* FILTER BAR */}
+        {dashboard.show_date_filter && (
+          <FilterBar
+            dashboard={dashboard}
+            onFiltersChange={setFilters}
+          />
+        )}
+
+        {/* GRID */}
+        <div className="flex-1 overflow-auto p-4">
+          <GridLayout
+            layout={layout}
+            cols={dashboard.grid_columns || 12}
+            rowHeight={dashboard.grid_row_height || 80}
+            width={containerWidth || 1200}
+            margin={}
+            isDraggable={false}
+            isResizable={false}
+            compactType="vertical"
+          >
+            {widgets
+              .filter(w => w.is_visible)
+              .map(widget => (
+                <div key={String(widget.id)}>
+                  <LiveWidget
+                    widget={widget}
+                    onDrillDown={handleDrillDown}
+                    isDesignMode={false}
+                  />
+                </div>
+              ))
+            }
+          </GridLayout>
+        </div>
+
+        {/* CONNECTION STATUS BAR */}
+        <ConnectionStatusBar token={token}/>
+      </div>
+    </DashboardProvider>
+  );
+};
+
+export default RealtimeDashboardRenderer;
+```
+
+════════════════════════════════════════════════════════════════
+## PART F: IMPLEMENTATION CHECKLIST
+════════════════════════════════════════════════════════════════
+
+Complete ALL steps in this exact order:
+
+STEP 1 — Server packages:
+  npm install socket.io
+
+STEP 2 — Client packages:
+  npm install socket.io-client
+
+STEP 3 — Create all server files:
+  realtimeEmitter.js
+  realtimeTierMap.js
+  realtimeTriggers.js
+  socketServer.js
+  sseRouter.js
+
+STEP 4 — Modify app.js:
+  Replace app.listen() with httpServer.listen()
+  Add initSocketServer(httpServer)
+  Mount SSE router at /api/dashboards/sse
+
+STEP 5 — Copy realtimeTierMap.js to client:
+  /client/src/config/realtimeTierMap.js
+
+STEP 6 — Add trigger calls to controllers:
+  billController.js
+  paymentController.js
+  opdController.js
+  ipdController.js
+  labController.js
+  pharmacyController.js
+
+STEP 7 — Create client hooks:
+  usePollingWidget.js
+  useSseWidget.js
+  useSocketWidget.js
+  useWidgetData.js
+
+STEP 8 — Create client context:
+  DashboardContext.js
+
+STEP 9 — Create UI components:
+  RealtimeIndicator.jsx
+  ConnectionStatusBar.jsx
+
+STEP 10 — Update WidgetWrapper.jsx footer
+
+STEP 11 — Create RealtimeDashboardRenderer.jsx
+
+STEP 12 — Replace DashboardRenderer usage with
+          RealtimeDashboardRenderer in the
+          dashboard view pages.
+
+════════════════════════════════════════════════════════════════
+## PERFORMANCE RULES — DO NOT SKIP
+════════════════════════════════════════════════════════════════
+
+1. ALL widget components are wrapped in React.memo()
+   to prevent unnecessary re-renders when sibling
+   widgets update
+
+2. Socket.IO: ONE shared connection per browser tab —
+   never create per-widget connections
+
+3. SSE: ONE connection per dashboard — never per-widget
+
+4. Polling: uses setTimeout (not setInterval) to
+   prevent overlapping requests on slow networks
+
+5. Polling pauses when document.hidden === true
+   (tab not visible) to save resources
+
+6. Socket.IO server push: ONLY sends to sockets that
+   have subscribed to that widget_key — no broadcast
+   to entire org on every interval
+
+7. All data flows through widgetDataCache on the
+   server — DB is never hit more than once per
+   cache TTL across all users in the same org
+
+8. Batch update: React state updates from Socket.IO
+   are automatically batched in React 18+
+   No extra batching needed
+
+════════════════════════════════════════════════════════════════

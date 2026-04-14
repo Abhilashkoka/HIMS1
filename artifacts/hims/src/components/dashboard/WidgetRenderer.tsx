@@ -1,4 +1,5 @@
 import { Suspense, lazy, ComponentType } from "react";
+import RealtimeIndicator from "./widgets/RealtimeIndicator";
 
 const KpiCard = lazy(() => import("./widgets/KpiCard"));
 const KpiWithBreakdown = lazy(() => import("./widgets/KpiWithBreakdown"));
@@ -69,18 +70,32 @@ export default function WidgetRenderer({
   const format = data?.format || "number";
   const Component = FORMAT_MAP[format] || KpiCard;
 
+  const hasTier = data?.tier && !isDesignMode;
+
   return (
-    <Suspense fallback={<div className="h-full w-full animate-pulse bg-gray-100 rounded-xl" />}>
-      <Component
-        widget={widget}
-        data={data}
-        isLoading={isLoading}
-        error={error}
-        onRefresh={onRefresh}
-        onDrillDown={onDrillDown}
-        isDesignMode={isDesignMode}
-        onConfigClick={onConfigClick}
-      />
-    </Suspense>
+    <div className="relative h-full w-full">
+      <Suspense fallback={<div className="h-full w-full animate-pulse bg-gray-100 rounded-xl" />}>
+        <Component
+          widget={widget}
+          data={data}
+          isLoading={isLoading}
+          error={error}
+          onRefresh={onRefresh}
+          onDrillDown={onDrillDown}
+          isDesignMode={isDesignMode}
+          onConfigClick={onConfigClick}
+        />
+      </Suspense>
+      {hasTier && (
+        <div className="absolute bottom-1 right-2">
+          <RealtimeIndicator
+            tier={data.tier}
+            isLive={data.isLive}
+            urgency={data.urgency}
+            lastUpdated={data.generated_at || data.lastUpdated}
+          />
+        </div>
+      )}
+    </div>
   );
 }
