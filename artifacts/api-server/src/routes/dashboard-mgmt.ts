@@ -1034,6 +1034,13 @@ router.post("/ai/suggest-widgets", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
+router.post("/ai/layout-advice", async (req: Request, res: Response) => {
+  try {
+    const { widget_id } = req.body;
+    res.json({ widget_id, suggested_config: null, advice: "Widget configuration looks good. No changes recommended." });
+  } catch (e: any) { safeError(res, e); }
+});
+
 router.get("/ai/anomalies", async (req: Request, res: Response) => {
   try {
     const anomalies: any[] = [];

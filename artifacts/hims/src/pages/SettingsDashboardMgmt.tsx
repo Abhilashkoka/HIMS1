@@ -1,8 +1,15 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import GridLayout from "react-grid-layout";
+import RGL from "react-grid-layout";
+const GridLayout: any = RGL;
 import "react-grid-layout/css/styles.css";
 import WidgetRenderer from "@/components/dashboard/WidgetRenderer";
+import DesignerCanvas from "@/components/dashboard/designer/DesignerCanvas";
+import WidgetPalette from "@/components/dashboard/designer/WidgetPalette";
+import ConfigPanel from "@/components/dashboard/designer/ConfigPanel";
+import DesignerToolbar from "@/components/dashboard/designer/DesignerToolbar";
+import { UndoRedoManager } from "@/components/dashboard/designer/UndoRedoManager";
+import PersonaliseMode from "@/components/dashboard/personalisation/PersonaliseMode";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -171,171 +178,263 @@ function useContainerWidth(ref: React.RefObject<HTMLElement | null>, fallback = 
 }
 
 function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBack: () => void }) {
-  const { data: dashboard, reload } = useFetch<any>(`/api/dashboards/${dashboardId}`, [dashboardId]);
+  const { data: dashboardData, reload } = useFetch<any>(`/api/dashboards/${dashboardId}`, [dashboardId]);
   const { data: widgetLib } = useFetch<any[]>("/api/dashboards/widget-library");
   const { accessToken } = useAuth();
-  const [search, setSearch] = useState("");
-  const [selectedWidget, setSelectedWidget] = useState<any>(null);
-  const [saving, setSaving] = useState(false);
-  const [layoutChanged, setLayoutChanged] = useState(false);
-  const layoutRef = useRef<any[]>([]);
-  const gridContainerRef = useRef<HTMLDivElement>(null);
-  const gridWidth = useContainerWidth(gridContainerRef);
 
-  const widgets = dashboard?.widgets || [];
-  const layout = widgets.map((w: any) => ({
-    i: String(w.id), x: w.grid_x, y: w.grid_y, w: w.grid_w, h: w.grid_h, minW: 2, minH: 1
-  }));
+  const [dashboard, setDashboard] = useState<any>(null);
+  const [widgets, setWidgets] = useState<any[]>([]);
+  const [widgetData, setWidgetData] = useState<Record<number, any>>({});
+  const [selectedWidgetId, setSelectedWidgetId] = useState<number | null>(null);
+  const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isPreview, setIsPreview] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [breakpoint, setBreakpoint] = useState("desktop");
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+  const [undoState, setUndoState] = useState({ canUndo: false, canRedo: false });
 
-  const filteredLib = (widgetLib || []).filter(w => !search || w.widget_name.toLowerCase().includes(search.toLowerCase()) || w.module_source.toLowerCase().includes(search.toLowerCase()));
-  const libByModule = filteredLib.reduce((acc: Record<string, any[]>, w: any) => { (acc[w.module_source] = acc[w.module_source] || []).push(w); return acc; }, {});
+  const containerRef = useRef<HTMLDivElement>(null);
+  const containerWidth = useContainerWidth(containerRef, 1200);
 
-  const handleLayoutChange = (newLayout: any[]) => {
-    layoutRef.current = newLayout;
-    setLayoutChanged(true);
-  };
+  const undoRedoRef = useRef(new UndoRedoManager<{ widgets: any[]; dashboard: any }>(30));
+  const undoRedo = undoRedoRef.current;
 
-  const saveLayout = async () => {
-    setSaving(true);
+  const BREAKPOINT_WIDTHS: Record<string, string> = { desktop: "100%", tablet: "768px", mobile: "375px" };
+
+  useEffect(() => {
+    if (!dashboardData) return;
+    const dash = { ...dashboardData };
+    const w = dash.widgets || [];
+    delete dash.widgets;
+    setDashboard(dash);
+    setWidgets(w);
+    undoRedo.init({ widgets: w, dashboard: dash });
+    setUndoState({ canUndo: false, canRedo: false });
+  }, [dashboardData]);
+
+  useEffect(() => {
+    if (!widgets.length || !accessToken) return;
+    const fetchData = async () => {
+      try {
+        const res = await apiFetch("/api/dashboards/data/dashboard", accessToken, {
+          method: "POST", body: JSON.stringify({ dashboard_id: dashboardId, filters: {} }),
+        });
+        const dataByKey = res.data || {};
+        const dataById: Record<number, any> = {};
+        widgets.forEach((w: any) => { if (dataByKey[w.widget_key]) dataById[w.id] = dataByKey[w.widget_key]; });
+        setWidgetData(dataById);
+      } catch {}
+    };
+    fetchData();
+  }, [widgets.length, accessToken, dashboardId]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = setTimeout(() => handleSave(true), 30000);
+    return () => clearTimeout(timer);
+  }, [isDirty, widgets]);
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === "z" && !e.shiftKey) { e.preventDefault(); handleUndo(); }
+      if ((e.ctrlKey && e.key === "y") || (e.ctrlKey && e.shiftKey && e.key === "z")) { e.preventDefault(); handleRedo(); }
+      if (e.ctrlKey && e.key === "s") { e.preventDefault(); handleSave(); }
+      if (e.key === "Delete" && selectedWidgetId) handleWidgetDelete(selectedWidgetId);
+      if (e.key === "Escape") setSelectedWidgetId(null);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [selectedWidgetId, widgets]);
+
+  const pushHistory = useCallback((newWidgets: any[]) => {
+    undoRedo.push({ widgets: newWidgets, dashboard });
+    setUndoState({ canUndo: undoRedo.canUndo(), canRedo: undoRedo.canRedo() });
+    setIsDirty(true);
+  }, [dashboard]);
+
+  const handleUndo = useCallback(() => {
+    const prev = undoRedo.undo();
+    if (prev) { setWidgets(prev.widgets); setUndoState({ canUndo: undoRedo.canUndo(), canRedo: undoRedo.canRedo() }); }
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const next = undoRedo.redo();
+    if (next) { setWidgets(next.widgets); setUndoState({ canUndo: undoRedo.canUndo(), canRedo: undoRedo.canRedo() }); }
+  }, []);
+
+  const handleLayoutChange = useCallback((updatedLayout: { id: number; grid_x: number; grid_y: number; grid_w: number; grid_h: number }[]) => {
+    const newWidgets = widgets.map(w => {
+      const updated = updatedLayout.find(u => u.id === w.id);
+      return updated ? { ...w, grid_x: updated.grid_x, grid_y: updated.grid_y, grid_w: updated.grid_w, grid_h: updated.grid_h } : w;
+    });
+    setWidgets(newWidgets);
+    pushHistory(newWidgets);
+  }, [widgets, pushHistory]);
+
+  const handleDropFromPalette = useCallback(async (libraryItem: any, position: { x: number; y: number; w: number; h: number }) => {
+    if (!accessToken) return;
     try {
-      const mapped = layoutRef.current.map(l => ({ id: parseInt(l.i), x: l.x, y: l.y, w: l.w, h: l.h }));
-      await apiFetch(`/api/dashboards/${dashboardId}/layout`, accessToken!, { method: "POST", body: JSON.stringify({ widgets: mapped }) });
-      setLayoutChanged(false);
-      reload();
-    } catch (e: any) { alert(e.message); }
-    setSaving(false);
-  };
-
-  const addWidget = async (wk: string) => {
-    try {
-      const lib = widgetLib?.find(w => w.widget_key === wk);
-      await apiFetch(`/api/dashboards/${dashboardId}/widgets`, accessToken!, {
-        method: "POST", body: JSON.stringify({ widget_key: wk, grid_w: lib?.default_width || 4, grid_h: lib?.default_height || 2, grid_x: 0, grid_y: 100 }),
+      const res = await apiFetch(`/api/dashboards/${dashboardId}/widgets`, accessToken, {
+        method: "POST", body: JSON.stringify({
+          widget_key: libraryItem.widget_key, grid_x: position.x, grid_y: position.y,
+          grid_w: position.w, grid_h: position.h, config: libraryItem.default_config || {},
+        }),
       });
-      reload();
-    } catch (e: any) { alert(e.message); }
+      const newWidget = res.widget || res;
+      const newWidgets = [...widgets, newWidget];
+      setWidgets(newWidgets);
+      setSelectedWidgetId(newWidget.id);
+      pushHistory(newWidgets);
+      try {
+        const dataRes = await apiFetch("/api/dashboards/data/widget", accessToken, {
+          method: "POST", body: JSON.stringify({ widget_key: newWidget.widget_key, filters: {} }),
+        });
+        setWidgetData(prev => ({ ...prev, [newWidget.id]: dataRes }));
+      } catch {}
+    } catch (e) { console.error("Drop failed", e); }
+  }, [widgets, dashboardId, pushHistory, accessToken]);
+
+  const handleConfigChange = useCallback(async (widgetId: number, newConfig: any, extraFields: any = {}) => {
+    const newWidgets = widgets.map(w => w.id === widgetId ? { ...w, config: newConfig, ...extraFields } : w);
+    setWidgets(newWidgets);
+    pushHistory(newWidgets);
+    if (!accessToken) return;
+    try { await apiFetch(`/api/dashboards/${dashboardId}/widgets/${widgetId}`, accessToken, { method: "PUT", body: JSON.stringify({ config: newConfig, ...extraFields }) }); } catch {}
+  }, [widgets, dashboardId, pushHistory, accessToken]);
+
+  const handleWidgetDelete = useCallback(async (widgetId: number) => {
+    if (!window.confirm("Remove this widget from the dashboard?")) return;
+    if (!accessToken) return;
+    await apiFetch(`/api/dashboards/${dashboardId}/widgets/${widgetId}`, accessToken, { method: "DELETE" });
+    const newWidgets = widgets.filter(w => w.id !== widgetId);
+    setWidgets(newWidgets);
+    setSelectedWidgetId(null);
+    pushHistory(newWidgets);
+  }, [widgets, dashboardId, pushHistory, accessToken]);
+
+  const handleWidgetDuplicate = useCallback(async (widgetId: number) => {
+    if (!accessToken) return;
+    const original = widgets.find(w => w.id === widgetId);
+    if (!original) return;
+    const res = await apiFetch(`/api/dashboards/${dashboardId}/widgets`, accessToken, {
+      method: "POST", body: JSON.stringify({
+        widget_key: original.widget_key, grid_x: original.grid_x + original.grid_w, grid_y: original.grid_y,
+        grid_w: original.grid_w, grid_h: original.grid_h, config: { ...original.config, title: (original.config?.title || "") + " (copy)" },
+      }),
+    });
+    const newWidgets = [...widgets, res.widget || res];
+    setWidgets(newWidgets);
+    pushHistory(newWidgets);
+  }, [widgets, dashboardId, pushHistory, accessToken]);
+
+  const handleWidgetHide = useCallback(async (widgetId: number) => {
+    if (!accessToken) return;
+    await apiFetch(`/api/dashboards/${dashboardId}/widgets/${widgetId}`, accessToken, { method: "PUT", body: JSON.stringify({ is_visible: false }) });
+    const newWidgets = widgets.map(w => w.id === widgetId ? { ...w, is_visible: false } : w);
+    setWidgets(newWidgets);
+    pushHistory(newWidgets);
+  }, [widgets, dashboardId, pushHistory, accessToken]);
+
+  const handleWidgetLock = useCallback((_widgetId: number) => {}, []);
+
+  const handleSave = useCallback(async (silent = false) => {
+    if (!accessToken) return;
+    setIsSaving(true);
+    try {
+      await apiFetch(`/api/dashboards/${dashboardId}/layout`, accessToken, {
+        method: "POST", body: JSON.stringify({ widgets: widgets.map(w => ({ id: w.id, x: w.grid_x, y: w.grid_y, w: w.grid_w, h: w.grid_h })) }),
+      });
+      setIsDirty(false);
+      setLastSaved(new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }));
+    } catch (e) { if (!silent) alert("Save failed"); }
+    finally { setIsSaving(false); }
+  }, [widgets, dashboardId, accessToken]);
+
+  const handlePublish = async () => {
+    if (!accessToken) return;
+    await handleSave();
+    await apiFetch(`/api/dashboards/${dashboardId}/publish`, accessToken, { method: "POST" });
+    setDashboard((prev: any) => ({ ...prev, status: "published" }));
   };
 
-  const removeWidget = async (wid: number) => {
-    try { await apiFetch(`/api/dashboards/${dashboardId}/widgets/${wid}`, accessToken!, { method: "DELETE" }); setSelectedWidget(null); reload(); } catch (e: any) { alert(e.message); }
+  const handleThemeChange = async (theme: string) => {
+    if (!accessToken) return;
+    await apiFetch(`/api/dashboards/${dashboardId}`, accessToken, { method: "PUT", body: JSON.stringify({ theme }) });
+    setDashboard((prev: any) => ({ ...prev, theme }));
+    setIsDirty(true);
   };
 
-  const publishDash = async () => {
-    try { await apiFetch(`/api/dashboards/${dashboardId}/publish`, accessToken!, { method: "POST" }); reload(); } catch (e: any) { alert(e.message); }
+  const handleAiSuggest = async () => {
+    if (!accessToken) return;
+    try {
+      const res = await apiFetch("/api/dashboards/ai/suggest-widgets", accessToken, {
+        method: "POST", body: JSON.stringify({ role: dashboard?.created_for_role, existing_widgets: widgets.map(w => w.widget_key) }),
+      });
+      setAiSuggestions(Array.isArray(res) ? res : res.suggestions || []);
+    } catch {}
   };
 
-  const updateDashSettings = async (updates: any) => {
-    try { await apiFetch(`/api/dashboards/${dashboardId}`, accessToken!, { method: "PUT", body: JSON.stringify(updates) }); reload(); } catch (e: any) { alert(e.message); }
+  const handleAiEnhanceWidget = async (widgetId: number) => {
+    if (!accessToken) return;
+    try {
+      const res = await apiFetch("/api/dashboards/ai/layout-advice", accessToken, {
+        method: "POST", body: JSON.stringify({ dashboard_id: dashboardId, widget_id: widgetId }),
+      });
+      if (res.suggested_config) handleConfigChange(widgetId, res.suggested_config);
+    } catch {}
   };
 
-  if (!dashboard) return <p className="text-sm text-gray-400">Loading...</p>;
+  const selectedWidget = widgets.find(w => w.id === selectedWidgetId) || null;
+  const selectedLibraryItem = (widgetLib || []).find((w: any) => w.widget_key === selectedWidget?.widget_key) || null;
+
+  if (!dashboard) return <div className="flex items-center justify-center h-screen"><p className="text-sm text-gray-500">Loading designer...</p></div>;
+
+  if (isPreview) {
+    return (
+      <div>
+        <div className="flex items-center gap-3 px-4 py-2 bg-gray-900 text-white">
+          <span className="text-sm font-medium">Preview Mode</span>
+          <button onClick={() => setIsPreview(false)} className="ml-auto text-xs bg-white/20 hover:bg-white/30 px-3 py-1 rounded-lg">Back to Designer</button>
+        </div>
+        <DashboardRenderer dashboardId={dashboardId} />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-3">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-3">
-          <button onClick={onBack} className="text-sm text-gray-500 hover:text-gray-700">Back</button>
-          <h3 className="font-semibold">{dashboard.dashboard_name}</h3>
-          <span className={`px-2 py-0.5 text-xs rounded ${dashboard.status === "published" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>{dashboard.status}</span>
-        </div>
-        <div className="flex gap-2">
-          {layoutChanged && <button onClick={saveLayout} disabled={saving} className="px-3 py-1.5 text-sm bg-amber-500 text-white rounded">{saving ? "Saving..." : "Save Layout"}</button>}
-          <button onClick={publishDash} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded">Publish</button>
-        </div>
-      </div>
-
-      <div className="flex gap-4">
-        <div className="w-56 shrink-0 bg-white border rounded-lg p-3 max-h-[70vh] overflow-y-auto">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Widget Palette</p>
-          <input placeholder="Search widgets..." value={search} onChange={e => setSearch(e.target.value)} className="w-full border rounded px-2 py-1 text-xs mb-2" />
-          {Object.entries(libByModule).map(([mod, wdgts]) => (
-            <div key={mod} className="mb-3">
-              <p className="text-xs font-semibold text-gray-400 uppercase mb-1">{mod}</p>
-              {(wdgts as any[]).map(w => {
-                const alreadyAdded = widgets.some((ew: any) => ew.widget_key === w.widget_key);
-                return (
-                  <button key={w.id} onClick={() => !alreadyAdded && addWidget(w.widget_key)} disabled={alreadyAdded}
-                    className={`w-full text-left px-2 py-1.5 text-xs rounded mb-1 transition ${alreadyAdded ? "bg-gray-50 text-gray-300 cursor-not-allowed" : "hover:bg-blue-50 text-gray-700"}`}>
-                    <span className="font-medium">{w.widget_name}</span>
-                    <span className="block text-[10px] text-gray-400">{w.widget_category}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </div>
-
-        <div ref={gridContainerRef} className="flex-1 bg-gray-50 border rounded-lg p-4 min-h-[60vh] overflow-auto">
-          {widgets.length > 0 ? (
-            <GridLayout
-              className="layout"
-              layout={layout}
-              cols={dashboard.grid_columns || 12}
-              rowHeight={dashboard.grid_row_height || 80}
-              width={Math.max(300, gridWidth - 32)}
-              onLayoutChange={handleLayoutChange}
-              draggableCancel=".no-drag"
-              compactType="vertical"
-              isResizable={true}
-              isDraggable={true}
-            >
-              {widgets.map((w: any) => (
-                <div key={String(w.id)} className={`bg-white border rounded shadow-sm p-2 cursor-move ${selectedWidget?.id === w.id ? "ring-2 ring-primary" : ""}`}
-                  onClick={() => setSelectedWidget(w)}>
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="text-xs font-semibold truncate">{w.widget_name || w.widget_key}</p>
-                      <p className="text-[10px] text-gray-400">{w.widget_category} | {w.module_source}</p>
-                    </div>
-                    <button onClick={(e) => { e.stopPropagation(); removeWidget(w.id); }} className="no-drag text-gray-300 hover:text-red-500 text-xs p-1">X</button>
-                  </div>
-                  <div className="mt-1 text-[10px] text-gray-300">{w.grid_w}x{w.grid_h} at ({w.grid_x},{w.grid_y})</div>
-                </div>
-              ))}
-            </GridLayout>
-          ) : (
-            <div className="flex items-center justify-center h-full text-gray-400 text-sm">
-              Drag widgets from the palette to build your dashboard
-            </div>
-          )}
-        </div>
-
-        {selectedWidget && (
-          <div className="w-60 shrink-0 bg-white border rounded-lg p-3 max-h-[70vh] overflow-y-auto">
-            <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Widget Config</p>
-            <div className="space-y-2">
-              <div><label className="text-xs text-gray-400">Widget</label><p className="text-sm font-medium">{selectedWidget.widget_name || selectedWidget.widget_key}</p></div>
-              <div><label className="text-xs text-gray-400">Type</label><p className="text-xs">{selectedWidget.widget_category}</p></div>
-              <div><label className="text-xs text-gray-400">Module</label><p className="text-xs">{selectedWidget.module_source}</p></div>
-              <div><label className="text-xs text-gray-400">Size</label><p className="text-xs">{selectedWidget.grid_w} x {selectedWidget.grid_h}</p></div>
-              <div><label className="text-xs text-gray-400">Position</label><p className="text-xs">({selectedWidget.grid_x}, {selectedWidget.grid_y})</p></div>
-              <button onClick={() => removeWidget(selectedWidget.id)} className="w-full mt-2 px-3 py-1.5 text-xs bg-red-50 text-red-600 rounded hover:bg-red-100">Remove Widget</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="bg-white border rounded-lg p-4">
-        <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Dashboard Settings</p>
-        <div className="grid grid-cols-4 gap-3">
-          <div><label className="text-xs text-gray-400">Theme</label>
-            <select value={dashboard.theme} onChange={e => updateDashSettings({ theme: e.target.value })} className="w-full border rounded px-2 py-1 text-xs">
-              <option value="light">Light</option><option value="dark">Dark</option><option value="hospital_blue">Hospital Blue</option><option value="minimal">Minimal</option><option value="high_contrast">High Contrast</option>
-            </select>
-          </div>
-          <div><label className="text-xs text-gray-400">Auto Refresh (sec)</label>
-            <input type="number" value={dashboard.auto_refresh_seconds} onChange={e => updateDashSettings({ auto_refresh_seconds: parseInt(e.target.value) || 0 })} className="w-full border rounded px-2 py-1 text-xs" />
-          </div>
-          <div><label className="text-xs text-gray-400">Type</label>
-            <select value={dashboard.dashboard_type} onChange={e => updateDashSettings({ dashboard_type: e.target.value })} className="w-full border rounded px-2 py-1 text-xs">
-              <option value="full_page">Full Page</option><option value="panel">Panel</option><option value="hybrid">Hybrid</option>
-            </select>
-          </div>
-          <div className="flex items-end gap-3">
-            <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={dashboard.show_date_filter} onChange={e => updateDashSettings({ show_date_filter: e.target.checked })} /> Date Filter</label>
-            <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={dashboard.ai_insights_enabled} onChange={e => updateDashSettings({ ai_insights_enabled: e.target.checked })} /> AI</label>
+    <div className="flex flex-col h-[calc(100vh-120px)] bg-gray-100 overflow-hidden rounded-lg">
+      <DesignerToolbar
+        dashboard={dashboard} isDirty={isDirty} canUndo={undoState.canUndo} canRedo={undoState.canRedo}
+        onUndo={handleUndo} onRedo={handleRedo} onSave={() => handleSave()} onPublish={handlePublish}
+        onPreview={() => setIsPreview(true)} onToggleGrid={() => setShowGrid(!showGrid)} showGrid={showGrid}
+        onThemeChange={handleThemeChange} onBreakpointChange={setBreakpoint} breakpoint={breakpoint}
+        onVersionHistory={() => {}} onAiGenerate={handleAiSuggest} isSaving={isSaving} lastSaved={lastSaved} onBack={onBack}
+      />
+      <div className="flex flex-1 overflow-hidden">
+        <WidgetPalette
+          widgetLibrary={widgetLib || []} existingWidgets={widgets} onDragStart={() => {}}
+          onAiSuggest={handleAiSuggest} aiSuggestions={aiSuggestions} currentRole={dashboard.created_for_role}
+        />
+        <div ref={containerRef} className="flex-1 overflow-auto p-4">
+          <div style={{ maxWidth: BREAKPOINT_WIDTHS[breakpoint], margin: "0 auto", transition: "max-width 0.3s ease" }}>
+            <DesignerCanvas
+              dashboard={dashboard} widgets={widgets} widgetData={widgetData}
+              onLayoutChange={handleLayoutChange} onWidgetConfig={(id) => setSelectedWidgetId(id)}
+              onWidgetDelete={handleWidgetDelete} onWidgetDuplicate={handleWidgetDuplicate}
+              onWidgetHide={handleWidgetHide} onWidgetLock={handleWidgetLock}
+              onDropFromPalette={handleDropFromPalette} selectedWidgetId={selectedWidgetId}
+              onWidgetSelect={setSelectedWidgetId} showGrid={showGrid} theme={dashboard.theme}
+              containerWidth={Math.max(300, containerWidth - 32)}
+            />
           </div>
         </div>
+        <ConfigPanel
+          widget={selectedWidget} widgetLibraryItem={selectedLibraryItem}
+          onConfigChange={handleConfigChange} onClose={() => setSelectedWidgetId(null)}
+          onAiEnhance={handleAiEnhanceWidget} livePreviewData={widgetData?.[selectedWidgetId!]}
+        />
       </div>
     </div>
   );
@@ -496,6 +595,17 @@ function DashboardRenderer({ dashboardId }: { dashboardId: number }) {
   const [nlQuery, setNlQuery] = useState("");
   const [nlResult, setNlResult] = useState<any>(null);
   const [nlLoading, setNlLoading] = useState(false);
+  const [personaliseMode, setPersonaliseMode] = useState(false);
+  const [personalisation, setPersonalisation] = useState<any>(null);
+  const personaliseContainerRef = useRef<HTMLDivElement>(null);
+  const personaliseWidth = useContainerWidth(personaliseContainerRef, 1200);
+
+  useEffect(() => {
+    if (!dashboardId || !accessToken) return;
+    apiFetch(`/api/dashboards/${dashboardId}/my-layout`, accessToken)
+      .then((r: any) => setPersonalisation(r))
+      .catch(() => {});
+  }, [dashboardId, accessToken]);
 
   const loadData = useCallback(async () => {
     if (!dashboard) return;
@@ -539,23 +649,37 @@ function DashboardRenderer({ dashboardId }: { dashboardId: number }) {
           </div>
           <div className="flex gap-2">
             {dashboard.show_refresh_button && <button onClick={loadData} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50">{loading ? "Loading..." : "Refresh"}</button>}
+            <button onClick={() => { setPersonaliseMode(true); }} className="px-3 py-1.5 text-sm border rounded hover:bg-amber-50 text-amber-700 border-amber-200">Personalise</button>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-12 gap-3 auto-rows-[80px]">
-        {widgets.filter((w: any) => w.is_visible).map((w: any) => (
-          <div key={w.id} className="overflow-hidden shadow-sm" style={{ gridColumn: `span ${w.grid_w}`, gridRow: `span ${w.grid_h}` }}>
-            <WidgetRenderer
-              widget={{ ...w, config: { title: w.widget_name || w.widget_key, ...(w.config || {}) } }}
-              data={widgetData[w.widget_key]}
-              isLoading={loading && !widgetData[w.widget_key]}
-              error={widgetData[w.widget_key]?.error || null}
-              onRefresh={loadData}
-            />
-          </div>
-        ))}
-      </div>
+      {personaliseMode ? (
+        <div ref={personaliseContainerRef}>
+          <PersonaliseMode
+            dashboard={dashboard}
+            widgets={widgets}
+            personalisation={personalisation}
+            widgetData={Object.fromEntries(widgets.map((w: any) => [w.id, widgetData[w.widget_key]]))}
+            onExitPersonalise={() => setPersonaliseMode(false)}
+            containerWidth={personaliseWidth}
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-12 gap-3 auto-rows-[80px]">
+          {widgets.filter((w: any) => w.is_visible).map((w: any) => (
+            <div key={w.id} className="overflow-hidden shadow-sm" style={{ gridColumn: `span ${w.grid_w}`, gridRow: `span ${w.grid_h}` }}>
+              <WidgetRenderer
+                widget={{ ...w, config: { title: w.widget_name || w.widget_key, ...(w.config || {}) } }}
+                data={widgetData[w.widget_key]}
+                isLoading={loading && !widgetData[w.widget_key]}
+                error={widgetData[w.widget_key]?.error || null}
+                onRefresh={loadData}
+              />
+            </div>
+          ))}
+        </div>
+      )}
 
       {dashboard.ai_insights_enabled && (
         <div className="bg-white border rounded-lg p-4">

@@ -1,0 +1,3089 @@
+════════════════════════════════════════════════════════════════
+HMIS DASHBOARD — ADD-ON PROMPT PART 3
+Drag & Drop Widget Customization Engine
+ADD-ON to existing Dashboard Management Module (Parts 1 + 2)
+════════════════════════════════════════════════════════════════
+
+This is ADD-ON Part 3. Parts 1 and 2 must be fully built.
+DO NOT recreate any existing models, routes, or components.
+
+This prompt builds:
+  A. Drag-drop canvas engine (react-grid-layout)
+  B. Widget palette with search + categories
+  C. Widget config panel (live preview)
+  D. Layout persistence + undo/redo
+  E. Theme + background customizer
+  F. Mobile responsive breakpoints
+  G. User personalisation mode
+  H. AI layout advisor integration
+
+NEW FILES TO CREATE:
+  /client/src/components/dashboard/
+    designer/
+      DesignerCanvas.jsx
+      WidgetPalette.jsx
+      ConfigPanel.jsx
+      DesignerToolbar.jsx
+      ThemeCustomizer.jsx
+      GridOverlay.jsx
+      BreakpointPreview.jsx
+      UndoRedoManager.jsx
+    personalisation/
+      PersonaliseMode.jsx
+      PersonaliseToolbar.jsx
+
+MODIFY (add new exports only — DO NOT overwrite):
+  DashboardDesigner.jsx — wire all new components together
+
+NEW PACKAGES (install if not present):
+  react-grid-layout
+  react-beautiful-dnd
+  immer
+  use-undoable
+
+════════════════════════════════════════════════════════════════
+## PART A: DESIGNER CANVAS ENGINE
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+A.1 DesignerCanvas.jsx
+─────────────────────────────────────────────────────────────
+
+File: /client/src/components/dashboard/designer/
+      DesignerCanvas.jsx
+
+This is the main drag-drop grid. Uses react-grid-layout.
+Every widget is draggable + resizable + configurable.
+
+```jsx
+import React, { useState, useCallback,
+                  useRef, useEffect } from 'react';
+import GridLayout from 'react-grid-layout';
+import 'react-grid-layout/css/styles.css';
+import 'react-resizable/css/styles.css';
+import WidgetRenderer from '../WidgetRenderer';
+import GridOverlay from './GridOverlay';
+import { Trash2, Settings, GripVertical,
+         Lock, Unlock, Copy, EyeOff } from 'lucide-react';
+
+// ── CONSTANTS ────────────────────────────────────────
+const COLS = 12;
+const ROW_HEIGHT = 80;       // pixels per row unit
+const MARGIN =;     // [horizontal, vertical] px gap
+const CONTAINER_PADDING =;
+
+// ── WIDGET TOOLBAR (appears on hover) ────────────────
+const WidgetToolbar = ({
+  widget,
+  onConfig,
+  onDelete,
+  onDuplicate,
+  onHide,
+  onLock,
+  isLocked
+}) => (
+  <div className="
+    absolute top-1 right-1 z-20
+    flex items-center gap-0.5
+    bg-white/90 backdrop-blur-sm
+    rounded-lg shadow-md border border-gray-200
+    px-1 py-0.5
+    opacity-0 group-hover:opacity-100
+    transition-opacity duration-150
+  ">
+    {/* DRAG HANDLE */}
+    <div
+      className="cursor-grab active:cursor-grabbing
+                 p-1 text-gray-400
+                 hover:text-gray-600"
+      title="Drag to move"
+    >
+      <GripVertical size={12}/>
+    </div>
+
+    <div className="w-px h-4 bg-gray-200 mx-0.5"/>
+
+    {/* CONFIG */}
+    <button
+      onClick={e => { e.stopPropagation(); onConfig(); }}
+      className="p-1 text-gray-400 hover:text-blue-600
+                 rounded transition-colors"
+      title="Configure widget"
+    >
+      <Settings size={12}/>
+    </button>
+
+    {/* DUPLICATE */}
+    <button
+      onClick={e => { e.stopPropagation(); onDuplicate(); }}
+      className="p-1 text-gray-400 hover:text-green-600
+                 rounded transition-colors"
+      title="Duplicate widget"
+    >
+      <Copy size={12}/>
+    </button>
+
+    {/* LOCK */}
+    <button
+      onClick={e => { e.stopPropagation(); onLock(); }}
+      className={`
+        p-1 rounded transition-colors
+        ${isLocked
+          ? 'text-amber-500 hover:text-amber-700'
+          : 'text-gray-400 hover:text-amber-500'}
+      `}
+      title={isLocked ? 'Unlock position' : 'Lock position'}
+    >
+      {isLocked ? <Lock size={12}/> : <Unlock size={12}/>}
+    </button>
+
+    {/* HIDE */}
+    <button
+      onClick={e => { e.stopPropagation(); onHide(); }}
+      className="p-1 text-gray-400 hover:text-purple-600
+                 rounded transition-colors"
+      title="Hide widget (still saved)"
+    >
+      <EyeOff size={12}/>
+    </button>
+
+    <div className="w-px h-4 bg-gray-200 mx-0.5"/>
+
+    {/* DELETE */}
+    <button
+      onClick={e => { e.stopPropagation(); onDelete(); }}
+      className="p-1 text-gray-400 hover:text-red-600
+                 rounded transition-colors"
+      title="Remove widget"
+    >
+      <Trash2 size={12}/>
+    </button>
+  </div>
+);
+
+// ── DROP ZONE (empty canvas hint) ────────────────────
+const EmptyDropZone = () => (
+  <div className="
+    absolute inset-0 flex flex-col
+    items-center justify-center
+    border-2 border-dashed border-gray-300
+    rounded-2xl m-4
+    bg-gray-50/50
+  ">
+    <div className="text-4xl mb-3">📊</div>
+    <p className="text-sm font-medium text-gray-500">
+      Drag widgets from the palette to get started
+    </p>
+    <p className="text-xs text-gray-400 mt-1">
+      Or use AI to auto-generate a layout
+    </p>
+  </div>
+);
+
+// ── MAIN CANVAS ───────────────────────────────────────
+const DesignerCanvas = ({
+  dashboard,          // Dashboard record
+  widgets,            // Array of DashboardWidget instances
+  widgetData,         // {widget_id: data} from queryEngine
+  onLayoutChange,     // (newLayout) => void
+  onWidgetConfig,     // (widgetId) => void
+  onWidgetDelete,     // (widgetId) => void
+  onWidgetDuplicate,  // (widgetId) => void
+  onWidgetHide,       // (widgetId) => void
+  onWidgetLock,       // (widgetId) => void
+  onDropFromPalette,  // (widgetLibraryItem, position) => void
+  selectedWidgetId,   // currently selected widget
+  onWidgetSelect,     // (widgetId) => void
+  showGrid,           // boolean
+  theme,              // dashboard theme
+  containerWidth      // actual px width of canvas
+}) => {
+
+  const canvasRef = useRef(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [lockedWidgets, setLockedWidgets] = useState(
+    new Set()
+  );
+
+  // Convert widgets array → react-grid-layout format
+  // Layout item: {i, x, y, w, h, minW, minH, static}
+  const layout = widgets
+    .filter(w => w.is_visible)
+    .map(w => ({
+      i: String(w.id),
+      x: w.grid_x,
+      y: w.grid_y,
+      w: w.grid_w,
+      h: w.grid_h,
+      minW: w.widgetLibrary?.min_width || 2,
+      minH: w.widgetLibrary?.min_height || 1,
+      static: lockedWidgets.has(w.id)
+    }));
+
+  // Layout changed (drag end or resize end)
+  const handleLayoutChange = useCallback((newLayout) => {
+    const updated = newLayout.map(item => ({
+      id: parseInt(item.i),
+      grid_x: item.x,
+      grid_y: item.y,
+      grid_w: item.w,
+      grid_h: item.h
+    }));
+    onLayoutChange(updated);
+  }, [onLayoutChange]);
+
+  // Handle drop from palette (external drag)
+  const handleDrop = useCallback((layout, item, e) => {
+    // item has x, y, w, h from where it was dropped
+    const paletteData = e.dataTransfer.getData(
+      'application/widget-palette'
+    );
+    if (!paletteData) return;
+    const widgetLibraryItem = JSON.parse(paletteData);
+    onDropFromPalette(widgetLibraryItem, {
+      x: item.x, y: item.y,
+      w: widgetLibraryItem.default_width || 4,
+      h: widgetLibraryItem.default_height || 2
+    });
+  }, [onDropFromPalette]);
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragOver(false);
+  };
+
+  const handleLock = (widgetId) => {
+    setLockedWidgets(prev => {
+      const next = new Set(prev);
+      if (next.has(widgetId)) next.delete(widgetId);
+      else next.add(widgetId);
+      return next;
+    });
+    onWidgetLock(widgetId);
+  };
+
+  // Theme background
+  const themes = {
+    light:          'bg-gray-50',
+    dark:           'bg-gray-900',
+    hospital_blue:  'bg-blue-50',
+    minimal:        'bg-white',
+    high_contrast:  'bg-black'
+  };
+  const bgClass = themes[theme] || themes.light;
+
+  return (
+    <div
+      ref={canvasRef}
+      className={`
+        relative min-h-screen
+        rounded-xl overflow-auto
+        transition-colors duration-200
+        ${bgClass}
+        ${isDragOver
+          ? 'ring-2 ring-blue-400 ring-inset'
+          : ''}
+      `}
+      style={{
+        background: dashboard?.background_color
+                    || undefined
+      }}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+    >
+      {/* GRID OVERLAY (dotted lines) */}
+      {showGrid && (
+        <GridOverlay
+          cols={COLS}
+          rowHeight={ROW_HEIGHT}
+          margin={MARGIN}
+          containerWidth={containerWidth}
+        />
+      )}
+
+      {/* EMPTY STATE */}
+      {widgets.filter(w => w.is_visible).length === 0 && (
+        <EmptyDropZone/>
+      )}
+
+      {/* GRID LAYOUT */}
+      <GridLayout
+        className="layout"
+        layout={layout}
+        cols={COLS}
+        rowHeight={ROW_HEIGHT}
+        width={containerWidth || 1200}
+        margin={MARGIN}
+        containerPadding={CONTAINER_PADDING}
+        onLayoutChange={handleLayoutChange}
+        onDrop={handleDrop}
+        isDroppable={true}
+        isDraggable={true}
+        isResizable={true}
+        compactType="vertical"
+        preventCollision={false}
+        useCSSTransforms={true}
+        draggableHandle=".drag-handle"
+        resizeHandles={['se', 'sw', 'ne', 'nw',
+                         's', 'e']}
+      >
+        {widgets
+          .filter(w => w.is_visible)
+          .map(widget => (
+            <div
+              key={String(widget.id)}
+              className={`
+                group relative
+                ${selectedWidgetId === widget.id
+                  ? 'ring-2 ring-blue-500 rounded-xl'
+                  : ''}
+              `}
+              onClick={() => onWidgetSelect(widget.id)}
+            >
+              {/* DRAG HANDLE OVERLAY */}
+              <div className="
+                drag-handle
+                absolute inset-0 z-10
+                cursor-grab active:cursor-grabbing
+              "/>
+
+              {/* WIDGET TOOLBAR */}
+              <WidgetToolbar
+                widget={widget}
+                onConfig={() => onWidgetConfig(widget.id)}
+                onDelete={() => onWidgetDelete(widget.id)}
+                onDuplicate={() =>
+                  onWidgetDuplicate(widget.id)}
+                onHide={() => onWidgetHide(widget.id)}
+                onLock={() => handleLock(widget.id)}
+                isLocked={lockedWidgets.has(widget.id)}
+              />
+
+              {/* WIDGET CONTENT */}
+              <div className="
+                w-full h-full
+                pointer-events-none
+                select-none
+              ">
+                <WidgetRenderer
+                  widget={widget}
+                  data={widgetData?.[widget.id]}
+                  isLoading={!widgetData?.[widget.id]}
+                  error={widgetData?.[widget.id]?.error}
+                  isDesignMode={true}
+                  onConfigClick={() =>
+                    onWidgetConfig(widget.id)}
+                />
+              </div>
+
+              {/* SELECTION INDICATOR */}
+              {selectedWidgetId === widget.id && (
+                <div className="
+                  absolute bottom-0 left-0 right-0
+                  h-0.5 bg-blue-500 rounded-b-xl
+                  z-30
+                "/>
+              )}
+            </div>
+          ))}
+      </GridLayout>
+    </div>
+  );
+};
+
+export default DesignerCanvas;
+```
+
+─────────────────────────────────────────────────────────────
+A.2 GridOverlay.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../designer/GridOverlay.jsx
+
+```jsx
+import React from 'react';
+
+const GridOverlay = ({
+  cols = 12,
+  rowHeight = 80,
+  margin =,
+  containerWidth = 1200
+}) => {
+  const [mh, mv] = margin;
+  const colWidth = (containerWidth - mh * (cols + 1)) / cols;
+  const cols_arr = Array.from({ length: cols }, (_, i) => i);
+  const rows_arr = Array.from({ length: 12 }, (_, i) => i);
+
+  return (
+    <div className="
+      absolute inset-0 pointer-events-none
+      z-0 overflow-hidden opacity-30
+    ">
+      {cols_arr.map(col => (
+        <div
+          key={col}
+          className="absolute top-0 bottom-0
+                     border-r border-blue-200
+                     border-dashed"
+          style={{
+            left: mh + col * (colWidth + mh),
+            width: colWidth
+          }}
+        />
+      ))}
+      {rows_arr.map(row => (
+        <div
+          key={row}
+          className="absolute left-0 right-0
+                     border-b border-blue-200
+                     border-dashed"
+          style={{
+            top: mv + row * (rowHeight + mv),
+            height: rowHeight
+          }}
+        />
+      ))}
+    </div>
+  );
+};
+
+export default GridOverlay;
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: WIDGET PALETTE
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+B.1 WidgetPalette.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../designer/WidgetPalette.jsx
+
+```jsx
+import React, { useState, useMemo } from 'react';
+import { Search, ChevronDown, ChevronRight,
+         Sparkles, Zap } from 'lucide-react';
+
+// ── CATEGORY CONFIG ───────────────────────────────────
+const CATEGORIES = [
+  {
+    key: 'kpi',
+    label: 'KPI Cards',
+    icon: '🔢',
+    color: 'blue'
+  },
+  {
+    key: 'chart',
+    label: 'Charts',
+    icon: '📊',
+    color: 'green'
+  },
+  {
+    key: 'table',
+    label: 'Tables & Lists',
+    icon: '📋',
+    color: 'purple'
+  },
+  {
+    key: 'alert',
+    label: 'Alerts',
+    icon: '🚨',
+    color: 'red'
+  },
+  {
+    key: 'ai',
+    label: 'AI Widgets',
+    icon: '🤖',
+    color: 'violet'
+  },
+  {
+    key: 'layout',
+    label: 'Layout',
+    icon: '⬛',
+    color: 'gray'
+  }
+];
+
+// Map widget_category → palette category
+const CATEGORY_MAP = {
+  kpi_card:       'kpi',
+  kpi_multi:      'kpi',
+  scorecard_grid: 'kpi',
+  chart_bar:      'chart',
+  chart_line:     'chart',
+  chart_area:     'chart',
+  chart_pie:      'chart',
+  chart_donut:    'chart',
+  chart_gauge:    'chart',
+  chart_heatmap:  'chart',
+  chart_funnel:   'chart',
+  chart_scatter:  'chart',
+  data_table:     'table',
+  data_list:      'table',
+  horizontal_bar: 'table',
+  alert_panel:    'alert',
+  alert_table:    'alert',
+  alert_list:     'alert',
+  ai_insight_card:'ai',
+  ai_narrative:   'ai',
+  ai_forecast_card:'ai',
+  nl_query_box:   'ai',
+  anomaly_feed:   'ai',
+  text_block:     'layout',
+  divider:        'layout',
+  calendar_view:  'layout',
+  countdown_timer:'layout',
+};
+
+// MODULE COLOR TAGS
+const MODULE_COLORS = {
+  opd:         'bg-blue-100 text-blue-700',
+  ipd:         'bg-purple-100 text-purple-700',
+  finance:     'bg-green-100 text-green-700',
+  pharmacy:    'bg-orange-100 text-orange-700',
+  lab:         'bg-pink-100 text-pink-700',
+  radiology:   'bg-indigo-100 text-indigo-700',
+  hr:          'bg-yellow-100 text-yellow-700',
+  referral:    'bg-teal-100 text-teal-700',
+  inventory:   'bg-red-100 text-red-700',
+  cross_module:'bg-gray-100 text-gray-700',
+};
+
+// ── PALETTE ITEM ──────────────────────────────────────
+const PaletteItem = ({ item, onDragStart }) => {
+  const moduleColor = MODULE_COLORS[item.module_source]
+                      || MODULE_COLORS.cross_module;
+
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(
+          'application/widget-palette',
+          JSON.stringify(item)
+        );
+        e.dataTransfer.effectAllowed = 'copy';
+        onDragStart?.(item);
+      }}
+      className="
+        group flex items-center gap-2.5
+        p-2.5 rounded-xl
+        border border-gray-100
+        bg-white hover:bg-blue-50
+        hover:border-blue-200
+        cursor-grab active:cursor-grabbing
+        transition-all duration-150
+        active:scale-95 active:shadow-lg
+        select-none
+      "
+      title={item.description || item.widget_name}
+    >
+      {/* PREVIEW ICON */}
+      <div className="
+        w-10 h-8 flex-shrink-0
+        bg-gray-100 group-hover:bg-blue-100
+        rounded-lg flex items-center
+        justify-center text-base
+        transition-colors
+      ">
+        {getWidgetIcon(item.widget_category)}
+      </div>
+
+      {/* INFO */}
+      <div className="flex-1 min-w-0">
+        <p className="text-[11px] font-semibold
+                      text-gray-700 truncate
+                      leading-tight">
+          {item.widget_name}
+        </p>
+        <div className="flex items-center gap-1 mt-0.5">
+          <span className={`
+            text-[9px] px-1.5 py-0.5
+            rounded-full font-medium
+            ${moduleColor}
+          `}>
+            {item.module_source}
+          </span>
+          <span className="text-[9px] text-gray-400">
+            {item.default_width}×{item.default_height}
+          </span>
+        </div>
+      </div>
+
+      {/* DRAG INDICATOR */}
+      <div className="
+        opacity-0 group-hover:opacity-100
+        text-gray-300 flex-shrink-0
+        transition-opacity
+      ">
+        ⋮⋮
+      </div>
+    </div>
+  );
+};
+
+// Widget category → emoji icon
+const getWidgetIcon = (category) => {
+  const icons = {
+    kpi_card: '🔢', kpi_multi: '🔣',
+    scorecard_grid: '🎯',
+    chart_bar: '📊', chart_line: '📈',
+    chart_area: '🏔', chart_pie: '🥧',
+    chart_donut: '⭕', chart_gauge: '🕐',
+    chart_heatmap: '🔥', chart_funnel: '🔽',
+    data_table: '📋', data_list: '📝',
+    horizontal_bar: '▬',
+    alert_panel: '🚨', alert_table: '⚠️',
+    alert_list: '🔔',
+    ai_insight_card: '🤖', ai_narrative: '✨',
+    ai_forecast_card: '🔮', nl_query_box: '💬',
+    anomaly_feed: '🧠',
+    text_block: '📄', divider: '—',
+    calendar_view: '📅', countdown_timer: '⏱',
+    progress_bar: '▓',
+  };
+  return icons[category] || '📦';
+};
+
+// ── MAIN PALETTE ──────────────────────────────────────
+const WidgetPalette = ({
+  widgetLibrary = [],    // all available widgets
+  existingWidgets = [],  // already on canvas
+  onDragStart,           // (item) => void
+  onAiSuggest,           // () => void — trigger AI suggestions
+  aiSuggestions = [],    // from AI
+  currentRole            // current dashboard role/type
+}) => {
+  const [search, setSearch] = useState('');
+  const [expandedCategories, setExpandedCategories] =
+    useState(new Set(['kpi', 'chart', 'ai']));
+  const [activeFilter, setActiveFilter] = useState('all');
+    // 'all' | module key
+
+  // Existing widget keys on canvas
+  const existingKeys = new Set(
+    existingWidgets.map(w => w.widget_key)
+  );
+
+  // MODULE FILTERS
+  const modules = useMemo(() => {
+    const mods = new Set(
+      widgetLibrary.map(w => w.module_source)
+    );
+    return ['all', ...mods];
+  }, [widgetLibrary]);
+
+  // FILTERED + SEARCHED WIDGETS
+  const filtered = useMemo(() => {
+    return widgetLibrary.filter(item => {
+      const matchSearch = !search
+        || item.widget_name.toLowerCase()
+             .includes(search.toLowerCase())
+        || item.module_source.toLowerCase()
+             .includes(search.toLowerCase());
+      const matchModule = activeFilter === 'all'
+        || item.module_source === activeFilter;
+      return matchSearch && matchModule
+        && item.is_active;
+    });
+  }, [widgetLibrary, search, activeFilter]);
+
+  // GROUP by palette category
+  const grouped = useMemo(() => {
+    const groups = {};
+    filtered.forEach(item => {
+      const cat = CATEGORY_MAP[item.widget_category]
+                  || 'layout';
+      if (!groups[cat]) groups[cat] = [];
+      groups[cat].push(item);
+    });
+    return groups;
+  }, [filtered]);
+
+  const toggleCategory = (key) => {
+    setExpandedCategories(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  return (
+    <div className="
+      w-64 flex-shrink-0 h-full
+      flex flex-col bg-gray-50
+      border-r border-gray-200
+      overflow-hidden
+    ">
+      {/* PALETTE HEADER */}
+      <div className="px-3 pt-4 pb-2 flex-shrink-0">
+        <div className="flex items-center justify-between
+                        mb-3">
+          <h3 className="text-xs font-bold text-gray-700
+                         uppercase tracking-wide">
+            Widget Library
+          </h3>
+          <span className="text-[10px] text-gray-400">
+            {widgetLibrary.length} widgets
+          </span>
+        </div>
+
+        {/* SEARCH */}
+        <div className="
+          flex items-center gap-2
+          bg-white rounded-xl px-3 py-2
+          border border-gray-200
+          focus-within:border-blue-400
+          focus-within:ring-1
+          focus-within:ring-blue-100
+          mb-3
+        ">
+          <Search size={13} className="text-gray-400"/>
+          <input
+            type="text"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Search widgets..."
+            className="
+              flex-1 bg-transparent text-xs
+              outline-none text-gray-700
+              placeholder-gray-400
+            "
+          />
+          {search && (
+            <button
+              onClick={() => setSearch('')}
+              className="text-gray-300 hover:text-gray-500
+                         text-xs"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {/* MODULE FILTER PILLS */}
+        <div className="flex gap-1 flex-wrap">
+          {modules.slice(0, 6).map(mod => (
+            <button
+              key={mod}
+              onClick={() => setActiveFilter(mod)}
+              className={`
+                text-[10px] px-2 py-0.5 rounded-full
+                transition-colors capitalize
+                ${activeFilter === mod
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-white text-gray-500 border'
+                    + ' border-gray-200'
+                    + ' hover:border-blue-300'}
+              `}
+            >
+              {mod === 'all' ? '🌐 All' : mod}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* AI SUGGESTIONS BANNER */}
+      {aiSuggestions.length > 0 && (
+        <div className="mx-3 mb-2 flex-shrink-0">
+          <div className="
+            bg-purple-50 border border-purple-200
+            rounded-xl p-2.5
+          ">
+            <div className="flex items-center gap-1.5 mb-2">
+              <Sparkles size={11}
+                className="text-purple-600"/>
+              <span className="text-[10px] font-semibold
+                               text-purple-700">
+                AI Suggestions for this role
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {aiSuggestions.slice(0, 3).map((s, i) => {
+                const item = widgetLibrary.find(
+                  w => w.widget_key === s.widget_key
+                );
+                if (!item) return null;
+                return (
+                  <div
+                    key={i}
+                    draggable
+                    onDragStart={e => {
+                      e.dataTransfer.setData(
+                        'application/widget-palette',
+                        JSON.stringify(item)
+                      );
+                      onDragStart?.(item);
+                    }}
+                    className="
+                      flex items-center gap-2
+                      bg-white rounded-lg p-1.5
+                      border border-purple-100
+                      cursor-grab hover:border-purple-300
+                      transition-colors
+                    "
+                  >
+                    <span className="text-sm">
+                      {getWidgetIcon(item.widget_category)}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[10px]
+                                   font-medium
+                                   text-gray-700 truncate">
+                        {item.widget_name}
+                      </p>
+                      <p className="text-[9px]
+                                   text-purple-500
+                                   truncate">
+                        {s.reason?.slice(0, 40)}...
+                      </p>
+                    </div>
+                    <span className="text-[10px]
+                                    text-purple-400">
+                      #{i+1}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              onClick={onAiSuggest}
+              className="
+                w-full mt-2 text-[10px] text-purple-600
+                hover:text-purple-800 font-medium
+                flex items-center justify-center gap-1
+              "
+            >
+              <Zap size={10}/> Refresh suggestions
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* WIDGET LIST */}
+      <div className="flex-1 overflow-y-auto px-3 pb-4">
+        {CATEGORIES.map(category => {
+          const items = grouped[category.key] || [];
+          if (items.length === 0) return null;
+          const isExpanded = expandedCategories
+            .has(category.key);
+
+          return (
+            <div key={category.key} className="mb-2">
+              {/* CATEGORY HEADER */}
+              <button
+                onClick={() =>
+                  toggleCategory(category.key)}
+                className="
+                  w-full flex items-center gap-2
+                  py-2 text-left
+                  hover:text-gray-800
+                  transition-colors
+                "
+              >
+                <span className="text-sm">
+                  {category.icon}
+                </span>
+                <span className="text-[11px]
+                                 font-semibold
+                                 text-gray-600 flex-1
+                                 uppercase tracking-wide">
+                  {category.label}
+                </span>
+                <span className="text-[10px]
+                                 text-gray-400 bg-gray-200
+                                 px-1.5 py-0.5 rounded-full">
+                  {items.length}
+                </span>
+                {isExpanded
+                  ? <ChevronDown size={12}
+                      className="text-gray-400"/>
+                  : <ChevronRight size={12}
+                      className="text-gray-400"/>
+                }
+              </button>
+
+              {/* ITEMS */}
+              {isExpanded && (
+                <div className="space-y-1.5 ml-1">
+                  {items.map(item => (
+                    <div key={item.widget_key}
+                         className="relative">
+                      {/* ALREADY ON CANVAS BADGE */}
+                      {existingKeys.has(item.widget_key)
+                        && (
+                        <div className="
+                          absolute -top-1 -right-1
+                          bg-green-500 text-white
+                          text-[8px] px-1 py-0.5
+                          rounded-full z-10
+                          leading-none
+                        ">
+                          ✓ added
+                        </div>
+                      )}
+                      <PaletteItem
+                        item={item}
+                        onDragStart={onDragStart}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {filtered.length === 0 && (
+          <div className="text-center py-8">
+            <p className="text-xs text-gray-400">
+              No widgets found for "{search}"
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* PALETTE FOOTER */}
+      <div className="
+        px-3 py-2.5 border-t border-gray-200
+        flex-shrink-0 bg-white
+      ">
+        <button
+          onClick={onAiSuggest}
+          className="
+            w-full flex items-center justify-center gap-2
+            bg-purple-600 hover:bg-purple-700
+            text-white text-xs font-medium
+            py-2 rounded-xl transition-colors
+          "
+        >
+          <Sparkles size={12}/>
+          AI: Suggest widgets for this role
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default WidgetPalette;
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: CONFIG PANEL (Live Preview)
+════════════════════════════════════════════════════════════════
+
+File: .../designer/ConfigPanel.jsx
+
+The right-side panel that appears when a widget is
+selected. ALL config changes show live preview.
+
+```jsx
+import React, { useState, useEffect,
+                  useCallback } from 'react';
+import { X, Eye, EyeOff, RefreshCw,
+         Sparkles, Link, AlertTriangle,
+         ChevronDown } from 'lucide-react';
+
+// ── CONFIG FIELD COMPONENTS ───────────────────────────
+
+const TextField = ({ label, value, onChange,
+                     placeholder }) => (
+  <div className="mb-3">
+    <label className="text-[10px] font-semibold
+                      text-gray-500 uppercase
+                      tracking-wide block mb-1">
+      {label}
+    </label>
+    <input
+      type="text"
+      value={value || ''}
+      onChange={e => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="
+        w-full text-xs border border-gray-200
+        rounded-lg px-2.5 py-1.5 outline-none
+        focus:border-blue-400 focus:ring-1
+        focus:ring-blue-100 bg-white
+      "
+    />
+  </div>
+);
+
+const SelectField = ({ label, value, options,
+                       onChange }) => (
+  <div className="mb-3">
+    <label className="text-[10px] font-semibold
+                      text-gray-500 uppercase
+                      tracking-wide block mb-1">
+      {label}
+    </label>
+    <div className="relative">
+      <select
+        value={value || ''}
+        onChange={e => onChange(e.target.value)}
+        className="
+          w-full text-xs border border-gray-200
+          rounded-lg px-2.5 py-1.5 outline-none
+          focus:border-blue-400 bg-white
+          appearance-none pr-7
+        "
+      >
+        {options.map(opt => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={12}
+        className="absolute right-2 top-1/2
+                   -translate-y-1/2 text-gray-400
+                   pointer-events-none"/>
+    </div>
+  </div>
+);
+
+const ToggleField = ({ label, value, onChange,
+                       description }) => (
+  <div className="flex items-center justify-between
+                  mb-3">
+    <div>
+      <p className="text-[11px] font-medium
+                    text-gray-700">
+        {label}
+      </p>
+      {description && (
+        <p className="text-[10px] text-gray-400">
+          {description}
+        </p>
+      )}
+    </div>
+    <button
+      onClick={() => onChange(!value)}
+      className={`
+        relative w-9 h-5 rounded-full
+        transition-colors duration-200
+        ${value ? 'bg-blue-600' : 'bg-gray-300'}
+      `}
+    >
+      <span className={`
+        absolute top-0.5 left-0.5
+        w-4 h-4 bg-white rounded-full
+        shadow transition-transform duration-200
+        ${value ? 'translate-x-4' : 'translate-x-0'}
+      `}/>
+    </button>
+  </div>
+);
+
+const ColorField = ({ label, value, onChange }) => {
+  const PRESETS = [
+    '#3B82F6', '#10B981', '#F59E0B',
+    '#EF4444', '#8B5CF6', '#06B6D4',
+    '#F97316', '#84CC16', '#EC4899',
+    '#6B7280'
+  ];
+  return (
+    <div className="mb-3">
+      <label className="text-[10px] font-semibold
+                        text-gray-500 uppercase
+                        tracking-wide block mb-1">
+        {label}
+      </label>
+      <div className="flex items-center gap-2">
+        {/* COLOR PRESETS */}
+        <div className="flex flex-wrap gap-1 flex-1">
+          {PRESETS.map(color => (
+            <button
+              key={color}
+              onClick={() => onChange(color)}
+              className={`
+                w-5 h-5 rounded-full
+                transition-transform
+                hover:scale-110
+                ${value === color
+                  ? 'ring-2 ring-offset-1 ring-blue-500'
+                  : ''}
+              `}
+              style={{ backgroundColor: color }}
+            />
+          ))}
+        </div>
+        {/* CUSTOM COLOR INPUT */}
+        <input
+          type="color"
+          value={value || '#3B82F6'}
+          onChange={e => onChange(e.target.value)}
+          className="w-7 h-7 rounded cursor-pointer
+                     border border-gray-200"
+        />
+      </div>
+    </div>
+  );
+};
+
+const NumberField = ({ label, value, onChange,
+                       min, max, step = 1 }) => (
+  <div className="mb-3">
+    <label className="text-[10px] font-semibold
+                      text-gray-500 uppercase
+                      tracking-wide block mb-1">
+      {label}
+    </label>
+    <div className="flex items-center gap-2">
+      <input
+        type="range"
+        value={value || 0}
+        min={min || 0}
+        max={max || 100}
+        step={step}
+        onChange={e =>
+          onChange(parseFloat(e.target.value))}
+        className="flex-1"
+      />
+      <span className="text-xs font-medium
+                       text-gray-600 w-8 text-right">
+        {value}
+      </span>
+    </div>
+  </div>
+);
+
+const ThresholdField = ({ label, value, onChange }) => {
+  const thresholds = value || {
+    warning: 70, critical: 90
+  };
+  return (
+    <div className="mb-3">
+      <label className="text-[10px] font-semibold
+                        text-gray-500 uppercase
+                        tracking-wide block mb-1">
+        {label}
+      </label>
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] text-amber-600
+                           w-14">Warning</span>
+          <input
+            type="number"
+            value={thresholds.warning}
+            onChange={e => onChange({
+              ...thresholds,
+              warning: parseInt(e.target.value)
+            })}
+            className="flex-1 text-xs border rounded-lg
+                       px-2 py-1 outline-none
+                       focus:border-blue-400"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] text-red-600
+                           w-14">Critical</span>
+          <input
+            type="number"
+            value={thresholds.critical}
+            onChange={e => onChange({
+              ...thresholds,
+              critical: parseInt(e.target.value)
+            })}
+            className="flex-1 text-xs border rounded-lg
+                       px-2 py-1 outline-none
+                       focus:border-blue-400"
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ── SECTION DIVIDER ───────────────────────────────────
+const Section = ({ title, children,
+                   defaultOpen = true }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="border-b border-gray-100 pb-3 mb-1">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center justify-between
+                   w-full py-2"
+      >
+        <span className="text-[11px] font-bold
+                         text-gray-600 uppercase
+                         tracking-wide">
+          {title}
+        </span>
+        <ChevronDown size={12}
+          className={`text-gray-400 transition-transform
+                      ${open ? 'rotate-180' : ''}`}/>
+      </button>
+      {open && <div>{children}</div>}
+    </div>
+  );
+};
+
+// ── MAIN CONFIG PANEL ─────────────────────────────────
+const ConfigPanel = ({
+  widget,             // selected DashboardWidget
+  widgetLibraryItem,  // from WidgetLibrary
+  onConfigChange,     // (widgetId, newConfig) => void
+  onClose,            // () => void
+  onAiEnhance,        // () => ask AI to improve this widget
+  livePreviewData     // current data for preview
+}) => {
+  const [config, setConfig] = useState(
+    widget?.config || {}
+  );
+  const [aiLoading, setAiLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState('display');
+  // tabs: display | data | alerts | advanced
+
+  // Sync config when widget changes
+  useEffect(() => {
+    setConfig(widget?.config || {});
+  }, [widget?.id]);
+
+  // Debounced live update
+  useEffect(() => {
+    if (!widget) return;
+    const timer = setTimeout(() => {
+      onConfigChange(widget.id, config);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [config]);
+
+  const updateConfig = useCallback((key, value) => {
+    setConfig(prev => ({ ...prev, [key]: value }));
+  }, []);
+
+  const handleAiEnhance = async () => {
+    setAiLoading(true);
+    try {
+      await onAiEnhance(widget.id, config);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  if (!widget) {
+    return (
+      <div className="
+        w-72 flex-shrink-0 bg-gray-50
+        border-l border-gray-200
+        flex items-center justify-center
+        text-center p-8
+      ">
+        <div>
+          <div className="text-3xl mb-3">👆</div>
+          <p className="text-xs text-gray-400">
+            Click any widget on the canvas to
+            configure it
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const category = widgetLibraryItem?.widget_category
+                   || '';
+  const isChart = category.startsWith('chart');
+  const isKpi = category.includes('kpi')
+                || category === 'scorecard_grid';
+  const isAlert = category.includes('alert');
+  const isAi = category.includes('ai')
+               || category === 'nl_query_box'
+               || category === 'anomaly_feed';
+  const isGauge = category === 'chart_gauge';
+
+  return (
+    <div className="
+      w-72 flex-shrink-0 h-full
+      flex flex-col bg-white
+      border-l border-gray-200
+      overflow-hidden
+    ">
+      {/* PANEL HEADER */}
+      <div className="
+        px-4 py-3 border-b border-gray-100
+        flex items-center justify-between
+        flex-shrink-0 bg-gray-50
+      ">
+        <div className="flex items-center gap-2">
+          <span className="text-lg">
+            {getWidgetIcon(category)}
+          </span>
+          <div>
+            <p className="text-xs font-bold
+                          text-gray-700 leading-tight">
+              Widget Config
+            </p>
+            <p className="text-[10px] text-gray-400">
+              {widgetLibraryItem?.widget_name}
+            </p>
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          className="text-gray-400 hover:text-gray-600
+                     p-1 rounded"
+        >
+          <X size={14}/>
+        </button>
+      </div>
+
+      {/* AI ENHANCE BUTTON */}
+      <div className="px-4 py-2 flex-shrink-0
+                      border-b border-gray-100">
+        <button
+          onClick={handleAiEnhance}
+          disabled={aiLoading}
+          className="
+            w-full flex items-center justify-center
+            gap-2 bg-purple-50 hover:bg-purple-100
+            text-purple-700 text-xs font-medium
+            py-1.5 rounded-lg transition-colors
+            disabled:opacity-50
+          "
+        >
+          <Sparkles size={11}
+            className={aiLoading
+              ? 'animate-spin' : ''}/>
+          {aiLoading
+            ? 'AI thinking...'
+            : 'AI: Enhance this widget'}
+        </button>
+      </div>
+
+      {/* TABS */}
+      <div className="flex border-b border-gray-100
+                      flex-shrink-0">
+        {['display', 'data', 'alerts', 'advanced']
+          .map(tab => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className={`
+              flex-1 text-[10px] font-medium py-2
+              capitalize transition-colors
+              ${activeTab === tab
+                ? 'text-blue-600 border-b-2'
+                  + ' border-blue-600 -mb-px'
+                : 'text-gray-400 hover:text-gray-600'}
+            `}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
+
+      {/* SCROLLABLE CONFIG CONTENT */}
+      <div className="flex-1 overflow-y-auto p-4">
+
+        {/* ── DISPLAY TAB ────────────────────── */}
+        {activeTab === 'display' && (
+          <>
+            <Section title="Labels">
+              <TextField
+                label="Title"
+                value={config.title}
+                onChange={v => updateConfig('title', v)}
+                placeholder={
+                  widgetLibraryItem?.widget_name
+                }
+              />
+              <TextField
+                label="Subtitle"
+                value={config.subtitle}
+                onChange={v =>
+                  updateConfig('subtitle', v)}
+                placeholder="Optional subtitle"
+              />
+            </Section>
+
+            <Section title="Appearance">
+              <ColorField
+                label="Primary Color"
+                value={config.color}
+                onChange={v => updateConfig('color', v)}
+              />
+              <SelectField
+                label="Color Scheme"
+                value={config.color_scheme}
+                onChange={v =>
+                  updateConfig('color_scheme', v)}
+                options={[
+                  { value: 'blue', label: '🔵 Blue' },
+                  { value: 'green', label: '🟢 Green' },
+                  { value: 'red', label: '🔴 Red' },
+                  { value: 'orange',
+                    label: '🟠 Orange' },
+                  { value: 'purple',
+                    label: '🟣 Purple' },
+                  { value: 'teal', label: '🩵 Teal' },
+                ]}
+              />
+              {isChart && (
+                <ToggleField
+                  label="Multi-color bars"
+                  value={config.multi_color}
+                  onChange={v =>
+                    updateConfig('multi_color', v)}
+                />
+              )}
+              {isChart && (
+                <ToggleField
+                  label="Show Legend"
+                  value={config.show_legend}
+                  onChange={v =>
+                    updateConfig('show_legend', v)}
+                />
+              )}
+              {isChart && (
+                <ToggleField
+                  label="Show Average Line"
+                  value={config.show_average}
+                  onChange={v =>
+                    updateConfig('show_average', v)}
+                />
+              )}
+            </Section>
+
+            {isKpi && (
+              <Section title="Number Format">
+                <SelectField
+                  label="Prefix"
+                  value={config.prefix}
+                  onChange={v =>
+                    updateConfig('prefix', v)}
+                  options={[
+                    { value: '', label: 'None' },
+                    { value: '₹', label: '₹ Rupee' },
+                    { value: '#', label: '# Hash' },
+                  ]}
+                />
+                <TextField
+                  label="Suffix"
+                  value={config.suffix}
+                  onChange={v =>
+                    updateConfig('suffix', v)}
+                  placeholder="e.g. %, days, min"
+                />
+                <NumberField
+                  label="Decimal places"
+                  value={config.decimal_places || 0}
+                  onChange={v =>
+                    updateConfig('decimal_places', v)}
+                  min={0} max={4}
+                />
+                <SelectField
+                  label="Icon"
+                  value={config.icon}
+                  onChange={v =>
+                    updateConfig('icon', v)}
+                  options={[
+                    { value: '', label: 'None' },
+                    { value: 'rupee',
+                      label: '💰 Rupee' },
+                    { value: 'users',
+                      label: '👥 Users' },
+                    { value: 'bed', label: '🛏 Bed' },
+                    { value: 'flask',
+                      label: '🧪 Flask' },
+                    { value: 'pill',
+                      label: '💊 Pill' },
+                    { value: 'heart',
+                      label: '❤️ Heart' },
+                    { value: 'chart',
+                      label: '📊 Chart' },
+                  ]}
+                />
+              </Section>
+            )}
+
+            {isGauge && (
+              <Section title="Gauge Thresholds">
+                <ThresholdField
+                  label="Alert Thresholds (%)"
+                  value={config.thresholds}
+                  onChange={v =>
+                    updateConfig('thresholds', v)}
+                />
+              </Section>
+            )}
+          </>
+        )}
+
+        {/* ── DATA TAB ───────────────────────── */}
+        {activeTab === 'data' && (
+          <>
+            <Section title="Date Range">
+              <SelectField
+                label="Default Date Range"
+                value={config.date_range}
+                onChange={v =>
+                  updateConfig('date_range', v)}
+                options={[
+                  { value: 'today', label: 'Today' },
+                  { value: 'yesterday',
+                    label: 'Yesterday' },
+                  { value: 'last_7_days',
+                    label: 'Last 7 Days' },
+                  { value: 'last_30_days',
+                    label: 'Last 30 Days' },
+                  { value: 'this_month',
+                    label: 'This Month' },
+                  { value: 'last_month',
+                    label: 'Last Month' },
+                  { value: 'this_fy',
+                    label: 'This Financial Year' },
+                ]}
+              />
+            </Section>
+
+            <Section title="Filters">
+              <SelectField
+                label="Department"
+                value={config.department_filter}
+                onChange={v =>
+                  updateConfig('department_filter', v)}
+                options={[
+                  { value: 'all', label: 'All Departments' },
+                  { value: 'opd', label: 'OPD' },
+                  { value: 'ipd', label: 'IPD' },
+                  { value: 'lab', label: 'Laboratory' },
+                  { value: 'pharmacy',
+                    label: 'Pharmacy' },
+                  { value: 'radiology',
+                    label: 'Radiology' },
+                ]}
+              />
+              <NumberField
+                label="Max rows / items"
+                value={config.data_limit || 10}
+                onChange={v =>
+                  updateConfig('data_limit', v)}
+                min={3} max={50}
+              />
+              <SelectField
+                label="Sort Order"
+                value={config.sort_by || 'desc'}
+                onChange={v =>
+                  updateConfig('sort_by', v)}
+                options={[
+                  { value: 'desc',
+                    label: 'Highest first' },
+                  { value: 'asc',
+                    label: 'Lowest first' },
+                  { value: 'date_desc',
+                    label: 'Newest first' },
+                  { value: 'date_asc',
+                    label: 'Oldest first' },
+                ]}
+              />
+            </Section>
+
+            <Section title="Refresh">
+              <SelectField
+                label="Auto-refresh interval"
+                value={String(
+                  config.refresh_interval || 60
+                )}
+                onChange={v =>
+                  updateConfig('refresh_interval',
+                    parseInt(v))}
+                options={[
+                  { value: '0',
+                    label: 'Manual only' },
+                  { value: '15',
+                    label: 'Every 15 seconds' },
+                  { value: '60',
+                    label: 'Every 1 minute' },
+                  { value: '300',
+                    label: 'Every 5 minutes' },
+                  { value: '900',
+                    label: 'Every 15 minutes' },
+                ]}
+              />
+            </Section>
+          </>
+        )}
+
+        {/* ── ALERTS TAB ─────────────────────── */}
+        {activeTab === 'alerts' && (
+          <>
+            <Section title="Alert Rules">
+              <ToggleField
+                label="Enable alerts"
+                value={widget.alert_enabled}
+                onChange={v =>
+                  onConfigChange(widget.id, config,
+                    { alert_enabled: v })}
+              />
+              {widget.alert_enabled && (
+                <>
+                  <p className="text-[10px] text-gray-500
+                                mb-2">
+                    Alert when value is:
+                  </p>
+                  {(widget.alert_conditions || [])
+                    .map((cond, i) => (
+                    <div key={i}
+                      className="flex items-center
+                                 gap-2 mb-2">
+                      <SelectField
+                        label=""
+                        value={cond.operator}
+                        onChange={v => {
+                          const conditions =
+                            [...(widget.alert_conditions
+                                 || [])];
+                          conditions[i] = {
+                            ...conditions[i],
+                            operator: v
+                          };
+                          onConfigChange(widget.id,
+                            config,
+                            { alert_conditions:
+                                conditions });
+                        }}
+                        options={[
+                          { value: '>', label: '>' },
+                          { value: '<', label: '<' },
+                          { value: '>=', label: '>=' },
+                          { value: '<=', label: '<=' },
+                        ]}
+                      />
+                      <input
+                        type="number"
+                        value={cond.threshold}
+                        onChange={e => {
+                          const conditions =
+                            [...(widget.alert_conditions
+                                 || [])];
+                          conditions[i] = {
+                            ...conditions[i],
+                            threshold: parseFloat(
+                              e.target.value
+                            )
+                          };
+                          onConfigChange(widget.id,
+                            config,
+                            { alert_conditions:
+                                conditions });
+                        }}
+                        className="flex-1 text-xs border
+                                   rounded-lg px-2 py-1
+                                   outline-none
+                                   focus:border-blue-400"
+                        placeholder="Value"
+                      />
+                    </div>
+                  ))}
+                </>
+              )}
+            </Section>
+
+            <Section title="Visibility Rules">
+              <SelectField
+                label="Show this widget only:"
+                value={
+                  widget.visibility_condition?.type
+                  || 'always'
+                }
+                onChange={v => {
+                  const cond = v === 'always'
+                    ? null
+                    : { type: v };
+                  onConfigChange(widget.id, config,
+                    { visibility_condition: cond });
+                }}
+                options={[
+                  { value: 'always',
+                    label: 'Always' },
+                  { value: 'time',
+                    label: 'During hours only' },
+                  { value: 'day_of_week',
+                    label: 'On specific days' },
+                  { value: 'metric_threshold',
+                    label: 'When value meets condition'},
+                ]}
+              />
+            </Section>
+          </>
+        )}
+
+        {/* ── ADVANCED TAB ───────────────────── */}
+        {activeTab === 'advanced' && (
+          <>
+            <Section title="Drill-down">
+              <ToggleField
+                label="Enable drill-down"
+                description="Click widget to navigate"
+                value={widget.drill_down_enabled}
+                onChange={v =>
+                  onConfigChange(widget.id, config,
+                    { drill_down_enabled: v })}
+              />
+              {widget.drill_down_enabled && (
+                <TextField
+                  label="Target Route"
+                  value={widget.drill_down_target}
+                  onChange={v =>
+                    onConfigChange(widget.id, config,
+                      { drill_down_target: v })}
+                  placeholder="/finance/billing"
+                />
+              )}
+            </Section>
+
+            <Section title="Font & Size">
+              <NumberField
+                label="Title font size (px)"
+                value={
+                  config.custom_title_font_size || 12
+                }
+                onChange={v =>
+                  updateConfig(
+                    'custom_title_font_size', v)}
+                min={9} max={20}
+              />
+            </Section>
+
+            <Section title="Custom CSS">
+              <textarea
+                value={config.custom_class || ''}
+                onChange={e =>
+                  updateConfig('custom_class',
+                    e.target.value)}
+                placeholder="Extra Tailwind classes"
+                className="
+                  w-full text-[11px] font-mono
+                  border border-gray-200 rounded-lg
+                  px-2 py-1.5 outline-none
+                  focus:border-blue-400
+                  resize-none h-16
+                "
+              />
+            </Section>
+          </>
+        )}
+      </div>
+
+      {/* PANEL FOOTER */}
+      <div className="
+        px-4 py-3 border-t border-gray-100
+        flex items-center gap-2 flex-shrink-0
+        bg-gray-50
+      ">
+        <button
+          onClick={() => {
+            setConfig(
+              widgetLibraryItem?.default_config || {}
+            );
+          }}
+          className="
+            flex-1 text-xs text-gray-500
+            hover:text-gray-700 border border-gray-200
+            rounded-lg py-1.5 transition-colors
+          "
+        >
+          Reset defaults
+        </button>
+        <button
+          onClick={onClose}
+          className="
+            flex-1 text-xs text-white
+            bg-blue-600 hover:bg-blue-700
+            rounded-lg py-1.5 transition-colors
+          "
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// Re-use from WidgetPalette:
+function getWidgetIcon(category) {
+  const icons = {
+    kpi_card: '🔢', chart_bar: '📊',
+    chart_line: '📈', chart_gauge: '🕐',
+    chart_pie: '🥧', alert_table: '⚠️',
+    ai_narrative: '✨', nl_query_box: '💬',
+    data_table: '📋', anomaly_feed: '🧠',
+  };
+  return icons[category] || '📦';
+}
+
+export default ConfigPanel;
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: DESIGNER TOOLBAR + UNDO/REDO
+════════════════════════════════════════════════════════════════
+
+File: .../designer/DesignerToolbar.jsx
+
+```jsx
+import React, { useState } from 'react';
+import {
+  Save, Eye, Grid, Undo2, Redo2,
+  Sparkles, Monitor, Tablet, Smartphone,
+  Palette, Clock, GitBranch, Upload,
+  ChevronDown, Check
+} from 'lucide-react';
+
+const DesignerToolbar = ({
+  dashboard,
+  isDirty,           // unsaved changes exist
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onSave,
+  onPublish,
+  onPreview,
+  onToggleGrid,
+  showGrid,
+  onThemeChange,
+  onBreakpointChange,
+  breakpoint,        // 'desktop'|'tablet'|'mobile'
+  onVersionHistory,
+  onAiGenerate,
+  isSaving,
+  lastSaved
+}) => {
+
+  const [showThemes, setShowThemes] = useState(false);
+
+  const THEMES = [
+    { key: 'light', label: 'Light',
+      bg: 'bg-gray-100', preview: '#F8FAFC' },
+    { key: 'dark', label: 'Dark',
+      bg: 'bg-gray-800', preview: '#111827' },
+    { key: 'hospital_blue', label: 'Hospital Blue',
+      bg: 'bg-blue-100', preview: '#EFF6FF' },
+    { key: 'minimal', label: 'Minimal',
+      bg: 'bg-white', preview: '#FFFFFF' },
+    { key: 'high_contrast', label: 'High Contrast',
+      bg: 'bg-black', preview: '#000000' },
+  ];
+
+  return (
+    <div className="
+      flex items-center gap-2
+      px-4 py-2.5
+      bg-white border-b border-gray-200
+      flex-shrink-0
+    ">
+      {/* DASHBOARD NAME */}
+      <div className="flex items-center gap-2
+                      flex-1 min-w-0">
+        <span className="text-sm font-bold
+                         text-gray-800 truncate">
+          {dashboard?.dashboard_name || 'New Dashboard'}
+        </span>
+        {isDirty && (
+          <span className="text-[10px] text-amber-600
+                           bg-amber-50 px-1.5 py-0.5
+                           rounded-full flex-shrink-0">
+            Unsaved
+          </span>
+        )}
+        {dashboard?.status === 'published' && (
+          <span className="text-[10px] text-green-600
+                           bg-green-50 px-1.5 py-0.5
+                           rounded-full flex-shrink-0">
+            Published
+          </span>
+        )}
+        {lastSaved && !isDirty && (
+          <span className="text-[10px] text-gray-400
+                           flex-shrink-0">
+            Saved {lastSaved}
+          </span>
+        )}
+      </div>
+
+      {/* UNDO / REDO */}
+      <div className="flex items-center gap-0.5
+                      border-r border-gray-200 pr-2">
+        <button
+          onClick={onUndo}
+          disabled={!canUndo}
+          className="
+            p-1.5 rounded-lg text-gray-500
+            hover:bg-gray-100 disabled:opacity-30
+            transition-colors
+          "
+          title="Undo (Ctrl+Z)"
+        >
+          <Undo2 size={14}/>
+        </button>
+        <button
+          onClick={onRedo}
+          disabled={!canRedo}
+          className="
+            p-1.5 rounded-lg text-gray-500
+            hover:bg-gray-100 disabled:opacity-30
+            transition-colors
+          "
+          title="Redo (Ctrl+Y)"
+        >
+          <Redo2 size={14}/>
+        </button>
+      </div>
+
+      {/* BREAKPOINT PREVIEW */}
+      <div className="flex items-center gap-0.5
+                      border-r border-gray-200 pr-2">
+        {[
+          { key: 'desktop', icon: Monitor,
+            title: 'Desktop (1200px)' },
+          { key: 'tablet', icon: Tablet,
+            title: 'Tablet (768px)' },
+          { key: 'mobile', icon: Smartphone,
+            title: 'Mobile (375px)' },
+        ].map(({ key, icon: Icon, title }) => (
+          <button
+            key={key}
+            onClick={() => onBreakpointChange(key)}
+            title={title}
+            className={`
+              p-1.5 rounded-lg transition-colors
+              ${breakpoint === key
+                ? 'bg-blue-100 text-blue-600'
+                : 'text-gray-400 hover:bg-gray-100'}
+            `}
+          >
+            <Icon size={14}/>
+          </button>
+        ))}
+      </div>
+
+      {/* GRID TOGGLE */}
+      <button
+        onClick={onToggleGrid}
+        title="Toggle grid overlay"
+        className={`
+          p-1.5 rounded-lg transition-colors
+          border-r border-gray-200 mr-2
+          ${showGrid
+            ? 'bg-blue-100 text-blue-600'
+            : 'text-gray-400 hover:bg-gray-100'}
+        `}
+      >
+        <Grid size={14}/>
+      </button>
+
+      {/* THEME SELECTOR */}
+      <div className="relative border-r
+                      border-gray-200 pr-2">
+        <button
+          onClick={() => setShowThemes(!showThemes)}
+          className="
+            flex items-center gap-1.5
+            p-1.5 rounded-lg text-gray-500
+            hover:bg-gray-100 transition-colors
+          "
+          title="Change theme"
+        >
+          <Palette size={14}/>
+          <ChevronDown size={10}/>
+        </button>
+
+        {showThemes && (
+          <div className="
+            absolute top-full left-0 mt-1
+            bg-white rounded-xl shadow-xl
+            border border-gray-200 p-2
+            z-50 w-44
+          ">
+            {THEMES.map(theme => (
+              <button
+                key={theme.key}
+                onClick={() => {
+                  onThemeChange(theme.key);
+                  setShowThemes(false);
+                }}
+                className="
+                  w-full flex items-center gap-2
+                  px-2 py-1.5 rounded-lg
+                  hover:bg-gray-50 text-left
+                  transition-colors
+                "
+              >
+                <span
+                  className="w-4 h-4 rounded-full
+                             border border-gray-200"
+                  style={{ background: theme.preview }}
+                />
+                <span className="text-xs text-gray-700">
+                  {theme.label}
+                </span>
+                {dashboard?.theme === theme.key && (
+                  <Check size={10}
+                    className="text-blue-600 ml-auto"/>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* VERSION HISTORY */}
+      <button
+        onClick={onVersionHistory}
+        title="Version history"
+        className="
+          p-1.5 rounded-lg text-gray-500
+          hover:bg-gray-100 transition-colors
+        "
+      >
+        <GitBranch size={14}/>
+      </button>
+
+      {/* AI GENERATE */}
+      <button
+        onClick={onAiGenerate}
+        className="
+          flex items-center gap-1.5 px-3 py-1.5
+          bg-purple-50 hover:bg-purple-100
+          text-purple-700 text-xs font-medium
+          rounded-lg transition-colors
+        "
+        title="AI: Improve layout"
+      >
+        <Sparkles size={12}/>
+        AI Improve
+      </button>
+
+      {/* PREVIEW */}
+      <button
+        onClick={onPreview}
+        className="
+          flex items-center gap-1.5 px-3 py-1.5
+          bg-gray-100 hover:bg-gray-200
+          text-gray-700 text-xs font-medium
+          rounded-lg transition-colors
+        "
+      >
+        <Eye size={12}/>
+        Preview
+      </button>
+
+      {/* SAVE */}
+      <button
+        onClick={onSave}
+        disabled={isSaving || !isDirty}
+        className="
+          flex items-center gap-1.5 px-3 py-1.5
+          bg-gray-800 hover:bg-gray-900
+          text-white text-xs font-medium
+          rounded-lg transition-colors
+          disabled:opacity-50
+        "
+      >
+        <Save size={12}
+          className={isSaving
+            ? 'animate-pulse' : ''}/>
+        {isSaving ? 'Saving...' : 'Save'}
+      </button>
+
+      {/* PUBLISH */}
+      <button
+        onClick={onPublish}
+        className="
+          flex items-center gap-1.5 px-3 py-1.5
+          bg-blue-600 hover:bg-blue-700
+          text-white text-xs font-medium
+          rounded-lg transition-colors
+        "
+      >
+        <Upload size={12}/>
+        Publish
+      </button>
+    </div>
+  );
+};
+
+export default DesignerToolbar;
+```
+
+════════════════════════════════════════════════════════════════
+## PART E: UNDO/REDO MANAGER
+════════════════════════════════════════════════════════════════
+
+File: .../designer/UndoRedoManager.js
+
+```javascript
+// Custom undo/redo stack for layout history
+// Stores full layout snapshots (not diffs)
+// Max 30 history states to prevent memory bloat
+
+class UndoRedoManager {
+  constructor(maxHistory = 30) {
+    this.past = [];
+    this.present = null;
+    this.future = [];
+    this.maxHistory = maxHistory;
+  }
+
+  // Push new state
+  push(state) {
+    if (this.present !== null) {
+      this.past.push(this.present);
+      // Trim history
+      if (this.past.length > this.maxHistory) {
+        this.past.shift();
+      }
+    }
+    this.present = JSON.parse(JSON.stringify(state));
+    this.future = []; // clear future on new action
+  }
+
+  // Undo: go back one step
+  undo() {
+    if (this.past.length === 0) return this.present;
+    const prev = this.past.pop();
+    this.future.unshift(this.present);
+    this.present = prev;
+    return this.present;
+  }
+
+  // Redo: go forward one step
+  redo() {
+    if (this.future.length === 0) return this.present;
+    const next = this.future.shift();
+    this.past.push(this.present);
+    this.present = next;
+    return this.present;
+  }
+
+  canUndo() { return this.past.length > 0; }
+  canRedo() { return this.future.length > 0; }
+
+  // Set initial state (no history)
+  init(state) {
+    this.present = JSON.parse(JSON.stringify(state));
+    this.past = [];
+    this.future = [];
+  }
+}
+
+export default UndoRedoManager;
+```
+
+════════════════════════════════════════════════════════════════
+## PART F: PERSONALISE MODE (User-facing)
+════════════════════════════════════════════════════════════════
+
+File: .../personalisation/PersonaliseMode.jsx
+
+When can_personalise = true for user's assignment,
+this mode activates inside DashboardRenderer.
+User can: move, resize, hide widgets.
+Changes save to UserDashboardPersonalisation.
+
+```jsx
+import React, { useState, useEffect,
+                  useCallback } from 'react';
+import GridLayout from 'react-grid-layout';
+import WidgetRenderer from '../WidgetRenderer';
+import PersonaliseToolbar from './PersonaliseToolbar';
+import axios from 'axios';
+
+const PersonaliseMode = ({
+  dashboard,
+  widgets,
+  personalisation,    // UserDashboardPersonalisation
+  widgetData,
+  onExitPersonalise,
+  containerWidth
+}) => {
+  const [layout, setLayout] = useState([]);
+  const [hiddenIds, setHiddenIds] = useState(
+    new Set(personalisation?.hidden_widget_ids || [])
+  );
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Build initial layout from:
+  // 1. personalisation overrides (if any)
+  // 2. fall back to dashboard defaults
+  useEffect(() => {
+    const overrides =
+      personalisation?.layout_overrides || {};
+    const initialLayout = widgets.map(w => {
+      const override = overrides[w.id];
+      return {
+        i: String(w.id),
+        x: override?.x ?? w.grid_x,
+        y: override?.y ?? w.grid_y,
+        w: override?.w ?? w.grid_w,
+        h: override?.h ?? w.grid_h,
+        minW: 2, minH: 1
+      };
+    });
+    setLayout(initialLayout);
+  }, [widgets, personalisation]);
+
+  const handleLayoutChange = useCallback((newLayout) => {
+    setLayout(newLayout);
+    setIsDirty(true);
+  }, []);
+
+  const toggleHide = (widgetId) => {
+    setHiddenIds(prev => {
+      const next = new Set(prev);
+      if (next.has(widgetId)) next.delete(widgetId);
+      else next.add(widgetId);
+      return next;
+    });
+    setIsDirty(true);
+  };
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    try {
+      // Build layout_overrides from changes
+      const overrides = {};
+      layout.forEach(item => {
+        const wid = parseInt(item.i);
+        const original = widgets.find(
+          w => w.id === wid
+        );
+        // Only save if different from default
+        if (original && (
+          item.x !== original.grid_x ||
+          item.y !== original.grid_y ||
+          item.w !== original.grid_w ||
+          item.h !== original.grid_h
+        )) {
+          overrides[wid] = {
+            x: item.x, y: item.y,
+            w: item.w, h: item.h
+          };
+        }
+      });
+
+      await axios.post(
+        `/api/dashboards/${dashboard.id}/my-layout`,
+        {
+          layout_overrides: overrides,
+          hidden_widget_ids: [...hiddenIds]
+        }
+      );
+      setIsDirty(false);
+    } catch (e) {
+      console.error('Save personalisation failed', e);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleReset = async () => {
+    await axios.post(
+      `/api/dashboards/${dashboard.id}/my-layout`,
+      { layout_overrides: {}, hidden_widget_ids: [] }
+    );
+    setHiddenIds(new Set());
+    setIsDirty(false);
+    window.location.reload();
+  };
+
+  const visibleWidgets = widgets.filter(
+    w => !hiddenIds.has(w.id)
+  );
+  const visibleLayout = layout.filter(
+    item => !hiddenIds.has(parseInt(item.i))
+  );
+
+  return (
+    <div className="relative">
+      {/* PERSONALISE TOOLBAR */}
+      <PersonaliseToolbar
+        isDirty={isDirty}
+        isSaving={isSaving}
+        onSave={handleSave}
+        onReset={handleReset}
+        onExit={onExitPersonalise}
+        hiddenCount={hiddenIds.size}
+      />
+
+      {/* PERSONALISE BANNER */}
+      <div className="
+        mx-4 mb-3 px-4 py-2
+        bg-amber-50 border border-amber-200
+        rounded-xl flex items-center
+        justify-between text-xs text-amber-700
+      ">
+        <span>
+          ✏️ <strong>Personalise Mode</strong> —
+          drag to rearrange, click 👁 to hide widgets.
+          Changes are saved only for you.
+        </span>
+      </div>
+
+      {/* PERSONALISE GRID */}
+      <GridLayout
+        layout={visibleLayout}
+        cols={12}
+        rowHeight={80}
+        width={containerWidth || 1200}
+        margin={}
+        onLayoutChange={handleLayoutChange}
+        isDraggable={true}
+        isResizable={true}
+        compactType="vertical"
+        draggableHandle=".drag-handle-personalise"
+      >
+        {visibleWidgets.map(widget => (
+          <div key={String(widget.id)}
+               className="group relative">
+            {/* DRAG HANDLE */}
+            <div className="
+              drag-handle-personalise
+              absolute top-0 left-0 right-0 h-8
+              z-10 cursor-grab
+            "/>
+
+            {/* HIDE BUTTON */}
+            <button
+              onClick={() => toggleHide(widget.id)}
+              className="
+                absolute top-1 right-1 z-20
+                opacity-0 group-hover:opacity-100
+                bg-white/90 rounded-full p-1
+                shadow text-gray-400
+                hover:text-red-500
+                transition-all
+              "
+              title="Hide this widget"
+            >
+              <span className="text-xs">👁</span>
+            </button>
+
+            {/* WIDGET */}
+            <div className="pointer-events-none
+                            select-none w-full h-full">
+              <WidgetRenderer
+                widget={widget}
+                data={widgetData?.[widget.id]}
+                isLoading={!widgetData?.[widget.id]}
+                error={widgetData?.[widget.id]?.error}
+              />
+            </div>
+          </div>
+        ))}
+      </GridLayout>
+
+      {/* HIDDEN WIDGETS TRAY */}
+      {hiddenIds.size > 0 && (
+        <div className="mx-4 mt-4 p-3
+                        bg-gray-100 rounded-xl">
+          <p className="text-[11px] text-gray-500 mb-2">
+            Hidden widgets (click to restore):
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {[...hiddenIds].map(id => {
+              const w = widgets.find(x => x.id === id);
+              if (!w) return null;
+              return (
+                <button
+                  key={id}
+                  onClick={() => toggleHide(id)}
+                  className="text-[10px] bg-white
+                             border border-gray-200
+                             px-2 py-1 rounded-lg
+                             hover:border-blue-400
+                             text-gray-600
+                             transition-colors"
+                >
+                  + {w.config?.title
+                     || w.widget_key}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default PersonaliseMode;
+```
+
+─────────────────────────────────────────────────────────────
+PersonaliseToolbar.jsx
+─────────────────────────────────────────────────────────────
+
+File: .../personalisation/PersonaliseToolbar.jsx
+
+```jsx
+import React from 'react';
+import { Save, RotateCcw, X,
+         EyeOff } from 'lucide-react';
+
+const PersonaliseToolbar = ({
+  isDirty, isSaving, onSave,
+  onReset, onExit, hiddenCount
+}) => (
+  <div className="
+    flex items-center gap-3 px-4 py-2.5
+    bg-amber-50 border-b border-amber-200
+    mb-3
+  ">
+    <span className="text-xs font-bold
+                     text-amber-700 flex-1">
+      ✏️ Personalise Mode
+    </span>
+    {hiddenCount > 0 && (
+      <span className="flex items-center gap-1
+                       text-[11px] text-purple-600">
+        <EyeOff size={11}/>
+        {hiddenCount} hidden
+      </span>
+    )}
+    <button
+      onClick={onReset}
+      className="flex items-center gap-1.5 px-3 py-1.5
+                 text-xs text-gray-600 bg-white
+                 border border-gray-200 rounded-lg
+                 hover:border-red-300
+                 hover:text-red-600 transition-colors"
+    >
+      <RotateCcw size={11}/>
+      Reset to default
+    </button>
+    <button
+      onClick={onSave}
+      disabled={!isDirty || isSaving}
+      className="flex items-center gap-1.5 px-3 py-1.5
+                 text-xs text-white bg-amber-500
+                 hover:bg-amber-600 rounded-lg
+                 disabled:opacity-50 transition-colors"
+    >
+      <Save size={11}
+        className={isSaving ? 'animate-pulse' : ''}/>
+      {isSaving ? 'Saving...' : 'Save my layout'}
+    </button>
+    <button
+      onClick={onExit}
+      className="flex items-center gap-1.5 px-3 py-1.5
+                 text-xs text-gray-600 bg-white
+                 border border-gray-200 rounded-lg
+                 hover:bg-gray-50 transition-colors"
+    >
+      <X size={11}/>
+      Exit personalise
+    </button>
+  </div>
+);
+
+export default PersonaliseToolbar;
+```
+
+════════════════════════════════════════════════════════════════
+## PART G: WIRE EVERYTHING INTO DashboardDesigner.jsx
+════════════════════════════════════════════════════════════════
+
+MODIFY: /client/src/components/dashboard/
+        DashboardDesigner.jsx
+
+REPLACE the existing stub with this complete version.
+This orchestrates all components built in Parts 1–3.
+
+```jsx
+import React, { useState, useEffect,
+                  useCallback, useRef } from 'react';
+import { useParams, useNavigate,
+         useBeforeUnload } from 'react-router-dom';
+import axios from 'axios';
+import DesignerCanvas from './designer/DesignerCanvas';
+import WidgetPalette from './designer/WidgetPalette';
+import ConfigPanel from './designer/ConfigPanel';
+import DesignerToolbar from './designer/DesignerToolbar';
+import UndoRedoManager from './designer/UndoRedoManager';
+import DashboardRenderer from './DashboardRenderer';
+
+const undoRedo = new UndoRedoManager(30);
+
+const DashboardDesigner = () => {
+  const { dashboardId } = useParams();
+  const navigate = useNavigate();
+
+  // ── STATE ──────────────────────────────────────
+  const [dashboard, setDashboard] = useState(null);
+  const [widgets, setWidgets] = useState([]);
+  const [widgetLibrary, setWidgetLibrary] = useState([]);
+  const [widgetData, setWidgetData] = useState({});
+  const [selectedWidgetId, setSelectedWidgetId] =
+    useState(null);
+  const [aiSuggestions, setAiSuggestions] = useState([]);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isPreview, setIsPreview] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [breakpoint, setBreakpoint] =
+    useState('desktop');
+  const [lastSaved, setLastSaved] = useState(null);
+  const [undoState, setUndoState] = useState({
+    canUndo: false, canRedo: false
+  });
+
+  const containerRef = useRef(null);
+  const [containerWidth, setContainerWidth] =
+    useState(1200);
+
+  // Breakpoint widths
+  const BREAKPOINT_WIDTHS = {
+    desktop: '100%',
+    tablet: '768px',
+    mobile: '375px'
+  };
+
+  // ── LOAD DATA ──────────────────────────────────
+  useEffect(() => {
+    const loadData = async () => {
+      const [dashRes, libRes] = await Promise.all([
+        axios.get(`/api/dashboards/${dashboardId}`),
+        axios.get('/api/dashboards/widget-library')
+      ]);
+      setDashboard(dashRes.data.dashboard);
+      setWidgets(dashRes.data.widgets);
+      setWidgetLibrary(libRes.data.widgets);
+
+      // Init undo/redo
+      undoRedo.init({
+        widgets: dashRes.data.widgets,
+        dashboard: dashRes.data.dashboard
+      });
+      setUndoState({
+        canUndo: false, canRedo: false
+      });
+    };
+    loadData();
+  }, [dashboardId]);
+
+  // ── CONTAINER RESIZE OBSERVER ──────────────────
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const ro = new ResizeObserver(entries => {
+      setContainerWidth(
+        entries.contentRect.width
+      );
+    });
+    ro.observe(containerRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  // ── FETCH WIDGET DATA (preview) ────────────────
+  useEffect(() => {
+    const fetchData = async () => {
+      if (!widgets.length) return;
+      try {
+        const res = await axios.post(
+          '/api/dashboards/data/dashboard',
+          {
+            dashboard_id: dashboardId,
+            filters: {}
+          }
+        );
+        setWidgetData(res.data.data || {});
+      } catch {}
+    };
+    fetchData();
+  }, [widgets.length]);
+
+  // ── WARN ON UNSAVED CHANGES ────────────────────
+  useBeforeUnload(
+    useCallback(e => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    }, [isDirty])
+  );
+
+  // ── AUTO-SAVE (every 30 seconds) ───────────────
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = setTimeout(() => {
+      handleSave(true); // silent save
+    }, 30000);
+    return () => clearTimeout(timer);
+  }, [isDirty, widgets]);
+
+  // ── KEYBOARD SHORTCUTS ─────────────────────────
+  useEffect(() => {
+    const handler = (e) => {
+      // Undo: Ctrl+Z
+      if (e.ctrlKey && e.key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      }
+      // Redo: Ctrl+Y or Ctrl+Shift+Z
+      if ((e.ctrlKey && e.key === 'y')
+          || (e.ctrlKey && e.shiftKey
+              && e.key === 'z')) {
+        e.preventDefault();
+        handleRedo();
+      }
+      // Save: Ctrl+S
+      if (e.ctrlKey && e.key === 's') {
+        e.preventDefault();
+        handleSave();
+      }
+      // Delete widget: Delete key
+      if (e.key === 'Delete' && selectedWidgetId) {
+        handleWidgetDelete(selectedWidgetId);
+      }
+      // Deselect: Escape
+      if (e.key === 'Escape') {
+        setSelectedWidgetId(null);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () =>
+      window.removeEventListener('keydown', handler);
+  }, [selectedWidgetId, widgets]);
+
+  // ── HANDLERS ───────────────────────────────────
+
+  const pushHistory = useCallback((newWidgets) => {
+    undoRedo.push({
+      widgets: newWidgets,
+      dashboard
+    });
+    setUndoState({
+      canUndo: undoRedo.canUndo(),
+      canRedo: undoRedo.canRedo()
+    });
+    setIsDirty(true);
+  }, [dashboard]);
+
+  const handleUndo = useCallback(() => {
+    const prev = undoRedo.undo();
+    if (prev) {
+      setWidgets(prev.widgets);
+      setUndoState({
+        canUndo: undoRedo.canUndo(),
+        canRedo: undoRedo.canRedo()
+      });
+    }
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const next = undoRedo.redo();
+    if (next) {
+      setWidgets(next.widgets);
+      setUndoState({
+        canUndo: undoRedo.canUndo(),
+        canRedo: undoRedo.canRedo()
+      });
+    }
+  }, []);
+
+  const handleLayoutChange = useCallback(
+    (updatedLayout) => {
+      const newWidgets = widgets.map(w => {
+        const updated = updatedLayout.find(
+          u => u.id === w.id
+        );
+        return updated ? {
+          ...w,
+          grid_x: updated.grid_x,
+          grid_y: updated.grid_y,
+          grid_w: updated.grid_w,
+          grid_h: updated.grid_h
+        } : w;
+      });
+      setWidgets(newWidgets);
+      pushHistory(newWidgets);
+    }, [widgets, pushHistory]);
+
+  const handleDropFromPalette = useCallback(
+    async (libraryItem, position) => {
+      try {
+        const res = await axios.post(
+          `/api/dashboards/${dashboardId}/widgets`,
+          {
+            widget_library_id: libraryItem.id,
+            widget_key: libraryItem.widget_key,
+            grid_x: position.x,
+            grid_y: position.y,
+            grid_w: position.w,
+            grid_h: position.h,
+            config: libraryItem.default_config || {}
+          }
+        );
+        const newWidget = res.data.widget;
+        const newWidgets = [...widgets, newWidget];
+        setWidgets(newWidgets);
+        setSelectedWidgetId(newWidget.id);
+        pushHistory(newWidgets);
+
+        // Fetch data for new widget
+        try {
+          const dataRes = await axios.post(
+            '/api/dashboards/data/widget',
+            { widget_key: newWidget.widget_key,
+              filters: {} }
+          );
+          setWidgetData(prev => ({
+            ...prev,
+            [newWidget.id]: dataRes.data
+          }));
+        } catch {}
+      } catch (e) {
+        console.error('Drop failed', e);
+      }
+    }, [widgets, dashboardId, pushHistory]);
+
+  const handleWidgetConfig = useCallback(
+    (widgetId) => {
+      setSelectedWidgetId(widgetId);
+    }, []);
+
+  const handleConfigChange = useCallback(
+    async (widgetId, newConfig, extraFields = {}) => {
+      const newWidgets = widgets.map(w =>
+        w.id === widgetId
+          ? { ...w, config: newConfig, ...extraFields }
+          : w
+      );
+      setWidgets(newWidgets);
+      pushHistory(newWidgets);
+
+      // Debounced API save
+      try {
+        await axios.put(
+          `/api/dashboards/${dashboardId}`
+          + `/widgets/${widgetId}`,
+          { config: newConfig, ...extraFields }
+        );
+      } catch {}
+    }, [widgets, dashboardId, pushHistory]);
+
+  const handleWidgetDelete = useCallback(
+    async (widgetId) => {
+      if (!window.confirm(
+        'Remove this widget from the dashboard?'
+      )) return;
+      await axios.delete(
+        `/api/dashboards/${dashboardId}`
+        + `/widgets/${widgetId}`
+      );
+      const newWidgets = widgets.filter(
+        w => w.id !== widgetId
+      );
+      setWidgets(newWidgets);
+      setSelectedWidgetId(null);
+      pushHistory(newWidgets);
+    }, [widgets, dashboardId, pushHistory]);
+
+  const handleWidgetDuplicate = useCallback(
+    async (widgetId) => {
+      const original = widgets.find(
+        w => w.id === widgetId
+      );
+      if (!original) return;
+      const res = await axios.post(
+        `/api/dashboards/${dashboardId}/widgets`,
+        {
+          widget_library_id:
+            original.widget_library_id,
+          widget_key: original.widget_key,
+          grid_x: original.grid_x + original.grid_w,
+          grid_y: original.grid_y,
+          grid_w: original.grid_w,
+          grid_h: original.grid_h,
+          config: { ...original.config,
+            title: (original.config?.title || '')
+                    + ' (copy)' }
+        }
+      );
+      const newWidgets = [
+        ...widgets, res.data.widget
+      ];
+      setWidgets(newWidgets);
+      pushHistory(newWidgets);
+    }, [widgets, dashboardId, pushHistory]);
+
+  const handleWidgetHide = useCallback(
+    async (widgetId) => {
+      await axios.put(
+        `/api/dashboards/${dashboardId}`
+        + `/widgets/${widgetId}`,
+        { is_visible: false }
+      );
+      const newWidgets = widgets.map(w =>
+        w.id === widgetId
+          ? { ...w, is_visible: false } : w
+      );
+      setWidgets(newWidgets);
+      pushHistory(newWidgets);
+    }, [widgets, dashboardId, pushHistory]);
+
+  const handleWidgetLock = useCallback(
+    (widgetId) => {
+      // Handled locally in DesignerCanvas
+      // (lock = static: true in react-grid-layout)
+    }, []);
+
+  const handleSave = useCallback(
+    async (silent = false) => {
+      setIsSaving(true);
+      try {
+        // Save layout
+        await axios.post(
+          `/api/dashboards/${dashboardId}/layout`,
+          {
+            widgets: widgets.map(w => ({
+              id: w.id,
+              grid_x: w.grid_x,
+              grid_y: w.grid_y,
+              grid_w: w.grid_w,
+              grid_h: w.grid_h
+            }))
+          }
+        );
+        setIsDirty(false);
+        setLastSaved(
+          new Date().toLocaleTimeString('en-IN', {
+            hour: '2-digit', minute: '2-digit'
+          })
+        );
+      } catch (e) {
+        if (!silent) alert('Save failed');
+      } finally {
+        setIsSaving(false);
+      }
+    }, [widgets, dashboardId]);
+
+  const handlePublish = async () => {
+    await handleSave();
+    await axios.post(
+      `/api/dashboards/${dashboardId}/publish`
+    );
+    setDashboard(prev => ({
+      ...prev, status: 'published'
+    }));
+    alert('Dashboard published successfully!');
+  };
+
+  const handleThemeChange = async (theme) => {
+    await axios.put(
+      `/api/dashboards/${dashboardId}`,
+      { theme }
+    );
+    setDashboard(prev => ({ ...prev, theme }));
+    setIsDirty(true);
+  };
+
+  const handleAiSuggest = async () => {
+    try {
+      const res = await axios.post(
+        '/api/dashboards/ai/suggest-widgets',
+        {
+          role: dashboard?.created_for_role,
+          existing_widgets: widgets.map(
+            w => w.widget_key
+          )
+        }
+      );
+      setAiSuggestions(res.data.suggestions || []);
+    } catch {}
+  };
+
+  const handleAiEnhanceWidget = async (widgetId) => {
+    try {
+      const res = await axios.post(
+        '/api/dashboards/ai/layout-advice',
+        {
+          dashboard_id: dashboardId,
+          widget_id: widgetId
+        }
+      );
+      if (res.data.suggested_config) {
+        handleConfigChange(
+          widgetId,
+          res.data.suggested_config
+        );
+      }
+    } catch {}
+  };
+
+  // ── SELECTED WIDGET DATA ───────────────────────
+  const selectedWidget = widgets.find(
+    w => w.id === selectedWidgetId
+  );
+  const selectedLibraryItem = widgetLibrary.find(
+    w => w.widget_key === selectedWidget?.widget_key
+  );
+
+  // ── RENDER ─────────────────────────────────────
+  if (!dashboard) {
+    return (
+      <div className="flex items-center justify-center
+                      h-screen">
+        <div className="text-center">
+          <div className="text-3xl mb-3 animate-pulse">
+            📊
+          </div>
+          <p className="text-sm text-gray-500">
+            Loading designer...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // PREVIEW MODE
+  if (isPreview) {
+    return (
+      <div>
+        <div className="flex items-center gap-3
+                        px-4 py-2 bg-gray-900
+                        text-white">
+          <span className="text-sm font-medium">
+            Preview Mode
+          </span>
+          <button
+            onClick={() => setIsPreview(false)}
+            className="ml-auto text-xs bg-white/20
+                       hover:bg-white/30 px-3 py-1
+                       rounded-lg"
+          >
+            ← Back to Designer
+          </button>
+        </div>
+        <DashboardRenderer
+          dashboardId={dashboardId}
+          previewMode={true}
+          previewWidgets={widgets}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-screen
+                    bg-gray-100 overflow-hidden">
+
+      {/* TOOLBAR */}
+      <DesignerToolbar
+        dashboard={dashboard}
+        isDirty={isDirty}
+        canUndo={undoState.canUndo}
+        canRedo={undoState.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onSave={handleSave}
+        onPublish={handlePublish}
+        onPreview={() => setIsPreview(true)}
+        onToggleGrid={() => setShowGrid(!showGrid)}
+        showGrid={showGrid}
+        onThemeChange={handleThemeChange}
+        onBreakpointChange={setBreakpoint}
+        breakpoint={breakpoint}
+        onVersionHistory={() =>
+          navigate(
+            `/dashboards/${dashboardId}/history`
+          )}
+        onAiGenerate={handleAiSuggest}
+        isSaving={isSaving}
+        lastSaved={lastSaved}
+      />
+
+      {/* MAIN 3-COLUMN LAYOUT */}
+      <div className="flex flex-1 overflow-hidden">
+
+        {/* LEFT: WIDGET PALETTE */}
+        <WidgetPalette
+          widgetLibrary={widgetLibrary}
+          existingWidgets={widgets}
+          onDragStart={() => {}}
+          onAiSuggest={handleAiSuggest}
+          aiSuggestions={aiSuggestions}
+          currentRole={dashboard.created_for_role}
+        />
+
+        {/* CENTER: CANVAS */}
+        <div
+          ref={containerRef}
+          className="flex-1 overflow-auto p-4"
+        >
+          <div
+            style={{
+              maxWidth:
+                BREAKPOINT_WIDTHS[breakpoint],
+              margin: '0 auto',
+              transition: 'max-width 0.3s ease'
+            }}
+          >
+            <DesignerCanvas
+              dashboard={dashboard}
+              widgets={widgets}
+              widgetData={widgetData}
+              onLayoutChange={handleLayoutChange}
+              onWidgetConfig={handleWidgetConfig}
+              onWidgetDelete={handleWidgetDelete}
+              onWidgetDuplicate={handleWidgetDuplicate}
+              onWidgetHide={handleWidgetHide}
+              onWidgetLock={handleWidgetLock}
+              onDropFromPalette={handleDropFromPalette}
+              selectedWidgetId={selectedWidgetId}
+              onWidgetSelect={setSelectedWidgetId}
+              showGrid={showGrid}
+              theme={dashboard.theme}
+              containerWidth={containerWidth - 32}
+              // -32 for canvas padding
+            />
+          </div>
+        </div>
+
+        {/* RIGHT: CONFIG PANEL */}
+        <ConfigPanel
+          widget={selectedWidget}
+          widgetLibraryItem={selectedLibraryItem}
+          onConfigChange={handleConfigChange}
+          onClose={() => setSelectedWidgetId(null)}
+          onAiEnhance={handleAiEnhanceWidget}
+          livePreviewData={
+            widgetData?.[selectedWidgetId]
+          }
+        />
+      </div>
+    </div>
+  );
+};
+
+export default DashboardDesigner;
+```
+
+════════════════════════════════════════════════════════════════
+## IMPLEMENTATION RULES
+════════════════════════════════════════════════════════════════
+
+1. react-grid-layout: import CSS files in index.js:
+   import 'react-grid-layout/css/styles.css';
+   import 'react-resizable/css/styles.css';
+
+2. DesignerCanvas: draggableHandle=".drag-handle"
+   means ONLY the grip area moves widget —
+   not the chart/data inside it
+
+3. ConfigPanel: changes are debounced 300ms before
+   saving to API — prevents excessive API calls
+   while user is typing
+
+4. UndoRedoManager: stores up to 30 snapshots
+   Each snapshot = full widgets array (
