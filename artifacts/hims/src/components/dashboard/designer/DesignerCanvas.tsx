@@ -94,17 +94,32 @@ export default function DesignerCanvas({
     onLayoutChange(updated);
   }, [onLayoutChange]);
 
-  const handleDrop = useCallback((_layout: any, item: any, e: DragEvent) => {
+  const handleCanvasDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
     setIsDragOver(false);
     const paletteData = e.dataTransfer?.getData("application/widget-palette");
     if (!paletteData) return;
-    const widgetLibraryItem = JSON.parse(paletteData);
+    let widgetLibraryItem: any;
+    try { widgetLibraryItem = JSON.parse(paletteData); } catch { return; }
+
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    const [mh, mv] = MARGIN;
+    const [ph, pv] = CONTAINER_PADDING;
+    const colWidth = (containerWidth - ph * 2 - mh * (COLS - 1)) / COLS;
+    const mouseX = e.clientX - rect.left + (canvasRef.current?.scrollLeft || 0) - ph;
+    const mouseY = e.clientY - rect.top + (canvasRef.current?.scrollTop || 0) - pv;
+
+    const gridX = Math.max(0, Math.min(COLS - (widgetLibraryItem.default_width || 4), Math.floor(mouseX / (colWidth + mh))));
+    const gridY = Math.max(0, Math.floor(mouseY / (ROW_HEIGHT + mv)));
+
     onDropFromPalette(widgetLibraryItem, {
-      x: item.x, y: item.y,
+      x: gridX, y: gridY,
       w: widgetLibraryItem.default_width || 4,
       h: widgetLibraryItem.default_height || 2,
     });
-  }, [onDropFromPalette]);
+  }, [onDropFromPalette, containerWidth]);
 
   const handleLock = (widgetId: number) => {
     setLockedWidgets(prev => {
@@ -125,10 +140,11 @@ export default function DesignerCanvas({
   return (
     <div
       ref={canvasRef}
-      className={`relative min-h-screen rounded-xl overflow-auto transition-colors duration-200 ${bgClass} ${isDragOver ? "ring-2 ring-blue-400 ring-inset" : ""}`}
+      className={`relative min-h-screen rounded-xl overflow-auto transition-colors duration-200 ${bgClass} ${isDragOver ? "ring-2 ring-blue-400 ring-inset bg-blue-50/30" : ""}`}
       style={{ background: dashboard?.background_color || undefined }}
-      onDragOver={e => { e.preventDefault(); setIsDragOver(true); }}
-      onDragLeave={() => setIsDragOver(false)}
+      onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setIsDragOver(true); }}
+      onDragLeave={e => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setIsDragOver(false); }}
+      onDrop={handleCanvasDrop}
     >
       {showGrid && <GridOverlay cols={COLS} rowHeight={ROW_HEIGHT} margin={MARGIN} containerWidth={containerWidth} />}
       {visibleWidgets.length === 0 && <EmptyDropZone />}
@@ -141,8 +157,6 @@ export default function DesignerCanvas({
         margin={MARGIN as any}
         containerPadding={CONTAINER_PADDING as any}
         onLayoutChange={handleLayoutChange}
-        onDrop={handleDrop as any}
-        isDroppable={true}
         isDraggable={true}
         isResizable={true}
         compactType="vertical"
@@ -150,15 +164,12 @@ export default function DesignerCanvas({
         useCSSTransforms={true}
         draggableHandle=".drag-handle"
         resizeHandles={["se", "sw", "s", "e"] as any}
-        droppingItem={droppingItem}
       >
         {visibleWidgets.map(widget => (
           <div
             key={String(widget.id)}
             className={`group relative ${selectedWidgetId === widget.id ? "ring-2 ring-blue-500 rounded-xl" : ""}`}
-            onClick={() => onWidgetSelect(widget.id)}
           >
-            <div className="drag-handle absolute inset-0 z-10 cursor-grab active:cursor-grabbing" />
             <WidgetToolbar
               onConfig={() => onWidgetConfig(widget.id)}
               onDelete={() => onWidgetDelete(widget.id)}
@@ -167,7 +178,13 @@ export default function DesignerCanvas({
               onLock={() => handleLock(widget.id)}
               isLocked={lockedWidgets.has(widget.id)}
             />
-            <div className="w-full h-full pointer-events-none select-none">
+            <div
+              className="w-full h-full cursor-pointer"
+              onClick={() => {
+                onWidgetSelect(widget.id);
+                onWidgetConfig(widget.id);
+              }}
+            >
               <WidgetRenderer
                 widget={widget}
                 data={widgetData?.[widget.id]}
