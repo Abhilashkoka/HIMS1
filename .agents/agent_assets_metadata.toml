@@ -18,3 +18,9 @@ id = "hryHxD_iIs9Npv7Kmeei_"
 uri = "file://HIMS_Module_Workflows.xlsx"
 type = "table"
 title = "HIMS Module Workflows & Dependencies"
+
+[[outputs]]
+id = "LaB0MH3kcNCrUrBMsDWz0"
+uri = "file://.local/tasks/local-setup-guide.md"
+type = "text"
+title = "HIMS - Local Development Setup Guide"

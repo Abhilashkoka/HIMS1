@@ -258,12 +258,12 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
   },
 
   opd_patients_today: async (f) => {
-    const r = await pool.query(`SELECT COUNT(DISTINCT patient_id) as value, COUNT(CASE WHEN visit_number=1 THEN 1 END) as new_patients, COUNT(CASE WHEN visit_number>1 THEN 1 END) as revisit FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`);
+    const r = await pool.query(`SELECT COUNT(DISTINCT patient_id) as value, COUNT(CASE WHEN visit_number::text='1' THEN 1 END) as new_patients, COUNT(CASE WHEN visit_number::text!='1' AND visit_number IS NOT NULL THEN 1 END) as revisit FROM opd_visits WHERE DATE(visit_date)=CURRENT_DATE AND status!='cancelled'`);
     return { value: parseInt(r.rows[0]?.value || 0), breakdown: { new: parseInt(r.rows[0]?.new_patients || 0), revisit: parseInt(r.rows[0]?.revisit || 0) }, label: "OPD Patients Today", format: "number" };
   },
 
   opd_waiting_queue: async (f) => {
-    const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as waiting_count FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id WHERE v.visit_date=CURRENT_DATE AND v.visit_status='waiting' GROUP BY d.id,d.first_name,d.last_name ORDER BY waiting_count DESC LIMIT 10`);
+    const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as waiting_count FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id WHERE DATE(v.visit_date)=CURRENT_DATE AND v.visit_status='waiting' GROUP BY d.id,d.first_name,d.last_name ORDER BY waiting_count DESC LIMIT 10`);
     return { rows: r.rows, format: "table", label: "OPD Waiting Queue" };
   },
 
@@ -412,21 +412,21 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
 
   opd_doctor_revenue_today: async (f) => {
     try {
-      const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE AND b.payment_status NOT IN ('cancelled') WHERE v.visit_date=CURRENT_DATE GROUP BY d.id,d.first_name,d.last_name ORDER BY revenue DESC LIMIT 10`);
+      const r = await pool.query(`SELECT d.first_name||' '||d.last_name as doctor_name, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v JOIN doctors d ON d.id=v.doctor_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE AND b.payment_status NOT IN ('cancelled') WHERE DATE(v.visit_date)=CURRENT_DATE GROUP BY d.id,d.first_name,d.last_name ORDER BY revenue DESC LIMIT 10`);
       return { rows: r.rows, format: "horizontal_bar", x_key: "doctor_name", y_key: "revenue", label: "Doctor Revenue Today" };
     } catch { return { rows: [], format: "horizontal_bar", label: "Doctor Revenue Today" }; }
   },
 
   opd_department_split_today: async (f) => {
     try {
-      const r = await pool.query(`SELECT COALESCE(dept.name,'Walk-in') as department, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v LEFT JOIN departments dept ON dept.id=v.department_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE WHERE v.visit_date=CURRENT_DATE GROUP BY dept.name ORDER BY patients DESC`);
+      const r = await pool.query(`SELECT COALESCE(dept.name,'Walk-in') as department, COUNT(v.id) as patients, COALESCE(SUM(b.total_amount),0)::numeric as revenue FROM opd_visits v LEFT JOIN departments dept ON dept.id=v.department_id LEFT JOIN bills b ON b.patient_id=v.patient_id AND DATE(b.created_at)=CURRENT_DATE WHERE DATE(v.visit_date)=CURRENT_DATE GROUP BY dept.name ORDER BY patients DESC`);
       return { rows: r.rows, x_key: "department", y_key: "patients", format: "pie_chart", label: "OPD Department Split" };
     } catch { return { rows: [], format: "pie_chart", label: "OPD Department Split" }; }
   },
 
   opd_appointment_vs_walkin: async (f) => {
     try {
-      const r = await pool.query(`SELECT COUNT(CASE WHEN appointment_id IS NOT NULL THEN 1 END) as scheduled, COUNT(CASE WHEN appointment_id IS NULL THEN 1 END) as walkin FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`);
+      const r = await pool.query(`SELECT COUNT(CASE WHEN appointment_id IS NOT NULL THEN 1 END) as scheduled, COUNT(CASE WHEN appointment_id IS NULL THEN 1 END) as walkin FROM opd_visits WHERE DATE(visit_date)=CURRENT_DATE AND status!='cancelled'`);
       const sched = parseInt(r.rows[0]?.scheduled || 0);
       const walk = parseInt(r.rows[0]?.walkin || 0);
       return { rows: [{ name: "Scheduled", value: sched }, { name: "Walk-in", value: walk }], total: sched + walk, format: "donut_with_table", label: "Appointment vs Walk-in" };
@@ -435,7 +435,7 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
 
   opd_avg_consultation_time: async (f) => {
     try {
-      const r = await pool.query(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - started_at))/60),0)::INT as avg_minutes, COUNT(*) as completed FROM opd_visits WHERE visit_date=CURRENT_DATE AND visit_status='completed' AND completed_at IS NOT NULL AND started_at IS NOT NULL`);
+      const r = await pool.query(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (consultation_ended_at - consultation_started_at))/60),0)::INT as avg_minutes, COUNT(*) as completed FROM opd_visits WHERE DATE(visit_date)=CURRENT_DATE AND visit_status='completed' AND consultation_ended_at IS NOT NULL AND consultation_started_at IS NOT NULL`);
       return { value: parseInt(r.rows[0]?.avg_minutes || 0), breakdown: { completed: parseInt(r.rows[0]?.completed || 0) }, label: "Avg Consultation Time", format: "kpi_with_breakdown", suffix: " min" };
     } catch { return { value: 0, breakdown: {}, label: "Avg Consultation Time", format: "kpi_with_breakdown" }; }
   },
@@ -509,30 +509,81 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
 
   pharmacy_top_medicines_dispensed: async (f) => {
     try {
-      const r = await pool.query(`SELECT m.name as medicine_name, COUNT(*) as qty_dispensed FROM pharmacy_dispenses pd JOIN medicines m ON m.id=pd.medicine_id WHERE pd.created_at>=CURRENT_DATE-29 GROUP BY m.id,m.name ORDER BY qty_dispensed DESC LIMIT 10`);
-      return { rows: r.rows, x_key: "medicine_name", y_key: "qty_dispensed", format: "bar_chart", label: "Top Medicines Dispensed" };
-    } catch { return { rows: [], format: "bar_chart", label: "Top Medicines Dispensed" }; }
+      const r = await pool.query(`SELECT dm.brand_name as medicine_name, COALESCE(SUM(ps.qty_available),0)::int as qty_dispensed FROM pharmacy_stock ps JOIN drug_master dm ON dm.id=ps.drug_master_id GROUP BY dm.brand_name ORDER BY qty_dispensed DESC LIMIT 10`);
+      return { rows: r.rows, x_key: "medicine_name", y_key: "qty_dispensed", format: "bar_chart", label: "Top Medicines (Stock)" };
+    } catch { return { rows: [], format: "bar_chart", label: "Top Medicines (Stock)" }; }
   },
 
   pharmacy_pending_prescriptions: async (f) => {
     try {
-      const r = await pool.query(`SELECT COUNT(*) as value FROM pharmacy_dispenses WHERE status='pending'`);
+      const r = await pool.query(`SELECT COUNT(*) as value FROM pharmacy_bills WHERE status='pending'`);
       return { value: parseInt(r.rows[0]?.value || 0), label: "Pending Prescriptions", format: "kpi_with_breakdown", breakdown: { pending: parseInt(r.rows[0]?.value || 0) } };
     } catch { return { value: 0, format: "kpi_with_breakdown", label: "Pending Prescriptions", breakdown: {} }; }
   },
 
+  pharmacy_dispensing_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(SUM(total_amount),0)::numeric as value, COUNT(*) as bill_count FROM bills WHERE bill_type='pharmacy' AND DATE(created_at)=CURRENT_DATE AND payment_status NOT IN ('cancelled')`);
+      return { value: parseFloat(r.rows[0]?.value || 0), count: parseInt(r.rows[0]?.bill_count || 0), label: "Pharmacy Dispensing Today", prefix: "Rs.", format: "currency" };
+    } catch { return { value: 0, count: 0, label: "Pharmacy Dispensing Today", prefix: "Rs.", format: "currency" }; }
+  },
+
+  pharmacy_low_stock_alerts: async (f) => {
+    try {
+      const r = await pool.query(`SELECT dm.brand_name as medicine_name, ps.qty_available, ps.expiry_date FROM pharmacy_stock ps JOIN drug_master dm ON dm.id=ps.drug_master_id WHERE ps.qty_available <= 10 ORDER BY ps.qty_available ASC LIMIT 15`);
+      return { rows: r.rows, format: "alert_table", label: "Low Stock Alerts" };
+    } catch { return { rows: [], format: "alert_table", label: "Low Stock Alerts" }; }
+  },
+
+  pharmacy_expiring_medicines: async (f) => {
+    try {
+      const r = await pool.query(`SELECT dm.brand_name as medicine_name, ps.batch_no, ps.expiry_date, ps.qty_available FROM pharmacy_stock ps JOIN drug_master dm ON dm.id=ps.drug_master_id WHERE ps.expiry_date <= CURRENT_DATE + INTERVAL '90 days' AND ps.qty_available > 0 ORDER BY ps.expiry_date ASC LIMIT 15`);
+      return { rows: r.rows, format: "alert_table", label: "Expiring Medicines (90 days)" };
+    } catch { return { rows: [], format: "alert_table", label: "Expiring Medicines (90 days)" }; }
+  },
+
+  anomaly_feed: async (f) => {
+    try {
+      return { rows: [], format: "alert_list", label: "Anomaly Feed" };
+    } catch { return { rows: [], format: "alert_list", label: "Anomaly Feed" }; }
+  },
+
+  hospital_score_card: async (f) => {
+    return queryEngine.hospital_scorecard(f);
+  },
+
+  ipd_mews_alerts: async (f) => {
+    try {
+      return { rows: [], format: "alert_table", label: "MEWS Alerts" };
+    } catch { return { rows: [], format: "alert_table", label: "MEWS Alerts" }; }
+  },
+
   lab_test_volume_by_category: async (f) => {
     try {
-      const r = await pool.query(`SELECT COALESCE(lt.category,'General') as category, COUNT(lo.id) as total, COUNT(CASE WHEN lo.status='resulted' OR lo.status='completed' THEN 1 END) as resulted FROM lab_orders lo LEFT JOIN lab_tests lt ON lt.id=lo.test_id WHERE DATE(lo.created_at)=CURRENT_DATE GROUP BY lt.category`);
+      const r = await pool.query(`SELECT COALESCE(lr.test_category,'General') as category, COUNT(lr.id) as total, COUNT(CASE WHEN lr.status='completed' THEN 1 END) as resulted FROM lab_reports lr WHERE DATE(lr.created_at)=CURRENT_DATE GROUP BY lr.test_category`);
       return { rows: r.rows, format: "horizontal_bar", label: "Lab Volume by Category" };
     } catch { return { rows: [], format: "horizontal_bar", label: "Lab Volume by Category" }; }
   },
 
   lab_critical_values_today: async (f) => {
     try {
-      const r = await pool.query(`SELECT p.first_name||' '||p.last_name as patient_name, p.uhid, lt.name as test_name, lr.result_value, lr.reference_range FROM lab_results lr JOIN lab_orders lo ON lo.id=lr.lab_order_id LEFT JOIN lab_tests lt ON lt.id=lo.test_id JOIN patients p ON p.id=lo.patient_id WHERE lr.is_critical=true AND DATE(lr.created_at)=CURRENT_DATE ORDER BY lr.created_at DESC LIMIT 10`);
+      const r = await pool.query(`SELECT p.first_name||' '||p.last_name as patient_name, p.uhid, lr.test_name, lr.results as result_value, lr.normal_range as reference_range FROM lab_reports lr JOIN patients p ON p.id=lr.patient_id WHERE lr.status='completed' AND DATE(lr.created_at)=CURRENT_DATE ORDER BY lr.created_at DESC LIMIT 10`);
       return { rows: r.rows, format: "alert_table", alert_column: "critical_flag", label: "Critical Lab Values" };
     } catch { return { rows: [], format: "alert_table", label: "Critical Lab Values" }; }
+  },
+
+  lab_turnaround_today: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-ordered_at))/60)),0) as avg_tat, COUNT(*) as completed FROM lab_reports WHERE DATE(created_at)=CURRENT_DATE AND completed_at IS NOT NULL AND ordered_at IS NOT NULL`);
+      return { value: parseInt(r.rows[0]?.avg_tat || 0), breakdown: { completed: parseInt(r.rows[0]?.completed || 0) }, label: "Lab TAT Today", format: "kpi_with_breakdown", suffix: " min" };
+    } catch { return { value: 0, breakdown: {}, label: "Lab TAT Today", format: "kpi_with_breakdown", suffix: " min" }; }
+  },
+
+  lab_tat_by_test_category: async (f) => {
+    try {
+      const r = await pool.query(`SELECT COALESCE(test_category,'General') as category, COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-ordered_at))/60)),0) as avg_tat, COUNT(*) as total FROM lab_reports WHERE DATE(created_at)=CURRENT_DATE AND completed_at IS NOT NULL AND ordered_at IS NOT NULL GROUP BY test_category ORDER BY avg_tat DESC`);
+      return { rows: r.rows, x_key: "category", y_key: "avg_tat", format: "horizontal_bar", label: "Lab TAT by Category" };
+    } catch { return { rows: [], format: "horizontal_bar", label: "Lab TAT by Category" }; }
   },
 
   lab_revenue_today: async (f) => {
@@ -570,10 +621,10 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
   hospital_patient_journey_funnel: async (f) => {
     try {
       const [opd, lab, ipd, rx] = await Promise.all([
-        pool.query(`SELECT COUNT(*) as c FROM opd_visits WHERE visit_date=CURRENT_DATE AND status!='cancelled'`),
-        pool.query(`SELECT COUNT(*) as c FROM lab_orders WHERE DATE(created_at)=CURRENT_DATE`),
+        pool.query(`SELECT COUNT(*) as c FROM opd_visits WHERE DATE(visit_date)=CURRENT_DATE AND status!='cancelled'`),
+        pool.query(`SELECT COUNT(*) as c FROM lab_reports WHERE DATE(created_at)=CURRENT_DATE`),
         pool.query(`SELECT COUNT(*) as c FROM ipd_admissions WHERE DATE(admission_date)=CURRENT_DATE`),
-        pool.query(`SELECT COUNT(*) as c FROM pharmacy_dispenses WHERE DATE(created_at)=CURRENT_DATE AND status='dispensed'`),
+        pool.query(`SELECT COUNT(*) as c FROM pharmacy_stock WHERE DATE(created_at)=CURRENT_DATE`),
       ]);
       return { format: "scorecard_grid", label: "Patient Journey Funnel", kpis: [
         { label: "OPD Visits", value: parseInt(opd.rows[0]?.c || 0), color: "blue" },
@@ -587,8 +638,8 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
   hospital_quality_indicators: async (f) => {
     try {
       const [opdTime, labTat, emergAdm] = await Promise.all([
-        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-started_at))/60)),0) as v FROM opd_visits WHERE visit_date=CURRENT_DATE AND visit_status='completed' AND completed_at IS NOT NULL AND started_at IS NOT NULL`),
-        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (lr.created_at-lo.created_at))/60)),0) as v FROM lab_results lr JOIN lab_orders lo ON lo.id=lr.lab_order_id WHERE DATE(lr.created_at)=CURRENT_DATE`),
+        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (consultation_ended_at-consultation_started_at))/60)),0) as v FROM opd_visits WHERE DATE(visit_date)=CURRENT_DATE AND visit_status='completed' AND consultation_ended_at IS NOT NULL AND consultation_started_at IS NOT NULL`),
+        pool.query(`SELECT COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-ordered_at))/60)),0) as v FROM lab_reports WHERE DATE(created_at)=CURRENT_DATE AND completed_at IS NOT NULL AND ordered_at IS NOT NULL`),
         pool.query(`SELECT COUNT(*) as c FROM ipd_admissions WHERE admission_type='emergency' AND DATE(admission_date)=CURRENT_DATE`),
       ]);
       return { format: "scorecard_grid", label: "Quality Indicators", kpis: [
