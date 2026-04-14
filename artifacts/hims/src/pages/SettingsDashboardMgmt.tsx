@@ -11,6 +11,7 @@ import DesignerToolbar from "@/components/dashboard/designer/DesignerToolbar";
 import { UndoRedoManager } from "@/components/dashboard/designer/UndoRedoManager";
 import PersonaliseMode from "@/components/dashboard/personalisation/PersonaliseMode";
 import RealtimeDashboardRenderer from "@/components/dashboard/RealtimeDashboardRenderer";
+import WidgetBuilder from "@/components/dashboard/WidgetBuilder";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -45,7 +46,7 @@ function formatINR(n: number) {
   return `Rs. ${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
-type View = "registry" | "designer" | "renderer" | "assignments" | "ai-generate";
+type View = "registry" | "designer" | "renderer" | "assignments" | "ai-generate" | "widget-builder";
 
 export default function SettingsDashboardMgmt() {
   const [view, setView] = useState<View>("registry");
@@ -60,6 +61,7 @@ export default function SettingsDashboardMgmt() {
         <button onClick={() => setView("registry")} className={`px-3 py-1.5 text-sm rounded-t ${view === "registry" ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-100"}`}>Registry</button>
         <button onClick={() => setView("assignments")} className={`px-3 py-1.5 text-sm rounded-t ${view === "assignments" ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-100"}`}>Assignments</button>
         <button onClick={() => setView("ai-generate")} className={`px-3 py-1.5 text-sm rounded-t ${view === "ai-generate" ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-100"}`}>AI Generator</button>
+        <button onClick={() => setView("widget-builder")} className={`px-3 py-1.5 text-sm rounded-t ${view === "widget-builder" ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-100"}`}>Widget Builder</button>
         {selectedDashId && view === "designer" && <button className="px-3 py-1.5 text-sm rounded-t bg-primary text-white">Designer</button>}
         {selectedDashId && view === "renderer" && <button className="px-3 py-1.5 text-sm rounded-t bg-primary text-white">Preview</button>}
         {(view === "designer" || view === "renderer") && <button onClick={() => { setView("registry"); setSelectedDashId(null); }} className="ml-auto text-sm text-gray-500 hover:text-gray-700">Back to Registry</button>}
@@ -70,6 +72,7 @@ export default function SettingsDashboardMgmt() {
       {view === "renderer" && selectedDashId && <DashboardRenderer dashboardId={selectedDashId} />}
       {view === "assignments" && <AssignmentManager />}
       {view === "ai-generate" && <SmartDashboardGenerator onCreated={(id) => { setSelectedDashId(id); setView("designer"); }} />}
+      {view === "widget-builder" && <WidgetBuilder />}
     </div>
   );
 }

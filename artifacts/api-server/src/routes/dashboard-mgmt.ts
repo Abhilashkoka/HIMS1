@@ -148,6 +148,30 @@ async function bootstrapDashboardTables() {
       created_at TIMESTAMP DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS dash_custom_widgets (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER DEFAULT 1,
+      created_by INTEGER NOT NULL,
+      widget_key VARCHAR(100) UNIQUE NOT NULL,
+      widget_name VARCHAR(200) NOT NULL,
+      widget_category VARCHAR(50) NOT NULL DEFAULT 'kpi_card',
+      module_source VARCHAR(50) NOT NULL DEFAULT 'custom',
+      description TEXT,
+      source_table VARCHAR(100) NOT NULL,
+      metric_column VARCHAR(100) NOT NULL,
+      metric_aggregate VARCHAR(20) NOT NULL DEFAULT 'count',
+      group_by_column VARCHAR(100),
+      date_column VARCHAR(100),
+      date_range VARCHAR(30) DEFAULT 'today',
+      filters JSONB DEFAULT '[]',
+      display_config JSONB DEFAULT '{}',
+      default_width INTEGER DEFAULT 4,
+      default_height INTEGER DEFAULT 2,
+      is_active BOOLEAN DEFAULT true,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+
     CREATE TABLE IF NOT EXISTS dash_ai_interactions (
       id SERIAL PRIMARY KEY,
       org_id INTEGER DEFAULT 1,
@@ -716,6 +740,7 @@ async function seedDashboards() {
     await bootstrapDashboardTables();
     await seedWidgetLibrary();
     await seedDashboards();
+    await loadCustomWidgetsIntoEngine();
   } catch (e: any) { console.error("[DashMgmt] Bootstrap error:", e.message); }
 })();
 
@@ -1098,6 +1123,556 @@ router.post("/ai/smart-dashboard", async (req: Request, res: Response) => {
       if (x >= 12) { x = 0; y += wl.default_height; }
     }
     res.json({ dashboard_id: dashId, dashboard: dr[0], widgets_added: selectedWidgets.length, reasoning: `Selected ${selectedWidgets.length} widgets optimized for ${role} role with focus on ${focus || "general operations"}` });
+  } catch (e: any) { safeError(res, e); }
+});
+
+const SAFE_TABLES: Record<string, { label: string; columns: { name: string; type: string; label: string }[] }> = {
+  patients: { label: "Patients", columns: [
+    { name: "id", type: "integer", label: "Patient ID" },
+    { name: "first_name", type: "text", label: "First Name" },
+    { name: "last_name", type: "text", label: "Last Name" },
+    { name: "gender", type: "text", label: "Gender" },
+    { name: "blood_group", type: "text", label: "Blood Group" },
+    { name: "created_at", type: "timestamp", label: "Registration Date" },
+  ]},
+  opd_visits: { label: "OPD Visits", columns: [
+    { name: "id", type: "integer", label: "Visit ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "doctor_id", type: "integer", label: "Doctor ID" },
+    { name: "department_id", type: "integer", label: "Department ID" },
+    { name: "visit_date", type: "date", label: "Visit Date" },
+    { name: "visit_status", type: "text", label: "Status" },
+    { name: "visit_number", type: "integer", label: "Visit Number" },
+    { name: "consultation_fees", type: "numeric", label: "Consultation Fees" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  ipd_admissions: { label: "IPD Admissions", columns: [
+    { name: "id", type: "integer", label: "Admission ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "doctor_id", type: "integer", label: "Doctor ID" },
+    { name: "bed_id", type: "integer", label: "Bed ID" },
+    { name: "admission_date", type: "timestamp", label: "Admission Date" },
+    { name: "discharge_date", type: "timestamp", label: "Discharge Date" },
+    { name: "admission_type", type: "text", label: "Admission Type" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  bills: { label: "Bills", columns: [
+    { name: "id", type: "integer", label: "Bill ID" },
+    { name: "bill_number", type: "text", label: "Bill Number" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "bill_type", type: "text", label: "Bill Type" },
+    { name: "total_amount", type: "numeric", label: "Total Amount" },
+    { name: "paid_amount", type: "numeric", label: "Paid Amount" },
+    { name: "payment_status", type: "text", label: "Payment Status" },
+    { name: "payment_mode", type: "text", label: "Payment Mode" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  doctors: { label: "Doctors", columns: [
+    { name: "id", type: "integer", label: "Doctor ID" },
+    { name: "first_name", type: "text", label: "First Name" },
+    { name: "last_name", type: "text", label: "Last Name" },
+    { name: "specialization", type: "text", label: "Specialization" },
+    { name: "is_available", type: "boolean", label: "Is Available" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  departments: { label: "Departments", columns: [
+    { name: "id", type: "integer", label: "Department ID" },
+    { name: "name", type: "text", label: "Department Name" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  beds: { label: "Beds", columns: [
+    { name: "id", type: "integer", label: "Bed ID" },
+    { name: "bed_number", type: "text", label: "Bed Number" },
+    { name: "ward_id", type: "integer", label: "Ward ID" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+  ]},
+  wards: { label: "Wards", columns: [
+    { name: "id", type: "integer", label: "Ward ID" },
+    { name: "name", type: "text", label: "Ward Name" },
+    { name: "ward_type", type: "text", label: "Ward Type" },
+    { name: "total_beds", type: "integer", label: "Total Beds" },
+  ]},
+  lab_orders: { label: "Lab Orders", columns: [
+    { name: "id", type: "integer", label: "Order ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "test_id", type: "integer", label: "Test ID" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  lab_results: { label: "Lab Results", columns: [
+    { name: "id", type: "integer", label: "Result ID" },
+    { name: "lab_order_id", type: "integer", label: "Order ID" },
+    { name: "result_value", type: "text", label: "Result Value" },
+    { name: "is_critical", type: "boolean", label: "Is Critical" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  medicines: { label: "Medicines", columns: [
+    { name: "id", type: "integer", label: "Medicine ID" },
+    { name: "name", type: "text", label: "Medicine Name" },
+    { name: "category", type: "text", label: "Category" },
+    { name: "price", type: "numeric", label: "Price" },
+    { name: "stock_quantity", type: "integer", label: "Stock Qty" },
+  ]},
+  pharmacy_dispenses: { label: "Pharmacy Dispenses", columns: [
+    { name: "id", type: "integer", label: "Dispense ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "medicine_id", type: "integer", label: "Medicine ID" },
+    { name: "quantity", type: "integer", label: "Quantity" },
+    { name: "total_amount", type: "numeric", label: "Total Amount" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  employees: { label: "Employees", columns: [
+    { name: "id", type: "integer", label: "Employee ID" },
+    { name: "first_name", type: "text", label: "First Name" },
+    { name: "last_name", type: "text", label: "Last Name" },
+    { name: "department_id", type: "integer", label: "Department ID" },
+    { name: "designation", type: "text", label: "Designation" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  attendance: { label: "Attendance", columns: [
+    { name: "id", type: "integer", label: "Attendance ID" },
+    { name: "employee_id", type: "integer", label: "Employee ID" },
+    { name: "attendance_date", type: "date", label: "Attendance Date" },
+    { name: "check_in_time", type: "timestamp", label: "Check-In" },
+    { name: "check_out_time", type: "timestamp", label: "Check-Out" },
+    { name: "status", type: "text", label: "Status" },
+  ]},
+  referral_transactions: { label: "Referral Transactions", columns: [
+    { name: "id", type: "integer", label: "Referral ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "partner_id", type: "integer", label: "Partner ID" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "amount", type: "numeric", label: "Amount" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+  appointments: { label: "Appointments", columns: [
+    { name: "id", type: "integer", label: "Appointment ID" },
+    { name: "patient_id", type: "integer", label: "Patient ID" },
+    { name: "doctor_id", type: "integer", label: "Doctor ID" },
+    { name: "appointment_date", type: "date", label: "Appointment Date" },
+    { name: "status", type: "text", label: "Status" },
+    { name: "created_at", type: "timestamp", label: "Created At" },
+  ]},
+};
+
+const VALID_AGGREGATES = ["count", "sum", "avg", "min", "max", "count_distinct"];
+const VALID_DATE_RANGES = ["today", "yesterday", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "all_time"];
+
+function sanitizeIdentifier(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_]/g, "");
+}
+
+function buildCustomWidgetQuery(def: {
+  source_table: string;
+  metric_column: string;
+  metric_aggregate: string;
+  group_by_column?: string;
+  date_column?: string;
+  date_range?: string;
+  filters?: { column: string; operator: string; value: string }[];
+}): { sql: string; params: any[] } {
+  const table = sanitizeIdentifier(def.source_table);
+  const metricCol = sanitizeIdentifier(def.metric_column);
+  const agg = sanitizeIdentifier(def.metric_aggregate);
+  const groupCol = def.group_by_column ? sanitizeIdentifier(def.group_by_column) : null;
+  const dateCol = def.date_column ? sanitizeIdentifier(def.date_column) : null;
+
+  if (!SAFE_TABLES[table]) throw new Error(`Table not allowed: ${table}`);
+  const tableDef = SAFE_TABLES[table];
+  if (!tableDef.columns.find(c => c.name === metricCol)) throw new Error(`Column not allowed: ${metricCol}`);
+  if (groupCol && !tableDef.columns.find(c => c.name === groupCol)) throw new Error(`Group column not allowed: ${groupCol}`);
+  if (dateCol && !tableDef.columns.find(c => c.name === dateCol)) throw new Error(`Date column not allowed: ${dateCol}`);
+  if (!VALID_AGGREGATES.includes(agg)) throw new Error(`Invalid aggregate: ${agg}`);
+
+  let aggExpr: string;
+  if (agg === "count") aggExpr = `COUNT(*)`;
+  else if (agg === "count_distinct") aggExpr = `COUNT(DISTINCT "${metricCol}")`;
+  else aggExpr = `COALESCE(${agg.toUpperCase()}("${metricCol}"),0)::numeric`;
+
+  const conditions: string[] = [];
+  const params: any[] = [];
+
+  if (dateCol && def.date_range && def.date_range !== "all_time") {
+    const rangeMap: Record<string, string> = {
+      today: `DATE("${dateCol}")=CURRENT_DATE`,
+      yesterday: `DATE("${dateCol}")=CURRENT_DATE-1`,
+      last_7_days: `"${dateCol}">=CURRENT_DATE-6`,
+      last_30_days: `"${dateCol}">=CURRENT_DATE-29`,
+      this_month: `DATE_TRUNC('month',"${dateCol}")=DATE_TRUNC('month',CURRENT_DATE)`,
+      last_month: `DATE_TRUNC('month',"${dateCol}")=DATE_TRUNC('month',CURRENT_DATE-INTERVAL '1 month')`,
+      this_year: `DATE_TRUNC('year',"${dateCol}")=DATE_TRUNC('year',CURRENT_DATE)`,
+    };
+    if (rangeMap[def.date_range]) conditions.push(rangeMap[def.date_range]);
+  }
+
+  if (def.filters && Array.isArray(def.filters)) {
+    for (const f of def.filters) {
+      const col = sanitizeIdentifier(f.column);
+      if (!tableDef.columns.find(c => c.name === col)) continue;
+      const validOps = ["=", "!=", ">", "<", ">=", "<=", "LIKE", "IN"];
+      const op = validOps.includes(f.operator.toUpperCase()) ? f.operator.toUpperCase() : "=";
+      if (op === "IN") {
+        const vals = f.value.split(",").map(v => v.trim());
+        const placeholders = vals.map((_, i) => `$${params.length + i + 1}`).join(",");
+        conditions.push(`"${col}" IN (${placeholders})`);
+        params.push(...vals);
+      } else {
+        params.push(f.value);
+        conditions.push(`"${col}" ${op} $${params.length}`);
+      }
+    }
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  if (groupCol) {
+    const sql = `SELECT "${groupCol}" as label, ${aggExpr} as value FROM "${table}" ${whereClause} GROUP BY "${groupCol}" ORDER BY value DESC LIMIT 20`;
+    return { sql, params };
+  } else {
+    const sql = `SELECT ${aggExpr} as value FROM "${table}" ${whereClause}`;
+    return { sql, params };
+  }
+}
+
+function buildCustomWidgetTrendQuery(def: {
+  source_table: string;
+  metric_column: string;
+  metric_aggregate: string;
+  date_column: string;
+  date_range?: string;
+  filters?: { column: string; operator: string; value: string }[];
+}): { sql: string; params: any[] } {
+  const table = sanitizeIdentifier(def.source_table);
+  const metricCol = sanitizeIdentifier(def.metric_column);
+  const agg = sanitizeIdentifier(def.metric_aggregate);
+  const dateCol = sanitizeIdentifier(def.date_column);
+
+  if (!SAFE_TABLES[table]) throw new Error(`Table not allowed: ${table}`);
+  const tableDef = SAFE_TABLES[table];
+  if (!tableDef.columns.find(c => c.name === metricCol)) throw new Error(`Column not allowed: ${metricCol}`);
+  if (!tableDef.columns.find(c => c.name === dateCol)) throw new Error(`Date column not allowed: ${dateCol}`);
+  if (!VALID_AGGREGATES.includes(agg)) throw new Error(`Invalid aggregate: ${agg}`);
+
+  let aggExpr: string;
+  if (agg === "count") aggExpr = `COUNT(*)`;
+  else if (agg === "count_distinct") aggExpr = `COUNT(DISTINCT "${metricCol}")`;
+  else aggExpr = `COALESCE(${agg.toUpperCase()}("${metricCol}"),0)::numeric`;
+
+  const conditions: string[] = [];
+  const params: any[] = [];
+
+  const daysBack = { today: 0, yesterday: 1, last_7_days: 6, last_30_days: 29, this_month: 30, last_month: 60, this_year: 365, all_time: 365 }[def.date_range || "last_30_days"] || 29;
+  conditions.push(`DATE("${dateCol}")>=CURRENT_DATE-${daysBack}`);
+
+  if (def.filters && Array.isArray(def.filters)) {
+    for (const f of def.filters) {
+      const col = sanitizeIdentifier(f.column);
+      if (!tableDef.columns.find(c => c.name === col)) continue;
+      const validOps = ["=", "!=", ">", "<", ">=", "<=", "LIKE", "IN"];
+      const op = validOps.includes(f.operator.toUpperCase()) ? f.operator.toUpperCase() : "=";
+      if (op === "IN") {
+        const vals = f.value.split(",").map(v => v.trim());
+        const placeholders = vals.map((_, i) => `$${params.length + i + 1}`).join(",");
+        conditions.push(`"${col}" IN (${placeholders})`);
+        params.push(...vals);
+      } else {
+        params.push(f.value);
+        conditions.push(`"${col}" ${op} $${params.length}`);
+      }
+    }
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const sql = `SELECT DATE("${dateCol}") as date, ${aggExpr} as value FROM "${table}" ${whereClause} GROUP BY DATE("${dateCol}") ORDER BY date ASC`;
+  return { sql, params };
+}
+
+function formatCustomResult(rawRows: any[], def: any, displayConfig: any): any {
+  const category = def.widget_category;
+  const label = displayConfig?.title || def.widget_name;
+
+  if (["kpi_card", "kpi"].includes(category)) {
+    const val = parseFloat(rawRows[0]?.value || 0);
+    return {
+      value: val,
+      label,
+      format: displayConfig?.prefix === "Rs." ? "currency" : "number",
+      prefix: displayConfig?.prefix || "",
+      suffix: displayConfig?.suffix || "",
+    };
+  }
+
+  if (category === "chart_gauge") {
+    const val = parseFloat(rawRows[0]?.value || 0);
+    return {
+      value: val,
+      label,
+      format: "gauge",
+      suffix: displayConfig?.suffix || "%",
+      thresholds: displayConfig?.thresholds || { warning: 70, critical: 90 },
+    };
+  }
+
+  if (["chart_bar", "chart_pie"].includes(category)) {
+    return {
+      rows: rawRows.map(r => ({ ...r, value: parseFloat(r.value || 0) })),
+      x_key: "label",
+      y_key: "value",
+      format: category === "chart_pie" ? "pie_chart" : "bar_chart",
+      label,
+      prefix: displayConfig?.prefix || "",
+    };
+  }
+
+  if (category === "chart_line") {
+    return {
+      rows: rawRows.map(r => ({ ...r, value: parseFloat(r.value || 0) })),
+      x_key: "date",
+      y_key: "value",
+      format: "line_chart",
+      label,
+    };
+  }
+
+  if (category === "chart_donut") {
+    const total = rawRows.reduce((s, r) => s + parseFloat(r.value || 0), 0);
+    return {
+      rows: rawRows.map(r => ({ name: r.label, amount: parseFloat(r.value || 0) })),
+      total,
+      format: "donut_with_table",
+      label,
+    };
+  }
+
+  if (["data_table", "alert_table"].includes(category)) {
+    return { rows: rawRows, format: "data_table", label };
+  }
+
+  if (category === "scorecard") {
+    return {
+      format: "scorecard_grid",
+      label,
+      kpis: rawRows.map((r, i) => ({
+        label: r.label || `Item ${i + 1}`,
+        value: parseFloat(r.value || 0),
+        color: ["blue", "green", "purple", "orange", "red"][i % 5],
+      })),
+    };
+  }
+
+  if (category === "chart_horizontal_bar") {
+    return { rows: rawRows, format: "horizontal_bar", label };
+  }
+
+  const val = parseFloat(rawRows[0]?.value || 0);
+  return { value: val, label, format: "number" };
+}
+
+async function loadCustomWidgetsIntoEngine() {
+  try {
+    const { rows } = await pool.query(`SELECT * FROM dash_custom_widgets WHERE is_active=true`);
+    for (const cw of rows) {
+      queryEngine[cw.widget_key] = async (filters: any) => {
+        try {
+          let result;
+          if (cw.widget_category === "chart_line" && cw.date_column) {
+            const { sql, params } = buildCustomWidgetTrendQuery(cw);
+            result = await pool.query(sql, params);
+          } else if (cw.group_by_column) {
+            const { sql, params } = buildCustomWidgetQuery(cw);
+            result = await pool.query(sql, params);
+          } else {
+            const { sql, params } = buildCustomWidgetQuery(cw);
+            result = await pool.query(sql, params);
+          }
+          return formatCustomResult(result.rows, cw, cw.display_config || {});
+        } catch (err: any) {
+          console.error(`[CustomWidget] Error executing ${cw.widget_key}:`, err.message);
+          return { value: 0, label: cw.widget_name, format: "number", error: "Query failed" };
+        }
+      };
+    }
+    if (rows.length > 0) console.log(`[DashMgmt] Loaded ${rows.length} custom widgets into queryEngine`);
+  } catch {}
+}
+
+router.get("/custom-widgets/schema", async (req: Request, res: Response) => {
+  try {
+    getUser(req);
+    const schema = Object.entries(SAFE_TABLES).map(([key, val]) => ({
+      table: key,
+      label: val.label,
+      columns: val.columns,
+    }));
+    res.json({
+      tables: schema,
+      aggregates: VALID_AGGREGATES.map(a => ({ value: a, label: a === "count_distinct" ? "Count Distinct" : a.charAt(0).toUpperCase() + a.slice(1) })),
+      date_ranges: VALID_DATE_RANGES.map(d => ({ value: d, label: d.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) })),
+      categories: [
+        { value: "kpi_card", label: "KPI Card" },
+        { value: "chart_bar", label: "Bar Chart" },
+        { value: "chart_line", label: "Line Chart" },
+        { value: "chart_pie", label: "Pie Chart" },
+        { value: "chart_donut", label: "Donut Chart" },
+        { value: "chart_gauge", label: "Gauge" },
+        { value: "chart_horizontal_bar", label: "Horizontal Bar" },
+        { value: "data_table", label: "Data Table" },
+        { value: "scorecard", label: "Scorecard Grid" },
+      ],
+    });
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/custom-widgets/preview", async (req: Request, res: Response) => {
+  try {
+    getUser(req);
+    const { source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, widget_category, display_config, widget_name } = req.body;
+    if (!source_table || !metric_column || !metric_aggregate) return res.status(400).json({ error: "source_table, metric_column, and metric_aggregate are required" });
+
+    const def = { source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, widget_category: widget_category || "kpi_card", widget_name: widget_name || "Preview" };
+
+    let result;
+    if (widget_category === "chart_line" && date_column) {
+      const { sql, params } = buildCustomWidgetTrendQuery(def as any);
+      result = await pool.query(sql, params);
+    } else if (group_by_column) {
+      const { sql, params } = buildCustomWidgetQuery(def);
+      result = await pool.query(sql, params);
+    } else {
+      const { sql, params } = buildCustomWidgetQuery(def);
+      result = await pool.query(sql, params);
+    }
+
+    const formatted = formatCustomResult(result.rows, def, display_config || {});
+    res.json({ data: formatted, row_count: result.rows.length });
+  } catch (e: any) {
+    if (e.message?.includes("not allowed") || e.message?.includes("Invalid")) {
+      return res.status(400).json({ error: e.message });
+    }
+    safeError(res, e);
+  }
+});
+
+router.get("/custom-widgets", async (req: Request, res: Response) => {
+  try {
+    const { userId, orgId } = getUser(req);
+    const { rows } = await pool.query(`SELECT * FROM dash_custom_widgets WHERE is_active=true AND org_id=$1 ORDER BY created_at DESC`, [orgId]);
+    res.json(rows);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.post("/custom-widgets", async (req: Request, res: Response) => {
+  try {
+    const { userId, orgId } = getUser(req);
+    const { widget_name, widget_category, description, source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, display_config, default_width, default_height } = req.body;
+
+    if (!widget_name || !source_table || !metric_column || !metric_aggregate) {
+      return res.status(400).json({ error: "widget_name, source_table, metric_column, and metric_aggregate are required" });
+    }
+
+    if (!SAFE_TABLES[source_table]) return res.status(400).json({ error: `Table not allowed: ${source_table}` });
+
+    const widget_key = `custom_${widget_name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${Date.now()}`;
+    const module_source = "custom";
+
+    const { rows } = await pool.query(
+      `INSERT INTO dash_custom_widgets (org_id, created_by, widget_key, widget_name, widget_category, module_source, description, source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, display_config, default_width, default_height)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+      [orgId, userId, widget_key, widget_name, widget_category || "kpi_card", module_source, description || null, source_table, metric_column, metric_aggregate, group_by_column || null, date_column || null, date_range || "today", JSON.stringify(filters || []), JSON.stringify(display_config || {}), default_width || 4, default_height || 2]
+    );
+
+    const cw = rows[0];
+
+    await pool.query(
+      `INSERT INTO dash_widget_library (widget_key, widget_name, widget_category, module_source, data_query_key, default_width, default_height, description)
+       VALUES ($1,$2,$3,$4,$1,$5,$6,$7) ON CONFLICT (widget_key) DO NOTHING`,
+      [cw.widget_key, cw.widget_name, cw.widget_category, module_source, cw.default_width, cw.default_height, cw.description || "Custom widget"]
+    );
+
+    queryEngine[cw.widget_key] = async (f: any) => {
+      try {
+        let result;
+        if (cw.widget_category === "chart_line" && cw.date_column) {
+          const { sql, params } = buildCustomWidgetTrendQuery(cw);
+          result = await pool.query(sql, params);
+        } else {
+          const { sql, params } = buildCustomWidgetQuery(cw);
+          result = await pool.query(sql, params);
+        }
+        return formatCustomResult(result.rows, cw, cw.display_config || {});
+      } catch (err: any) {
+        return { value: 0, label: cw.widget_name, format: "number", error: "Query failed" };
+      }
+    };
+
+    res.json(cw);
+  } catch (e: any) {
+    if (e.message?.includes("not allowed") || e.message?.includes("Invalid")) {
+      return res.status(400).json({ error: e.message });
+    }
+    safeError(res, e);
+  }
+});
+
+router.put("/custom-widgets/:id", async (req: Request, res: Response) => {
+  try {
+    const { userId, orgId } = getUser(req);
+    const { id } = req.params;
+    const { widget_name, widget_category, description, source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, display_config, default_width, default_height } = req.body;
+
+    const existing = await pool.query(`SELECT id, org_id, created_by FROM dash_custom_widgets WHERE id=$1 AND is_active=true`, [id]);
+    if (existing.rows.length === 0) return res.status(404).json({ error: "Custom widget not found" });
+    if (existing.rows[0].org_id !== orgId) return res.status(403).json({ error: "Access denied" });
+
+    const { rows } = await pool.query(
+      `UPDATE dash_custom_widgets SET widget_name=COALESCE($2,widget_name), widget_category=COALESCE($3,widget_category), description=COALESCE($4,description), source_table=COALESCE($5,source_table), metric_column=COALESCE($6,metric_column), metric_aggregate=COALESCE($7,metric_aggregate), group_by_column=$8, date_column=$9, date_range=COALESCE($10,date_range), filters=COALESCE($11,filters), display_config=COALESCE($12,display_config), default_width=COALESCE($13,default_width), default_height=COALESCE($14,default_height), updated_at=NOW() WHERE id=$1 AND org_id=$15 RETURNING *`,
+      [id, widget_name, widget_category, description, source_table, metric_column, metric_aggregate, group_by_column || null, date_column || null, date_range, filters ? JSON.stringify(filters) : null, display_config ? JSON.stringify(display_config) : null, default_width, default_height, orgId]
+    );
+
+    if (rows.length === 0) return res.status(404).json({ error: "Custom widget not found" });
+    const cw = rows[0];
+
+    await pool.query(
+      `UPDATE dash_widget_library SET widget_name=$2, widget_category=$3, description=$4, default_width=$5, default_height=$6, updated_at=NOW() WHERE widget_key=$1`,
+      [cw.widget_key, cw.widget_name, cw.widget_category, cw.description, cw.default_width, cw.default_height]
+    );
+
+    queryEngine[cw.widget_key] = async (f: any) => {
+      try {
+        let result;
+        if (cw.widget_category === "chart_line" && cw.date_column) {
+          const { sql, params } = buildCustomWidgetTrendQuery(cw);
+          result = await pool.query(sql, params);
+        } else {
+          const { sql, params } = buildCustomWidgetQuery(cw);
+          result = await pool.query(sql, params);
+        }
+        return formatCustomResult(result.rows, cw, cw.display_config || {});
+      } catch (err: any) {
+        return { value: 0, label: cw.widget_name, format: "number", error: "Query failed" };
+      }
+    };
+
+    res.json(cw);
+  } catch (e: any) { safeError(res, e); }
+});
+
+router.delete("/custom-widgets/:id", async (req: Request, res: Response) => {
+  try {
+    const { userId, orgId } = getUser(req);
+    const { id } = req.params;
+    const { rows } = await pool.query(`UPDATE dash_custom_widgets SET is_active=false, updated_at=NOW() WHERE id=$1 AND org_id=$2 RETURNING widget_key`, [id, orgId]);
+    if (rows.length === 0) return res.status(404).json({ error: "Custom widget not found" });
+
+    const wk = rows[0].widget_key;
+    delete queryEngine[wk];
+    await pool.query(`UPDATE dash_widget_library SET is_active=false WHERE widget_key=$1`, [wk]);
+
+    res.json({ success: true });
   } catch (e: any) { safeError(res, e); }
 });
 
