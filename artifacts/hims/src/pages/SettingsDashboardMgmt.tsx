@@ -17,11 +17,11 @@ const API = import.meta.env.VITE_API_URL || "";
 
 function useFetch<T>(url: string, deps: any[] = []) {
   const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { accessToken } = useAuth();
   const load = useCallback(async (signal?: AbortSignal) => {
-    if (!url || !accessToken) return;
+    if (!url || !accessToken) { setLoading(false); return; }
     setLoading(true);
     setError(null);
     try {
@@ -78,7 +78,7 @@ export default function SettingsDashboardMgmt() {
 }
 
 function DashboardRegistry({ onEdit, onView, onCreateNew }: { onEdit: (id: number) => void; onView: (id: number) => void; onCreateNew: () => void }) {
-  const { data: dashboards, reload } = useFetch<any[]>("/api/dashboards");
+  const { data: dashboards, loading, error, reload } = useFetch<any[]>("/api/dashboards");
   const { accessToken } = useAuth();
   const [showNew, setShowNew] = useState(false);
   const [newForm, setNewForm] = useState({ dashboard_name: "", description: "", dashboard_type: "full_page", theme: "light" });
@@ -163,7 +163,22 @@ function DashboardRegistry({ onEdit, onView, onCreateNew }: { onEdit: (id: numbe
             </div>
           </div>
         ))}
-        {filtered.length === 0 && <p className="text-center text-gray-400 py-6">No dashboards found</p>}
+        {loading && !dashboards && (
+          <div className="text-center py-8 space-y-2">
+            <div className="animate-pulse flex flex-col items-center gap-2">
+              <div className="h-4 bg-gray-200 rounded w-48" />
+              <div className="h-3 bg-gray-100 rounded w-32" />
+            </div>
+            <p className="text-sm text-gray-400">Loading dashboards...</p>
+          </div>
+        )}
+        {error && !dashboards && (
+          <div className="text-center py-8 space-y-3">
+            <p className="text-sm text-red-500">{error.includes("401") ? "Session expired. Please log in again." : error}</p>
+            <button onClick={() => reload()} className="px-3 py-1.5 text-sm bg-blue-50 text-blue-600 rounded hover:bg-blue-100">Retry</button>
+          </div>
+        )}
+        {!loading && !error && filtered.length === 0 && <p className="text-center text-gray-400 py-6">No dashboards found</p>}
       </div>
     </div>
   );
