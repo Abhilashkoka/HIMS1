@@ -118,6 +118,22 @@ export default function Login() {
                 <p className="font-medium">Lab Tech</p>
                 <p className="text-muted-foreground">lab.anita / lab123</p>
               </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Store Keeper</p>
+                <p className="text-muted-foreground">store.mohan / store123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Pharmacist</p>
+                <p className="text-muted-foreground">pharma.vikram / pharma123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Nurse</p>
+                <p className="text-muted-foreground">nurse.priya / nurse123</p>
+              </div>
+              <div className="bg-gray-50 rounded p-2">
+                <p className="font-medium">Accountant</p>
+                <p className="text-muted-foreground">acc.deepa / acc123</p>
+              </div>
             </div>
           </div>
         </div>
