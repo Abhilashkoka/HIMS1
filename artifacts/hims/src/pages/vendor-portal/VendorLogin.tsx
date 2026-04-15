@@ -95,9 +95,30 @@ export default function VendorLogin() {
               Have an invite? Set up your account
             </button>
           </div>
+
+          <div className="mt-4 pt-4 border-t">
+            <p className="text-[10px] text-gray-400 text-center mb-2">Demo Credentials</p>
+            <button
+              type="button"
+              onClick={() => { setEmail("rajesh@medsupply.in"); setPassword("vendor123"); }}
+              className="w-full bg-gray-50 rounded-lg p-2 text-left hover:bg-gray-100 transition-colors"
+            >
+              <p className="text-xs font-medium text-gray-700">Vendor Admin - MedSupply India</p>
+              <p className="text-[10px] text-gray-500">rajesh@medsupply.in / vendor123</p>
+            </button>
+          </div>
         </div>
 
-        <p className="text-center text-[10px] text-gray-400 mt-4">
+        <div className="text-center mt-4">
+          <button
+            onClick={() => setLocation("/")}
+            className="text-[10px] text-blue-600 hover:text-blue-800"
+          >
+            Staff Login
+          </button>
+        </div>
+
+        <p className="text-center text-[10px] text-gray-400 mt-2">
           Hospital Information Management System
         </p>
       </div>

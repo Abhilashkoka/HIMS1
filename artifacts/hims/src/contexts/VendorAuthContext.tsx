@@ -96,7 +96,7 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
       const res = await fetch(`${API}/vendor-portal/accept-invite`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ invite_token: inviteToken, password, name }),
+        body: JSON.stringify({ token: inviteToken, password, name }),
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || "Failed to accept invite" };

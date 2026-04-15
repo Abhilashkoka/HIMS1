@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Activity, LogIn, AlertCircle, Eye, EyeOff } from "lucide-react";
+import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package } from "lucide-react";
 
 export default function Login() {
   const { login } = useAuth();
+  const [, setLocation] = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -138,9 +140,19 @@ export default function Login() {
           </div>
         </div>
 
-        <p className="text-xs text-muted-foreground text-center mt-4">
-          Auto-logout after 30 minutes of inactivity
-        </p>
+        <div className="flex items-center justify-center gap-4 mt-4">
+          <p className="text-xs text-muted-foreground">
+            Auto-logout after 30 minutes of inactivity
+          </p>
+          <span className="text-xs text-muted-foreground">|</span>
+          <button
+            onClick={() => setLocation("/vendor-portal/login")}
+            className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium"
+          >
+            <Package className="h-3 w-3" />
+            Vendor Portal
+          </button>
+        </div>
       </div>
     </div>
   );
