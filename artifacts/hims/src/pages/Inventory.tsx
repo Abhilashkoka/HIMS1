@@ -17,6 +17,9 @@ import {
   Calendar, QrCode, Wrench, Settings, Monitor, Thermometer, RotateCcw,
 } from "lucide-react";
 import { BarcodeScanner } from "@/components/BarcodeScanner";
+import QrTemplatesTab from "@/components/inventory/QrTemplateDesigner";
+import PortalUsersPanel from "@/components/inventory/PortalUsersPanel";
+import GrnQrScanner from "@/components/inventory/GrnQrScanner";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import { jsPDF } from "jspdf";
@@ -66,6 +69,7 @@ const tabs = [
   { value: "drugregister", label: "Drug Register", icon: <ShieldAlert className="h-3.5 w-3.5 mr-1" /> },
   { value: "coldchain", label: "Cold Chain", icon: <Thermometer className="h-3.5 w-3.5 mr-1" /> },
   { value: "recalls", label: "Recalls", icon: <RotateCcw className="h-3.5 w-3.5 mr-1" /> },
+  { value: "qrtemplates", label: "QR Templates", icon: <QrCode className="h-3.5 w-3.5 mr-1" /> },
   { value: "reports", label: "Reports", icon: <BarChart3 className="h-3.5 w-3.5 mr-1" /> },
 ];
 
@@ -944,7 +948,7 @@ function renderRating(r: number) {
 
 // ────────── Vendor Detail View ──────────
 function VendorDetail({ vendorId, onBack }: { vendorId: number; onBack: () => void }) {
-  const [detailTab, setDetailTab] = useState<"overview" | "items" | "contracts" | "performance">("overview");
+  const [detailTab, setDetailTab] = useState<"overview" | "items" | "contracts" | "performance" | "portal_users">("overview");
   const { data: vendor } = useFetch<any>(["inv-vendor", vendorId], `/inventory/vendors/${vendorId}`);
   const { data: vendorItems = [] } = useFetch<any[]>(["inv-vendor-items", vendorId], `/inventory/vendors/${vendorId}/items`);
   const { data: contracts = [] } = useFetch<any[]>(["inv-rate-contracts", vendorId], `/inventory/rate-contracts?vendorId=${vendorId}`);
@@ -1005,7 +1009,7 @@ function VendorDetail({ vendorId, onBack }: { vendorId: number; onBack: () => vo
       </div>
 
       <div className="flex gap-1 border-b">
-        {([["overview", "Overview"], ["items", "Item Mapping"], ["contracts", "Rate Contracts"], ["performance", "Performance"]] as const).map(([key, label]) => (
+        {([["overview", "Overview"], ["items", "Item Mapping"], ["contracts", "Rate Contracts"], ["performance", "Performance"], ["portal_users", "Portal Users"]] as const).map(([key, label]) => (
           <button key={key} onClick={() => setDetailTab(key)} className={`px-4 py-2 text-sm border-b-2 transition-colors ${detailTab === key ? "border-primary text-primary font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>
         ))}
       </div>
@@ -1230,6 +1234,10 @@ function VendorDetail({ vendorId, onBack }: { vendorId: number; onBack: () => vo
             </table>
           </div>
         </div>
+      )}
+
+      {detailTab === "portal_users" && (
+        <PortalUsersPanel vendorId={vendorId} />
       )}
     </div>
   );
@@ -2530,7 +2538,29 @@ function GrnTab() {
         </div>
 
         <div className="border-t pt-4">
-          <h4 className="text-sm font-semibold mb-3">Received Items ({lineItems.length}) -- Quality Check</h4>
+          <div className="flex items-center justify-between mb-3">
+            <h4 className="text-sm font-semibold">Received Items ({lineItems.length}) -- Quality Check</h4>
+            {grnType === "from_po" && (
+              <GrnQrScanner
+                onItemScanned={(scanned) => {
+                  const match = allItems.find((it: any) => it.itemCode === scanned.item_code || it.itemCode === scanned.sku_code);
+                  if (match) {
+                    const existing = lineItems.find(i => i.itemId === match.id);
+                    if (existing) {
+                      updateItem(match.id, "batchNo", scanned.batch_number || existing.batchNo);
+                      updateItem(match.id, "expiryDate", scanned.expiry_date || existing.expiryDate);
+                      if (scanned.dispatch_qty || scanned.quantity) {
+                        updateItem(match.id, "quantityReceived", scanned.dispatch_qty || scanned.quantity || existing.quantityReceived);
+                      }
+                    }
+                  }
+                }}
+                existingItems={lineItems}
+                poNumber={poData?.po?.poNumber}
+                vendorId={form.vendorId}
+              />
+            )}
+          </div>
 
           {grnType === "manual" && (
             <div className="relative mb-3">
@@ -2544,6 +2574,29 @@ function GrnTab() {
                   if (match) { addManualItem(match); }
                   else { setItemSearch(code); }
                 }} buttonSize="sm" buttonVariant="outline" label="Scan" />
+                <GrnQrScanner
+                  onItemScanned={(scanned) => {
+                    const match = allItems.find((it: any) => it.itemCode === scanned.item_code || it.itemCode === scanned.sku_code);
+                    if (match) {
+                      const existing = lineItems.find(i => i.itemId === match.id && i.batchNo === (scanned.batch_number || ""));
+                      if (existing) {
+                        updateItem(match.id, "quantityReceived", existing.quantityReceived + (scanned.dispatch_qty || scanned.quantity || 1));
+                      } else {
+                        setLineItems(prev => [...prev, {
+                          itemId: match.id, itemCode: match.itemCode, itemName: match.name,
+                          unitOfMeasure: match.unitOfMeasure, quantityReceived: scanned.dispatch_qty || scanned.quantity || 1,
+                          quantityRejected: 0, unitRate: match.unitCost || "0", mrp: match.mrp || "",
+                          batchNo: scanned.batch_number || "", expiryDate: scanned.expiry_date || "",
+                          isExpiryTracked: match.isExpiryTracked || false,
+                          qcConditionOk: true, qcQtyMatches: true, qcExpiryValid: true, rejectionReason: "",
+                        }]);
+                      }
+                    }
+                  }}
+                  existingItems={lineItems}
+                  poNumber={undefined}
+                  vendorId={form.vendorId}
+                />
               </div>
               {itemSearch && filteredSearchItems.length > 0 && (
                 <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
@@ -11340,6 +11393,7 @@ export default function Inventory() {
         {activeTab === "drugregister" && <DrugRegisterTab />}
         {activeTab === "coldchain" && <ColdChainTab />}
         {activeTab === "recalls" && <RecallTab />}
+        {activeTab === "qrtemplates" && <QrTemplatesTab />}
         {activeTab === "reports" && <ReportsTab />}
       </div>
     </div>

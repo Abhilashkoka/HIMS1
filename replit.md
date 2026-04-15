@@ -53,7 +53,7 @@ Backend foundation for vendor-facing portal with QR code label generation and GR
 - **AI Provider**: OpenAI (via Replit AI Integrations)
 - **PDF Generation**: `pdfkit`, `bwip-js`
 - **Authentication**: `bcryptjs`, `jsonwebtoken`
-- **QR Code Generation**: `qrcode` (server-side QR code generation for vendor labels), `qrcode.react` (vendor portal frontend QR label preview)
+- **QR Code Generation**: `qrcode` (server-side QR code generation for vendor labels), `qrcode.react` (vendor portal frontend QR label preview), `@zxing/library` (camera-based QR scanning), `react-colorful` (color picker for label designer)
 - **SMS Integration**: Twilio
 
 ## Vendor Portal
@@ -77,3 +77,9 @@ A separate vendor-facing portal at `/vendor-portal` with its own auth context (v
 
 ### API Endpoints Expected (backend task)
 All vendor portal API calls target `/api/vendor-portal/*` endpoints per the spec in `attached_assets/Pasted--HMIS-INVENTORY-MODULE-ADD-ON-PROM-*.txt`
+
+## Inventory Vendor Portal Features (Hospital-Side)
+- **QR Template Designer**: Drag-drop label builder for QR/barcode stickers. 3-column layout (toolbar/canvas/properties). Supports QR code, text, static text, divider, and logo elements. Settings include sticker count rules (per_batch/per_unit/custom), print format (A4/thermal/roll), GS1 compliance, and product category. File: `artifacts/hims/src/components/inventory/QrTemplateDesigner.tsx`. DB tables: `inv_qr_templates`, `inv_qr_scan_logs`.
+- **Portal User Management**: Invite/manage vendor portal users within Vendor detail view (portal_users sub-tab). Supports admin/dispatcher/viewer roles, invite tokens, activate/deactivate. File: `artifacts/hims/src/components/inventory/PortalUsersPanel.tsx`. DB table: `inv_vendor_portal_users`.
+- **GRN QR Scanner**: Camera-based QR code scanner integrated into GRN creation (both manual and PO-based flows). Uses `@zxing/library` with dynamic import. Validates scans (valid/duplicate/expired/po_mismatch), provides visual feedback, maintains scan log history, and auto-fills line items. File: `artifacts/hims/src/components/inventory/GrnQrScanner.tsx`.
+- **API Routes**: CRUD for QR templates (`/api/inventory/qr-templates`), vendor portal users (`/api/inventory/vendors/:vendorId/portal-users`), and GRN scan logs (`/api/inventory/grn/:grnId/scan-logs`).

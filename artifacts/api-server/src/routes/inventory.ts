@@ -16,6 +16,7 @@ import {
   invHsnCodesTable, invNotificationsTable,
   invQuotationsTable, invQuotationResponsesTable, invComparativeStatementsTable,
   budgetAllocationsTable, budgetUtilizationTable,
+  invQrTemplatesTable, invVendorPortalUsersTable, invQrScanLogsTable,
   departmentsTable,
   authBranchesTable, authUsersTable,
   patientsTable,
@@ -8219,6 +8220,15 @@ router.get("/inventory/vendor-portal-users", requireAuth, requireRole("store_kee
   } catch (err) { dbError(res, err); }
 });
 
+router.get("/inventory/vendors/:vendorId/portal-users", requireAuth, async (req, res) => {
+  const vendorId = validId(req.params.vendorId);
+  if (!vendorId) { res.status(400).json({ error: "Invalid vendor ID" }); return; }
+  try {
+    const rows = await db.select().from(invVendorPortalUsersTable).where(eq(invVendorPortalUsersTable.vendorId, vendorId)).orderBy(desc(invVendorPortalUsersTable.createdAt));
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
 router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -8228,6 +8238,30 @@ router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requi
       .where(eq(invVendorPortalUsersTable.id, id))
       .returning();
     if (!row) { res.status(404).json({ error: "User not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/vendors/:vendorId/portal-users/:userId/deactivate", requireAuth, async (req, res) => {
+  const vendorId = validId(req.params.vendorId);
+  const userId = validId(req.params.userId);
+  if (!vendorId || !userId) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invVendorPortalUsersTable).set({ isActive: false })
+      .where(and(eq(invVendorPortalUsersTable.id, userId), eq(invVendorPortalUsersTable.vendorId, vendorId))).returning();
+    if (!row) { res.status(404).json({ error: "User not found for this vendor" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/vendors/:vendorId/portal-users/:userId/reactivate", requireAuth, async (req, res) => {
+  const vendorId = validId(req.params.vendorId);
+  const userId = validId(req.params.userId);
+  if (!vendorId || !userId) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invVendorPortalUsersTable).set({ isActive: true })
+      .where(and(eq(invVendorPortalUsersTable.id, userId), eq(invVendorPortalUsersTable.vendorId, vendorId))).returning();
+    if (!row) { res.status(404).json({ error: "User not found for this vendor" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -8452,6 +8486,40 @@ router.post("/inventory/grn/qr-scan", requireAuth, requireRole("store_keeper", "
         uom: parsed.uom,
       },
     });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── QR Scan Logs (simple CRUD) ───
+router.get("/inventory/grn/:grnId/scan-logs", requireAuth, async (req, res) => {
+  const grnId = validId(req.params.grnId);
+  if (!grnId) { res.status(400).json({ error: "Invalid GRN ID" }); return; }
+  try {
+    const rows = await db.select().from(invQrScanLogsTable).where(eq(invQrScanLogsTable.grnId, grnId)).orderBy(desc(invQrScanLogsTable.scannedAt));
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/grn/:grnId/scan-logs", requireAuth, async (req, res) => {
+  const grnId = validId(req.params.grnId);
+  if (!grnId) { res.status(400).json({ error: "Invalid GRN ID" }); return; }
+  const body = z.object({
+    qrUid: z.string(),
+    scannedData: z.any(),
+    scanResult: z.string(),
+    scanNotes: z.string().optional(),
+    scanContext: z.string().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const [row] = await db.insert(invQrScanLogsTable).values({
+      qrUid: body.data.qrUid,
+      grnId,
+      scannedData: body.data.scannedData,
+      scanResult: body.data.scanResult,
+      scanNotes: body.data.scanNotes,
+      scanContext: body.data.scanContext || "grn_receiving",
+    }).returning();
+    res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
 
