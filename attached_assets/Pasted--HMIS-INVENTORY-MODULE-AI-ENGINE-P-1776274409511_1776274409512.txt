@@ -1,0 +1,2555 @@
+════════════════════════════════════════════════════════════════
+HMIS INVENTORY MODULE — AI ENGINE PROMPT
+Tri-Model AI Router: Gemma 4 + MedGemma + Gemini
+Intelligent Load-Based Routing for All 8 AI Zones
+════════════════════════════════════════════════════════════════
+
+This prompt builds the complete AI brain for the
+Inventory Module using THREE Google AI models:
+
+  MODEL 1 → Gemma 4 (26B / 31B via Ollama local
+                      OR Gemini API hosted)
+    Role: General reasoning, NL→SQL, vendor scoring
+          narrative generation, indent validation,
+          anomaly explanation
+    Context: 256K tokens | Function calling | JSON mode
+    Speed: Fast (local) / Ultra-fast (Gemini API hosted)
+
+  MODEL 2 → MedGemma (27B text + 4B multimodal
+                        via Vertex AI)
+    Role: Medical-specific tasks ONLY:
+          Drug interaction checks on indent,
+          Medicine substitution suggestions,
+          Expiry risk clinical context,
+          Storage condition validation,
+          Clinical demand reasoning
+    Context: Medical ontology trained
+    Deployment: Vertex AI Model Garden endpoint
+
+  MODEL 3 → Gemini 2.5 Pro / Flash (Google AI API)
+    Role: Heavy reasoning, multi-document analysis,
+          complex forecasting explanations,
+          large batch narrative generation,
+          fallback when Gemma 4 local is overloaded
+    Context: 1M tokens | Highest intelligence tier
+
+ROUTING STRATEGY:
+  Priority 1 (default): Gemma 4 local (0 API cost)
+  Priority 2 (load > 80% OR medical task): MedGemma
+  Priority 3 (fallback OR complex): Gemini API
+  Priority 4 (all fail): Cached last response
+                          + graceful degradation
+
+════════════════════════════════════════════════════════════════
+## PART A: MODEL REGISTRY & ROUTER ENGINE
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+A.1 Model Registry
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/core/modelRegistry.js
+
+```javascript
+// ── MODEL DEFINITIONS ─────────────────────────────
+// Each model has: endpoint, capabilities,
+// cost tier, speed tier, health status
+
+const MODEL_REGISTRY = {
+
+  // ── GEMMA 4 (LOCAL via Ollama) ──────────────────
+  // Released April 2026, Apache 2.0 license
+  // Best for: general reasoning, JSON output,
+  //           function calling, NL→SQL
+  // 256K context, agentic workflow support
+
+  'gemma4_26b_local': {
+    id: 'gemma4_26b_local',
+    name: 'Gemma 4 26B (Local)',
+    provider: 'ollama',
+    endpoint: process.env.OLLAMA_URL
+              || 'http://localhost:11434',
+    model_name: 'gemma4:26b',
+    context_window: 256000,
+    cost_per_1k_tokens: 0,     // free (local)
+    speed_tier: 2,             // 1=fastest, 5=slowest
+    intelligence_tier: 2,      // 1=basic, 5=frontier
+    supports_json_mode: true,
+    supports_function_calling: true,
+    supports_images: true,
+    supports_audio: false,
+    max_concurrent: 3,         // GPU limit
+    timeout_ms: 30000,
+    capabilities: [
+      'nl_to_sql', 'narrative', 'vendor_scoring',
+      'anomaly_explanation', 'indent_validation',
+      'general_reasoning', 'json_extraction',
+      'demand_explanation', 'report_summary'
+    ]
+  },
+
+  // ── GEMMA 4 31B (LOCAL — slower, smarter) ───────
+  'gemma4_31b_local': {
+    id: 'gemma4_31b_local',
+    name: 'Gemma 4 31B (Local)',
+    provider: 'ollama',
+    endpoint: process.env.OLLAMA_URL
+              || 'http://localhost:11434',
+    model_name: 'gemma4:31b',
+    // #3 open model in world (April 2026)
+    context_window: 256000,
+    cost_per_1k_tokens: 0,
+    speed_tier: 3,
+    intelligence_tier: 3,
+    supports_json_mode: true,
+    supports_function_calling: true,
+    max_concurrent: 2,
+    timeout_ms: 60000,
+    capabilities: [
+      'nl_to_sql', 'narrative', 'complex_reasoning',
+      'anomaly_detection', 'vendor_scoring',
+      'forecast_explanation', 'all'
+    ]
+  },
+
+  // ── GEMMA 4 E4B (Edge — ultra fast, low resource) ─
+  // For: real-time indent validation, quick checks
+  'gemma4_e4b_local': {
+    id: 'gemma4_e4b_local',
+    name: 'Gemma 4 E4B (Edge)',
+    provider: 'ollama',
+    endpoint: process.env.OLLAMA_URL
+              || 'http://localhost:11434',
+    model_name: 'gemma4:e4b',
+    context_window: 128000,
+    cost_per_1k_tokens: 0,
+    speed_tier: 1,             // FASTEST
+    intelligence_tier: 1,
+    supports_json_mode: true,
+    supports_function_calling: true,
+    supports_audio: true,      // E4B has audio
+    max_concurrent: 10,        // very lightweight
+    timeout_ms: 8000,
+    capabilities: [
+      'quick_classification', 'indent_validation',
+      'simple_extraction', 'anomaly_flag',
+      'alert_summary'
+    ]
+  },
+
+  // ── MEDGEMMA 27B TEXT (Vertex AI) ───────────────
+  // Medical domain specialist
+  // For: drug interactions, clinical context,
+  //      medical substitutions, storage validation
+  'medgemma_27b_text': {
+    id: 'medgemma_27b_text',
+    name: 'MedGemma 27B Text',
+    provider: 'vertex_ai',
+    endpoint: process.env.MEDGEMMA_VERTEX_ENDPOINT,
+    // Format: https://[region]-aiplatform.googleapis.com
+    // /v1/projects/[project]/locations/[region]
+    // /endpoints/[endpoint-id]:predict
+    project_id: process.env.GOOGLE_CLOUD_PROJECT,
+    location: process.env.VERTEX_LOCATION
+              || 'us-central1',
+    model_name: 'medgemma-27b-text-it',
+    context_window: 128000,
+    cost_per_1k_tokens: 0.003, // Vertex AI pricing
+    speed_tier: 3,
+    intelligence_tier: 4,      // medical domain expert
+    supports_json_mode: true,
+    supports_function_calling: false,
+    max_concurrent: 5,
+    timeout_ms: 45000,
+    capabilities: [
+      'drug_interaction_check',
+      'medicine_substitution',
+      'clinical_demand_reasoning',
+      'expiry_clinical_context',
+      'storage_condition_validation',
+      'medical_text_comprehension',
+      'formulary_management',
+      'adverse_event_risk',
+      'dosage_form_equivalence'
+    ]
+  },
+
+  // ── MEDGEMMA 4B MULTIMODAL (Vertex AI) ──────────
+  // For: reading medicine images, QR label OCR,
+  //      drug package recognition
+  'medgemma_4b_multimodal': {
+    id: 'medgemma_4b_multimodal',
+    name: 'MedGemma 4B Multimodal',
+    provider: 'vertex_ai',
+    endpoint: process.env.MEDGEMMA_4B_ENDPOINT,
+    model_name: 'medgemma-4b-it',
+    context_window: 32000,
+    cost_per_1k_tokens: 0.001,
+    speed_tier: 2,
+    intelligence_tier: 2,
+    supports_json_mode: true,
+    supports_images: true,
+    max_concurrent: 8,
+    timeout_ms: 15000,
+    capabilities: [
+      'medicine_image_recognition',
+      'label_ocr', 'package_reading',
+      'damaged_goods_detection',
+      'medicine_visual_verification'
+    ]
+  },
+
+  // ── GEMINI 2.5 PRO (Google AI API) ──────────────
+  // Highest intelligence, 1M context
+  // For: complex multi-step reasoning,
+  //      large batch processing, fallback
+  'gemini_2_5_pro': {
+    id: 'gemini_2_5_pro',
+    name: 'Gemini 2.5 Pro',
+    provider: 'google_ai',
+    endpoint: 'https://generativelanguage.googleapis.com',
+    api_key: process.env.GEMINI_API_KEY,
+    model_name: 'gemini-2.5-pro',
+    context_window: 1000000,
+    cost_per_1k_tokens: 0.0035,
+    speed_tier: 3,
+    intelligence_tier: 5,      // frontier
+    supports_json_mode: true,
+    supports_function_calling: true,
+    supports_images: true,
+    max_concurrent: 20,        // cloud, no GPU limit
+    timeout_ms: 60000,
+    capabilities: ['all']      // handles everything
+  },
+
+  // ── GEMINI 2.5 FLASH (Google AI API) ────────────
+  // Fast + smart, cost-effective cloud option
+  // Primary cloud fallback for speed-critical tasks
+  'gemini_2_5_flash': {
+    id: 'gemini_2_5_flash',
+    name: 'Gemini 2.5 Flash',
+    provider: 'google_ai',
+    endpoint: 'https://generativelanguage.googleapis.com',
+    api_key: process.env.GEMINI_API_KEY,
+    model_name: 'gemini-2.5-flash',
+    context_window: 1000000,
+    cost_per_1k_tokens: 0.00035,
+    speed_tier: 1,             // fast cloud model
+    intelligence_tier: 4,
+    supports_json_mode: true,
+    supports_function_calling: true,
+    max_concurrent: 50,
+    timeout_ms: 15000,
+    capabilities: ['all']
+  },
+};
+
+module.exports = MODEL_REGISTRY;
+```
+
+─────────────────────────────────────────────────────────────
+A.2 Load Monitor
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/core/loadMonitor.js
+
+```javascript
+// Tracks active concurrent requests per model.
+// Used by router to decide model selection.
+// Also tracks latency history for smart routing.
+
+const EventEmitter = require('events');
+
+class LoadMonitor extends EventEmitter {
+
+  constructor() {
+    super();
+    // { model_id: activeCount }
+    this.activeRequests = {};
+    // { model_id: [latency_ms, ...] } last 20
+    this.latencyHistory = {};
+    // { model_id: boolean }
+    this.healthStatus = {};
+    // { model_id: last_checked_at }
+    this.lastHealthCheck = {};
+    // Cost tracking: { model_id: tokens_used today }
+    this.dailyTokens = {};
+    // Reset daily at midnight
+    this._scheduleDailyReset();
+  }
+
+  // Called before a request is sent
+  acquire(modelId) {
+    this.activeRequests[modelId] =
+      (this.activeRequests[modelId] || 0) + 1;
+    this.emit('load_changed', modelId,
+      this.activeRequests[modelId]);
+  }
+
+  // Called after request completes/fails
+  release(modelId, latencyMs, tokensUsed = 0) {
+    this.activeRequests[modelId] =
+      Math.max(0,
+        (this.activeRequests[modelId] || 1) - 1);
+    // Store latency
+    if (!this.latencyHistory[modelId])
+      this.latencyHistory[modelId] = [];
+    this.latencyHistory[modelId].push(latencyMs);
+    if (this.latencyHistory[modelId].length > 20) {
+      this.latencyHistory[modelId].shift();
+    }
+    // Track cost
+    this.dailyTokens[modelId] =
+      (this.dailyTokens[modelId] || 0) + tokensUsed;
+    this.emit('load_changed', modelId,
+      this.activeRequests[modelId]);
+  }
+
+  // Get load % for a model
+  // Returns 0–100
+  getLoad(modelId, maxConcurrent) {
+    const active = this.activeRequests[modelId] || 0;
+    return Math.min(100,
+      (active / maxConcurrent) * 100
+    );
+  }
+
+  // Average latency for model (ms)
+  getAvgLatency(modelId) {
+    const hist = this.latencyHistory[modelId];
+    if (!hist || hist.length === 0) return 0;
+    return hist.reduce((a, b) => a + b, 0)
+           / hist.length;
+  }
+
+  // Mark model healthy/unhealthy
+  setHealth(modelId, isHealthy) {
+    this.healthStatus[modelId] = isHealthy;
+    this.lastHealthCheck[modelId] = Date.now();
+  }
+
+  isHealthy(modelId) {
+    // Unknown → assume healthy
+    if (this.healthStatus[modelId] === undefined)
+      return true;
+    return this.healthStatus[modelId];
+  }
+
+  // Today's cost estimate in USD
+  getDailyCost(modelId, costPer1k) {
+    const tokens = this.dailyTokens[modelId] || 0;
+    return (tokens / 1000) * costPer1k;
+  }
+
+  // Full stats snapshot (for admin dashboard)
+  getStats() {
+    const stats = {};
+    Object.keys(this.activeRequests).forEach(id => {
+      stats[id] = {
+        active_requests: this.activeRequests[id],
+        avg_latency_ms: this.getAvgLatency(id),
+        is_healthy: this.isHealthy(id),
+        daily_tokens: this.dailyTokens[id] || 0
+      };
+    });
+    return stats;
+  }
+
+  _scheduleDailyReset() {
+    const now = new Date();
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    const msToMidnight = midnight - now;
+    setTimeout(() => {
+      this.dailyTokens = {};
+      this._scheduleDailyReset();
+    }, msToMidnight);
+  }
+}
+
+// Singleton
+const monitor = new LoadMonitor();
+module.exports = monitor;
+```
+
+─────────────────────────────────────────────────────────────
+A.3 AI Router — Core Engine
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/core/aiRouter.js
+
+```javascript
+// ═══════════════════════════════════════════════
+// THE BRAIN: Routes every AI request to the
+// best model based on:
+//   1. Task type (medical → MedGemma)
+//   2. Current load on each model
+//   3. Model health status
+//   4. Cost budget for the day
+//   5. Required intelligence level
+//   6. Speed requirement of the task
+// ═══════════════════════════════════════════════
+
+const MODEL_REGISTRY = require('./modelRegistry');
+const loadMonitor = require('./loadMonitor');
+const { callGemma4, callMedGemma,
+        callGemini } = require('./modelAdapters');
+
+// ── TASK ROUTING TABLE ────────────────────────
+// Maps each AI task to its preferred model chain.
+// Tries models in order until one succeeds.
+// medical_only: only MedGemma handles this
+
+const TASK_ROUTING = {
+
+  // ── MEDICAL TASKS → MedGemma primary ─────────
+  drug_interaction_check: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_pro'],
+    medical_only: true,
+    max_latency_ms: 5000,
+    intelligence_required: 4
+  },
+  medicine_substitution: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_pro'],
+    medical_only: true,
+    max_latency_ms: 8000,
+    intelligence_required: 4
+  },
+  clinical_demand_reasoning: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_pro'],
+    medical_only: true,
+    max_latency_ms: 10000,
+    intelligence_required: 4
+  },
+  expiry_clinical_context: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_flash'],
+    medical_only: true,
+    max_latency_ms: 5000,
+    intelligence_required: 3
+  },
+  storage_condition_validation: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_flash'],
+    medical_only: true,
+    max_latency_ms: 4000,
+    intelligence_required: 3
+  },
+  medicine_image_recognition: {
+    primary:  'medgemma_4b_multimodal',
+    fallback: ['gemini_2_5_flash'],
+    medical_only: true,
+    max_latency_ms: 5000,
+    intelligence_required: 2
+  },
+  adverse_event_risk: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_pro'],
+    medical_only: true,
+    max_latency_ms: 10000,
+    intelligence_required: 4
+  },
+  formulary_check: {
+    primary:  'medgemma_27b_text',
+    fallback: ['gemini_2_5_flash'],
+    medical_only: true,
+    max_latency_ms: 5000,
+    intelligence_required: 3
+  },
+
+  // ── SPEED-CRITICAL → Gemma 4 E4B (edge) ──────
+  // Real-time checks, < 2 second response needed
+  indent_quick_flag: {
+    primary:  'gemma4_e4b_local',
+    fallback: ['gemma4_26b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 2000,
+    intelligence_required: 1
+  },
+  anomaly_quick_flag: {
+    primary:  'gemma4_e4b_local',
+    fallback: ['gemma4_26b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 2000,
+    intelligence_required: 1
+  },
+  po_price_check: {
+    primary:  'gemma4_e4b_local',
+    fallback: ['gemma4_26b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 1500,
+    intelligence_required: 1
+  },
+
+  // ── STANDARD → Gemma 4 26B local (default) ───
+  nl_to_sql: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 8000,
+    intelligence_required: 2
+  },
+  vendor_scoring_explanation: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 10000,
+    intelligence_required: 2
+  },
+  indent_validation: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 5000,
+    intelligence_required: 2
+  },
+  anomaly_explanation: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 10000,
+    intelligence_required: 2
+  },
+  expiry_action_recommendation: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemini_2_5_flash'],
+    max_latency_ms: 5000,
+    intelligence_required: 2
+  },
+  reorder_explanation: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemini_2_5_flash'],
+    max_latency_ms: 5000,
+    intelligence_required: 2
+  },
+  vendor_comparison: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 8000,
+    intelligence_required: 2
+  },
+
+  // ── COMPLEX → Gemma 4 31B local ──────────────
+  // Multi-step reasoning, large context
+  forecast_explanation: {
+    primary:  'gemma4_31b_local',
+    fallback: ['gemini_2_5_pro'],
+    max_latency_ms: 30000,
+    intelligence_required: 3
+  },
+  anomaly_root_cause: {
+    primary:  'gemma4_31b_local',
+    fallback: ['gemini_2_5_pro'],
+    max_latency_ms: 30000,
+    intelligence_required: 3
+  },
+  procurement_audit_report: {
+    primary:  'gemma4_31b_local',
+    fallback: ['gemini_2_5_pro'],
+    max_latency_ms: 60000,
+    intelligence_required: 4
+  },
+
+  // ── NARRATIVE / REPORT → Gemma 4 26B ─────────
+  daily_narrative: {
+    primary:  'gemma4_26b_local',
+    fallback: ['gemma4_31b_local',
+               'gemini_2_5_flash'],
+    max_latency_ms: 20000,
+    intelligence_required: 2
+  },
+  weekly_summary: {
+    primary:  'gemma4_31b_local',
+    fallback: ['gemini_2_5_pro'],
+    max_latency_ms: 45000,
+    intelligence_required: 3
+  },
+
+  // ── BATCH HEAVY → Gemini Pro ─────────────────
+  // Large dataset, long context needed
+  batch_vendor_analysis: {
+    primary:  'gemini_2_5_pro',
+    fallback: ['gemma4_31b_local'],
+    max_latency_ms: 120000,
+    intelligence_required: 5
+  },
+  annual_procurement_report: {
+    primary:  'gemini_2_5_pro',
+    fallback: [],
+    max_latency_ms: 120000,
+    intelligence_required: 5
+  },
+};
+
+// ── LOAD THRESHOLDS ───────────────────────────
+const LOAD_THRESHOLD_HIGH = 70;  // % — prefer alt
+const LOAD_THRESHOLD_FULL = 90;  // % — skip model
+
+// ── MAIN ROUTING FUNCTION ─────────────────────
+const routeRequest = async (taskType, payload,
+                             options = {}) => {
+  const route = TASK_ROUTING[taskType];
+  if (!route) {
+    throw new Error(
+      `Unknown task type: ${taskType}`
+    );
+  }
+
+  // Build candidate list starting with primary
+  const candidates = [
+    route.primary,
+    ...(route.fallback || [])
+  ];
+
+  let lastError = null;
+
+  for (const modelId of candidates) {
+    const model = MODEL_REGISTRY[modelId];
+    if (!model) continue;
+
+    // ── CHECK HEALTH ──────────────────────────
+    if (!loadMonitor.isHealthy(modelId)) {
+      console.log(
+        `[AIRouter] Skipping ${modelId}: unhealthy`
+      );
+      continue;
+    }
+
+    // ── CHECK LOAD ────────────────────────────
+    const load = loadMonitor.getLoad(
+      modelId, model.max_concurrent
+    );
+    if (load >= LOAD_THRESHOLD_FULL) {
+      console.log(
+        `[AIRouter] Skipping ${modelId}:`
+        + ` load ${load.toFixed(0)}% (full)`
+      );
+      continue;
+    }
+
+    // If primary is high-load, try next but
+    // still use primary if next is also loaded
+    const isHighLoad = load >= LOAD_THRESHOLD_HIGH;
+    if (isHighLoad && modelId === route.primary) {
+      console.log(
+        `[AIRouter] Primary ${modelId} high load`
+        + ` (${load.toFixed(0)}%),`
+        + ` checking alternatives...`
+      );
+      // Try to find a less-loaded fallback first
+      const betterModel = candidates
+        .slice(1)
+        .find(fid => {
+          const fm = MODEL_REGISTRY[fid];
+          if (!fm) return false;
+          const fl = loadMonitor.getLoad(
+            fid, fm.max_concurrent
+          );
+          return loadMonitor.isHealthy(fid)
+                 && fl < LOAD_THRESHOLD_HIGH;
+        });
+      if (betterModel) {
+        console.log(
+          `[AIRouter] Routing to`
+          + ` ${betterModel} (less load)`
+        );
+        return executeOnModel(
+          betterModel, payload, taskType, options
+        );
+      }
+      // No better option, proceed with primary
+    }
+
+    // ── CHECK CAPABILITY ──────────────────────
+    if (route.medical_only
+        && !model.capabilities.includes(
+             'drug_interaction_check')
+        && !model.capabilities.includes('all')) {
+      continue;
+    }
+
+    // ── EXECUTE ───────────────────────────────
+    try {
+      return await executeOnModel(
+        modelId, payload, taskType, options
+      );
+    } catch (e) {
+      console.error(
+        `[AIRouter] ${modelId} failed:`,
+        e.message
+      );
+      lastError = e;
+      // Mark model as unhealthy if timeout/server error
+      if (e.code === 'ETIMEDOUT'
+          || e.status === 503
+          || e.status === 500) {
+        loadMonitor.setHealth(modelId, false);
+        // Auto-recover health check after 2 min
+        setTimeout(() => {
+          healthCheckModel(modelId);
+        }, 120000);
+      }
+      // Continue to next fallback
+    }
+  }
+
+  // All models failed — return graceful degradation
+  throw new Error(
+    `All models failed for task ${taskType}.`
+    + ` Last error: ${lastError?.message}`
+  );
+};
+
+// ── EXECUTE on a specific model ───────────────
+const executeOnModel = async (
+  modelId, payload, taskType, options
+) => {
+  const model = MODEL_REGISTRY[modelId];
+  const startTime = Date.now();
+  loadMonitor.acquire(modelId);
+
+  try {
+    let result;
+    const callOptions = {
+      taskType,
+      json_mode: options.json_mode !== false,
+      temperature: options.temperature || 0.1,
+      max_tokens: options.max_tokens || 2048,
+      timeout_ms: model.timeout_ms,
+      system_prompt: options.system_prompt || null
+    };
+
+    switch (model.provider) {
+      case 'ollama':
+        result = await callGemma4(
+          model, payload, callOptions
+        );
+        break;
+      case 'vertex_ai':
+        result = await callMedGemma(
+          model, payload, callOptions
+        );
+        break;
+      case 'google_ai':
+        result = await callGemini(
+          model, payload, callOptions
+        );
+        break;
+      default:
+        throw new Error(
+          `Unknown provider: ${model.provider}`
+        );
+    }
+
+    const latency = Date.now() - startTime;
+    loadMonitor.release(
+      modelId, latency, result.tokens_used || 0
+    );
+
+    // Log for monitoring
+    console.log(
+      `[AIRouter] ${taskType} → ${modelId}`
+      + ` | ${latency}ms`
+      + ` | ${result.tokens_used || '?'} tokens`
+    );
+
+    return {
+      ...result,
+      model_used: modelId,
+      model_name: model.name,
+      latency_ms: latency,
+      task_type: taskType
+    };
+
+  } catch (e) {
+    const latency = Date.now() - startTime;
+    loadMonitor.release(modelId, latency, 0);
+    throw e;
+  }
+};
+
+// ── HEALTH CHECK a model ──────────────────────
+const healthCheckModel = async (modelId) => {
+  const model = MODEL_REGISTRY[modelId];
+  try {
+    const testPayload = {
+      prompt: 'Reply with: {"status":"ok"}'
+    };
+    await executeOnModel(
+      modelId, testPayload,
+      'health_check',
+      { max_tokens: 20, temperature: 0 }
+    );
+    loadMonitor.setHealth(modelId, true);
+    console.log(
+      `[AIRouter] Health restored: ${modelId}`
+    );
+  } catch {
+    loadMonitor.setHealth(modelId, false);
+    // Retry after 5 more minutes
+    setTimeout(() =>
+      healthCheckModel(modelId), 300000
+    );
+  }
+};
+
+module.exports = { routeRequest,
+                   healthCheckModel,
+                   TASK_ROUTING };
+```
+
+─────────────────────────────────────────────────────────────
+A.4 Model Adapters
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/core/modelAdapters.js
+
+```javascript
+const axios = require('axios');
+const { GoogleGenerativeAI } =
+  require('@google/generative-ai');
+const { GoogleAuth } = require('google-auth-library');
+
+// ══════════════════════════════════════════════
+// ADAPTER 1: Gemma 4 via Ollama
+// Handles: gemma4:26b, gemma4:31b, gemma4:e4b
+// API: Ollama REST (OpenAI-compatible)
+// ══════════════════════════════════════════════
+
+exports.callGemma4 = async (model, payload,
+                             options) => {
+
+  const messages = buildMessages(payload, options);
+
+  const requestBody = {
+    model: model.model_name,
+    messages,
+    stream: false,
+    options: {
+      temperature: options.temperature,
+      num_predict: options.max_tokens,
+    },
+    // JSON mode via format field
+    ...(options.json_mode
+        ? { format: 'json' }
+        : {})
+  };
+
+  const response = await axios.post(
+    `${model.endpoint}/api/chat`,
+    requestBody,
+    {
+      timeout: options.timeout_ms,
+      headers: { 'Content-Type': 'application/json' }
+    }
+  );
+
+  const content = response.data.message?.content
+                  || '';
+  const tokensUsed =
+    (response.data.prompt_eval_count || 0)
+    + (response.data.eval_count || 0);
+
+  return {
+    content,
+    parsed: options.json_mode
+      ? safeJsonParse(content)
+      : null,
+    tokens_used: tokensUsed,
+    finish_reason: response.data.done_reason
+  };
+};
+
+// ══════════════════════════════════════════════
+// ADAPTER 2: MedGemma via Vertex AI
+// Uses Google Cloud auth (service account)
+// ══════════════════════════════════════════════
+
+const auth = new GoogleAuth({
+  scopes: ['https://www.googleapis.com/auth/cloud-platform']
+});
+
+exports.callMedGemma = async (model, payload,
+                               options) => {
+
+  const client = await auth.getClient();
+  const token = await client.getAccessToken();
+
+  const prompt = buildPlainPrompt(payload, options);
+
+  // MedGemma uses Vertex AI Predict API format
+  const requestBody = {
+    instances: [{
+      content: prompt
+    }],
+    parameters: {
+      temperature: options.temperature,
+      maxOutputTokens: options.max_tokens,
+      topP: 0.95,
+    }
+  };
+
+  const url = `https://${model.location}`
+    + `-aiplatform.googleapis.com/v1/projects/`
+    + `${model.project_id}/locations/`
+    + `${model.location}/endpoints/`
+    + `${getEndpointId(model.endpoint)}`
+    + ':predict';
+
+  const response = await axios.post(url,
+    requestBody,
+    {
+      timeout: options.timeout_ms,
+      headers: {
+        'Authorization': `Bearer ${token.token}`,
+        'Content-Type': 'application/json'
+      }
+    }
+  );
+
+  const content =
+    response.data.predictions?.?.content || '';
+
+  return {
+    content,
+    parsed: options.json_mode
+      ? safeJsonParse(content)
+      : null,
+    tokens_used:
+      response.data.metadata?.tokenMetadata
+        ?.outputTokenCount?.totalTokens || 0,
+    finish_reason: 'stop'
+  };
+};
+
+// For MedGemma 4B with image input
+exports.callMedGemmaMultimodal = async (
+  model, imageBase64, textPrompt, options
+) => {
+  const client = await auth.getClient();
+  const token = await client.getAccessToken();
+
+  const requestBody = {
+    instances: [{
+      content: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inline_data: {
+                mime_type: 'image/jpeg',
+                data: imageBase64
+              }
+            },
+            { text: textPrompt }
+          ]
+        }
+      ]
+    }],
+    parameters: {
+      temperature: options.temperature || 0.1,
+      maxOutputTokens: options.max_tokens || 1024
+    }
+  };
+
+  const response = await axios.post(
+    model.endpoint, requestBody,
+    {
+      timeout: options.timeout_ms,
+      headers: {
+        'Authorization': `Bearer ${token.token}`,
+        'Content-Type': 'application/json'
+      }
+    }
+  );
+
+  return {
+    content: response.data.predictions?.
+               ?.content || '',
+    parsed: safeJsonParse(
+      response.data.predictions?.?.content || ''
+    ),
+    tokens_used: 0
+  };
+};
+
+// ══════════════════════════════════════════════
+// ADAPTER 3: Gemini via Google AI API
+// Uses @google/generative-ai SDK
+// ══════════════════════════════════════════════
+
+exports.callGemini = async (model, payload,
+                             options) => {
+
+  const genAI = new GoogleGenerativeAI(
+    model.api_key
+  );
+
+  const geminiModel = genAI.getGenerativeModel({
+    model: model.model_name,
+    generationConfig: {
+      temperature: options.temperature,
+      maxOutputTokens: options.max_tokens,
+      responseMimeType: options.json_mode
+        ? 'application/json'
+        : 'text/plain',
+    },
+    systemInstruction: options.system_prompt
+      || getDefaultSystemPrompt()
+  });
+
+  const prompt = buildPlainPrompt(payload, options);
+
+  const result = await geminiModel.generateContent(
+    prompt
+  );
+  const response = result.response;
+  const content = response.text();
+
+  return {
+    content,
+    parsed: options.json_mode
+      ? safeJsonParse(content)
+      : null,
+    tokens_used:
+      response.usageMetadata?.totalTokenCount || 0,
+    finish_reason:
+      response.candidates?.?.finishReason
+      || 'STOP'
+  };
+};
+
+// ── HELPERS ───────────────────────────────────
+
+const buildMessages = (payload, options) => {
+  const messages = [];
+  if (options.system_prompt) {
+    messages.push({
+      role: 'system',
+      content: options.system_prompt
+    });
+  } else {
+    messages.push({
+      role: 'system',
+      content: getDefaultSystemPrompt()
+    });
+  }
+  messages.push({
+    role: 'user',
+    content: typeof payload === 'string'
+      ? payload
+      : payload.prompt || JSON.stringify(payload)
+  });
+  return messages;
+};
+
+const buildPlainPrompt = (payload, options) => {
+  const sys = options.system_prompt
+              || getDefaultSystemPrompt();
+  const user = typeof payload === 'string'
+    ? payload
+    : payload.prompt || JSON.stringify(payload);
+  return `${sys}\n\n${user}`;
+};
+
+const getDefaultSystemPrompt = () =>
+  `You are an AI assistant for HMIS hospital
+   inventory management. Always respond in valid
+   JSON when asked. Be concise, accurate, and
+   clinically responsible. Never make up data.`;
+
+const safeJsonParse = (str) => {
+  try {
+    // Extract JSON if wrapped in markdown
+    const match = str.match(/```json\n?([\s\S]*?)\n?```/)
+                  || str.match(/\{[\s\S]*\}/)
+                  || str.match(/\[[\s\S]*\]/);
+    return JSON.parse(match ? match || match
+                            : str);
+  } catch {
+    return null;
+  }
+};
+
+const getEndpointId = (url) => {
+  // Extract endpoint ID from Vertex AI URL
+  return url?.split('/').pop() || '';
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: AI TASK IMPLEMENTATIONS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+B.1 Demand Forecast Explainer
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/demandExplainer.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+
+// Called after Python forecast model predicts.
+// Gemma 4 explains WHY the forecast is what it is
+// in plain language for the stores manager.
+
+exports.explainForecast = async (forecastData) => {
+  const {
+    item_name, sku_code,
+    current_stock, predicted_qty_30d,
+    confidence_score, historical_avg_30d,
+    ipd_census_trend, opd_trend,
+    ot_cases_next_30d, seasonal_flag,
+    vendor_lead_time_days
+  } = forecastData;
+
+  const prompt = `
+You are analyzing hospital inventory forecast data.
+Explain in 3-4 plain sentences WHY this item's
+predicted consumption differs from historical average.
+Be specific about the key drivers.
+
+Item: ${item_name} (SKU: ${sku_code})
+Current Stock: ${current_stock} units
+Historical 30-day avg consumption: ${historical_avg_30d}
+Predicted 30-day consumption: ${predicted_qty_30d}
+Confidence: ${(confidence_score * 100).toFixed(0)}%
+IPD Census Trend: ${ipd_census_trend}
+  (positive = more patients admitted)
+OPD Volume Trend: ${opd_trend}
+Planned OT Cases next 30 days: ${ot_cases_next_30d}
+Seasonal Flag: ${seasonal_flag}
+Vendor Lead Time: ${vendor_lead_time_days} days
+
+Respond in JSON:
+{
+  "explanation": "plain language explanation",
+  "key_drivers": ["driver1", "driver2"],
+  "confidence_reason": "why confidence is high/low",
+  "recommended_action": "specific action for manager",
+  "days_of_stock_remaining": <number>,
+  "urgency": "critical|high|medium|low"
+}`;
+
+  return routeRequest('forecast_explanation', {
+    prompt
+  });
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.2 MedGemma Drug Interaction + Substitution
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/medicalAdvisor.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+
+// ── DRUG INTERACTION CHECK ────────────────────
+// When indent has multiple drugs, check interactions
+// Uses MedGemma (medical domain expert)
+
+exports.checkDrugInteractions = async (indentItems) => {
+  const drugList = indentItems
+    .filter(i => i.item_category === 'medicine')
+    .map(i => ({
+      name: i.item_name,
+      generic: i.generic_name,
+      dose_form: i.dose_form,
+      qty: i.requested_qty
+    }));
+
+  if (drugList.length < 2) {
+    return { interactions: [], safe: true };
+  }
+
+  const prompt = `
+You are MedGemma, a medical AI specialist.
+Analyze these medicines being indented together
+from hospital pharmacy inventory.
+Check for clinically significant interactions.
+
+Medicines in this indent:
+${drugList.map((d, i) =>
+  `${i+1}. ${d.name} (${d.generic})`
+  + ` - ${d.dose_form}`
+).join('\n')}
+
+Respond in JSON:
+{
+  "interactions": [
+    {
+      "drug_a": "name",
+      "drug_b": "name",
+      "severity": "major|moderate|minor",
+      "description": "clinical description",
+      "recommendation": "action for pharmacist"
+    }
+  ],
+  "safe_to_dispense": true|false,
+  "clinical_notes": "overall assessment",
+  "requires_physician_review": true|false
+}
+
+Only flag clinically significant interactions.
+Do not flag theoretical or rare interactions.`;
+
+  return routeRequest('drug_interaction_check', {
+    prompt
+  });
+};
+
+// ── MEDICINE SUBSTITUTION ADVISOR ─────────────
+// When an item is out of stock or near-expiry,
+// MedGemma suggests therapeutic equivalents
+// from the current stock
+
+exports.suggestSubstitute = async (
+  outOfStockItem,
+  availableStock
+) => {
+  // Only show medicines in available stock
+  const candidates = availableStock
+    .filter(s =>
+      s.item_category === 'medicine'
+      && s.current_qty > 0
+      && s.item_id !== outOfStockItem.item_id
+    )
+    .slice(0, 20); // limit context size
+
+  const prompt = `
+You are MedGemma. A hospital needs a substitute
+for an out-of-stock medicine.
+
+Out of stock item:
+  Name: ${outOfStockItem.item_name}
+  Generic: ${outOfStockItem.generic_name}
+  Dose form: ${outOfStockItem.dose_form}
+  Strength: ${outOfStockItem.strength}
+  Category: ${outOfStockItem.therapeutic_category}
+  Indication: ${outOfStockItem.primary_indication}
+
+Available medicines in hospital stock:
+${candidates.map((c, i) =>
+  `${i+1}. ${c.item_name} (${c.generic_name})`
+  + ` ${c.strength} ${c.dose_form}`
+  + ` — Stock: ${c.current_qty} ${c.uom}`
+  + ` — Cost: ₹${c.unit_cost}`
+).join('\n')}
+
+Identify the best therapeutic substitute(s).
+Consider: same generic, same dose form preferred,
+bioequivalence, route of administration.
+
+Respond in JSON:
+{
+  "substitutes": [
+    {
+      "item_name": "name from stock",
+      "item_id": <id from list if present>,
+      "substitution_type":
+        "exact_generic|therapeutic_equivalent|alternative",
+      "equivalence_ratio": "e.g. 1:1 or 500mg:1000mg",
+      "clinical_notes": "how to use substitute",
+      "dose_adjustment_needed": true|false,
+      "dose_adjustment_instructions": "if needed",
+      "confidence": "high|medium|low",
+      "cost_saving_per_unit": <number or null>
+    }
+  ],
+  "no_substitute_available": true|false,
+  "escalate_to_physician": true|false,
+  "escalation_reason": "if escalate"
+}`;
+
+  return routeRequest('medicine_substitution', {
+    prompt
+  });
+};
+
+// ── STORAGE CONDITION VALIDATOR ────────────────
+// Validate if received goods can be stored in
+// available temperature zones
+
+exports.validateStorageConditions = async (
+  items, availableStorageZones
+) => {
+  const prompt = `
+You are MedGemma. Validate if these received
+medicines can be stored in the available zones.
+
+Received items:
+${items.map(i =>
+  `- ${i.item_name}: requires ${i.storage_condition}`
+  + ` (${i.temp_range_min}°C to ${i.temp_range_max}°C)`
+).join('\n')}
+
+Available storage zones:
+${availableStorageZones.map(z =>
+  `- ${z.zone_name}: ${z.current_temp}°C,`
+  + ` capacity: ${z.available_space}%`
+).join('\n')}
+
+Respond in JSON:
+{
+  "storage_plan": [
+    {
+      "item_name": "name",
+      "recommended_zone": "zone name",
+      "is_compatible": true|false,
+      "concern": "any concern or null"
+    }
+  ],
+  "cold_chain_required": ["item names"],
+  "incompatible_items": ["items that cannot be stored"],
+  "overall_safe": true|false
+}`;
+
+  return routeRequest('storage_condition_validation',
+    { prompt });
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.3 NL→SQL Engine (Gemma 4)
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/nlQueryEngine.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+const { sequelize } = require('../../models');
+
+// DB schema snapshot — injected into every prompt
+// so Gemma 4 knows the exact table/column names
+const INVENTORY_SCHEMA_CONTEXT = `
+Database tables for hospital inventory (PostgreSQL):
+
+inventory_items(id, item_code, item_name,
+  generic_name, sku_code, item_category,
+  therapeutic_category, dose_form, strength,
+  default_uom, unit_cost, reorder_level,
+  safety_stock, org_id, is_active)
+
+inventory_stock(id, item_id, batch_number,
+  expiry_date, manufactured_date,
+  current_qty, reserved_qty, available_qty,
+  unit_cost, storage_zone_id, org_id,
+  branch_id, last_updated)
+
+purchase_orders(id, po_number, vendor_id,
+  po_date, expected_delivery_date,
+  total_amount, status, org_id, branch_id,
+  created_by, approved_by, approved_at)
+
+po_line_items(id, purchase_order_id, item_id,
+  ordered_qty, received_qty, unit_price,
+  total_amount, org_id)
+
+goods_received_notes(id, grn_number,
+  purchase_order_id, grn_date, total_items,
+  total_value, status, received_by, org_id)
+
+stock_issue_records(id, item_id, batch_id,
+  issued_qty, issued_to_dept_id, issued_by,
+  issued_at, issue_purpose, org_id)
+
+vendors(id, vendor_name, vendor_code,
+  contact_name, email, phone, gstin,
+  payment_terms, org_id, is_active)
+
+vendor_ai_scores(id, vendor_id,
+  composite_score, score_grade,
+  on_time_score, quality_score,
+  computed_at, org_id)
+
+departments(id, dept_name, dept_code, org_id)
+
+RULES:
+1. Always filter with: AND org_id = :org_id
+2. For stock queries use available_qty (not current_qty)
+3. Expiry near = expiry_date <= CURRENT_DATE + 30
+4. Low stock = available_qty <= reorder_level
+5. Use parameterized :org_id placeholder
+6. Never use DROP, DELETE, UPDATE, INSERT, TRUNCATE
+7. Only SELECT statements allowed
+`;
+
+exports.processNlQuery = async (
+  question, orgId
+) => {
+  // Step 1: Gemma 4 converts question → SQL
+  const sqlPrompt = `
+${INVENTORY_SCHEMA_CONTEXT}
+
+Hospital staff question:
+"${question}"
+
+Convert this to a PostgreSQL SELECT query.
+Use :org_id as parameter placeholder for org_id.
+Limit results to 200 rows unless specific count asked.
+
+Respond in JSON ONLY:
+{
+  "sql": "SELECT ... FROM ... WHERE org_id = :org_id ...",
+  "params": {},
+  "description": "what this query does in plain English",
+  "chart_type": "table|bar|line|pie|none",
+  "chart_x_field": "field name for x-axis or null",
+  "chart_y_field": "field name for y-axis or null",
+  "is_valid": true|false,
+  "error": "if not valid, why"
+}`;
+
+  const aiResult = await routeRequest('nl_to_sql', {
+    prompt: sqlPrompt
+  });
+
+  const parsed = aiResult.parsed;
+  if (!parsed?.is_valid || !parsed?.sql) {
+    return {
+      error: parsed?.error
+             || 'Could not understand the question',
+      sql: null,
+      results: []
+    };
+  }
+
+  // Step 2: Safety check — only SELECT allowed
+  const sql = parsed.sql.trim().toUpperCase();
+  if (!sql.startsWith('SELECT')
+      || /DROP|DELETE|UPDATE|INSERT|TRUNCATE|ALTER/
+         .test(sql)) {
+    return {
+      error: 'Invalid query type detected',
+      results: []
+    };
+  }
+
+  // Step 3: Execute query
+  try {
+    const [results] = await sequelize.query(
+      parsed.sql,
+      {
+        replacements: {
+          ...parsed.params,
+          org_id: orgId
+        },
+        timeout: 10000
+      }
+    );
+
+    // Step 4: (Optional) Gemma 4 explains results
+    let explanation = null;
+    if (results.length > 0
+        && results.length <= 50) {
+      const explainPrompt = `
+Hospital staff asked: "${question}"
+The query returned ${results.length} records.
+Sample data: ${JSON.stringify(results.slice(0, 5))}
+
+Write 1-2 sentences explaining what this data
+means in plain hospital management language.
+Be specific with numbers from the data.`;
+
+      const explainResult = await routeRequest(
+        'nl_to_sql',
+        { prompt: explainPrompt },
+        { json_mode: false, max_tokens: 200 }
+      );
+      explanation = explainResult.content;
+    }
+
+    return {
+      results,
+      sql: parsed.sql,
+      description: parsed.description,
+      chart_type: parsed.chart_type,
+      chart_x_field: parsed.chart_x_field,
+      chart_y_field: parsed.chart_y_field,
+      row_count: results.length,
+      explanation,
+      model_used: aiResult.model_used
+    };
+
+  } catch (dbError) {
+    return {
+      error: `Query error: ${dbError.message}`,
+      sql: parsed.sql,
+      results: []
+    };
+  }
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.4 Anomaly Detector (Gemma 4 + E4B hybrid)
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/anomalyDetector.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+
+// ── REAL-TIME PO CHECK (E4B — ultra fast) ─────
+// Called synchronously when PO is being created
+// Must respond in < 2 seconds
+
+exports.checkPoAnomaly = async (poData,
+                                 historicalData) => {
+  const {
+    vendor_id, vendor_name, item_name,
+    unit_price, ordered_qty, total_amount,
+    po_date
+  } = poData;
+
+  const {
+    avg_price_6m, min_price_6m, max_price_6m,
+    vendor_age_days, last_po_price,
+    same_day_po_count, // other POs today same vendor
+    below_threshold_count, // POs below approval limit
+    vendor_total_6m_share // % of orders this vendor
+  } = historicalData;
+
+  const prompt = `
+Analyze this hospital Purchase Order for anomalies.
+Reply ONLY with JSON. Be fast and decisive.
+
+PO Details:
+  Vendor: ${vendor_name} (age: ${vendor_age_days} days)
+  Item: ${item_name}
+  Unit Price: ₹${unit_price}
+  Qty: ${ordered_qty}
+  Total: ₹${total_amount}
+
+Historical Benchmarks:
+  6-month avg price: ₹${avg_price_6m}
+  Price range: ₹${min_price_6m} - ₹${max_price_6m}
+  Last PO price: ₹${last_po_price}
+  Same-day POs same vendor: ${same_day_po_count}
+  Sub-threshold POs today same vendor:
+    ${below_threshold_count}
+  Vendor 6m order share: ${vendor_total_6m_share}%
+
+{
+  "anomalies": [
+    {
+      "type": "price_spike|split_po|new_vendor"
+             |"preferred_vendor|duplicate_po",
+      "severity": "critical|high|medium|low",
+      "description": "brief description",
+      "evidence": "specific numbers"
+    }
+  ],
+  "risk_score": 0-100,
+  "block_po": true|false,
+  "require_approval": true|false,
+  "summary": "one line summary"
+}`;
+
+  return routeRequest('anomaly_quick_flag', {
+    prompt
+  });
+};
+
+// ── DEEP ANOMALY ANALYSIS (Gemma 4 31B) ───────
+// Runs nightly on last 30 days of transactions
+// More thorough, multi-pattern detection
+
+exports.runNightlyAnomalyScan = async (
+  transactions  // last 30 days
+) => {
+  // Split into chunks of 50 transactions
+  // Gemma 4 has 256K context so can handle large batches
+  const CHUNK_SIZE = 100;
+  const allAnomalies = [];
+
+  for (let i = 0; i < transactions.length;
+       i += CHUNK_SIZE) {
+    const chunk = transactions.slice(i,
+      i + CHUNK_SIZE);
+
+    const prompt = `
+You are an AI fraud detection specialist for
+hospital procurement. Analyze these transactions
+for patterns that suggest fraud, error, or misuse.
+
+Transactions (${chunk.length}):
+${JSON.stringify(chunk, null, 2)}
+
+Look for:
+1. Same vendor, similar amounts, split across days
+   (split PO to avoid approval threshold)
+2. Items received without matching QR scan logs
+   (phantom delivery)
+3. GRN qty > PO qty without amendment approval
+4. Payments where vendor was created < 30 days
+   before first PO
+5. Duplicate batch numbers from same vendor
+6. Price changes > 15% between consecutive POs
+7. Round-number amounts (fraud signal)
+8. Weekend/holiday transactions without approval
+9. Items ordered but never issued to any department
+   (possible fictitious purchase)
+
+Respond in JSON:
+{
+  "anomalies": [
+    {
+      "anomaly_type": "string",
+      "severity": "critical|high|medium|low",
+      "transaction_ids": [],
+      "description": "detailed description",
+      "supporting_evidence": {},
+      "recommended_action": "string",
+      "ai_confidence": 0.0-1.0
+    }
+  ],
+  "clean_transactions": <count>,
+  "flagged_transactions": <count>,
+  "total_at_risk_amount": <rupees>
+}`;
+
+    const result = await routeRequest(
+      'anomaly_root_cause', { prompt }
+    );
+    if (result.parsed?.anomalies) {
+      allAnomalies.push(
+        ...result.parsed.anomalies
+      );
+    }
+  }
+
+  return {
+    anomalies: allAnomalies,
+    total_scanned: transactions.length,
+    flagged: allAnomalies.length,
+    model_used: 'gemma4_31b_local'
+  };
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.5 Daily Narrative Generator
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/narrativeGenerator.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+const { Op } = require('sequelize');
+const {
+  InventoryStock, PurchaseOrder,
+  VendorQrBatch, ProcurementAnomaly,
+  VendorAiScore, BatchExpiryRiskScore
+} = require('../../models');
+
+exports.generateDailyNarrative = async (orgId) => {
+
+  // Collect all data points
+  const [
+    stockSummary,
+    expiryRisks,
+    openPOs,
+    anomalies,
+    vendorAlerts,
+    reorderAlerts
+  ] = await Promise.all([
+
+    // Total stock value + item count
+    InventoryStock.findAll({
+      where: { org_id: orgId },
+      attributes: [
+        [sequelize.fn('COUNT',
+          sequelize.col('id')),
+          'total_batches'],
+        [sequelize.fn('SUM',
+          sequelize.literal(
+            'available_qty * unit_cost'
+          )),
+          'total_value'],
+        [sequelize.fn('COUNT',
+          sequelize.literal(
+            'DISTINCT item_id'
+          )),
+          'total_items']
+      ],
+      raw: true
+    }),
+
+    // Top 5 expiry risk items
+    BatchExpiryRiskScore.findAll({
+      where: {
+        org_id: orgId,
+        risk_score: { [Op.gte]: 70 }
+      },
+      order: [['risk_score', 'DESC']],
+      limit: 5,
+      include: ['item']
+    }),
+
+    // Open/overdue POs
+    PurchaseOrder.count({
+      where: {
+        org_id: orgId,
+        status: 'approved',
+        expected_delivery_date: {
+          [Op.lt]: new Date()
+        }
+      }
+    }),
+
+    // Critical anomalies
+    ProcurementAnomaly.findAll({
+      where: {
+        org_id: orgId,
+        status: 'open',
+        severity: { [Op.in]: ['critical', 'high'] }
+      },
+      limit: 3
+    }),
+
+    // Vendor score drops
+    VendorAiScore.findAll({
+      where: {
+        org_id: orgId,
+        trend: 'declining',
+        composite_score: { [Op.lt]: 60 }
+      },
+      limit: 3,
+      include: ['vendor']
+    }),
+
+    // Critical reorder alerts
+    AiReorderRecommendation.findAll({
+      where: {
+        org_id: orgId,
+        urgency: { [Op.in]: ['critical', 'high'] },
+        auto_pr_created: false
+      },
+      limit: 5,
+      include: ['item']
+    })
+  ]);
+
+  // Build structured data for narrative
+  const narrativeData = {
+    date: new Date().toLocaleDateString('en-IN'),
+    stock: {
+      total_items: stockSummary?.total_items,
+      total_value: parseFloat(
+        stockSummary?.total_value || 0
+      ).toFixed(0),
+      total_batches: stockSummary?.total_batches
+    },
+    expiry_risks: expiryRisks.map(r => ({
+      item_name: r.item?.item_name,
+      batch: r.batch_number,
+      days_to_expiry: r.days_to_expiry,
+      waste_value: r.predicted_waste_value,
+      action: r.recommended_action
+    })),
+    overdue_pos: openPOs,
+    critical_anomalies: anomalies.map(a => ({
+      type: a.anomaly_type,
+      description: a.description
+    })),
+    vendor_alerts: vendorAlerts.map(v => ({
+      vendor: v.vendor?.vendor_name,
+      score: v.composite_score,
+      grade: v.score_grade
+    })),
+    reorder_needed: reorderAlerts.map(r => ({
+      item: r.item?.item_name,
+      days_remaining: r.days_of_stock_remaining,
+      urgency: r.urgency
+    }))
+  };
+
+  const prompt = `
+You are the HMIS Inventory AI for a hospital.
+Generate a professional morning briefing narrative
+for the Stores Head and CFO.
+
+Inventory Data for ${narrativeData.date}:
+${JSON.stringify(narrativeData, null, 2)}
+
+Format as 3-4 short paragraphs:
+  Para 1: Overall stock health summary
+  Para 2: Critical items needing immediate action
+           (expiry + reorder + overdue POs)
+  Para 3: Risk alerts (anomalies + vendor issues)
+  Para 4 (if any): Good news / improvements
+
+Use specific ₹ amounts and item names.
+Tone: professional, direct, actionable.
+Length: 150-200 words maximum.
+Write in English.`;
+
+  const result = await routeRequest(
+    'daily_narrative',
+    { prompt },
+    {
+      json_mode: false,
+      max_tokens: 400,
+      temperature: 0.3
+    }
+  );
+
+  return {
+    narrative: result.content,
+    data: narrativeData,
+    generated_at: new Date(),
+    model_used: result.model_used
+  };
+};
+```
+
+─────────────────────────────────────────────────────────────
+B.6 Smart Indent Validator
+─────────────────────────────────────────────────────────────
+
+File: /src/ai/inventory/indentValidator.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+const medicalAdvisor = require('./medicalAdvisor');
+
+// Validates department indent before approval.
+// Runs TWO AI checks in parallel:
+//   1. Gemma 4 E4B — quantity + stock validation
+//   2. MedGemma   — drug interactions (medicine only)
+
+exports.validateIndent = async (
+  indentLines,
+  departmentHistory,  // dept's 30-day avg per item
+  currentStock
+) => {
+
+  // ── PARALLEL AI CALLS ─────────────────────────
+  const [quantityCheck, interactionCheck] =
+    await Promise.allSettled([
+
+      // Gemma 4 E4B — fast quantity validation
+      routeRequest('indent_quick_flag', {
+        prompt: buildQuantityPrompt(
+          indentLines,
+          departmentHistory,
+          currentStock
+        )
+      }),
+
+      // MedGemma — drug interactions
+      // Only runs if medicines in indent
+      indentLines.some(
+        i => i.item_category === 'medicine'
+      )
+        ? medicalAdvisor.checkDrugInteractions(
+            indentLines
+          )
+        : Promise.resolve({ interactions: [],
+                            safe: true })
+    ]);
+
+  // ── MERGE RESULTS ─────────────────────────────
+  const qtyResult = quantityCheck.status === 'fulfilled'
+    ? quantityCheck.value?.parsed
+    : null;
+  const intResult = interactionCheck.status === 'fulfilled'
+    ? interactionCheck.value?.parsed
+    : null;
+
+  // Build per-line validation result
+  const lineResults = indentLines.map(line => {
+    const qtyFlag = qtyResult?.line_flags?.find(
+      f => f.item_id === line.item_id
+    );
+    return {
+      line_id: line.id,
+      item_id: line.item_id,
+      item_name: line.item_name,
+      requested_qty: line.requested_qty,
+      // Quantity flags
+      qty_status: qtyFlag?.status || 'ok',
+      qty_flag_reason: qtyFlag?.reason,
+      suggested_qty: qtyFlag?.suggested_qty
+                     || line.requested_qty,
+      dept_30d_avg: qtyFlag?.dept_avg,
+      // Stock availability
+      stock_available:
+        currentStock[line.item_id]
+          ?.available_qty || 0,
+      stock_status: qtyFlag?.stock_status || 'ok',
+      // Substitution suggestion
+      has_near_expiry_batch:
+        currentStock[line.item_id]
+          ?.has_near_expiry || false,
+      recommended_batch_id:
+        currentStock[line.item_id]
+          ?.fefo_batch_id || null,
+    };
+  });
+
+  // Drug interaction flags
+  const interactions = intResult?.interactions || [];
+  const hasBlockingInteraction = interactions.some(
+    i => i.severity === 'major'
+  );
+
+  return {
+    line_results: lineResults,
+    drug_interactions: interactions,
+    has_blocking_interaction: hasBlockingInteraction,
+    overall_status: hasBlockingInteraction
+      ? 'blocked'
+      : lineResults.some(l =>
+          l.qty_status === 'flagged'
+        )
+      ? 'flagged'
+      : 'approved',
+    requires_physician_review:
+      intResult?.requires_physician_review || false,
+    validation_model: {
+      quantity: quantityCheck.value?.model_used,
+      medical: interactionCheck.value?.model_used
+    }
+  };
+};
+
+const buildQuantityPrompt = (
+  lines, deptHistory, stock
+) => `
+Validate these hospital department indent items.
+Check for over-requisition and stock availability.
+Respond in JSON only.
+
+Indent lines:
+${lines.map(l => ({
+  item_id: l.item_id,
+  item_name: l.item_name,
+  category: l.item_category,
+  requested_qty: l.requested_qty,
+  dept_30d_avg: deptHistory[l.item_id]?.avg_30d || 0,
+  available_stock:
+    stock[l.item_id]?.available_qty || 0,
+  reorder_level:
+    stock[l.item_id]?.reorder_level || 0
+})).map(JSON.stringify).join('\n')}
+
+Flag if: requested > 3x dept_30d_avg
+         OR requested > available_stock * 0.8
+         (would deplete > 80% of stock)
+
+{
+  "line_flags": [
+    {
+      "item_id": number,
+      "status": "ok|flagged|warning",
+      "reason": "if flagged",
+      "suggested_qty": number,
+      "dept_avg": number,
+      "stock_status": "ok|low|critical"
+    }
+  ],
+  "overall_risk": "low|medium|high"
+}`;
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: VENDOR AI SCORER
+════════════════════════════════════════════════════════════════
+
+File: /src/ai/inventory/vendorScorer.js
+
+```javascript
+const { routeRequest } = require('../core/aiRouter');
+
+exports.computeVendorScore = async (
+  vendorId, orgId, periodDays = 90
+) => {
+  // Load all vendor metrics from DB
+  const metrics = await loadVendorMetrics(
+    vendorId, orgId, periodDays
+  );
+
+  // Step 1: Formula-based numeric scoring
+  // (deterministic, no AI needed)
+  const numericScores = {
+    on_time_score: Math.round(
+      (metrics.on_time_deliveries
+       / Math.max(1, metrics.total_deliveries))
+      * 100
+    ),
+    quality_score: Math.round(
+      100 - (metrics.rejection_qty
+             / Math.max(1, metrics.total_received_qty))
+             * 100
+    ),
+    compliance_score: Math.round(
+      (metrics.valid_qr_scans
+       / Math.max(1, metrics.total_qr_scans))
+      * 100
+    ),
+    invoice_accuracy_score: Math.round(
+      100 - Math.min(100,
+        metrics.avg_invoice_variance_pct * 5
+      )
+    ),
+    lead_time_score: Math.round(
+      Math.max(0, 100 -
+        (metrics.lead_time_std_dev / 3) * 10
+      )
+    ),
+    stockout_score: Math.round(
+      Math.max(0, 100 -
+        metrics.stockout_caused_count * 20
+      )
+    ),
+  };
+
+  // Weighted composite score
+  const weights = {
+    on_time_score: 0.25,
+    quality_score: 0.20,
+    compliance_score: 0.10,
+    invoice_accuracy_score: 0.10,
+    lead_time_score: 0.15,
+    stockout_score: 0.20
+  };
+
+  const compositeScore = Math.round(
+    Object.entries(weights).reduce(
+      (sum, [key, w]) =>
+        sum + (numericScores[key] || 0) * w,
+      0
+    )
+  );
+
+  const grade =
+    compositeScore >= 90 ? 'A' :
+    compositeScore >= 75 ? 'B' :
+    compositeScore >= 60 ? 'C' :
+    compositeScore >= 40 ? 'D' : 'F';
+
+  // Step 2: Gemma 4 explains score in plain language
+  // and identifies specific risk flags
+  const explainPrompt = `
+A hospital vendor has been scored for the last
+${periodDays} days. Generate a brief professional
+assessment and identify specific risk flags.
+
+Vendor: ${metrics.vendor_name}
+Composite Score: ${compositeScore}/100 (Grade ${grade})
+
+Breakdown:
+  On-time delivery: ${numericScores.on_time_score}/100
+    (${metrics.on_time_deliveries} on-time
+     of ${metrics.total_deliveries} deliveries)
+  Quality: ${numericScores.quality_score}/100
+    (${metrics.rejection_qty} units rejected)
+  QR Compliance: ${numericScores.compliance_score}/100
+  Invoice accuracy: ${numericScores.invoice_accuracy_score}/100
+    (avg variance: ₹${metrics.avg_invoice_variance})
+  Lead time consistency: ${numericScores.lead_time_score}/100
+    (std dev: ${metrics.lead_time_std_dev} days)
+  Stockout risk: ${numericScores.stockout_score}/100
+    (caused ${metrics.stockout_caused_count} stockouts)
+
+Respond in JSON:
+{
+  "summary": "2-sentence plain English assessment",
+  "risk_flags": ["flag1", "flag2"],
+  "strengths": ["strength1"],
+  "recommendation":
+    "continue|monitor|review|avoid",
+  "recommendation_reason": "one sentence"
+}`;
+
+  const explanation = await routeRequest(
+    'vendor_scoring_explanation',
+    { prompt: explainPrompt }
+  );
+
+  // Save to DB
+  await VendorAiScore.upsert({
+    vendor_id: vendorId,
+    org_id: orgId,
+    scoring_period: `[NOW()-${periodDays}d, NOW()]`,
+    ...numericScores,
+    composite_score: compositeScore,
+    score_grade: grade,
+    trend: computeTrend(vendorId, compositeScore),
+    risk_flags: explanation.parsed?.risk_flags || [],
+    ai_summary: explanation.parsed?.summary,
+    recommendation:
+      explanation.parsed?.recommendation,
+    computed_at: new Date()
+  });
+
+  return {
+    composite_score: compositeScore,
+    grade,
+    scores: numericScores,
+    explanation: explanation.parsed,
+    model_used: explanation.model_used
+  };
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: AI ORCHESTRATION SCHEDULER
+════════════════════════════════════════════════════════════════
+
+File: /src/ai/inventory/aiScheduler.js
+
+```javascript
+const cron = require('node-cron');
+const { routeRequest } = require('../core/aiRouter');
+const { healthCheckModel } = require('../core/aiRouter');
+const MODEL_REGISTRY = require('../core/modelRegistry');
+const demandExplainer =
+  require('./demandExplainer');
+const vendorScorer = require('./vendorScorer');
+const anomalyDetector = require('./anomalyDetector');
+const narrativeGenerator =
+  require('./narrativeGenerator');
+const expiryRiskService =
+  require('../services/expiryRiskService');
+const autoReorderService =
+  require('../services/autoReorderService');
+
+// ── CRON SCHEDULE ─────────────────────────────
+// All times in IST (UTC+5:30)
+
+// ── 1:00 AM: Retrain demand forecast models ───
+cron.schedule('0 1 * * *', async () => {
+  console.log('[AI Scheduler] Starting demand'
+              + ' forecast retraining...');
+  await retrainForecastModels();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── 2:00 AM: Score expiry risk all batches ────
+cron.schedule('0 2 * * *', async () => {
+  console.log('[AI Scheduler] Scoring expiry'
+              + ' risk for all batches...');
+  await expiryRiskService.scoreAllBatches();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── 2:30 AM: Run reorder recommendation engine ─
+cron.schedule('30 2 * * *', async () => {
+  console.log('[AI Scheduler] Computing reorder'
+              + ' recommendations...');
+  await autoReorderService.computeReorders();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── 3:00 AM: Nightly anomaly scan ─────────────
+cron.schedule('0 3 * * *', async () => {
+  console.log('[AI Scheduler] Running nightly'
+              + ' anomaly scan...');
+  await runNightlyAnomalyDetection();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── 4:00 AM: Recompute vendor scores ──────────
+cron.schedule('0 4 * * *', async () => {
+  console.log('[AI Scheduler] Recomputing'
+              + ' vendor AI scores...');
+  await recomputeAllVendorScores();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── 7:00 AM: Generate + send daily narrative ──
+cron.schedule('0 7 * * *', async () => {
+  console.log('[AI Scheduler] Generating'
+              + ' daily narrative...');
+  await generateAndSendNarratives();
+}, { timezone: 'Asia/Kolkata' });
+
+// ── Every 5 min: Health check all AI models ───
+cron.schedule('*/5 * * * *', async () => {
+  await checkAllModelHealth();
+});
+
+// ── Health check on startup ───────────────────
+const checkAllModelHealth = async () => {
+  const modelIds = Object.keys(MODEL_REGISTRY);
+  await Promise.allSettled(
+    modelIds.map(id => healthCheckModel(id))
+  );
+};
+
+// ── Fetch all orgs and run per org ───────────
+const getAllOrgIds = async () => {
+  const orgs = await Organization.findAll({
+    where: { is_active: true },
+    attributes: ['id']
+  });
+  return orgs.map(o => o.id);
+};
+
+const generateAndSendNarratives = async () => {
+  const orgIds = await getAllOrgIds();
+  for (const orgId of orgIds) {
+    try {
+      const result = await narrativeGenerator
+        .generateDailyNarrative(orgId);
+      // Cache for dashboard widget
+      await redis.setex(
+        `inv_narrative_${orgId}`,
+        21600,  // 6 hours
+        JSON.stringify(result)
+      );
+      // Send via email to stores head + CFO
+      await emailService.sendInventoryBriefing(
+        orgId, result.narrative
+      );
+    } catch (e) {
+      console.error(
+        `Narrative failed for org ${orgId}:`,
+        e.message
+      );
+    }
+  }
+};
+
+module.exports = {
+  checkAllModelHealth,
+  generateAndSendNarratives
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART E: AI STATUS DASHBOARD WIDGET
+════════════════════════════════════════════════════════════════
+
+File: /client/src/components/inventory/
+      AiModelStatusPanel.jsx
+
+```jsx
+import React, { useState, useEffect } from 'react';
+import axios from 'axios';
+import { Activity, Cpu, Zap, AlertTriangle,
+         CheckCircle, XCircle, Clock } from 'lucide-react';
+
+const MODEL_DISPLAY = {
+  gemma4_e4b_local: {
+    name: 'Gemma 4 E4B', role: 'Real-time checks',
+    color: 'green', icon: '⚡'
+  },
+  gemma4_26b_local: {
+    name: 'Gemma 4 26B', role: 'Standard tasks',
+    color: 'blue', icon: '🧠'
+  },
+  gemma4_31b_local: {
+    name: 'Gemma 4 31B', role: 'Complex reasoning',
+    color: 'indigo', icon: '🔬'
+  },
+  medgemma_27b_text: {
+    name: 'MedGemma 27B', role: 'Medical AI',
+    color: 'purple', icon: '⚕️'
+  },
+  medgemma_4b_multimodal: {
+    name: 'MedGemma 4B', role: 'Medicine images',
+    color: 'violet', icon: '🖼️'
+  },
+  gemini_2_5_pro: {
+    name: 'Gemini 2.5 Pro', role: 'Heavy analysis',
+    color: 'orange', icon: '💎'
+  },
+  gemini_2_5_flash: {
+    name: 'Gemini 2.5 Flash', role: 'Cloud fallback',
+    color: 'amber', icon: '🚀'
+  },
+};
+
+const AiModelStatusPanel = () => {
+  const [stats, setStats] = useState({});
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchStats = async () => {
+      const res = await axios.get(
+        '/api/inventory/ai/model-stats'
+      );
+      setStats(res.data);
+      setLoading(false);
+    };
+    fetchStats();
+    const interval = setInterval(fetchStats, 15000);
+    return () => clearInterval(interval);
+  }, []);
+
+  if (loading) return (
+    <div className="animate-pulse h-32 bg-gray-100
+                    rounded-xl"/>
+  );
+
+  return (
+    <div className="bg-white rounded-2xl p-4
+                    border border-gray-200">
+      <div className="flex items-center gap-2 mb-4">
+        <Activity size={16}
+          className="text-blue-600"/>
+        <h3 className="text-sm font-bold
+                       text-gray-700">
+          AI Model Status
+        </h3>
+        <span className="text-[10px] text-gray-400
+                         ml-auto">
+          Updates every 15s
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        {Object.entries(MODEL_DISPLAY).map(
+          ([modelId, display]) => {
+            const s = stats[modelId] || {};
+            const isHealthy = s.is_healthy !== false;
+            const load = Math.min(100,
+              (s.active_requests || 0)
+              / (modelId.includes('e4b') ? 10
+                 : modelId.includes('26b') ? 3
+                 : modelId.includes('31b') ? 2
+                 : 5)
+              * 100
+            );
+
+            return (
+              <div key={modelId}
+                className="flex items-center
+                           gap-3 py-1.5 px-2
+                           rounded-xl hover:bg-gray-50">
+
+                <span className="text-base
+                                 flex-shrink-0">
+                  {display.icon}
+                </span>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center
+                                  gap-1.5 mb-0.5">
+                    <span className="text-[11px]
+                                     font-semibold
+                                     text-gray-700">
+                      {display.name}
+                    </span>
+                    {isHealthy
+                      ? <CheckCircle size={10}
+                          className="text-green-500"/>
+                      : <XCircle size={10}
+                          className="text-red-500"/>
+                    }
+                  </div>
+                  <p className="text-[10px]
+                                text-gray-400">
+                    {display.role}
+                  </p>
+                  {/* LOAD BAR */}
+                  <div className="mt-1 h-1.5
+                                  bg-gray-100
+                                  rounded-full
+                                  overflow-hidden
+                                  w-full">
+                    <div
+                      className={`h-full
+                        rounded-full transition-all
+                        duration-500
+                        ${load > 80
+                          ? 'bg-red-400'
+                          : load > 50
+                          ? 'bg-amber-400'
+                          : 'bg-green-400'}`}
+                      style={{ width: `${load}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="text-right
+                                flex-shrink-0">
+                  <p className="text-[10px]
+                                font-mono
+                                text-gray-600">
+                    {s.active_requests || 0}
+                    <span className="text-gray-300">
+                      /req
+                    </span>
+                  </p>
+                  {s.avg_latency_ms > 0 && (
+                    <p className="text-[9px]
+                                  text-gray-400
+                                  flex items-center
+                                  gap-0.5 justify-end">
+                      <Clock size={8}/>
+                      {s.avg_latency_ms}ms
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          }
+        )}
+      </div>
+
+      {/* DAILY COST TRACKER */}
+      <div className="mt-3 pt-3 border-t
+                      border-gray-100">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] text-gray-500">
+            Today's AI API cost
+          </span>
+          <span className="text-[11px] font-bold
+                           text-gray-700">
+            ₹{(
+              (stats._daily_cost_usd || 0) * 84
+            ).toFixed(2)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between mt-0.5">
+          <span className="text-[10px] text-gray-400">
+            Gemma 4 local saves (est.)
+          </span>
+          <span className="text-[10px] text-green-600
+                           font-medium">
+            ₹{(
+              (stats._local_saves_usd || 0) * 84
+            ).toFixed(2)} saved
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default AiModelStatusPanel;
+```
+
+════════════════════════════════════════════════════════════════
+## PART F: API ROUTES + ENV CONFIGURATION
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+F.1 AI Routes
+─────────────────────────────────────────────────────────────
+
+File: /src/routes/inventoryAiRoutes.js
+
+```javascript
+const express = require('express');
+const router = express.Router();
+const auth = require('../middleware/auth');
+const { routeRequest } = require('../ai/core/aiRouter');
+const loadMonitor = require('../ai/core/loadMonitor');
+const nlQueryEngine =
+  require('../ai/inventory/nlQueryEngine');
+const indentValidator =
+  require('../ai/inventory/indentValidator');
+const vendorScorer =
+  require('../ai/inventory/vendorScorer');
+const narrativeGenerator =
+  require('../ai/inventory/narrativeGenerator');
+const medicalAdvisor =
+  require('../ai/inventory/medicalAdvisor');
+
+router.use(auth);
+
+// NL Query
+router.post('/nl-query', async (req, res) => {
+  const { question } = req.body;
+  const result = await nlQueryEngine
+    .processNlQuery(question, req.user.org_id);
+  res.json(result);
+});
+
+// Indent validation
+router.post('/validate-indent', async (req, res) => {
+  const { indent_lines, department_id } = req.body;
+  const result = await indentValidator
+    .validateIndent(indent_lines, ...);
+  res.json(result);
+});
+
+// Vendor scoring
+router.get('/vendor-scores', async (req, res) => {
+  const scores = await VendorAiScore.findAll({
+    where: { org_id: req.user.org_id }
+  });
+  res.json(scores);
+});
+
+router.post('/vendor-scores/:vendorId/compute',
+  async (req, res) => {
+    const result = await vendorScorer
+      .computeVendorScore(
+        req.params.vendorId,
+        req.user.org_id
+      );
+    res.json(result);
+  }
+);
+
+// Daily narrative
+router.get('/daily-narrative', async (req, res) => {
+  // Try cache first
+  const cached = await redis.get(
+    `inv_narrative_${req.user.org_id}`
+  );
+  if (cached) return res.json(JSON.parse(cached));
+  const result = await narrativeGenerator
+    .generateDailyNarrative(req.user.org_id);
+  res.json(result);
+});
+
+// Medicine substitution
+router.post('/medicine-substitute',
+  async (req, res) => {
+    const { out_of_stock_item, available_stock } =
+      req.body;
+    const result = await medicalAdvisor
+      .suggestSubstitute(
+        out_of_stock_item, available_stock
+      );
+    res.json(result);
+  }
+);
+
+// Drug interaction check
+router.post('/drug-interactions', async (req,res) => {
+  const { items } = req.body;
+  const result = await medicalAdvisor
+    .checkDrugInteractions(items);
+  res.json(result);
+});
+
+// AI model status (admin)
+router.get('/model-stats', async (req, res) => {
+  res.json(loadMonitor.getStats());
+});
+
+module.exports = router;
+```
+
+─────────────────────────────────────────────────────────────
+F.2 Environment Variables
+─────────────────────────────────────────────────────────────
+
+Add to .env:
+
+```env
+# ── GEMMA 4 (Local via Ollama) ──────────────────
+OLLAMA_URL=http://localhost:11434
+# Run: ollama pull gemma4:26b
+# Run: ollama pull gemma4:31b
+# Run: ollama pull gemma4:e4b
+# GPU recommended: 24GB VRAM for 26B
+#                  48GB VRAM for 31B
+# CPU fallback available but slower
+
+# ── MEDGEMMA (Google Cloud Vertex AI) ───────────
+GOOGLE_CLOUD_PROJECT=your-project-id
+VERTEX_LOCATION=us-central1
+MEDGEMMA_VERTEX_ENDPOINT=https://us-central1-aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/us-central1/endpoints/YOUR_ENDPOINT_ID
+MEDGEMMA_4B_ENDPOINT=https://us-central1-aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/us-central1/endpoints/YOUR_4

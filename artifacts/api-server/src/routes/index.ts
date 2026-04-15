@@ -88,6 +88,7 @@ import aiHubRouter from "./ai-hub";
 import financeRouter from "./finance";
 import dashboardMgmtRouter from "./dashboard-mgmt";
 import vendorPortalRouter from "./vendor-portal";
+import inventoryAiRouter from "./inventory-ai";
 
 const router: IRouter = Router();
 
@@ -180,5 +181,6 @@ router.use(aiHubRouter);
 router.use(financeRouter);
 router.use("/dashboards", dashboardMgmtRouter);
 router.use(vendorPortalRouter);
+router.use(inventoryAiRouter);
 
 export default router;

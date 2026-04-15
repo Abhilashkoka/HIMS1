@@ -14,12 +14,14 @@ import {
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
   X, Printer, Bell, ShieldAlert, FileSpreadsheet, ScanLine, Handshake, ClipboardCheck,
-  Calendar, QrCode, Wrench, Settings, Monitor, Thermometer, RotateCcw, Building2,
+  Calendar, QrCode, Wrench, Settings, Monitor, Thermometer, RotateCcw, Building2, Brain, Sparkles,
 } from "lucide-react";
 import { BarcodeScanner } from "@/components/BarcodeScanner";
 import QrTemplatesTab from "@/components/inventory/QrTemplateDesigner";
 import PortalUsersPanel from "@/components/inventory/PortalUsersPanel";
 import GrnQrScanner from "@/components/inventory/GrnQrScanner";
+import AiSettingsPanel from "@/components/inventory/AiSettingsPanel";
+import AiInsightsPanel from "@/components/inventory/AiInsightsPanel";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import { jsPDF } from "jspdf";
@@ -71,6 +73,8 @@ const tabs = [
   { value: "recalls", label: "Recalls", icon: <RotateCcw className="h-3.5 w-3.5 mr-1" /> },
   { value: "qrtemplates", label: "QR Templates", icon: <QrCode className="h-3.5 w-3.5 mr-1" /> },
   { value: "reports", label: "Reports", icon: <BarChart3 className="h-3.5 w-3.5 mr-1" /> },
+  { value: "ai-insights", label: "AI Insights", icon: <Sparkles className="h-3.5 w-3.5 mr-1" /> },
+  { value: "ai-settings", label: "AI Settings", icon: <Brain className="h-3.5 w-3.5 mr-1" /> },
 ];
 
 function StatCard({ label, value, icon, variant }: { label: string; value: string | number; icon: React.ReactNode; variant?: string }) {
@@ -11714,6 +11718,8 @@ export default function Inventory() {
         {activeTab === "recalls" && <RecallTab />}
         {activeTab === "qrtemplates" && <QrTemplatesTab />}
         {activeTab === "reports" && <ReportsTab />}
+        {activeTab === "ai-insights" && <AiInsightsPanel onOpenSettings={() => setActiveTab("ai-settings")} />}
+        {activeTab === "ai-settings" && <AiSettingsPanel />}
       </div>
     </div>
   );

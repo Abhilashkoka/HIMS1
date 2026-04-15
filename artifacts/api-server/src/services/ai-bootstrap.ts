@@ -1,4 +1,5 @@
 import { pool } from "@workspace/db";
+import { bootstrapAiSettings } from "./inventory-ai";
 
 export async function bootstrapAiTables(): Promise<void> {
   try {
@@ -36,4 +37,6 @@ export async function bootstrapAiTables(): Promise<void> {
   } catch (e: any) {
     console.error("[AI Hub] Bootstrap error:", e.message);
   }
+
+  await bootstrapAiSettings();
 }
