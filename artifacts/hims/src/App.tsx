@@ -38,6 +38,7 @@ import OPDAppointments from "@/pages/OPDAppointments";
 import ReferralManagement from "@/pages/ReferralManagement";
 import Finance from "@/pages/Finance";
 import DashboardManagement from "@/pages/DashboardManagement";
+import VendorPortal from "@/pages/vendor-portal";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -111,13 +112,24 @@ function ProtectedRoutes() {
   );
 }
 
+function AppRoutes() {
+  return (
+    <Switch>
+      <Route path="/vendor-portal/:rest*" component={VendorPortal} />
+      <Route>
+        <ProtectedRoutes />
+      </Route>
+    </Switch>
+  );
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <AuthProvider>
           <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-            <ProtectedRoutes />
+            <AppRoutes />
           </WouterRouter>
           <Toaster />
         </AuthProvider>

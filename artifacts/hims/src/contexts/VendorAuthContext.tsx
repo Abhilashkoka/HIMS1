@@ -1,0 +1,120 @@
+import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+interface VendorUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  vendor_name: string;
+  vendor_id: number;
+}
+
+interface VendorAuthState {
+  user: VendorUser | null;
+  token: string | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+}
+
+interface VendorAuthContextType extends VendorAuthState {
+  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  logout: () => void;
+  acceptInvite: (token: string, password: string, name: string) => Promise<{ success: boolean; error?: string }>;
+}
+
+const VendorAuthContext = createContext<VendorAuthContextType | null>(null);
+
+function getStored() {
+  try {
+    const token = localStorage.getItem("vendor_portal_token");
+    const userStr = localStorage.getItem("vendor_portal_user");
+    const user = userStr ? JSON.parse(userStr) : null;
+    return { token, user };
+  } catch {
+    return { token: null, user: null };
+  }
+}
+
+function setStored(token: string, user: VendorUser) {
+  localStorage.setItem("vendor_portal_token", token);
+  localStorage.setItem("vendor_portal_user", JSON.stringify(user));
+}
+
+function clearStored() {
+  localStorage.removeItem("vendor_portal_token");
+  localStorage.removeItem("vendor_portal_user");
+}
+
+export function vendorAuthHeaders() {
+  const token = localStorage.getItem("vendor_portal_token") || "";
+  return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+}
+
+export function VendorAuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<VendorAuthState>({
+    user: null,
+    token: null,
+    isAuthenticated: false,
+    isLoading: true,
+  });
+
+  useEffect(() => {
+    const { token, user } = getStored();
+    if (token && user) {
+      setState({ user, token, isAuthenticated: true, isLoading: false });
+    } else {
+      setState((prev) => ({ ...prev, isLoading: false }));
+    }
+  }, []);
+
+  const login = useCallback(async (email: string, password: string) => {
+    try {
+      const res = await fetch(`${API}/vendor-portal/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || "Login failed" };
+      setStored(data.token, data.user);
+      setState({ user: data.user, token: data.token, isAuthenticated: true, isLoading: false });
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e.message || "Network error" };
+    }
+  }, []);
+
+  const logout = useCallback(() => {
+    clearStored();
+    setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
+  }, []);
+
+  const acceptInvite = useCallback(async (inviteToken: string, password: string, name: string) => {
+    try {
+      const res = await fetch(`${API}/vendor-portal/accept-invite`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ invite_token: inviteToken, password, name }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || "Failed to accept invite" };
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e.message || "Network error" };
+    }
+  }, []);
+
+  return (
+    <VendorAuthContext.Provider value={{ ...state, login, logout, acceptInvite }}>
+      {children}
+    </VendorAuthContext.Provider>
+  );
+}
+
+export function useVendorAuth() {
+  const ctx = useContext(VendorAuthContext);
+  if (!ctx) throw new Error("useVendorAuth must be used within VendorAuthProvider");
+  return ctx;
+}

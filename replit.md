@@ -53,5 +53,27 @@ Backend foundation for vendor-facing portal with QR code label generation and GR
 - **AI Provider**: OpenAI (via Replit AI Integrations)
 - **PDF Generation**: `pdfkit`, `bwip-js`
 - **Authentication**: `bcryptjs`, `jsonwebtoken`
-- **QR Code Generation**: `qrcode` (server-side QR code generation for vendor labels)
+- **QR Code Generation**: `qrcode` (server-side QR code generation for vendor labels), `qrcode.react` (vendor portal frontend QR label preview)
 - **SMS Integration**: Twilio
+
+## Vendor Portal
+A separate vendor-facing portal at `/vendor-portal` with its own auth context (vendor JWT stored in `vendor_portal_token` / `vendor_portal_user` localStorage keys, completely independent from hospital auth). Built as a route section within the HIMS web artifact.
+
+### Pages & Routes
+- `/vendor-portal/login` - Vendor login (email + password)
+- `/vendor-portal/accept-invite` - Invite acceptance / account setup
+- `/vendor-portal` - Dashboard (open POs, pending QR batches, dispatched today)
+- `/vendor-portal/purchase-orders` - PO list with status filters and search
+- `/vendor-portal/purchase-orders/:poId` - PO detail with line items
+- `/vendor-portal/qr-generator/:poId/:lineItemId` - 4-step QR label generator (line item selection, dispatch details, live QR preview, generate & download)
+- `/vendor-portal/dispatch-notes` - Create/manage dispatch notes with vehicle/driver info, invoice upload
+- `/vendor-portal/profile` - View/edit vendor profile
+
+### Key Files
+- `artifacts/hims/src/contexts/VendorAuthContext.tsx` - Vendor auth provider & hooks
+- `artifacts/hims/src/components/vendor-portal/VendorLayout.tsx` - Vendor portal layout
+- `artifacts/hims/src/pages/vendor-portal/` - All vendor portal page components
+- `artifacts/hims/src/App.tsx` - Routes vendor-portal paths before hospital auth check
+
+### API Endpoints Expected (backend task)
+All vendor portal API calls target `/api/vendor-portal/*` endpoints per the spec in `attached_assets/Pasted--HMIS-INVENTORY-MODULE-ADD-ON-PROM-*.txt`
