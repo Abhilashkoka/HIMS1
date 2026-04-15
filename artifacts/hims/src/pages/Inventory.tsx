@@ -14,7 +14,7 @@ import {
   IndianRupee, ChevronRight, CheckCircle, XCircle, Clock, Eye,
   Upload, Download, Filter, Star, ArrowLeft, Link, FileCheck, Activity,
   X, Printer, Bell, ShieldAlert, FileSpreadsheet, ScanLine, Handshake, ClipboardCheck,
-  Calendar, QrCode, Wrench, Settings, Monitor, Thermometer, RotateCcw,
+  Calendar, QrCode, Wrench, Settings, Monitor, Thermometer, RotateCcw, Building2,
 } from "lucide-react";
 import { BarcodeScanner } from "@/components/BarcodeScanner";
 import QrTemplatesTab from "@/components/inventory/QrTemplateDesigner";
@@ -1243,6 +1243,321 @@ function VendorDetail({ vendorId, onBack }: { vendorId: number; onBack: () => vo
   );
 }
 
+// ────────── Shortage Analysis View ──────────
+function ShortageAnalysisView({ user, onBack, onIndentsCreated }: { user: any; onBack: () => void; onIndentsCreated: () => void }) {
+  const [step, setStep] = useState<"analyze" | "verify">("analyze");
+  const [branchFilter, setBranchFilter] = useState("all");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [selectedBranches, setSelectedBranches] = useState<Record<number, boolean>>({});
+  const [excludedItems, setExcludedItems] = useState<Record<string, boolean>>({});
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, number>>({});
+  const [priority, setPriority] = useState("normal");
+  const [generating, setGenerating] = useState(false);
+
+  const { data: analysis, isLoading } = useQuery<any>({
+    queryKey: ["shortage-analysis", branchFilter],
+    queryFn: () => fetch(`${API}/inventory/shortage-analysis${branchFilter !== "all" ? `?branchId=${branchFilter}` : ""}`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` },
+    }).then(r => r.json()),
+  });
+
+  const branches: any[] = analysis?.branches || [];
+  const totalItems = analysis?.totalItems || 0;
+
+  const toggleBranch = (bid: number) => setSelectedBranches(prev => ({ ...prev, [bid]: !prev[bid] }));
+  const toggleAllBranches = () => {
+    const allSelected = branches.every(b => selectedBranches[b.branchId]);
+    const next: Record<number, boolean> = {};
+    branches.forEach(b => { next[b.branchId] = !allSelected; });
+    setSelectedBranches(next);
+  };
+  const toggleExclude = (branchId: number, itemId: number) => {
+    const key = `${branchId}-${itemId}`;
+    setExcludedItems(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+  const updateQty = (branchId: number, itemId: number, qty: number) => {
+    setQtyOverrides(prev => ({ ...prev, [`${branchId}-${itemId}`]: Math.max(1, qty) }));
+  };
+
+  const selectedBranchList = branches.filter(b => selectedBranches[b.branchId]);
+  const verifyItems = selectedBranchList.map(b => ({
+    ...b,
+    items: b.items.filter((it: any) => !excludedItems[`${b.branchId}-${it.itemId}`]).map((it: any) => ({
+      ...it,
+      adjustedQty: qtyOverrides[`${b.branchId}-${it.itemId}`] ?? it.suggestedQty,
+    })),
+  })).filter(b => b.items.length > 0);
+
+  const totalSelectedItems = verifyItems.reduce((s, b) => s + b.items.length, 0);
+  const totalEstCost = verifyItems.reduce((s, b) => s + b.items.reduce((si: number, it: any) => si + (it.unitCost * it.adjustedQty), 0), 0);
+
+  const handleGenerate = async () => {
+    if (verifyItems.length === 0) return;
+    setGenerating(true);
+    try {
+      const payload = {
+        requestedBy: user?.fullName || "System (Auto)",
+        priority,
+        branches: verifyItems.map(b => ({
+          branchId: b.branchId,
+          items: b.items.map((it: any) => ({
+            itemId: it.itemId,
+            requestedQty: it.adjustedQty,
+            currentStock: it.currentStock,
+            reorderLevel: it.reorderLevel,
+          })),
+        })),
+      };
+      const res = await fetch(`${API}/inventory/indents/auto-generate-bulk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        alert(`${data.indentsCreated} draft indent(s) created successfully. They are now ready for review and approval.`);
+        onIndentsCreated();
+      } else {
+        alert(data.error || "Failed to create indents");
+      }
+    } catch {
+      alert("Network error");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  if (step === "verify") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-semibold">Verify & Create Draft Indents</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">Review items and quantities before generating indent requests</p>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => setStep("analyze")}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back to Analysis</Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div className="border rounded-lg p-3 bg-blue-50/50">
+            <p className="text-xs text-muted-foreground">Branches</p>
+            <p className="text-lg font-semibold">{verifyItems.length}</p>
+          </div>
+          <div className="border rounded-lg p-3 bg-amber-50/50">
+            <p className="text-xs text-muted-foreground">Total Items</p>
+            <p className="text-lg font-semibold">{totalSelectedItems}</p>
+          </div>
+          <div className="border rounded-lg p-3 bg-green-50/50">
+            <p className="text-xs text-muted-foreground">Est. Cost</p>
+            <p className="text-lg font-semibold">Rs. {totalEstCost.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 border rounded-lg p-3 bg-muted/30">
+          <div className="flex items-center gap-2">
+            <Label className="text-xs">Priority:</Label>
+            <Select value={priority} onValueChange={setPriority}>
+              <SelectTrigger className="h-7 w-28 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="normal">Normal</SelectItem>
+                <SelectItem value="urgent">Urgent</SelectItem>
+                <SelectItem value="critical">Critical</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex-1" />
+          <p className="text-xs text-muted-foreground">Requested By: {user?.fullName || "System"}</p>
+        </div>
+
+        {verifyItems.map(branch => (
+          <div key={branch.branchId} className="border rounded-lg overflow-hidden">
+            <div className="bg-muted/50 px-4 py-2.5 flex items-center justify-between border-b">
+              <div className="flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm font-medium">{branch.branchName}</span>
+                <span className="text-xs text-muted-foreground">({branch.items.length} items)</span>
+              </div>
+              <span className="text-xs font-medium">
+                Rs. {branch.items.reduce((s: number, it: any) => s + it.unitCost * it.adjustedQty, 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+              </span>
+            </div>
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-xs text-muted-foreground border-b bg-muted/20">
+                <th className="p-2.5 w-8"></th>
+                <th className="p-2.5">Code</th><th className="p-2.5">Item</th>
+                <th className="p-2.5 text-right">Stock</th><th className="p-2.5 text-right">Reorder</th>
+                <th className="p-2.5 text-right">Shortage</th><th className="p-2.5 text-right">Order Qty</th>
+                <th className="p-2.5">UoM</th><th className="p-2.5 text-right">Est. Cost</th>
+              </tr></thead>
+              <tbody>
+                {branch.items.map((it: any) => {
+                  const key = `${branch.branchId}-${it.itemId}`;
+                  return (
+                    <tr key={key} className="border-b last:border-0 hover:bg-muted/20">
+                      <td className="p-2.5">
+                        <button className="text-red-400 hover:text-red-600" onClick={() => toggleExclude(branch.branchId, it.itemId)} title="Remove">
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                      <td className="p-2.5 font-mono text-xs">{it.itemCode}</td>
+                      <td className="p-2.5">{it.itemName}</td>
+                      <td className={`p-2.5 text-right ${it.severity === "critical" ? "text-red-600 font-medium" : it.severity === "high" ? "text-orange-600" : ""}`}>{it.currentStock}</td>
+                      <td className="p-2.5 text-right text-muted-foreground">{it.reorderLevel}</td>
+                      <td className="p-2.5 text-right text-red-600">{it.shortageQty}</td>
+                      <td className="p-2.5 text-right">
+                        <Input type="number" value={it.adjustedQty} onChange={e => updateQty(branch.branchId, it.itemId, parseInt(e.target.value) || 1)} className="w-20 h-7 text-xs text-right ml-auto" min={1} />
+                      </td>
+                      <td className="p-2.5 text-muted-foreground text-xs">{it.unitOfMeasure}</td>
+                      <td className="p-2.5 text-right text-xs">Rs. {(it.unitCost * it.adjustedQty).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ))}
+
+        <div className="flex justify-end gap-2 pt-2 border-t">
+          <Button variant="outline" onClick={onBack}>Cancel</Button>
+          <Button onClick={handleGenerate} disabled={generating || totalSelectedItems === 0}>
+            {generating ? "Creating Indents..." : `Generate ${verifyItems.length} Draft Indent(s)`}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-base font-semibold">Shortage Analysis by Branch</h3>
+          <p className="text-xs text-muted-foreground mt-0.5">Items below reorder level, grouped by branch. Select branches to generate draft indent requests.</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={onBack}><ArrowLeft className="h-3.5 w-3.5 mr-1" />Back</Button>
+        </div>
+      </div>
+
+      {isLoading ? (
+        <div className="text-center py-12 text-muted-foreground">Analyzing stock levels across branches...</div>
+      ) : branches.length === 0 ? (
+        <div className="text-center py-12 border rounded-lg">
+          <CheckCircle className="h-10 w-10 text-green-500 mx-auto mb-2" />
+          <p className="font-medium">All stock levels are healthy</p>
+          <p className="text-sm text-muted-foreground mt-1">No items are currently below their reorder level across any branch.</p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-4 gap-3">
+            <div className="border rounded-lg p-3">
+              <p className="text-xs text-muted-foreground">Branches with Shortages</p>
+              <p className="text-xl font-semibold">{branches.length}</p>
+            </div>
+            <div className="border rounded-lg p-3">
+              <p className="text-xs text-muted-foreground">Total Items Below Reorder</p>
+              <p className="text-xl font-semibold text-amber-600">{totalItems}</p>
+            </div>
+            <div className="border rounded-lg p-3">
+              <p className="text-xs text-muted-foreground">Critical Items</p>
+              <p className="text-xl font-semibold text-red-600">{branches.reduce((s, b) => s + b.criticalCount, 0)}</p>
+            </div>
+            <div className="border rounded-lg p-3">
+              <p className="text-xs text-muted-foreground">Est. Replenishment Cost</p>
+              <p className="text-xl font-semibold">Rs. {branches.reduce((s, b) => s + b.estimatedCost, 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5">
+              <input type="checkbox" checked={branches.every(b => selectedBranches[b.branchId])} onChange={toggleAllBranches} className="rounded" />
+              <span className="text-xs text-muted-foreground">Select All</span>
+            </div>
+            <div className="flex-1" />
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search items..." className="h-8 pl-8 w-56 text-xs" />
+            </div>
+            <Select value={severityFilter} onValueChange={setSeverityFilter}>
+              <SelectTrigger className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Severity</SelectItem>
+                <SelectItem value="critical">Critical</SelectItem>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="medium">Medium</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-3">
+            {branches.map(branch => {
+              const filteredItems = branch.items.filter((it: any) => {
+                if (severityFilter !== "all" && it.severity !== severityFilter) return false;
+                if (searchTerm && !it.itemName?.toLowerCase().includes(searchTerm.toLowerCase()) && !it.itemCode?.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+                return true;
+              });
+              if (filteredItems.length === 0) return null;
+              return (
+                <div key={branch.branchId} className="border rounded-lg overflow-hidden">
+                  <div className="bg-muted/50 px-4 py-2.5 flex items-center justify-between border-b cursor-pointer" onClick={() => toggleBranch(branch.branchId)}>
+                    <div className="flex items-center gap-3">
+                      <input type="checkbox" checked={!!selectedBranches[branch.branchId]} onChange={() => toggleBranch(branch.branchId)} onClick={e => e.stopPropagation()} className="rounded" />
+                      <Building2 className="h-4 w-4 text-muted-foreground" />
+                      <span className="text-sm font-medium">{branch.branchName}</span>
+                      <span className="text-xs bg-muted px-1.5 py-0.5 rounded">{branch.branchCode}</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {branch.criticalCount > 0 && <span className="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">{branch.criticalCount} critical</span>}
+                      {branch.warningCount > 0 && <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">{branch.warningCount} warning</span>}
+                      <span className="text-xs text-muted-foreground">{filteredItems.length} items</span>
+                      <span className="text-xs font-medium">Rs. {branch.estimatedCost.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</span>
+                    </div>
+                  </div>
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left text-xs text-muted-foreground border-b bg-muted/20">
+                      <th className="p-2.5">Code</th><th className="p-2.5">Item</th><th className="p-2.5">Severity</th>
+                      <th className="p-2.5 text-right">Stock</th><th className="p-2.5 text-right">Reorder Lvl</th>
+                      <th className="p-2.5 text-right">Shortage</th><th className="p-2.5 text-right">Suggested Qty</th>
+                      <th className="p-2.5">UoM</th><th className="p-2.5 text-right">Est. Cost</th>
+                    </tr></thead>
+                    <tbody>
+                      {filteredItems.map((it: any) => (
+                        <tr key={it.itemId} className="border-b last:border-0 hover:bg-muted/20">
+                          <td className="p-2.5 font-mono text-xs">{it.itemCode}</td>
+                          <td className="p-2.5">{it.itemName}</td>
+                          <td className="p-2.5">
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${it.severity === "critical" ? "bg-red-100 text-red-700" : it.severity === "high" ? "bg-orange-100 text-orange-700" : "bg-yellow-100 text-yellow-700"}`}>{it.severity}</span>
+                          </td>
+                          <td className={`p-2.5 text-right ${it.severity === "critical" ? "text-red-600 font-medium" : it.severity === "high" ? "text-orange-600" : ""}`}>{it.currentStock}</td>
+                          <td className="p-2.5 text-right text-muted-foreground">{it.reorderLevel}</td>
+                          <td className="p-2.5 text-right text-red-600">{it.shortageQty}</td>
+                          <td className="p-2.5 text-right font-medium">{it.suggestedQty}</td>
+                          <td className="p-2.5 text-muted-foreground text-xs">{it.unitOfMeasure}</td>
+                          <td className="p-2.5 text-right text-xs">Rs. {it.estimatedCost.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t">
+            <Button variant="outline" onClick={onBack}>Cancel</Button>
+            <Button onClick={() => setStep("verify")} disabled={selectedBranchList.length === 0}>
+              Proceed to Verify ({selectedBranchList.length} branch{selectedBranchList.length !== 1 ? "es" : ""})
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // ────────── Indents Tab ──────────
 function IndentsTab() {
   const { user } = useAuth();
@@ -1253,7 +1568,7 @@ function IndentsTab() {
   const { data: branches = [] } = useFetch<any[]>(["branches-list"], "/inventory/branches");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const { data: detailItems = [] } = useFetch<any[]>(["inv-indent-items", selectedId], selectedId ? `/inventory/indents/${selectedId}/items` : "");
-  const [view, setView] = useState<"list" | "create" | "approve" | "consolidate">("list");
+  const [view, setView] = useState<"list" | "create" | "approve" | "consolidate" | "shortage-analysis">("list");
   const [approveIndent, setApproveIndent] = useState<any>(null);
   const [consolidateIds, setConsolidateIds] = useState<number[]>([]);
   const qc = useQueryClient();
@@ -1361,6 +1676,10 @@ function IndentsTab() {
 
   const selectedIndent = indents.find((i: any) => i.id === selectedId);
   const approvedIndents = indents.filter((i: any) => i.status === "approved");
+
+  if (view === "shortage-analysis") {
+    return <ShortageAnalysisView user={user} onBack={() => setView("list")} onIndentsCreated={() => { qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); }} />;
+  }
 
   if (view === "create") {
     return (
@@ -1636,8 +1955,8 @@ function IndentsTab() {
           </Select>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => autoGenMutation.mutate()} disabled={autoGenMutation.isPending}>
-            <AlertTriangle className="h-3.5 w-3.5 mr-1" />{autoGenMutation.isPending ? "Generating..." : "Auto-Generate from Shortages"}
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setView("shortage-analysis")}>
+            <AlertTriangle className="h-3.5 w-3.5 mr-1" />Shortage Analysis
           </Button>
           {approvedIndents.length >= 2 && (
             <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setView("consolidate")}>

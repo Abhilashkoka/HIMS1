@@ -724,6 +724,140 @@ router.post("/inventory/indents", async (req, res) => {
   }
 });
 
+router.get("/inventory/shortage-analysis", requireAuth, async (req, res) => {
+  try {
+    const branchIdParam = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+    const conds: any[] = [sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`, eq(invItemsTable.isActive, true)];
+    if (branchIdParam) conds.push(eq(invStockBalanceTable.branchId, branchIdParam));
+
+    const rows = await db.select({
+      branchId: invStockBalanceTable.branchId,
+      branchName: authBranchesTable.name,
+      branchCode: authBranchesTable.code,
+      itemId: invItemsTable.id,
+      itemCode: invItemsTable.itemCode,
+      itemName: invItemsTable.name,
+      unitOfMeasure: invItemsTable.unitOfMeasure,
+      categoryId: invItemsTable.categoryId,
+      currentStock: invStockBalanceTable.currentQty,
+      reorderLevel: invItemsTable.reorderLevel,
+      maxLevel: invItemsTable.maxLevel,
+      minLevel: invItemsTable.minLevel,
+      unitCost: invItemsTable.unitCost,
+    }).from(invStockBalanceTable)
+      .innerJoin(invItemsTable, eq(invStockBalanceTable.itemId, invItemsTable.id))
+      .leftJoin(authBranchesTable, eq(invStockBalanceTable.branchId, authBranchesTable.id))
+      .where(and(...conds))
+      .orderBy(authBranchesTable.name, sql`(${invStockBalanceTable.currentQty}::float / NULLIF(${invItemsTable.reorderLevel}, 0))`);
+
+    const branchMap: Record<number, any> = {};
+    for (const r of rows) {
+      const bid = r.branchId ?? 0;
+      if (!branchMap[bid]) {
+        branchMap[bid] = {
+          branchId: bid,
+          branchName: r.branchName || "Unassigned",
+          branchCode: r.branchCode || "-",
+          totalShortageItems: 0,
+          criticalCount: 0,
+          warningCount: 0,
+          estimatedCost: 0,
+          items: [],
+        };
+      }
+      const shortageQty = Math.max((r.reorderLevel ?? 0) - (r.currentStock ?? 0), 0);
+      const suggestedQty = Math.max((r.maxLevel ?? 100) - (r.currentStock ?? 0), 0);
+      const severity = (r.currentStock ?? 0) <= (r.minLevel ?? 0) ? "critical"
+        : (r.currentStock ?? 0) <= (r.reorderLevel ?? 0) * 0.5 ? "high"
+        : "medium";
+      const itemCost = parseFloat(String(r.unitCost || "0")) * suggestedQty;
+      branchMap[bid].totalShortageItems++;
+      if (severity === "critical") branchMap[bid].criticalCount++;
+      else branchMap[bid].warningCount++;
+      branchMap[bid].estimatedCost += itemCost;
+      branchMap[bid].items.push({
+        itemId: r.itemId,
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        unitOfMeasure: r.unitOfMeasure,
+        currentStock: r.currentStock ?? 0,
+        reorderLevel: r.reorderLevel ?? 0,
+        maxLevel: r.maxLevel ?? 100,
+        minLevel: r.minLevel ?? 0,
+        shortageQty,
+        suggestedQty,
+        severity,
+        unitCost: parseFloat(String(r.unitCost || "0")),
+        estimatedCost: itemCost,
+      });
+    }
+    const branches = Object.values(branchMap).sort((a, b) => b.criticalCount - a.criticalCount);
+    res.json({ branches, totalBranches: branches.length, totalItems: rows.length, generatedAt: new Date().toISOString() });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, res) => {
+  const body = z.object({
+    requestedBy: z.string(),
+    priority: z.enum(["normal", "urgent", "critical"]).optional(),
+    branches: z.array(z.object({
+      branchId: z.number(),
+      items: z.array(z.object({
+        itemId: z.number(),
+        requestedQty: z.number().min(1),
+        currentStock: z.number().optional(),
+        reorderLevel: z.number().optional(),
+      })),
+    })).min(1),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const allItemIds = body.data.branches.flatMap(b => b.items.map(it => it.itemId));
+    const validItems = await db.select({ id: invItemsTable.id }).from(invItemsTable)
+      .where(and(eq(invItemsTable.isActive, true), sql`${invItemsTable.id} = ANY(${sql`ARRAY[${sql.join(allItemIds.map(id => sql`${id}`), sql`, `)}]`})`));
+    const validItemIds = new Set(validItems.map(i => i.id));
+    const filteredBranches = body.data.branches.map(b => ({
+      ...b,
+      items: b.items.filter(it => validItemIds.has(it.itemId)),
+    })).filter(b => b.items.length > 0);
+
+    if (filteredBranches.length === 0) {
+      res.status(400).json({ error: "No valid active items found for indent creation" }); return;
+    }
+
+    const createdIndents: any[] = [];
+    await db.transaction(async (tx) => {
+      const [countRow] = await tx.select({ count: sql<number>`count(*)::int` }).from(invIndentsTable);
+      let counter = (countRow?.count ?? 0) + 1;
+
+      for (const branch of filteredBranches) {
+        const indentNumber = `IND-${new Date().getFullYear()}-${String(counter).padStart(4, "0")}`;
+        counter++;
+        const [indent] = await tx.insert(invIndentsTable).values({
+          indentNumber,
+          branchId: branch.branchId,
+          requestedBy: body.data.requestedBy,
+          requestDate: new Date().toISOString().split("T")[0],
+          priority: body.data.priority || "normal",
+          status: "draft",
+          autoGenerated: true,
+          remarks: `Auto-generated from shortage analysis: ${branch.items.length} items below reorder level`,
+        }).returning();
+
+        await tx.insert(invIndentItemsTable).values(branch.items.map(it => ({
+          indentId: indent.id,
+          itemId: it.itemId,
+          requestedQty: it.requestedQty,
+          currentStock: it.currentStock ?? 0,
+          reorderLevel: it.reorderLevel ?? 0,
+        })));
+        createdIndents.push({ ...indent, itemCount: branch.items.length });
+      }
+    });
+    res.status(201).json({ indentsCreated: createdIndents.length, indents: createdIndents });
+  } catch (err) { dbError(res, err); }
+});
+
 router.post("/inventory/indents/auto-generate", async (req, res) => {
   const body = z.object({
     branchId: z.number().optional(),

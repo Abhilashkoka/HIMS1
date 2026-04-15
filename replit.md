@@ -83,3 +83,12 @@ All vendor portal API calls target `/api/vendor-portal/*` endpoints per the spec
 - **Portal User Management**: Invite/manage vendor portal users within Vendor detail view (portal_users sub-tab). Supports admin/dispatcher/viewer roles, invite tokens, activate/deactivate. File: `artifacts/hims/src/components/inventory/PortalUsersPanel.tsx`. DB table: `inv_vendor_portal_users`.
 - **GRN QR Scanner**: Camera-based QR code scanner integrated into GRN creation (both manual and PO-based flows). Uses `@zxing/library` with dynamic import. Validates scans (valid/duplicate/expired/po_mismatch), provides visual feedback, maintains scan log history, and auto-fills line items. File: `artifacts/hims/src/components/inventory/GrnQrScanner.tsx`.
 - **API Routes**: CRUD for QR templates (`/api/inventory/qr-templates`), vendor portal users (`/api/inventory/vendors/:vendorId/portal-users`), and GRN scan logs (`/api/inventory/grn/:grnId/scan-logs`).
+
+## Shortage-Based Auto-Indent System
+Automated indent generation based on stock shortage analysis per branch, with a verification step before creating draft indents.
+- **Shortage Analysis API**: `GET /api/inventory/shortage-analysis` returns items below reorder level grouped by branch with severity classification (critical/high/medium), suggested replenishment quantities (up to maxLevel), and estimated costs. Optionally filter by branchId.
+- **Bulk Auto-Generate API**: `POST /api/inventory/indents/auto-generate-bulk` creates per-branch draft indents from verified shortage data. Validates item IDs against active items. Uses DB transaction for atomicity. Both endpoints require authentication.
+- **Frontend Flow** (in Inventory > Indents tab > "Shortage Analysis" button):
+  1. **Analysis View**: Shows branches with shortages, summary cards (total branches/items/critical/cost), per-branch expandable tables with severity badges, search/filter by severity
+  2. **Verification View**: User selects branches, adjusts quantities, removes unwanted items, sets priority
+  3. **Generation**: Creates draft indents per selected branch, which then go through the existing approval workflow (submit -> review -> approve/reject -> convert to PO)
