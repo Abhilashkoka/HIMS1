@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { seedCanteenInventory } from "../seed/canteen-seed";
+import { v4 as uuidv4 } from "uuid";
 import {
   invCategoriesTable, invItemsTable, invVendorsTable,
   invVendorItemsTable, invRateContractsTable, invVendorPerformanceTable,
@@ -18,6 +19,11 @@ import {
   departmentsTable,
   authBranchesTable, authUsersTable,
   patientsTable,
+  invQrTemplatesTable,
+  invVendorPortalUsersTable,
+  invVendorQrBatchesTable,
+  invQrScanLogsTable,
+  invVendorDispatchNotesTable,
 } from "@workspace/db";
 
 const router = Router();
@@ -8034,6 +8040,418 @@ router.post("/inventory/seed-canteen", requireAuth, requireRole("org_admin"), as
   try {
     await seedCanteenInventory();
     res.json({ message: "Canteen inventory seed data loaded successfully" });
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── QR Template CRUD (Hospital Side) ───
+router.get("/inventory/qr-templates", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (_req, res) => {
+  try {
+    const orgId = 1;
+    const rows = await db.select().from(invQrTemplatesTable)
+      .where(eq(invQrTemplatesTable.orgId, orgId))
+      .orderBy(desc(invQrTemplatesTable.createdAt));
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/qr-templates/:id", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (req, res) => {
+  try {
+    const id = validId(req.params.id);
+    if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const orgId = 1;
+    const [row] = await db.select().from(invQrTemplatesTable).where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId))).limit(1);
+    if (!row) { res.status(404).json({ error: "Template not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/qr-templates", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  const body = z.object({
+    templateName: z.string().min(1),
+    productCategory: z.string().default("medicine"),
+    qrDataFields: z.array(z.object({
+      field_key: z.string(),
+      label: z.string(),
+      required: z.boolean().default(false),
+      source: z.string().default("auto"),
+      data_type: z.string().default("string"),
+    })).optional().default([]),
+    labelWidthMm: z.string().or(z.number()).transform(String).optional(),
+    labelHeightMm: z.string().or(z.number()).transform(String).optional(),
+    labelLayout: z.any().optional().default({}),
+    stickerCountRule: z.string().optional().default("per_batch"),
+    customStickerFormula: z.string().optional(),
+    printFormat: z.string().optional().default("A4_sheet"),
+    labelsPerRow: z.number().optional().default(3),
+    labelsPerPage: z.number().optional().default(12),
+    gs1Compliant: z.boolean().optional().default(false),
+    gs1CompanyPrefix: z.string().optional(),
+    isDefaultForCategory: z.boolean().optional().default(false),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const orgId = 1;
+    if (body.data.isDefaultForCategory) {
+      await db.update(invQrTemplatesTable)
+        .set({ isDefaultForCategory: false })
+        .where(and(eq(invQrTemplatesTable.productCategory, body.data.productCategory), eq(invQrTemplatesTable.orgId, orgId)));
+    }
+
+    const [row] = await db.insert(invQrTemplatesTable).values({ ...body.data, orgId }).returning();
+    res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/qr-templates/:id", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const orgId = 1;
+
+  const body = z.object({
+    templateName: z.string().optional(),
+    productCategory: z.string().optional(),
+    qrDataFields: z.array(z.any()).optional(),
+    labelWidthMm: z.string().or(z.number()).transform(String).optional(),
+    labelHeightMm: z.string().or(z.number()).transform(String).optional(),
+    labelLayout: z.any().optional(),
+    stickerCountRule: z.string().optional(),
+    customStickerFormula: z.string().optional(),
+    printFormat: z.string().optional(),
+    labelsPerRow: z.number().optional(),
+    labelsPerPage: z.number().optional(),
+    gs1Compliant: z.boolean().optional(),
+    gs1CompanyPrefix: z.string().optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const [row] = await db.update(invQrTemplatesTable)
+      .set({ ...body.data, updatedAt: new Date() })
+      .where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId)))
+      .returning();
+    if (!row) { res.status(404).json({ error: "Template not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const orgId = 1;
+
+  try {
+    const [tmpl] = await db.select().from(invQrTemplatesTable).where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId))).limit(1);
+    if (!tmpl) { res.status(404).json({ error: "Template not found" }); return; }
+
+    await db.update(invQrTemplatesTable)
+      .set({ isDefaultForCategory: false })
+      .where(and(eq(invQrTemplatesTable.productCategory, tmpl.productCategory), eq(invQrTemplatesTable.orgId, orgId)));
+
+    const [row] = await db.update(invQrTemplatesTable)
+      .set({ isDefaultForCategory: true, updatedAt: new Date() })
+      .where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId)))
+      .returning();
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Vendor Portal User Management (Hospital Side) ───
+router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  const body = z.object({
+    vendorId: z.number(),
+    email: z.string().email(),
+    name: z.string().optional(),
+    phone: z.string().optional(),
+    role: z.enum(["admin", "dispatcher", "viewer"]).default("dispatcher"),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  try {
+    const [existing] = await db.select().from(invVendorPortalUsersTable)
+      .where(eq(invVendorPortalUsersTable.email, body.data.email)).limit(1);
+    if (existing) { res.status(409).json({ error: "Email already registered" }); return; }
+
+    const inviteToken = uuidv4();
+    const inviteExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    const invitingOrgId = 1;
+    const [user] = await db.insert(invVendorPortalUsersTable).values({
+      vendorId: body.data.vendorId,
+      orgId: invitingOrgId,
+      email: body.data.email,
+      name: body.data.name,
+      phone: body.data.phone,
+      role: body.data.role,
+      inviteToken,
+      inviteExpiresAt,
+      isActive: false,
+    }).returning();
+
+    res.status(201).json({ user, inviteToken, inviteExpiresAt });
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/inventory/vendor-portal-users", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  try {
+    const orgId = 1;
+    const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
+    const conds = [eq(invVendorPortalUsersTable.orgId, orgId)];
+    if (vendorId) conds.push(eq(invVendorPortalUsersTable.vendorId, vendorId));
+
+    const rows = await db.select({
+      id: invVendorPortalUsersTable.id,
+      vendorId: invVendorPortalUsersTable.vendorId,
+      name: invVendorPortalUsersTable.name,
+      email: invVendorPortalUsersTable.email,
+      phone: invVendorPortalUsersTable.phone,
+      role: invVendorPortalUsersTable.role,
+      isActive: invVendorPortalUsersTable.isActive,
+      lastLoginAt: invVendorPortalUsersTable.lastLoginAt,
+      createdAt: invVendorPortalUsersTable.createdAt,
+      vendorName: invVendorsTable.name,
+    }).from(invVendorPortalUsersTable)
+      .leftJoin(invVendorsTable, eq(invVendorPortalUsersTable.vendorId, invVendorsTable.id))
+      .where(conds.length ? and(...conds) : undefined)
+      .orderBy(desc(invVendorPortalUsersTable.createdAt));
+    res.json(rows);
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.update(invVendorPortalUsersTable)
+      .set({ isActive: false, updatedAt: new Date() })
+      .where(eq(invVendorPortalUsersTable.id, id))
+      .returning();
+    if (!row) { res.status(404).json({ error: "User not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── GRN QR Scan Endpoint ───
+router.post("/inventory/grn/qr-scan", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (req, res) => {
+  const body = z.object({
+    qrData: z.string(),
+    grnId: z.number().optional(),
+    scanContext: z.enum(["grn_receiving", "quality_check", "stock_issue", "audit", "return"]).default("grn_receiving"),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const scannedByUserId = req.user?.userId ?? null;
+
+  try {
+    let parsed: Record<string, any>;
+    try {
+      parsed = JSON.parse(body.data.qrData);
+    } catch {
+      res.status(400).json({ error: "Invalid QR data format" });
+      return;
+    }
+
+    const qrUid = parsed.qr_uid;
+    if (!qrUid) {
+      res.status(400).json({ error: "QR data missing qr_uid" });
+      return;
+    }
+
+    const existingScans = await db.select().from(invQrScanLogsTable)
+      .where(and(
+        eq(invQrScanLogsTable.qrUid, qrUid),
+        eq(invQrScanLogsTable.scanResult, "valid"),
+      ));
+
+    if (existingScans.length > 0) {
+      const [log] = await db.insert(invQrScanLogsTable).values({
+        qrUid,
+        scannedByUserId,
+        scanContext: body.data.scanContext,
+        grnId: body.data.grnId,
+        scannedData: parsed,
+        scanResult: "duplicate",
+        scanNotes: `Already scanned at ${existingScans[0].scannedAt}`,
+      }).returning();
+      res.status(409).json({ scanResult: "duplicate", log, message: "This QR code has already been scanned" });
+      return;
+    }
+
+    const poNumber = parsed.po_number;
+    let purchaseOrderId: number | undefined;
+    let poLineItemId: number | undefined;
+    let vendorQrBatchId: number | undefined;
+
+    if (poNumber) {
+      const [po] = await db.select().from(invPurchaseOrdersTable)
+        .where(eq(invPurchaseOrdersTable.poNumber, poNumber)).limit(1);
+
+      if (!po) {
+        const [log] = await db.insert(invQrScanLogsTable).values({
+          qrUid,
+          scannedByUserId,
+          scanContext: body.data.scanContext,
+          grnId: body.data.grnId,
+          scannedData: parsed,
+          scanResult: "po_mismatch",
+          scanNotes: `PO ${poNumber} not found`,
+        }).returning();
+        res.status(404).json({ scanResult: "po_mismatch", log, message: `PO ${poNumber} not found` });
+        return;
+      }
+
+      purchaseOrderId = po.id;
+
+      const batches = await db.select().from(invVendorQrBatchesTable)
+        .where(eq(invVendorQrBatchesTable.purchaseOrderId, po.id));
+
+      for (const batch of batches) {
+        const codes = (batch.qrCodes || []) as any[];
+        const match = codes.find((c: any) => c.qr_uid === qrUid);
+        if (match) {
+          vendorQrBatchId = batch.id;
+          poLineItemId = batch.poLineItemId;
+
+          if (batch.vendorId && batch.vendorId !== po.vendorId) {
+            const [log] = await db.insert(invQrScanLogsTable).values({
+              qrUid,
+              vendorQrBatchId,
+              purchaseOrderId,
+              poLineItemId,
+              scannedByUserId,
+              scanContext: body.data.scanContext,
+              grnId: body.data.grnId,
+              scannedData: parsed,
+              scanResult: "wrong_vendor",
+              scanNotes: `QR batch vendor (${batch.vendorId}) does not match PO vendor (${po.vendorId})`,
+            }).returning();
+            res.status(422).json({ scanResult: "wrong_vendor", log, message: "QR batch vendor does not match PO vendor" });
+            return;
+          }
+
+          if (poLineItemId) {
+            const prevValidScans = await db.select({ count: sql<number>`count(*)::int` })
+              .from(invQrScanLogsTable)
+              .where(and(
+                eq(invQrScanLogsTable.poLineItemId, poLineItemId),
+                eq(invQrScanLogsTable.scanResult, "valid"),
+                eq(invQrScanLogsTable.scanContext, "grn_receiving"),
+              ));
+            const scannedCount = prevValidScans[0]?.count ?? 0;
+
+            const [lineItem] = await db.select().from(invPoItemsTable)
+              .where(eq(invPoItemsTable.id, poLineItemId)).limit(1);
+            if (lineItem) {
+              const orderedQty = Number(lineItem.quantity);
+              if (scannedCount >= orderedQty) {
+                const [log] = await db.insert(invQrScanLogsTable).values({
+                  qrUid,
+                  vendorQrBatchId,
+                  purchaseOrderId,
+                  poLineItemId,
+                  scannedByUserId,
+                  scanContext: body.data.scanContext,
+                  grnId: body.data.grnId,
+                  scannedData: parsed,
+                  scanResult: "quantity_exceeded",
+                  scanNotes: `Already scanned ${scannedCount} of ${orderedQty} ordered for this line item`,
+                }).returning();
+                res.status(422).json({
+                  scanResult: "quantity_exceeded",
+                  log,
+                  message: `Quantity exceeded: ${scannedCount} already scanned of ${orderedQty} ordered`,
+                  scannedCount,
+                  orderedQty,
+                });
+                return;
+              }
+            }
+          }
+          break;
+        }
+      }
+
+      if (!vendorQrBatchId) {
+        const [log] = await db.insert(invQrScanLogsTable).values({
+          qrUid,
+          purchaseOrderId,
+          scannedByUserId,
+          scanContext: body.data.scanContext,
+          grnId: body.data.grnId,
+          scannedData: parsed,
+          scanResult: "unrecognized_qr",
+          scanNotes: `QR UID ${qrUid} not found in any vendor QR batch for PO ${poNumber}`,
+        }).returning();
+        res.status(422).json({ scanResult: "unrecognized_qr", log, message: `QR code not linked to any registered vendor batch for this PO` });
+        return;
+      }
+
+      if (parsed.expiry_date) {
+        const expDate = new Date(parsed.expiry_date);
+        if (expDate < new Date()) {
+          const [log] = await db.insert(invQrScanLogsTable).values({
+            qrUid,
+            vendorQrBatchId,
+            purchaseOrderId,
+            poLineItemId,
+            scannedByUserId,
+            scanContext: body.data.scanContext,
+            grnId: body.data.grnId,
+            scannedData: parsed,
+            scanResult: "expired",
+            scanNotes: `Item expired on ${parsed.expiry_date}`,
+          }).returning();
+          res.status(422).json({ scanResult: "expired", log, message: `Item expired on ${parsed.expiry_date}`, parsedData: parsed });
+          return;
+        }
+      }
+    }
+
+    const [log] = await db.insert(invQrScanLogsTable).values({
+      qrUid,
+      vendorQrBatchId,
+      purchaseOrderId,
+      poLineItemId,
+      scannedByUserId,
+      scanContext: body.data.scanContext,
+      grnId: body.data.grnId,
+      scannedData: parsed,
+      scanResult: "valid",
+    }).returning();
+
+    if (vendorQrBatchId) {
+      await db.execute(sql`
+        UPDATE inv_vendor_qr_batches
+        SET qr_codes = (
+          SELECT jsonb_agg(
+            CASE WHEN elem->>'qr_uid' = ${qrUid}
+              THEN elem || jsonb_build_object('scanned_in_grn', true, 'grn_id', ${body.data.grnId || null}, 'grn_scanned_at', ${new Date().toISOString()})
+              ELSE elem
+            END
+          )
+          FROM jsonb_array_elements(qr_codes) elem
+        ),
+        updated_at = NOW()
+        WHERE id = ${vendorQrBatchId}
+      `);
+    }
+
+    res.json({
+      scanResult: "valid",
+      log,
+      parsedData: parsed,
+      grnAutoPopulate: {
+        poNumber: parsed.po_number,
+        itemCode: parsed.item_code,
+        itemName: parsed.item_name,
+        batchNumber: parsed.batch_number,
+        expiryDate: parsed.expiry_date,
+        quantity: parsed.dispatch_qty,
+        vendorName: parsed.vendor_name,
+        uom: parsed.uom,
+      },
+    });
   } catch (err) { dbError(res, err); }
 });
 

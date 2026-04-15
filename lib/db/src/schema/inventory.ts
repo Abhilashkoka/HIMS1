@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, date, jsonb, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, numeric, date, jsonb, index, uuid } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { departmentsTable } from "./departments";
 import { authBranchesTable } from "./auth";
@@ -611,3 +611,146 @@ export const narcoticVarianceAlertsTable = pgTable("narcotic_variance_alerts", {
   index("idx_narcotic_alerts_severity").on(table.severity),
   index("idx_narcotic_alerts_recon_id").on(table.reconciliationId),
 ]);
+
+export const invQrTemplatesTable = pgTable("inv_qr_templates", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").default(1),
+  templateName: varchar("template_name", { length: 100 }).notNull(),
+  productCategory: varchar("product_category", { length: 30 }).notNull().default("medicine"),
+  qrDataFields: jsonb("qr_data_fields").$type<{ field_key: string; label: string; required: boolean; source: string; data_type: string }[]>().default([]),
+  labelWidthMm: numeric("label_width_mm", { precision: 6, scale: 2 }).default("70"),
+  labelHeightMm: numeric("label_height_mm", { precision: 6, scale: 2 }).default("40"),
+  labelLayout: jsonb("label_layout").$type<Record<string, any>>().default({}),
+  stickerCountRule: varchar("sticker_count_rule", { length: 20 }).notNull().default("per_batch"),
+  customStickerFormula: varchar("custom_sticker_formula", { length: 200 }),
+  printFormat: varchar("print_format", { length: 20 }).notNull().default("A4_sheet"),
+  labelsPerRow: integer("labels_per_row").default(3),
+  labelsPerPage: integer("labels_per_page").default(12),
+  gs1Compliant: boolean("gs1_compliant").notNull().default(false),
+  gs1CompanyPrefix: varchar("gs1_company_prefix", { length: 20 }),
+  isDefaultForCategory: boolean("is_default_for_category").notNull().default(false),
+  isActive: boolean("is_active").notNull().default(true),
+  createdBy: integer("created_by"),
+  updatedBy: integer("updated_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_qr_templates_org_category").on(table.orgId, table.productCategory),
+]);
+
+export const invVendorPortalUsersTable = pgTable("inv_vendor_portal_users", {
+  id: serial("id").primaryKey(),
+  vendorId: integer("vendor_id").notNull().references(() => invVendorsTable.id),
+  orgId: integer("org_id").notNull().default(1),
+  name: varchar("name", { length: 100 }),
+  email: varchar("email", { length: 150 }).notNull().unique(),
+  phone: varchar("phone", { length: 20 }),
+  passwordHash: text("password_hash"),
+  inviteToken: varchar("invite_token", { length: 100 }),
+  inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
+  isActive: boolean("is_active").notNull().default(false),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  role: varchar("role", { length: 20 }).notNull().default("dispatcher"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_vendor_portal_users_vendor").on(table.vendorId),
+  index("idx_vendor_portal_users_email").on(table.email),
+]);
+
+export const invVendorQrBatchesTable = pgTable("inv_vendor_qr_batches", {
+  id: serial("id").primaryKey(),
+  batchUid: uuid("batch_uid").notNull().defaultRandom().unique(),
+  purchaseOrderId: integer("purchase_order_id").notNull().references(() => invPurchaseOrdersTable.id),
+  poLineItemId: integer("po_line_item_id").notNull().references(() => invPoItemsTable.id),
+  vendorId: integer("vendor_id").references(() => invVendorsTable.id),
+  vendorPortalUserId: integer("vendor_portal_user_id").references(() => invVendorPortalUsersTable.id),
+  orgId: integer("org_id").default(1),
+  qrTemplateId: integer("qr_template_id").notNull().references(() => invQrTemplatesTable.id),
+  dispatchQty: numeric("dispatch_qty", { precision: 12, scale: 3 }),
+  batchNumber: varchar("batch_number", { length: 100 }),
+  lotNumber: varchar("lot_number", { length: 100 }),
+  manufacturedDate: date("manufactured_date"),
+  expiryDate: date("expiry_date"),
+  serialNumbers: jsonb("serial_numbers").$type<string[]>().default([]),
+  cartonCount: integer("carton_count"),
+  cartonQty: numeric("carton_qty", { precision: 10, scale: 3 }),
+  dispatchNoteNumber: varchar("dispatch_note_number", { length: 50 }),
+  invoiceNumber: varchar("invoice_number", { length: 50 }),
+  invoiceDate: date("invoice_date"),
+  invoiceFileUrl: text("invoice_file_url"),
+  qrCodes: jsonb("qr_codes").$type<{
+    qr_uid: string;
+    qr_data: Record<string, any>;
+    qr_data_string: string;
+    sticker_index: number;
+    scanned_in_grn: boolean;
+    grn_id: number | null;
+    grn_scanned_at: string | null;
+  }[]>().default([]),
+  labelPdfUrl: text("label_pdf_url"),
+  printedAt: timestamp("printed_at", { withTimezone: true }),
+  printCount: integer("print_count").notNull().default(0),
+  status: varchar("status", { length: 25 }).notNull().default("draft"),
+  dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_vendor_qr_batches_po").on(table.purchaseOrderId),
+  index("idx_vendor_qr_batches_vendor").on(table.vendorId),
+  index("idx_vendor_qr_batches_uid").on(table.batchUid),
+]);
+
+export const invQrScanLogsTable = pgTable("inv_qr_scan_logs", {
+  id: serial("id").primaryKey(),
+  qrUid: varchar("qr_uid", { length: 60 }).notNull(),
+  vendorQrBatchId: integer("vendor_qr_batch_id").references(() => invVendorQrBatchesTable.id),
+  purchaseOrderId: integer("purchase_order_id").references(() => invPurchaseOrdersTable.id),
+  poLineItemId: integer("po_line_item_id").references(() => invPoItemsTable.id),
+  scannedByUserId: integer("scanned_by_user_id"),
+  scanContext: varchar("scan_context", { length: 20 }).notNull().default("grn_receiving"),
+  grnId: integer("grn_id").references(() => invGrnTable.id),
+  orgId: integer("org_id").default(1),
+  scannedData: jsonb("scanned_data").$type<Record<string, any>>().default({}),
+  scanResult: varchar("scan_result", { length: 20 }).notNull(),
+  scanNotes: text("scan_notes"),
+  scannedAt: timestamp("scanned_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_qr_scan_logs_qr_uid").on(table.qrUid),
+  index("idx_qr_scan_logs_batch").on(table.vendorQrBatchId),
+  index("idx_qr_scan_logs_grn").on(table.grnId),
+]);
+
+export const invVendorDispatchNotesTable = pgTable("inv_vendor_dispatch_notes", {
+  id: serial("id").primaryKey(),
+  dispatchUid: varchar("dispatch_uid", { length: 30 }).notNull().unique(),
+  vendorId: integer("vendor_id").references(() => invVendorsTable.id),
+  orgId: integer("org_id").default(1),
+  purchaseOrderId: integer("purchase_order_id").references(() => invPurchaseOrdersTable.id),
+  qrBatchIds: jsonb("qr_batch_ids").$type<number[]>().default([]),
+  dispatchDate: date("dispatch_date"),
+  vehicleNumber: varchar("vehicle_number", { length: 20 }),
+  driverName: varchar("driver_name", { length: 100 }),
+  estimatedArrival: date("estimated_arrival"),
+  invoiceNumber: varchar("invoice_number", { length: 50 }),
+  invoiceDate: date("invoice_date"),
+  invoiceAmount: numeric("invoice_amount", { precision: 14, scale: 2 }),
+  invoiceFileUrl: text("invoice_file_url"),
+  eWaybillNumber: varchar("e_waybill_number", { length: 30 }),
+  status: varchar("status", { length: 20 }).notNull().default("draft"),
+  hospitalAcknowledgedAt: timestamp("hospital_acknowledged_at", { withTimezone: true }),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_vendor_dispatch_notes_vendor").on(table.vendorId),
+  index("idx_vendor_dispatch_notes_po").on(table.purchaseOrderId),
+]);
+
+export const insertInvQrTemplateSchema = createInsertSchema(invQrTemplatesTable).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertInvVendorPortalUserSchema = createInsertSchema(invVendorPortalUsersTable).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertInvVendorQrBatchSchema = createInsertSchema(invVendorQrBatchesTable).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertInvQrScanLogSchema = createInsertSchema(invQrScanLogsTable).omit({ id: true, createdAt: true });
+export const insertInvVendorDispatchNoteSchema = createInsertSchema(invVendorDispatchNotesTable).omit({ id: true, createdAt: true, updatedAt: true });

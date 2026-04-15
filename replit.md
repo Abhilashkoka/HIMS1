@@ -45,9 +45,13 @@ A Python FastAPI microservice runs 10 local ML models for clinical and operation
 ## Doctor Seed Data
 64 medical doctors seeded across 30+ clinical departments with realistic Indian medical professional data. Each doctor has: name, specialization, phone, email, license number (AP/MC format), and OPD schedules (day-of-week, time slots, room assignments, consultation fees Rs. 400-1200). Seed is idempotent. File: `artifacts/api-server/src/seed/doctors-seed.ts`, auto-runs on startup from `index.ts`.
 
+## Vendor Portal Add-on (Inventory Module)
+Backend foundation for vendor-facing portal with QR code label generation and GRN scanning integration. Includes 5 new database tables (`inv_qr_templates`, `inv_vendor_portal_users`, `inv_vendor_qr_batches`, `inv_qr_scan_logs`, `inv_vendor_dispatch_notes`), separate JWT-based vendor auth middleware (`artifacts/api-server/src/middleware/vendor-auth.ts`), and vendor portal Express router (`artifacts/api-server/src/routes/vendor-portal.ts`). Hospital-side QR template CRUD and vendor user management endpoints are in the inventory router. Key features: QR template management, vendor invite/accept/login auth flow, QR batch generation with sticker count rules, label PDF generation (HTML-based), dispatch note management, and GRN QR scan validation with auto-population.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)
 - **PDF Generation**: `pdfkit`, `bwip-js`
 - **Authentication**: `bcryptjs`, `jsonwebtoken`
+- **QR Code Generation**: `qrcode` (server-side QR code generation for vendor labels)
 - **SMS Integration**: Twilio
