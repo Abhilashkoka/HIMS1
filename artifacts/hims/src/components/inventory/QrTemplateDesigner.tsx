@@ -14,6 +14,13 @@ import {
 const API = import.meta.env.VITE_API_URL || "/api";
 const MM_TO_PX = 3.78;
 
+function authHeaders(json = false): Record<string, string> {
+  const token = localStorage.getItem("hims_access_token") || "";
+  const h: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
 const FIELD_LIBRARY = {
   auto_fields: [
     { key: "po_number", label: "PO Number", source: "auto" as const },
@@ -146,7 +153,7 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
     mutationFn: (data: TemplateData) => {
       const url = data.id ? `${API}/inventory/qr-templates/${data.id}` : `${API}/inventory/qr-templates`;
       const method = data.id ? "PUT" : "POST";
-      return fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then((r) => {
+      return fetch(url, { method, headers: authHeaders(true), body: JSON.stringify(data) }).then((r) => {
         if (!r.ok) throw new Error("Failed");
         return r.json();
       });
@@ -564,16 +571,16 @@ export default function QrTemplatesTab() {
 
   const { data: templates = [], isLoading } = useQuery<any[]>({
     queryKey: ["qr-templates"],
-    queryFn: () => fetch(`${API}/inventory/qr-templates`).then((r) => r.json()),
+    queryFn: () => fetch(`${API}/inventory/qr-templates`, { headers: authHeaders() }).then((r) => { if (!r.ok) return []; return r.json(); }).then((d) => Array.isArray(d) ? d : []),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/inventory/qr-templates/${id}`, { method: "DELETE" }).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (id: number) => fetch(`${API}/inventory/qr-templates/${id}`, { method: "DELETE", headers: authHeaders() }).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["qr-templates"] }),
   });
 
   const setDefaultMutation = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/inventory/qr-templates/${id}/set-default`, { method: "PATCH" }).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (id: number) => fetch(`${API}/inventory/qr-templates/${id}/set-default`, { method: "PATCH", headers: authHeaders() }).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["qr-templates"] }),
   });
 

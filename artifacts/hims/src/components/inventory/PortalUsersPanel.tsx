@@ -11,6 +11,13 @@ import {
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+function authHeaders(json = false): Record<string, string> {
+  const token = localStorage.getItem("hims_access_token") || "";
+  const h: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
 interface PortalUser {
   id: number;
   vendorId: number;
@@ -44,17 +51,17 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
 
   const { data: users = [], isLoading } = useQuery<PortalUser[]>({
     queryKey: ["vendor-portal-users", vendorId],
-    queryFn: () => fetch(`${API}/inventory/vendors/${vendorId}/portal-users`).then((r) => {
+    queryFn: () => fetch(`${API}/inventory/vendors/${vendorId}/portal-users`, { headers: authHeaders() }).then((r) => {
       if (!r.ok) return [];
       return r.json();
-    }),
+    }).then((d) => Array.isArray(d) ? d : []),
   });
 
   const inviteMutation = useMutation({
     mutationFn: (data: typeof inviteForm) =>
       fetch(`${API}/inventory/vendors/${vendorId}/portal-users`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(true),
         body: JSON.stringify(data),
       }).then((r) => {
         if (!r.ok) throw new Error("Failed to send invite");
@@ -70,7 +77,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
   const deactivateMutation = useMutation({
     mutationFn: (userId: number) =>
       fetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/deactivate`, {
-        method: "PATCH",
+        method: "PATCH", headers: authHeaders(),
       }).then((r) => {
         if (!r.ok) throw new Error("Failed");
         return r.json();
@@ -83,7 +90,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
   const reactivateMutation = useMutation({
     mutationFn: (userId: number) =>
       fetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/reactivate`, {
-        method: "PATCH",
+        method: "PATCH", headers: authHeaders(),
       }).then((r) => {
         if (!r.ok) throw new Error("Failed");
         return r.json();
