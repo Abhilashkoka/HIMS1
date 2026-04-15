@@ -1,0 +1,2596 @@
+════════════════════════════════════════════════════════════════
+HMIS INVENTORY MODULE — ADD-ON PROMPT
+Vendor Portal + QR Code Designer + QR-Linked GRN
+════════════════════════════════════════════════════════════════
+
+ADD-ON to existing Inventory Management Module.
+DO NOT recreate existing purchase order or GRN models.
+
+This prompt builds:
+  A. Database models (5 new tables)
+  B. QR Template Designer (hospital side)
+  C. Vendor Portal (web app — separate auth)
+  D. QR Code Generator (vendor side, hospital templates)
+  E. GRN QR Scanner integration
+  F. Print label system
+
+NEW PACKAGES:
+  Server:  qrcode  node-canvas  sharp  jszip
+           puppeteer (for PDF label sheets)
+  Client:  qrcode.react  react-colorful
+           react-dnd  html2canvas  jszip
+           @zxing/library (QR scanner)
+
+════════════════════════════════════════════════════════════════
+## PART A: DATABASE MODELS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+A.1 QrTemplate model
+─────────────────────────────────────────────────────────────
+
+File: /src/models/inventory/QrTemplate.js
+
+```javascript
+const { DataTypes } = require('sequelize');
+module.exports = (sequelize) => {
+  const QrTemplate = sequelize.define('QrTemplate', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true,
+      primaryKey: true
+    },
+    org_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false
+    },
+    template_name: {
+      type: DataTypes.STRING(100),
+      allowNull: false
+      // e.g. "Medicine Label A5"
+    },
+    product_category: {
+      type: DataTypes.ENUM(
+        'medicine', 'surgical_consumable',
+        'medical_equipment', 'implant',
+        'general_store', 'lab_reagent',
+        'linen', 'it_asset'
+      ),
+      allowNull: false
+    },
+
+    // ── QR DATA FIELDS ──────────────────────────
+    // Which data fields to encode in the QR
+    // Array of field_key strings
+    // e.g. ['po_number','sku_code','batch_no',
+    //        'expiry_date','quantity','vendor_id']
+    qr_data_fields: {
+      type: DataTypes.JSONB,
+      defaultValue: []
+      // [{ field_key, label, required,
+      //    source: 'auto'|'vendor_input',
+      //    data_type: 'string'|'date'|'number' }]
+    },
+
+    // ── LABEL VISUAL DESIGN ─────────────────────
+    // Label dimensions (mm)
+    label_width_mm: {
+      type: DataTypes.DECIMAL(6,2),
+      defaultValue: 70  // 70mm wide
+    },
+    label_height_mm: {
+      type: DataTypes.DECIMAL(6,2),
+      defaultValue: 40  // 40mm tall
+    },
+
+    // JSON layout: positions of QR + text blocks
+    // on the label canvas
+    label_layout: {
+      type: DataTypes.JSONB,
+      defaultValue: {}
+      /*
+      {
+        background_color: '#FFFFFF',
+        border: true,
+        border_color: '#000000',
+        border_width: 1,
+        logo: {
+          show: true,
+          x: 5, y: 5,
+          width: 20, height: 10
+        },
+        qr_code: {
+          x: 5, y: 18,
+          size: 20,    // mm
+          error_correction: 'M',
+          color: '#000000',
+          background: '#FFFFFF'
+        },
+        text_blocks: [
+          {
+            id: 'tb_1',
+            field_key: 'item_name',
+            x: 28, y: 5,
+            font_size: 8,
+            font_weight: 'bold',
+            max_width: 38,
+            color: '#000000',
+            prefix: '',
+            suffix: '',
+            truncate: 30
+          },
+          {
+            id: 'tb_2',
+            field_key: 'sku_code',
+            x: 28, y: 14,
+            font_size: 7,
+            prefix: 'SKU: ',
+            color: '#444444'
+          },
+          ...
+        ],
+        dividers: [
+          { x1:5, y1:40, x2:65, y2:40,
+            color:'#CCCCCC', width:0.5 }
+        ],
+        hospital_name: {
+          show: true,
+          x: 28, y: 38,
+          font_size: 6,
+          color: '#888888'
+        }
+      }
+      */
+    },
+
+    // Sticker count rule per PO line item
+    // 'per_unit' | 'per_carton' | 'per_batch'
+    // | 'per_item' | 'custom'
+    sticker_count_rule: {
+      type: DataTypes.ENUM(
+        'per_unit', 'per_carton',
+        'per_batch', 'per_item', 'custom'
+      ),
+      defaultValue: 'per_batch'
+    },
+    custom_sticker_formula: {
+      type: DataTypes.STRING(200),
+      allowNull: true
+      // e.g. "CEIL(quantity / carton_size)"
+    },
+
+    // Print settings
+    print_format: {
+      type: DataTypes.ENUM(
+        'A4_sheet', 'A5_sheet',
+        'thermal_roll', 'custom'
+      ),
+      defaultValue: 'A4_sheet'
+    },
+    labels_per_row: {
+      type: DataTypes.INTEGER,
+      defaultValue: 3
+    },
+    labels_per_page: {
+      type: DataTypes.INTEGER,
+      defaultValue: 12
+    },
+
+    // GS1 compliance flag
+    gs1_compliant: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false
+    },
+    gs1_company_prefix: {
+      type: DataTypes.STRING(20),
+      allowNull: true
+    },
+
+    is_default_for_category: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    },
+    created_by: DataTypes.INTEGER,
+    updated_by: DataTypes.INTEGER,
+  }, {
+    tableName: 'qr_templates',
+    timestamps: true
+  });
+  return QrTemplate;
+};
+```
+
+─────────────────────────────────────────────────────────────
+A.2 VendorPortalUser model
+─────────────────────────────────────────────────────────────
+
+File: /src/models/inventory/VendorPortalUser.js
+
+```javascript
+module.exports = (sequelize) => {
+  const VendorPortalUser = sequelize.define(
+    'VendorPortalUser',
+    {
+      id: {
+        type: DataTypes.INTEGER,
+        autoIncrement: true,
+        primaryKey: true
+      },
+      vendor_id: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        references: {
+          model: 'vendors', key: 'id'
+        }
+        // Vendor master record
+      },
+      name: DataTypes.STRING(100),
+      email: {
+        type: DataTypes.STRING(150),
+        unique: true
+      },
+      phone: DataTypes.STRING(20),
+      password_hash: DataTypes.TEXT,
+      // Temp token for email invite
+      invite_token: DataTypes.STRING(100),
+      invite_expires_at: DataTypes.DATE,
+      is_active: {
+        type: DataTypes.BOOLEAN,
+        defaultValue: false
+        // Activates after invite accepted
+      },
+      last_login_at: DataTypes.DATE,
+      // Role within vendor portal
+      role: {
+        type: DataTypes.ENUM(
+          'admin',      // full access
+          'dispatcher', // can create QR + dispatch
+          'viewer'      // read-only
+        ),
+        defaultValue: 'dispatcher'
+      }
+    },
+    { tableName: 'vendor_portal_users',
+      timestamps: true }
+  );
+  return VendorPortalUser;
+};
+```
+
+─────────────────────────────────────────────────────────────
+A.3 VendorQrBatch model
+─────────────────────────────────────────────────────────────
+
+File: /src/models/inventory/VendorQrBatch.js
+
+```javascript
+// One QrBatch = one QR generation session
+// by a vendor for a PO line item.
+// Contains all generated QR payloads.
+
+module.exports = (sequelize) => {
+  const VendorQrBatch = sequelize.define(
+    'VendorQrBatch',
+    {
+      id: {
+        type: DataTypes.INTEGER,
+        autoIncrement: true,
+        primaryKey: true
+      },
+      batch_uid: {
+        type: DataTypes.UUID,
+        defaultValue: DataTypes.UUIDV4,
+        unique: true
+      },
+      // PO references
+      purchase_order_id: {
+        type: DataTypes.INTEGER,
+        allowNull: false
+      },
+      po_line_item_id: {
+        type: DataTypes.INTEGER,
+        allowNull: false
+      },
+      vendor_id: DataTypes.INTEGER,
+      vendor_portal_user_id: DataTypes.INTEGER,
+      org_id: DataTypes.INTEGER,
+
+      // Template used
+      qr_template_id: {
+        type: DataTypes.INTEGER,
+        allowNull: false
+      },
+
+      // Dispatch details filled by vendor
+      dispatch_qty: DataTypes.DECIMAL(12,3),
+      batch_number: DataTypes.STRING(100),
+      lot_number: DataTypes.STRING(100),
+      manufactured_date: DataTypes.DATEONLY,
+      expiry_date: DataTypes.DATEONLY,
+      serial_numbers: {
+        type: DataTypes.JSONB,
+        defaultValue: []
+        // For equipment with serial nos
+      },
+      carton_count: DataTypes.INTEGER,
+      carton_qty: DataTypes.DECIMAL(10,3),
+        // units per carton
+      dispatch_note_number: DataTypes.STRING(50),
+      invoice_number: DataTypes.STRING(50),
+      invoice_date: DataTypes.DATEONLY,
+      invoice_file_url: DataTypes.TEXT,
+
+      // Generated QR data
+      qr_codes: {
+        type: DataTypes.JSONB,
+        defaultValue: []
+        /*
+        Array of QR objects:
+        [{
+          qr_uid: 'QR-2026-001-001',
+          qr_data: { po_number, sku_code,
+                     item_name, batch_no,
+                     expiry_date, qty, ... },
+          qr_data_string: 'JSON string encoded',
+          sticker_index: 1,
+          scanned_in_grn: false,
+          grn_id: null,
+          grn_scanned_at: null
+        }]
+        */
+      },
+
+      // Print tracking
+      label_pdf_url: DataTypes.TEXT,
+        // generated PDF for printing
+      printed_at: DataTypes.DATE,
+      print_count: {
+        type: DataTypes.INTEGER,
+        defaultValue: 0
+      },
+
+      // Status
+      status: {
+        type: DataTypes.ENUM(
+          'draft',      // being prepared
+          'generated',  // QRs ready
+          'printed',    // labels printed
+          'dispatched', // vendor marked dispatched
+          'partially_received', // some QRs scanned
+          'fully_received', // all QRs scanned in GRN
+          'cancelled'
+        ),
+        defaultValue: 'draft'
+      },
+      dispatched_at: DataTypes.DATE,
+      notes: DataTypes.TEXT
+    },
+    { tableName: 'vendor_qr_batches',
+      timestamps: true }
+  );
+  return VendorQrBatch;
+};
+```
+
+─────────────────────────────────────────────────────────────
+A.4 QrScanLog model
+─────────────────────────────────────────────────────────────
+
+```javascript
+// Every QR scan is logged here
+// Links QR → GRN → Inventory batch
+
+module.exports = (sequelize) => {
+  const QrScanLog = sequelize.define(
+    'QrScanLog',
+    {
+      id: {
+        type: DataTypes.INTEGER,
+        autoIncrement: true,
+        primaryKey: true
+      },
+      qr_uid: {
+        type: DataTypes.STRING(60),
+        allowNull: false
+      },
+      vendor_qr_batch_id: DataTypes.INTEGER,
+      purchase_order_id: DataTypes.INTEGER,
+      po_line_item_id: DataTypes.INTEGER,
+
+      // Where scanned
+      scanned_by_user_id: DataTypes.INTEGER,
+      scan_context: {
+        type: DataTypes.ENUM(
+          'grn_receiving',    // at store gate
+          'quality_check',   // QC station
+          'stock_issue',     // issuing to dept
+          'audit',           // stock audit
+          'return'           // return to vendor
+        )
+      },
+      grn_id: DataTypes.INTEGER,
+      org_id: DataTypes.INTEGER,
+
+      // Parsed QR data at time of scan
+      scanned_data: DataTypes.JSONB,
+
+      // Result
+      scan_result: {
+        type: DataTypes.ENUM(
+          'valid',         // matched PO
+          'duplicate',     // already scanned
+          'po_mismatch',   // PO not found
+          'expired',       // expiry date passed
+          'wrong_vendor',  // vendor mismatch
+          'quantity_exceed'// more than PO qty
+        )
+      },
+      scan_notes: DataTypes.TEXT,
+      scanned_at: {
+        type: DataTypes.DATE,
+        defaultValue: DataTypes.NOW
+      }
+    },
+    { tableName: 'qr_scan_logs', timestamps: true }
+  );
+  return QrScanLog;
+};
+```
+
+─────────────────────────────────────────────────────────────
+A.5 VendorDispatchNote model
+─────────────────────────────────────────────────────────────
+
+```javascript
+// Vendor's dispatch note (packing list)
+// Links to one or more VendorQrBatches
+
+module.exports = (sequelize) => {
+  const VendorDispatchNote = sequelize.define(
+    'VendorDispatchNote',
+    {
+      id: DataTypes.INTEGER,
+      dispatch_uid: {
+        type: DataTypes.STRING(30),
+        unique: true
+        // DN-2026-VID-0001
+      },
+      vendor_id: DataTypes.INTEGER,
+      org_id: DataTypes.INTEGER,
+      purchase_order_id: DataTypes.INTEGER,
+      qr_batch_ids: {
+        type: DataTypes.JSONB,
+        defaultValue: []
+      },
+      dispatch_date: DataTypes.DATEONLY,
+      vehicle_number: DataTypes.STRING(20),
+      driver_name: DataTypes.STRING(100),
+      estimated_arrival: DataTypes.DATEONLY,
+      invoice_number: DataTypes.STRING(50),
+      invoice_date: DataTypes.DATEONLY,
+      invoice_amount: DataTypes.DECIMAL(14,2),
+      invoice_file_url: DataTypes.TEXT,
+      e_waybill_number: DataTypes.STRING(30),
+      status: {
+        type: DataTypes.ENUM(
+          'draft', 'submitted',
+          'in_transit', 'delivered',
+          'cancelled'
+        ),
+        defaultValue: 'draft'
+      },
+      hospital_acknowledged_at: DataTypes.DATE,
+      notes: DataTypes.TEXT
+    },
+    { tableName: 'vendor_dispatch_notes',
+      timestamps: true }
+  );
+  return VendorDispatchNote;
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: QR TEMPLATE DESIGNER (Hospital Side)
+════════════════════════════════════════════════════════════════
+
+File: /client/src/components/inventory/
+      qr-designer/QrTemplateDesigner.jsx
+
+This is a drag-drop label designer. Hospital admin
+designs the label once per product category.
+Vendors then use this template to generate QRs.
+
+```jsx
+import React, { useState, useRef,
+                  useCallback } from 'react';
+import { HexColorPicker } from 'react-colorful';
+import {
+  QrCode, Type, Minus, Image,
+  Move, Trash2, Plus, Save,
+  Download, Eye, Settings,
+  AlignLeft, Copy
+} from 'lucide-react';
+import axios from 'axios';
+
+// ── CANVAS SCALE: 1mm = 3.78px (96dpi) ──────────
+const MM_TO_PX = 3.78;
+
+// ── FIELD LIBRARY ─────────────────────────────────
+// All possible fields that can appear on a label
+const FIELD_LIBRARY = {
+  // Auto-filled from PO (not editable by vendor)
+  auto_fields: [
+    { key: 'po_number',    label: 'PO Number',
+      source: 'auto' },
+    { key: 'sku_code',     label: 'SKU / SKY Number',
+      source: 'auto' },
+    { key: 'item_name',    label: 'Item Name',
+      source: 'auto' },
+    { key: 'item_code',    label: 'Item Code',
+      source: 'auto' },
+    { key: 'vendor_name',  label: 'Vendor Name',
+      source: 'auto' },
+    { key: 'vendor_code',  label: 'Vendor Code',
+      source: 'auto' },
+    { key: 'unit_price',   label: 'Unit Price (₹)',
+      source: 'auto' },
+    { key: 'uom',          label: 'Unit of Measure',
+      source: 'auto' },
+    { key: 'hospital_name',label: 'Hospital Name',
+      source: 'auto' },
+    { key: 'org_logo',     label: 'Hospital Logo',
+      source: 'auto', type: 'image' },
+    { key: 'qr_uid',       label: 'QR UID',
+      source: 'auto' },
+    { key: 'generated_date', label: 'Print Date',
+      source: 'auto' },
+  ],
+  // Filled by vendor at dispatch time
+  vendor_fields: [
+    { key: 'batch_number', label: 'Batch Number',
+      source: 'vendor_input', required: true },
+    { key: 'lot_number',   label: 'Lot Number',
+      source: 'vendor_input' },
+    { key: 'expiry_date',  label: 'Expiry Date',
+      source: 'vendor_input', required: true,
+      category: ['medicine', 'surgical_consumable',
+                 'lab_reagent'] },
+    { key: 'manufactured_date', label: 'Mfg Date',
+      source: 'vendor_input' },
+    { key: 'dispatch_qty', label: 'Dispatch Qty',
+      source: 'vendor_input', required: true },
+    { key: 'carton_number',label: 'Carton #',
+      source: 'vendor_input' },
+    { key: 'serial_number',label: 'Serial Number',
+      source: 'vendor_input',
+      category: ['medical_equipment', 'implant'] },
+    { key: 'udi_code',     label: 'UDI Code',
+      source: 'vendor_input',
+      category: ['implant', 'medical_equipment'] },
+    { key: 'invoice_number', label: 'Invoice No',
+      source: 'vendor_input' },
+    { key: 'mrp',          label: 'MRP (₹)',
+      source: 'vendor_input',
+      category: ['medicine'] },
+    { key: 'storage_condition', label: 'Storage',
+      source: 'vendor_input',
+      category: ['medicine', 'lab_reagent'] },
+  ],
+};
+
+// ── ELEMENT TYPES ─────────────────────────────────
+// Elements that can be placed on label canvas
+const ELEMENT_TYPES = {
+  qr_code: { icon: <QrCode size={14}/>,
+              label: 'QR Code', color: 'blue' },
+  text:    { icon: <Type size={14}/>,
+              label: 'Text Field', color: 'green' },
+  static_text: { icon: <AlignLeft size={14}/>,
+              label: 'Static Text', color: 'gray' },
+  divider: { icon: <Minus size={14}/>,
+              label: 'Divider Line', color: 'gray' },
+  logo:    { icon: <Image size={14}/>,
+              label: 'Hospital Logo', color: 'purple' },
+  barcode_1d: { icon: <QrCode size={14}/>,
+              label: '1D Barcode', color: 'orange' },
+};
+
+// ── MAIN DESIGNER ─────────────────────────────────
+const QrTemplateDesigner = ({
+  existingTemplate = null,
+  onSave
+}) => {
+
+  const [template, setTemplate] = useState(
+    existingTemplate || {
+      template_name: '',
+      product_category: 'medicine',
+      label_width_mm: 70,
+      label_height_mm: 40,
+      sticker_count_rule: 'per_batch',
+      print_format: 'A4_sheet',
+      labels_per_row: 3,
+      labels_per_page: 12,
+      gs1_compliant: false,
+      qr_data_fields: [],
+      label_layout: {
+        background_color: '#FFFFFF',
+        border: true,
+        border_color: '#CCCCCC',
+        border_width: 0.5,
+        elements: []
+      }
+    }
+  );
+
+  const [selectedElementId, setSelectedElementId] =
+    useState(null);
+  const [activeTab, setActiveTab] =
+    useState('canvas'); // canvas | fields | settings
+  const [previewMode, setPreviewMode] =
+    useState(false);
+  const [isDraggingElement, setIsDraggingElement] =
+    useState(false);
+  const [dragOffset, setDragOffset] =
+    useState({ x: 0, y: 0 });
+  const [showColorPicker, setShowColorPicker] =
+    useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const canvasRef = useRef(null);
+
+  // Canvas pixel dimensions
+  const canvasW = template.label_width_mm * MM_TO_PX;
+  const canvasH = template.label_height_mm * MM_TO_PX;
+
+  const elements = template.label_layout.elements || [];
+
+  const selectedElement = elements.find(
+    e => e.id === selectedElementId
+  );
+
+  // ── ELEMENT OPERATIONS ─────────────────────────
+
+  const addElement = (type, fieldKey = null) => {
+    const newEl = {
+      id: `el_${Date.now()}`,
+      type,
+      field_key: fieldKey,
+      // Default position: center of canvas
+      x_mm: template.label_width_mm / 2 - 8,
+      y_mm: template.label_height_mm / 2 - 4,
+      // Defaults per type
+      ...(type === 'qr_code' ? {
+        size_mm: 20,
+        error_correction: 'M',
+        color: '#000000',
+        background: '#FFFFFF'
+      } : {}),
+      ...(type === 'text' ? {
+        font_size: 7,
+        font_weight: 'normal',
+        color: '#000000',
+        width_mm: 30,
+        prefix: '',
+        suffix: '',
+        truncate: 0  // 0 = no truncate
+      } : {}),
+      ...(type === 'static_text' ? {
+        text: 'Enter text',
+        font_size: 7,
+        color: '#888888',
+        width_mm: 30
+      } : {}),
+      ...(type === 'divider' ? {
+        width_mm: template.label_width_mm - 10,
+        color: '#CCCCCC',
+        line_width: 0.5
+      } : {}),
+      ...(type === 'logo' ? {
+        width_mm: 20,
+        height_mm: 10
+      } : {}),
+    };
+
+    updateLayout({
+      elements: [...elements, newEl]
+    });
+    setSelectedElementId(newEl.id);
+  };
+
+  const updateElement = (id, changes) => {
+    updateLayout({
+      elements: elements.map(el =>
+        el.id === id ? { ...el, ...changes } : el
+      )
+    });
+  };
+
+  const deleteElement = (id) => {
+    updateLayout({
+      elements: elements.filter(e => e.id !== id)
+    });
+    setSelectedElementId(null);
+  };
+
+  const duplicateElement = (id) => {
+    const el = elements.find(e => e.id === id);
+    if (!el) return;
+    const copy = {
+      ...el,
+      id: `el_${Date.now()}`,
+      x_mm: el.x_mm + 3,
+      y_mm: el.y_mm + 3
+    };
+    updateLayout({
+      elements: [...elements, copy]
+    });
+    setSelectedElementId(copy.id);
+  };
+
+  const updateLayout = (changes) => {
+    setTemplate(prev => ({
+      ...prev,
+      label_layout: {
+        ...prev.label_layout,
+        ...changes
+      }
+    }));
+  };
+
+  // ── DRAG HANDLER ───────────────────────────────
+  const handleElementMouseDown = (e, elId) => {
+    e.stopPropagation();
+    setSelectedElementId(elId);
+    setIsDraggingElement(true);
+    const canvas = canvasRef.current
+      .getBoundingClientRect();
+    const el = elements.find(x => x.id === elId);
+    setDragOffset({
+      x: e.clientX - canvas.left
+         - (el.x_mm * MM_TO_PX),
+      y: e.clientY - canvas.top
+         - (el.y_mm * MM_TO_PX)
+    });
+  };
+
+  const handleCanvasMouseMove = useCallback((e) => {
+    if (!isDraggingElement || !selectedElementId)
+      return;
+    const canvas = canvasRef.current
+      .getBoundingClientRect();
+    const newX = Math.max(0, Math.min(
+      (e.clientX - canvas.left - dragOffset.x)
+        / MM_TO_PX,
+      template.label_width_mm - 5
+    ));
+    const newY = Math.max(0, Math.min(
+      (e.clientY - canvas.top - dragOffset.y)
+        / MM_TO_PX,
+      template.label_height_mm - 3
+    ));
+    updateElement(selectedElementId, {
+      x_mm: parseFloat(newX.toFixed(1)),
+      y_mm: parseFloat(newY.toFixed(1))
+    });
+  }, [isDraggingElement, selectedElementId,
+      dragOffset]);
+
+  const handleCanvasMouseUp = () => {
+    setIsDraggingElement(false);
+  };
+
+  // ── RENDER ELEMENT on canvas ───────────────────
+  const renderElement = (el) => {
+    const isSelected = el.id === selectedElementId;
+    const left = el.x_mm * MM_TO_PX;
+    const top  = el.y_mm * MM_TO_PX;
+
+    const selStyle = isSelected ? {
+      outline: '2px solid #3B82F6',
+      outlineOffset: '1px',
+    } : {};
+
+    if (el.type === 'qr_code') {
+      return (
+        <div
+          key={el.id}
+          style={{
+            position: 'absolute',
+            left, top,
+            width: (el.size_mm || 20) * MM_TO_PX,
+            height: (el.size_mm || 20) * MM_TO_PX,
+            background: el.background || '#FFF',
+            border: '1px solid #ddd',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: isDraggingElement
+              ? 'grabbing' : 'grab',
+            ...selStyle
+          }}
+          onMouseDown={e =>
+            handleElementMouseDown(e, el.id)}
+        >
+          {/* QR Preview placeholder */}
+          <QrCode size={
+            Math.max(16, (el.size_mm - 4) * MM_TO_PX)
+          } color={el.color || '#000'}/>
+        </div>
+      );
+    }
+
+    if (el.type === 'text' || el.type === 'static_text') {
+      const allFields = [
+        ...FIELD_LIBRARY.auto_fields,
+        ...FIELD_LIBRARY.vendor_fields
+      ];
+      const field = allFields.find(
+        f => f.key === el.field_key
+      );
+      const displayText = el.type === 'static_text'
+        ? el.text
+        : el.prefix + (field?.label || el.field_key
+                        || 'Field') + el.suffix;
+      return (
+        <div
+          key={el.id}
+          style={{
+            position: 'absolute',
+            left, top,
+            width: (el.width_mm || 30) * MM_TO_PX,
+            fontSize: (el.font_size || 7) * MM_TO_PX
+              / 3.78,   // px from pt approximation
+            fontWeight: el.font_weight || 'normal',
+            color: el.color || '#000',
+            cursor: isDraggingElement
+              ? 'grabbing' : 'grab',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            userSelect: 'none',
+            ...selStyle
+          }}
+          onMouseDown={e =>
+            handleElementMouseDown(e, el.id)}
+        >
+          {displayText}
+        </div>
+      );
+    }
+
+    if (el.type === 'divider') {
+      return (
+        <div
+          key={el.id}
+          style={{
+            position: 'absolute',
+            left, top,
+            width: (el.width_mm || 40) * MM_TO_PX,
+            height: Math.max(1,
+              (el.line_width || 0.5) * MM_TO_PX),
+            background: el.color || '#CCC',
+            cursor: 'grab',
+            ...selStyle
+          }}
+          onMouseDown={e =>
+            handleElementMouseDown(e, el.id)}
+        />
+      );
+    }
+
+    if (el.type === 'logo') {
+      return (
+        <div
+          key={el.id}
+          style={{
+            position: 'absolute',
+            left, top,
+            width: (el.width_mm || 20) * MM_TO_PX,
+            height: (el.height_mm || 10) * MM_TO_PX,
+            border: '1px dashed #9CA3AF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'grab',
+            ...selStyle
+          }}
+          onMouseDown={e =>
+            handleElementMouseDown(e, el.id)}
+        >
+          <Image size={14}
+            className="text-gray-400"/>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  // ── PROPERTIES PANEL ───────────────────────────
+  const renderPropertiesPanel = () => {
+    if (!selectedElement) {
+      return (
+        <div className="text-center py-8 text-xs
+                        text-gray-400">
+          Click any element on the canvas
+          to edit its properties
+        </div>
+      );
+    }
+
+    const el = selectedElement;
+
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-gray-700">
+            {ELEMENT_TYPES[el.type]?.label}
+          </p>
+          <div className="flex gap-1">
+            <button
+              onClick={() => duplicateElement(el.id)}
+              className="p-1 text-gray-400
+                         hover:text-blue-600 rounded"
+            >
+              <Copy size={13}/>
+            </button>
+            <button
+              onClick={() => deleteElement(el.id)}
+              className="p-1 text-gray-400
+                         hover:text-red-600 rounded"
+            >
+              <Trash2 size={13}/>
+            </button>
+          </div>
+        </div>
+
+        {/* POSITION */}
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="text-[10px] text-gray-500
+                               block mb-0.5">
+              X (mm)
+            </label>
+            <input type="number"
+              value={el.x_mm}
+              step="0.5"
+              min="0"
+              max={template.label_width_mm}
+              onChange={e => updateElement(el.id, {
+                x_mm: parseFloat(e.target.value) || 0
+              })}
+              className="w-full text-xs border
+                         rounded-lg px-2 py-1
+                         outline-none
+                         focus:border-blue-400"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] text-gray-500
+                               block mb-0.5">
+              Y (mm)
+            </label>
+            <input type="number"
+              value={el.y_mm}
+              step="0.5"
+              min="0"
+              max={template.label_height_mm}
+              onChange={e => updateElement(el.id, {
+                y_mm: parseFloat(e.target.value) || 0
+              })}
+              className="w-full text-xs border
+                         rounded-lg px-2 py-1
+                         outline-none
+                         focus:border-blue-400"
+            />
+          </div>
+        </div>
+
+        {/* QR CODE PROPERTIES */}
+        {el.type === 'qr_code' && (
+          <>
+            <div>
+              <label className="text-[10px]
+                                 text-gray-500
+                                 block mb-0.5">
+                Size (mm)
+              </label>
+              <input type="range"
+                value={el.size_mm || 20}
+                min="10" max="35" step="1"
+                onChange={e => updateElement(el.id, {
+                  size_mm: parseInt(e.target.value)
+                })}
+                className="w-full"
+              />
+              <span className="text-[10px]
+                               text-gray-500">
+                {el.size_mm || 20}mm
+              </span>
+            </div>
+            <div>
+              <label className="text-[10px]
+                                 text-gray-500
+                                 block mb-0.5">
+                Error Correction
+              </label>
+              <select
+                value={el.error_correction || 'M'}
+                onChange={e => updateElement(el.id, {
+                  error_correction: e.target.value
+                })}
+                className="w-full text-xs border
+                           rounded-lg px-2 py-1
+                           outline-none"
+              >
+                <option value="L">L — 7% recovery</option>
+                <option value="M">M — 15% recovery</option>
+                <option value="Q">Q — 25% recovery</option>
+                <option value="H">H — 30% recovery</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        {/* TEXT PROPERTIES */}
+        {(el.type === 'text'
+          || el.type === 'static_text') && (
+          <>
+            {el.type === 'text' && (
+              <>
+                <div>
+                  <label className="text-[10px]
+                                     text-gray-500
+                                     block mb-0.5">
+                    Data Field
+                  </label>
+                  <select
+                    value={el.field_key || ''}
+                    onChange={e => updateElement(
+                      el.id,
+                      { field_key: e.target.value }
+                    )}
+                    className="w-full text-xs border
+                               rounded-lg px-2 py-1
+                               outline-none
+                               focus:border-blue-400"
+                  >
+                    <option value="">
+                      Select field...
+                    </option>
+                    <optgroup label="Auto Fields (from PO)">
+                      {FIELD_LIBRARY.auto_fields.map(f => (
+                        <option key={f.key}
+                                value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Vendor Input">
+                      {FIELD_LIBRARY.vendor_fields.map(f => (
+                        <option key={f.key}
+                                value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px]
+                                       text-gray-500
+                                       block mb-0.5">
+                      Prefix
+                    </label>
+                    <input type="text"
+                      value={el.prefix || ''}
+                      onChange={e =>
+                        updateElement(el.id, {
+                          prefix: e.target.value
+                        })}
+                      placeholder="e.g. Batch: "
+                      className="w-full text-xs border
+                                 rounded-lg px-2 py-1
+                                 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px]
+                                       text-gray-500
+                                       block mb-0.5">
+                      Suffix
+                    </label>
+                    <input type="text"
+                      value={el.suffix || ''}
+                      onChange={e =>
+                        updateElement(el.id, {
+                          suffix: e.target.value
+                        })}
+                      className="w-full text-xs border
+                                 rounded-lg px-2 py-1
+                                 outline-none"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {el.type === 'static_text' && (
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-0.5">
+                  Text
+                </label>
+                <input type="text"
+                  value={el.text || ''}
+                  onChange={e =>
+                    updateElement(el.id, {
+                      text: e.target.value
+                    })}
+                  className="w-full text-xs border
+                             rounded-lg px-2 py-1
+                             outline-none
+                             focus:border-blue-400"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-0.5">
+                  Font size (pt)
+                </label>
+                <input type="number"
+                  value={el.font_size || 7}
+                  min="5" max="24"
+                  onChange={e =>
+                    updateElement(el.id, {
+                      font_size: parseInt(e.target.value)
+                    })}
+                  className="w-full text-xs border
+                             rounded-lg px-2 py-1
+                             outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-0.5">
+                  Width (mm)
+                </label>
+                <input type="number"
+                  value={el.width_mm || 30}
+                  min="5"
+                  max={template.label_width_mm}
+                  onChange={e =>
+                    updateElement(el.id, {
+                      width_mm: parseFloat(e.target.value)
+                    })}
+                  className="w-full text-xs border
+                             rounded-lg px-2 py-1
+                             outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[10px]
+                                 text-gray-500
+                                 block mb-0.5">
+                Font weight
+              </label>
+              <select
+                value={el.font_weight || 'normal'}
+                onChange={e =>
+                  updateElement(el.id, {
+                    font_weight: e.target.value
+                  })}
+                className="w-full text-xs border
+                           rounded-lg px-2 py-1
+                           outline-none"
+              >
+                <option value="normal">Normal</option>
+                <option value="bold">Bold</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        {/* COLOR PICKER */}
+        {el.type !== 'divider' && (
+          <div>
+            <label className="text-[10px]
+                               text-gray-500
+                               block mb-1">
+              Color
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                className="w-6 h-6 rounded border
+                           border-gray-300"
+                style={{ background: el.color || '#000' }}
+                onClick={() => setShowColorPicker(
+                  showColorPicker === el.id
+                    ? null : el.id
+                )}
+              />
+              <span className="text-[10px]
+                               text-gray-600 font-mono">
+                {el.color || '#000000'}
+              </span>
+            </div>
+            {showColorPicker === el.id && (
+              <div className="mt-2 z-10">
+                <HexColorPicker
+                  color={el.color || '#000000'}
+                  onChange={c =>
+                    updateElement(el.id,
+                      { color: c })}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ── QR DATA FIELDS PANEL ───────────────────────
+  const renderDataFieldsPanel = () => {
+    const allFields = [
+      ...FIELD_LIBRARY.auto_fields,
+      ...FIELD_LIBRARY.vendor_fields
+    ].filter(f => {
+      if (!f.category) return true;
+      return f.category.includes(
+        template.product_category
+      );
+    });
+
+    const selectedFieldKeys = new Set(
+      template.qr_data_fields.map(f => f.field_key)
+    );
+
+    return (
+      <div>
+        <p className="text-[11px] text-gray-500 mb-3">
+          Select which fields are encoded inside the
+          QR code (invisible data). Vendors must fill
+          all required vendor fields.
+        </p>
+
+        <p className="text-[10px] font-bold
+                      text-gray-500 uppercase
+                      tracking-wide mb-2">
+          Auto Fields (from PO)
+        </p>
+        <div className="space-y-1.5 mb-4">
+          {FIELD_LIBRARY.auto_fields.map(f => (
+            <label key={f.key}
+              className="flex items-center gap-2
+                         cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selectedFieldKeys.has(f.key)}
+                onChange={e => {
+                  let fields = [
+                    ...template.qr_data_fields
+                  ];
+                  if (e.target.checked) {
+                    fields.push({
+                      field_key: f.key,
+                      label: f.label,
+                      source: 'auto',
+                      required: true
+                    });
+                  } else {
+                    fields = fields.filter(
+                      x => x.field_key !== f.key
+                    );
+                  }
+                  setTemplate(prev => ({
+                    ...prev,
+                    qr_data_fields: fields
+                  }));
+                }}
+                className="rounded"
+              />
+              <span className="text-[11px]
+                               text-gray-700">
+                {f.label}
+              </span>
+              <span className="text-[9px]
+                               text-green-600
+                               bg-green-50
+                               px-1 rounded-full
+                               ml-auto">
+                auto
+              </span>
+            </label>
+          ))}
+        </div>
+
+        <p className="text-[10px] font-bold
+                      text-gray-500 uppercase
+                      tracking-wide mb-2">
+          Vendor Input Fields
+        </p>
+        <div className="space-y-1.5">
+          {FIELD_LIBRARY.vendor_fields
+            .filter(f => !f.category
+              || f.category.includes(
+                  template.product_category
+                ))
+            .map(f => (
+              <label key={f.key}
+                className="flex items-center gap-2
+                           cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedFieldKeys.has(f.key)}
+                  onChange={e => {
+                    let fields = [
+                      ...template.qr_data_fields
+                    ];
+                    if (e.target.checked) {
+                      fields.push({
+                        field_key: f.key,
+                        label: f.label,
+                        source: 'vendor_input',
+                        required: !!f.required
+                      });
+                    } else {
+                      fields = fields.filter(
+                        x => x.field_key !== f.key
+                      );
+                    }
+                    setTemplate(prev => ({
+                      ...prev,
+                      qr_data_fields: fields
+                    }));
+                  }}
+                  className="rounded"
+                />
+                <span className="text-[11px]
+                                 text-gray-700">
+                  {f.label}
+                  {f.required && (
+                    <span className="text-red-500 ml-0.5">
+                      *
+                    </span>
+                  )}
+                </span>
+                <span className="text-[9px]
+                                 text-blue-600
+                                 bg-blue-50
+                                 px-1 rounded-full
+                                 ml-auto">
+                  vendor
+                </span>
+              </label>
+            ))}
+        </div>
+      </div>
+    );
+  };
+
+  // ── SAVE TEMPLATE ──────────────────────────────
+  const handleSave = async () => {
+    if (!template.template_name) {
+      alert('Please enter a template name');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const url = existingTemplate
+        ? `/api/inventory/qr-templates/${existingTemplate.id}`
+        : '/api/inventory/qr-templates';
+      const method = existingTemplate ? 'put' : 'post';
+      const res = await axios[method](url, template);
+      onSave?.(res.data.template);
+      alert('Template saved successfully!');
+    } catch (e) {
+      alert('Save failed: ' + e.message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // ── RENDER ─────────────────────────────────────
+  return (
+    <div className="flex flex-col h-full
+                    bg-white overflow-hidden">
+
+      {/* DESIGNER TOOLBAR */}
+      <div className="flex items-center gap-3 px-4
+                      py-2.5 border-b border-gray-200
+                      bg-gray-50 flex-shrink-0">
+        <div className="flex items-center gap-2
+                        flex-1 min-w-0">
+          <QrCode size={16}
+            className="text-blue-600 flex-shrink-0"/>
+          <input
+            type="text"
+            value={template.template_name}
+            onChange={e => setTemplate(prev => ({
+              ...prev,
+              template_name: e.target.value
+            }))}
+            placeholder="Template name..."
+            className="text-sm font-bold text-gray-800
+                       bg-transparent outline-none
+                       border-b border-transparent
+                       focus:border-blue-400 flex-1"
+          />
+        </div>
+
+        <select
+          value={template.product_category}
+          onChange={e => setTemplate(prev => ({
+            ...prev,
+            product_category: e.target.value
+          }))}
+          className="text-xs border border-gray-200
+                     rounded-lg px-2 py-1.5 outline-none
+                     focus:border-blue-400"
+        >
+          <option value="medicine">💊 Medicine</option>
+          <option value="surgical_consumable">
+            🩺 Surgical Consumable
+          </option>
+          <option value="medical_equipment">
+            🔬 Medical Equipment
+          </option>
+          <option value="implant">🦷 Implant</option>
+          <option value="lab_reagent">
+            🧪 Lab Reagent
+          </option>
+          <option value="general_store">
+            📦 General Store
+          </option>
+          <option value="it_asset">💻 IT Asset</option>
+          <option value="linen">🛏 Linen</option>
+        </select>
+
+        {/* LABEL SIZE */}
+        <div className="flex items-center gap-1
+                        border-l border-gray-200 pl-3">
+          <input
+            type="number"
+            value={template.label_width_mm}
+            onChange={e => setTemplate(prev => ({
+              ...prev,
+              label_width_mm: parseFloat(e.target.value)
+            }))}
+            className="w-14 text-xs text-center border
+                       border-gray-200 rounded-lg py-1
+                       outline-none"
+            min="20" max="200"
+          />
+          <span className="text-xs text-gray-400">×</span>
+          <input
+            type="number"
+            value={template.label_height_mm}
+            onChange={e => setTemplate(prev => ({
+              ...prev,
+              label_height_mm:
+                parseFloat(e.target.value)
+            }))}
+            className="w-14 text-xs text-center border
+                       border-gray-200 rounded-lg py-1
+                       outline-none"
+            min="15" max="150"
+          />
+          <span className="text-xs text-gray-400">mm</span>
+        </div>
+
+        <button
+          onClick={() => setPreviewMode(!previewMode)}
+          className={`flex items-center gap-1.5 px-3
+                      py-1.5 text-xs rounded-lg
+                      transition-colors
+                      ${previewMode
+                        ? 'bg-blue-100 text-blue-700'
+                        : 'bg-gray-100 text-gray-600'}`}
+        >
+          <Eye size={12}/>
+          Preview
+        </button>
+
+        <button
+          onClick={handleSave}
+          disabled={isSaving}
+          className="flex items-center gap-1.5 px-3
+                     py-1.5 text-xs bg-blue-600
+                     hover:bg-blue-700 text-white
+                     rounded-lg transition-colors
+                     disabled:opacity-50"
+        >
+          <Save size={12}/>
+          {isSaving ? 'Saving...' : 'Save Template'}
+        </button>
+      </div>
+
+      {/* MAIN 3-COLUMN LAYOUT */}
+      <div className="flex flex-1 overflow-hidden">
+
+        {/* LEFT PANEL: Element Toolbar */}
+        <div className="w-44 flex-shrink-0 border-r
+                        border-gray-200 bg-gray-50
+                        p-3 overflow-y-auto">
+
+          {/* TABS */}
+          <div className="flex mb-3 bg-white rounded-lg
+                          border border-gray-200 p-0.5">
+            {['canvas', 'fields', 'settings']
+              .map(tab => (
+              <button key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`flex-1 text-[10px] py-1
+                            rounded-md capitalize
+                            transition-colors
+                            ${activeTab === tab
+                              ? 'bg-blue-600 text-white'
+                              : 'text-gray-500'}`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          {activeTab === 'canvas' && (
+            <>
+              <p className="text-[10px] font-bold
+                            text-gray-500 uppercase
+                            tracking-wide mb-2">
+                Add Elements
+              </p>
+              <div className="space-y-1.5">
+                {Object.entries(ELEMENT_TYPES)
+                  .map(([type, cfg]) => (
+                  <button
+                    key={type}
+                    onClick={() => addElement(type)}
+                    className="w-full flex items-center
+                               gap-2 px-2 py-1.5
+                               bg-white border
+                               border-gray-200
+                               rounded-lg text-xs
+                               text-gray-700
+                               hover:border-blue-300
+                               hover:bg-blue-50
+                               transition-colors"
+                  >
+                    <span className={`text-${cfg.color}-500`}>
+                      {cfg.icon}
+                    </span>
+                    {cfg.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* QUICK FIELD ADD */}
+              <p className="text-[10px] font-bold
+                            text-gray-500 uppercase
+                            tracking-wide mt-4 mb-2">
+                Quick Add Field
+              </p>
+              <div className="space-y-1">
+                {[
+                  ...FIELD_LIBRARY.auto_fields.slice(0,5),
+                  ...FIELD_LIBRARY.vendor_fields.slice(0,5)
+                ].map(f => (
+                  <button
+                    key={f.key}
+                    onClick={() =>
+                      addElement('text', f.key)}
+                    className="w-full text-left px-2
+                               py-1 text-[10px]
+                               text-gray-600 hover:bg-blue-50
+                               rounded transition-colors
+                               truncate"
+                    title={f.label}
+                  >
+                    + {f.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {activeTab === 'fields' &&
+            renderDataFieldsPanel()}
+
+          {activeTab === 'settings' && (
+            <div className="space-y-3">
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-1">
+                  Sticker rule
+                </label>
+                <select
+                  value={template.sticker_count_rule}
+                  onChange={e => setTemplate(prev =>({
+                    ...prev,
+                    sticker_count_rule: e.target.value
+                  }))}
+                  className="w-full text-xs border
+                             rounded-lg px-2 py-1.5
+                             outline-none"
+                >
+                  <option value="per_batch">
+                    Per batch (1 QR per batch)
+                  </option>
+                  <option value="per_unit">
+                    Per unit (1 QR per unit qty)
+                  </option>
+                  <option value="per_carton">
+                    Per carton
+                  </option>
+                  <option value="per_item">
+                    Per item (serialized)
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-1">
+                  Print format
+                </label>
+                <select
+                  value={template.print_format}
+                  onChange={e => setTemplate(prev =>({
+                    ...prev,
+                    print_format: e.target.value
+                  }))}
+                  className="w-full text-xs border
+                             rounded-lg px-2 py-1.5
+                             outline-none"
+                >
+                  <option value="A4_sheet">A4 sheet</option>
+                  <option value="A5_sheet">A5 sheet</option>
+                  <option value="thermal_roll">
+                    Thermal roll
+                  </option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px]
+                                     text-gray-500
+                                     block mb-0.5">
+                    Labels/row
+                  </label>
+                  <input type="number"
+                    value={template.labels_per_row}
+                    min="1" max="5"
+                    onChange={e =>
+                      setTemplate(prev => ({
+                        ...prev,
+                        labels_per_row:
+                          parseInt(e.target.value)
+                      }))}
+                    className="w-full text-xs border
+                               rounded-lg px-2 py-1
+                               outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px]
+                                     text-gray-500
+                                     block mb-0.5">
+                    Labels/page
+                  </label>
+                  <input type="number"
+                    value={template.labels_per_page}
+                    min="1" max="48"
+                    onChange={e =>
+                      setTemplate(prev => ({
+                        ...prev,
+                        labels_per_page:
+                          parseInt(e.target.value)
+                      }))}
+                    className="w-full text-xs border
+                               rounded-lg px-2 py-1
+                               outline-none"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center
+                                gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={template.gs1_compliant}
+                  onChange={e =>
+                    setTemplate(prev => ({
+                      ...prev,
+                      gs1_compliant: e.target.checked
+                    }))}
+                  className="rounded"
+                />
+                <span className="text-[11px]
+                                 text-gray-700">
+                  GS1 Compliant QR
+                </span>
+              </label>
+
+              {template.gs1_compliant && (
+                <div>
+                  <label className="text-[10px]
+                                     text-gray-500
+                                     block mb-0.5">
+                    GS1 Company Prefix
+                  </label>
+                  <input
+                    type="text"
+                    value={template.gs1_company_prefix
+                           || ''}
+                    onChange={e =>
+                      setTemplate(prev => ({
+                        ...prev,
+                        gs1_company_prefix:
+                          e.target.value
+                      }))}
+                    placeholder="e.g. 8901234"
+                    className="w-full text-xs border
+                               rounded-lg px-2 py-1.5
+                               outline-none
+                               focus:border-blue-400"
+                  />
+                </div>
+              )}
+
+              {/* Background color */}
+              <div>
+                <label className="text-[10px]
+                                   text-gray-500
+                                   block mb-1">
+                  Background color
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={
+                      template.label_layout
+                        .background_color || '#FFFFFF'
+                    }
+                    onChange={e =>
+                      updateLayout({
+                        background_color: e.target.value
+                      })}
+                    className="w-8 h-8 rounded border
+                               border-gray-200 cursor-pointer"
+                  />
+                  <span className="text-[10px]
+                                   text-gray-500
+                                   font-mono">
+                    {template.label_layout
+                      .background_color || '#FFFFFF'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* CENTER: CANVAS */}
+        <div className="flex-1 overflow-auto
+                        bg-gray-100 flex items-center
+                        justify-center p-8">
+          <div className="text-center">
+            <p className="text-[10px] text-gray-400
+                          mb-3">
+              {template.label_width_mm} ×
+              {template.label_height_mm} mm
+            </p>
+
+            {/* LABEL CANVAS */}
+            <div
+              ref={canvasRef}
+              style={{
+                width: canvasW,
+                height: canvasH,
+                background:
+                  template.label_layout
+                    .background_color || '#FFF',
+                border: template.label_layout.border
+                  ? `${template.label_layout
+                        .border_width || 0.5}px solid`
+                    + ` ${template.label_layout
+                          .border_color || '#CCC'}`
+                  : 'none',
+                position: 'relative',
+                overflow: 'hidden',
+                boxShadow: '0 4px 20px rgba(0,0,0,0.1)',
+                cursor: isDraggingElement
+                  ? 'grabbing' : 'default',
+                userSelect: 'none'
+              }}
+              onMouseMove={handleCanvasMouseMove}
+              onMouseUp={handleCanvasMouseUp}
+              onMouseLeave={handleCanvasMouseUp}
+              onClick={(e) => {
+                if (e.target === canvasRef.current) {
+                  setSelectedElementId(null);
+                }
+              }}
+            >
+              {elements.map(renderElement)}
+            </div>
+
+            {/* CANVAS RULER HINT */}
+            <p className="text-[9px] text-gray-400 mt-2">
+              Drag elements to position them.
+              Click to select and edit properties.
+            </p>
+          </div>
+        </div>
+
+        {/* RIGHT PANEL: Properties */}
+        <div className="w-52 flex-shrink-0 border-l
+                        border-gray-200 bg-white
+                        overflow-y-auto p-3">
+          <p className="text-[10px] font-bold
+                        text-gray-500 uppercase
+                        tracking-wide mb-3">
+            Properties
+          </p>
+          {renderPropertiesPanel()}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default QrTemplateDesigner;
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: VENDOR PORTAL
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+C.1 Vendor Portal — Separate Express Router
+─────────────────────────────────────────────────────────────
+
+File: /src/routes/vendorPortalRoutes.js
+
+```javascript
+const express = require('express');
+const router = express.Router();
+const vendorPortalController =
+  require('../controllers/inventory/vendorPortalController');
+const vendorAuth =
+  require('../middleware/vendorPortalAuth');
+
+// ── PUBLIC (no auth) ────────────────────────────
+// Vendor invite acceptance
+router.post('/accept-invite',
+  vendorPortalController.acceptInvite);
+router.post('/login',
+  vendorPortalController.login);
+router.post('/forgot-password',
+  vendorPortalController.forgotPassword);
+
+// ── AUTHENTICATED VENDOR ROUTES ─────────────────
+router.use(vendorAuth);
+
+// Dashboard
+router.get('/dashboard',
+  vendorPortalController.getDashboard);
+
+// Purchase Orders
+router.get('/purchase-orders',
+  vendorPortalController.getPurchaseOrders);
+router.get('/purchase-orders/:poId',
+  vendorPortalController.getPurchaseOrderDetail);
+
+// QR Generation
+router.get('/purchase-orders/:poId/qr-template',
+  vendorPortalController.getQrTemplate);
+router.post('/qr-batches',
+  vendorPortalController.createQrBatch);
+router.get('/qr-batches/:batchId',
+  vendorPortalController.getQrBatch);
+router.get('/qr-batches/:batchId/pdf',
+  vendorPortalController.downloadLabelPdf);
+router.put('/qr-batches/:batchId/mark-printed',
+  vendorPortalController.markPrinted);
+router.put('/qr-batches/:batchId/mark-dispatched',
+  vendorPortalController.markDispatched);
+
+// Dispatch Notes
+router.get('/dispatch-notes',
+  vendorPortalController.getDispatchNotes);
+router.post('/dispatch-notes',
+  vendorPortalController.createDispatchNote);
+router.post('/dispatch-notes/:dnId/upload-invoice',
+  vendorPortalController.uploadInvoice);
+
+// Profile
+router.get('/profile',
+  vendorPortalController.getProfile);
+router.put('/profile',
+  vendorPortalController.updateProfile);
+
+module.exports = router;
+```
+
+─────────────────────────────────────────────────────────────
+C.2 vendorPortalController.js
+─────────────────────────────────────────────────────────────
+
+File: /src/controllers/inventory/
+      vendorPortalController.js
+
+```javascript
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const QRCode = require('qrcode');
+const { v4: uuidv4 } = require('uuid');
+const puppeteer = require('puppeteer');
+const {
+  VendorPortalUser, VendorQrBatch,
+  QrTemplate, PurchaseOrder,
+  PurchaseOrderLineItem,
+  VendorDispatchNote, QrScanLog,
+  Vendor
+} = require('../../models');
+
+// ── LOGIN ─────────────────────────────────────────
+exports.login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const user = await VendorPortalUser.findOne({
+      where: { email, is_active: true },
+      include: [{ model: Vendor,
+                  as: 'vendor' }]
+    });
+    if (!user) {
+      return res.status(401).json({
+        error: 'Invalid credentials'
+      });
+    }
+    const valid = await bcrypt.compare(
+      password, user.password_hash
+    );
+    if (!valid) {
+      return res.status(401).json({
+        error: 'Invalid credentials'
+      });
+    }
+    await user.update({
+      last_login_at: new Date()
+    });
+    const token = jwt.sign(
+      { vendor_user_id: user.id,
+        vendor_id: user.vendor_id,
+        org_id: user.vendor.org_id,
+        role: user.role,
+        type: 'vendor_portal' },
+      process.env.JWT_SECRET,
+      { expiresIn: '8h' }
+    );
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        vendor_name: user.vendor.vendor_name
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// ── GET DASHBOARD ─────────────────────────────────
+exports.getDashboard = async (req, res) => {
+  try {
+    const { vendor_id } = req.vendor;
+    const [
+      openPOs, pendingQrBatches, dispatchedToday
+    ] = await Promise.all([
+      PurchaseOrder.count({
+        where: {
+          vendor_id,
+          status: ['approved', 'partial_received']
+        }
+      }),
+      VendorQrBatch.count({
+        where: { vendor_id,
+                 status: ['generated', 'printed'] }
+      }),
+      VendorDispatchNote.count({
+        where: {
+          vendor_id,
+          dispatch_date: new Date()
+            .toISOString().split('T')
+        }
+      })
+    ]);
+    res.json({
+      stats: {
+        open_purchase_orders: openPOs,
+        pending_qr_batches: pendingQrBatches,
+        dispatched_today: dispatchedToday
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// ── GET QR TEMPLATE for PO ────────────────────────
+exports.getQrTemplate = async (req, res) => {
+  try {
+    const { poId } = req.params;
+    const { org_id } = req.vendor;
+    const po = await PurchaseOrder.findByPk(poId, {
+      include: [{ model: PurchaseOrderLineItem,
+                  include: ['item'] }]
+    });
+    if (!po) return res.status(404).json({
+      error: 'PO not found'
+    });
+
+    // Find template for this PO's item categories
+    const categories = [
+      ...new Set(po.lineItems.map(
+        li => li.item?.item_category
+      ))
+    ];
+
+    const template = await QrTemplate.findOne({
+      where: {
+        org_id,
+        product_category: categories || 'medicine',
+        is_active: true,
+        is_default_for_category: true
+      }
+    }) || await QrTemplate.findOne({
+      where: {
+        org_id,
+        is_active: true,
+        is_default_for_category: true
+      }
+    });
+
+    res.json({ template, po });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// ── CREATE QR BATCH ───────────────────────────────
+// Core function: vendor submits dispatch details
+// → system generates all QR payloads
+// → returns QR data + renders PDF
+
+exports.createQrBatch = async (req, res) => {
+  try {
+    const {
+      purchase_order_id,
+      po_line_item_id,
+      qr_template_id,
+      dispatch_qty,
+      batch_number,
+      lot_number,
+      manufactured_date,
+      expiry_date,
+      serial_numbers = [],
+      carton_count,
+      carton_qty,
+      dispatch_note_number,
+      invoice_number,
+      invoice_date
+    } = req.body;
+
+    const { vendor_id, org_id,
+            vendor_user_id } = req.vendor;
+
+    // Load PO line item
+    const lineItem = await PurchaseOrderLineItem
+      .findByPk(po_line_item_id, {
+        include: [
+          { model: PurchaseOrder, as: 'po' },
+          { model: 'Item', as: 'item' }
+        ]
+      });
+
+    const po = lineItem.po;
+    const template = await QrTemplate.findByPk(
+      qr_template_id
+    );
+    const vendor = await Vendor.findByPk(vendor_id);
+
+    // ── DETERMINE HOW MANY QR STICKERS ──────────
+    let stickerCount = 1;
+    const rule = template.sticker_count_rule;
+
+    if (rule === 'per_batch') {
+      stickerCount = 1;
+    } else if (rule === 'per_unit') {
+      stickerCount = Math.ceil(dispatch_qty);
+    } else if (rule === 'per_carton') {
+      stickerCount = carton_count || 1;
+    } else if (rule === 'per_item'
+               && serial_numbers.length) {
+      stickerCount = serial_numbers.length;
+    }
+
+    // ── BUILD BASE QR DATA ────────────────────────
+    // Auto fields (from PO + item master)
+    const baseQrData = {};
+    template.qr_data_fields.forEach(field => {
+      if (field.source === 'auto') {
+        const autoValues = {
+          po_number: po.po_number,
+          sku_code: lineItem.item?.sku_code
+                    || lineItem.item?.item_code,
+          item_name: lineItem.item?.item_name,
+          item_code: lineItem.item?.item_code,
+          vendor_name: vendor.vendor_name,
+          vendor_code: vendor.vendor_code,
+          unit_price: lineItem.unit_price,
+          uom: lineItem.item?.default_uom,
+          hospital_name: po.hospital_name,
+          generated_date: new Date()
+            .toISOString().split('T')
+        };
+        baseQrData[field.field_key] =
+          autoValues[field.field_key] || '';
+      }
+    });
+
+    // Vendor-input fields
+    const vendorData = {
+      batch_number, lot_number,
+      manufactured_date, expiry_date,
+      dispatch_qty, carton_count,
+      invoice_number
+    };
+    template.qr_data_fields
+      .filter(f => f.source === 'vendor_input')
+      .forEach(field => {
+        baseQrData[field.field_key] =
+          vendorData[field.field_key] || '';
+      });
+
+    // ── GENERATE QR CODES ─────────────────────────
+    const qrCodes = [];
+    for (let i = 0; i < stickerCount; i++) {
+      const qrUid =
+        `QR-${po.po_number}-${po_line_item_id}`
+        + `-${String(i+1).padStart(3, '0')}`;
+
+      const qrPayload = {
+        ...baseQrData,
+        qr_uid: qrUid,
+        sticker_index: i + 1,
+        total_stickers: stickerCount,
+        ...(rule === 'per_item'
+            && serial_numbers[i]
+          ? { serial_number: serial_numbers[i] }
+          : {}),
+        ...(rule === 'per_carton'
+          ? {
+              carton_number: i + 1,
+              qty_this_carton: carton_qty || 0
+            }
+          : {}),
+      };
+
+      // GS1 format if required
+      let qrDataString;
+      if (template.gs1_compliant) {
+        // GS1 Application Identifiers
+        qrDataString = buildGs1QrString(qrPayload,
+          template.gs1_company_prefix);
+      } else {
+        // JSON format (compact)
+        qrDataString = JSON.stringify(qrPayload);
+      }
+
+      qrCodes.push({
+        qr_uid: qrUid,
+        qr_data: qrPayload,
+        qr_data_string: qrDataString,
+        sticker_index: i + 1,
+        scanned_in_grn: false,
+        grn_id: null
+      });
+    }
+
+    // ── SAVE BATCH ────────────────────────────────
+    const batch = await VendorQrBatch.create({
+      batch_uid: uuidv4(),
+      purchase_order_id,
+      po_line_item_id,
+      vendor_id,
+      vendor_portal_user_id: vendor_user_id,
+      org_id,
+      qr_template_id,
+      dispatch_qty,
+      batch_number,
+      lot_number,
+      manufactured_date,
+      expiry_date,
+      serial_numbers,
+      carton_count,
+      carton_qty,
+      dispatch_note_number,
+      invoice_number,
+      invoice_date,
+      qr_codes: qrCodes,
+      status: 'generated'
+    });
+
+    res.json({ batch_id: batch.id,
+               batch_uid: batch.batch_uid,
+               qr_count: qrCodes.length,
+               qr_codes: qrCodes });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// ── GENERATE LABEL PDF ────────────────────────────
+exports.downloadLabelPdf = async (req, res) => {
+  try {
+    const { batchId } = req.params;
+    const batch = await VendorQrBatch.findByPk(batchId, {
+      include: [{ model: QrTemplate,
+                  as: 'template' }]
+    });
+    if (!batch) return res.status(404).json({
+      error: 'Batch not found'
+    });
+
+    const template = batch.template;
+    const layout = template.label_layout;
+
+    // Generate actual QR code images for each label
+    const labelsHtml = await Promise.all(
+      batch.qr_codes.map(async (qr) => {
+        const qrSvg = await QRCode.toString(
+          qr.qr_data_string,
+          {
+            type: 'svg',
+            color: {
+              dark: layout.elements?.find(
+                e => e.type === 'qr_code'
+              )?.color || '#000000',
+              light: '#FFFFFF'
+            },
+            errorCorrectionLevel: layout.elements
+              ?.find(e => e.type === 'qr_code')
+              ?.error_correction || 'M',
+            margin: 1
+          }
+        );
+
+        // Build label HTML from template layout
+        return buildLabelHtml(
+          qr, template, qrSvg
+        );
+      })
+    );
+
+    // Build full PDF HTML with all labels in a grid
+    const pdfHtml = buildLabelSheet(
+      labelsHtml,
+      template
+    );
+
+    // Generate PDF with puppeteer
+    const browser = await puppeteer.launch({
+      headless: 'new',
+      args: ['--no-sandbox']
+    });
+    const page = await browser.newPage();
+    await page.setContent(pdfHtml, {
+      waitUntil: 'networkidle0'
+    });
+    const pdfBuffer = await page.pdf({
+      format: template.print_format === 'A5_sheet'
+              ? 'A5' : 'A4',
+      printBackground: true,
+      margin: { top: '5mm', bottom: '5mm',
+                left: '5mm', right: '5mm' }
+    });
+    await browser.close();
+
+    // Update print count
+    await batch.increment('print_count');
+    if (!batch.printed_at) {
+      await batch.update({
+        printed_at: new Date(),
+        status: 'printed'
+      });
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="labels-${batch.batch_uid}.pdf"`
+    );
+    res.send(pdfBuffer);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// ── HELPERS ───────────────────────────────────────
+
+// Build GS1 QR string with Application Identifiers
+const buildGs1QrString = (data, prefix) => {
+  let gs1 = ']Q1'; // GS1 QR Code identifier
+  if (data.sku_code)
+    gs1 += `(01)${prefix}${data.sku_code}`;
+  if (data.batch_number)
+    gs1 += `(10)${data.batch_number}`;
+  if (data.expiry_date) {
+    const exp = data.expiry_date.replace(/-/g, '')
+      .slice(2); // YYMMDD
+    gs1 += `(17)${exp}`;
+  }
+  if (data.dispatch_qty)
+    gs1 += `(30)${Math.ceil(data.dispatch_qty)}`;
+  if (data.serial_number)
+    gs1 += `(21)${data.serial_number}`;
+  // Internal fields as custom AIs
+  gs1 += `(91)${data.po_number}`;
+  gs1 += `(92)${data.qr_uid}`;
+  return gs1;
+};
+
+// Build label HTML from template layout
+const buildLabelHtml = (qr, template, qrSvg) => {
+  const layout = template.label_layout;
+  const W = template.label_width_mm;
+  const H = template.label_height_mm;
+  const data = qr.qr_data;
+
+  let innerHtml = '';
+  (layout.elements || []).forEach(el => {
+    const left = el.x_mm.toFixed(1);
+    const top  = el.y_mm.toFixed(1);
+
+    if (el.type === 'qr_code') {
+      const size = (el.size_mm || 20).toFixed(1);
+      innerHtml += `
+        <div style="position:absolute;
+                    left:${left}mm;top:${top}mm;
+                    width:${size}mm;height:${size}mm">
+          ${qrSvg}
+        </div>`;
+    } else if (el.type === 'text') {
+      const val = data[el.field_key] || '';
+      const display = el.prefix
+        + (el.truncate > 0
+           ? String(val).slice(0, el.truncate)
+           : val)
+        + el.suffix;
+      innerHtml += `
+        <div style="position:absolute;
+                    left:${left}mm;top:${top}mm;
+                    width:${(el.width_mm||30).toFixed(1)}mm;
+                    font-size:${el.font_size||7}pt;
+                    font-weight:${el.font_weight||'normal'};
+                    color:${el.color||'#000'};
+                    overflow:hidden;white-space:nowrap">
+          ${display}
+        </div>`;
+    } else if (el.type === 'static_text') {
+      innerHtml += `
+        <div style="position:absolute;
+                    left:${left}mm;top:${top}mm;
+                    font-size:${el.font_size||7}pt;
+                    color:${el.color||'#888'}">
+          ${el.text || ''}
+        </div>`;
+    } else if (el.type === 'divider') {
+      innerHtml += `
+        <div style="position:absolute;
+                    left:${left}mm;top:${top}mm;
+                    width:${(el.width_mm||40).toFixed(1)}mm;
+                    height:${(el.line_width||0.5).toFixed(1)}mm;
+                    background:${el.color||'#CCC'}">
+        </div>`;
+    }
+  });
+
+  return `
+    <div style="
+      width:${W}mm;height:${H}mm;
+      position:relative;
+      background:${layout.background_color||'#FFF'};
+      border:${layout.border
+        ? `${layout.border_width||0.5}mm solid`
+          + ` ${layout.border_color||'#CCC'}`
+        : 'none'};
+      box-sizing:border-box;
+      overflow:hidden;
+    ">
+      ${innerHtml}
+    </div>`;
+};
+
+// Arrange labels in a grid for printing
+const buildLabelSheet = (labelsHtml, template) => {
+  const cols = template.labels_per_row || 3;
+  const rows = [];
+  for (let i = 0; i < labelsHtml.length;
+       i += cols) {
+    rows.push(labelsHtml.slice(i, i + cols));
+  }
+
+  const rowsHtml = rows.map(row => `
+    <div style="display:flex;gap:3mm;
+                margin-bottom:3mm">
+      ${row.join('')}
+    </div>
+  `).join('');
+
+  return `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="UTF-8"/>
+      <style>
+        * { box-sizing: border-box; }
+        @page {
+          size: ${template.print_format === 'A5_sheet'
+                  ? 'A5' : 'A4'};
+          margin: 5mm;
+        }
+        body { margin: 0; font-family: Arial; }
+      </style>
+    </head>
+    <body>
+      ${rowsHtml}
+    </body>
+    </html>`;
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: VENDOR PORTAL FRONTEND
+════════════════════════════════════════════════════════════════
+
+File: /client/src/pages/vendor-portal/
+      VendorQrGenerator.jsx
+
+```jsx
+import React, { useState, useEffect } from 'react';
+import QRCode from 'qrcode.react';
+import axios from 'axios';
+import { Download, Printer, Check,
+         Truck, AlertCircle,
+         Package } from 'lucide-react';
+
+const vendorApi = axios.create({
+  baseURL: '/api/vendor-portal',
+  // Token from vendor portal login (stored separately)
+  headers: {
+    Authorization: `Bearer ${localStorage.getItem(
+      'vendor_token'
+    )}`
+  }
+});
+
+const VendorQrGenerator = ({ po, onComplete }) => {
+
+  const [template, setTemplate] = useState(null);
+  const [lineItems, setLineItems] = useState([]);
+  const [selectedLine, setSelectedLine] =
+    useState(null);
+  const [formData, setFormData] = useState({
+    dispatch_qty: '',
+    batch_number: '',
+    lot_number: '',
+    manufactured_date: '',
+    expiry_date: '',
+    carton_count: 1,
+    carton_qty: '',
+    invoice_number: '',
+    invoice_date: '',
+    serial_numbers: ''
+  });
+  const [generatedBatch, setGeneratedBatch] =
+    useState(null);
+  const [isGenerating, setIsGenerating] =
+    useState(false);
+  const [previewQr, setPreviewQr] =
+    useState(null);
+  const [step, setStep] = useState('select');
+    // select | fill | preview | done
+
+  useEffect(() => {
+    if (!po?.id) return;
+    vendorApi.get(
+      `/purchase-orders/${po.id}/qr-template`
+    ).then(res => {
+      setTemplate(res.data.template);
+      setLineItems(res.data.po?.lineItems || []);
+    });
+  }, [po?.id]);
+
+  // Live QR preview as vendor types
+  useEffect(() => {
+    if (!selectedLine || !formData.batch_number)
+      return;
+    const previewData = {
+      po_number: po.po_number,
+      sku_code: selectedLine.item?.sku_code,
+      item_name: selectedLine.item?.item_name,
+      batch_number: formData.batch_number,
+      expiry_date: formData.expiry_date,
+      dispatch_qty: formData.dispatch_qty,
+      vendor_name: po.vendor?.vendor_name,
+      preview: true
+    };
+    setPreviewQr(JSON.stringify(previewData));
+  }, [formData.batch_number,
+      formData.expiry_date,
+      formData.dispatch_qty]);
+
+  // Validate required fields per template
+  const getRequiredFields = () => {
+    if (!template) return [];
+    return template.qr_data_fields
+      .filter(f => f.required
+                   && f.source === 'vendor_input')
+      .map(f => f.field_key);
+  };
+
+  const isFormValid = () => {
+    const required = getRequiredFields();
+    return required.every(key => formData[key]);
+  };
+
+  const handleGenerate = async () => {
+    if (!isFormValid()) return;
+    setIsGenerating(true);
+    try {
+      const res = await vendorApi.post('/qr-batches', {
+        purchase_order_id: po.id,
+        po_line_item_id: selectedLine.id,
+        qr_template_id: template.id,
+        ...formData,
+        serial_numbers: formData.serial_numbers
+          ? formData.serial_numbers
+              .split('\n').filter(Boolean)
+          : []
+      });
+      setGeneratedBatch(res.data);
+      setStep('preview');
+    } catch (e) {
+      alert('Generation failed: '
+            + (e.response?.data?.error
+               || e.message));
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    const res = await vendorApi.get(
+      `/qr-batches/${generatedBatch.batch_id}/pdf`,
+      { responseType: 'blob' }
