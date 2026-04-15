@@ -801,7 +801,7 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
     requestedBy: z.string(),
     priority: z.enum(["normal", "urgent", "critical"]).optional(),
     branches: z.array(z.object({
-      branchId: z.number(),
+      branchId: z.number().nullable(),
       items: z.array(z.object({
         itemId: z.number(),
         requestedQty: z.number().min(1),
@@ -812,9 +812,9 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const allItemIds = body.data.branches.flatMap(b => b.items.map(it => it.itemId));
+    const allItemIds = [...new Set(body.data.branches.flatMap(b => b.items.map(it => it.itemId)))];
     const validItems = await db.select({ id: invItemsTable.id }).from(invItemsTable)
-      .where(and(eq(invItemsTable.isActive, true), sql`${invItemsTable.id} = ANY(${sql`ARRAY[${sql.join(allItemIds.map(id => sql`${id}`), sql`, `)}]`})`));
+      .where(and(eq(invItemsTable.isActive, true), sql`${invItemsTable.id} = ANY(${sql`ARRAY[${sql.join(allItemIds.map(id => sql`${id}::int`), sql`, `)}]::int[]`})`));
     const validItemIds = new Set(validItems.map(i => i.id));
     const filteredBranches = body.data.branches.map(b => ({
       ...b,
@@ -835,7 +835,7 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
         counter++;
         const [indent] = await tx.insert(invIndentsTable).values({
           indentNumber,
-          branchId: branch.branchId,
+          branchId: branch.branchId || null,
           requestedBy: body.data.requestedBy,
           requestDate: new Date().toISOString().split("T")[0],
           priority: body.data.priority || "normal",

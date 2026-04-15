@@ -1300,7 +1300,7 @@ function ShortageAnalysisView({ user, onBack, onIndentsCreated }: { user: any; o
         requestedBy: user?.fullName || "System (Auto)",
         priority,
         branches: verifyItems.map(b => ({
-          branchId: b.branchId,
+          branchId: b.branchId || null,
           items: b.items.map((it: any) => ({
             itemId: it.itemId,
             requestedQty: it.adjustedQty,
