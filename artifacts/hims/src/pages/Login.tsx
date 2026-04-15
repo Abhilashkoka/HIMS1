@@ -137,22 +137,28 @@ export default function Login() {
                 <p className="text-muted-foreground">acc.deepa / acc123</p>
               </div>
             </div>
+
+            <div className="mt-3 pt-3 border-t border-dashed">
+              <p className="text-[10px] text-muted-foreground text-center mb-2">Vendor Portal (Separate Login)</p>
+              <button
+                onClick={() => setLocation("/vendor-portal/login")}
+                className="w-full bg-blue-50 rounded p-2 text-left hover:bg-blue-100 transition-colors"
+              >
+                <div className="flex items-center gap-2">
+                  <Package className="h-3.5 w-3.5 text-blue-600 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs font-medium text-blue-700">Vendor Admin - MedSupply India</p>
+                    <p className="text-[10px] text-blue-500">rajesh@medsupply.in / vendor123</p>
+                  </div>
+                </div>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-center gap-4 mt-4">
-          <p className="text-xs text-muted-foreground">
-            Auto-logout after 30 minutes of inactivity
-          </p>
-          <span className="text-xs text-muted-foreground">|</span>
-          <button
-            onClick={() => setLocation("/vendor-portal/login")}
-            className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium"
-          >
-            <Package className="h-3 w-3" />
-            Vendor Portal
-          </button>
-        </div>
+        <p className="text-xs text-muted-foreground text-center mt-4">
+          Auto-logout after 30 minutes of inactivity
+        </p>
       </div>
     </div>
   );
