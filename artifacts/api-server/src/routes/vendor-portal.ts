@@ -194,14 +194,37 @@ router.get("/vendor-portal/dashboard", async (req, res) => {
 
     res.json({
       stats: {
-        openPurchaseOrders: openPOs[0]?.count ?? 0,
-        pendingQrBatches: pendingBatches[0]?.count ?? 0,
-        dispatchedToday: dispatchedToday[0]?.count ?? 0,
+        open_purchase_orders: openPOs[0]?.count ?? 0,
+        pending_qr_batches: pendingBatches[0]?.count ?? 0,
+        dispatched_today: dispatchedToday[0]?.count ?? 0,
       },
       recentBatches,
     });
   } catch (err) { dbError(res, err); }
 });
+
+function poToSnake(po: any) {
+  return {
+    id: po.id,
+    po_number: po.poNumber,
+    branch_id: po.branchId,
+    vendor_id: po.vendorId,
+    indent_id: po.indentId,
+    order_date: po.orderDate,
+    po_date: po.orderDate,
+    expected_delivery_date: po.expectedDeliveryDate,
+    status: po.status,
+    total_amount: po.totalAmount,
+    gst_amount: po.gstAmount,
+    grand_total: po.grandTotal,
+    remarks: po.remarks,
+    approved_by: po.approvedBy,
+    approved_at: po.approvedAt,
+    delivery_status: po.deliveryStatus,
+    created_by: po.createdBy,
+    created_at: po.createdAt,
+  };
+}
 
 router.get("/vendor-portal/purchase-orders", async (req, res) => {
   try {
@@ -212,7 +235,7 @@ router.get("/vendor-portal/purchase-orders", async (req, res) => {
       .from(invPurchaseOrdersTable)
       .where(eq(invPurchaseOrdersTable.vendorId, vendorId))
       .orderBy(desc(invPurchaseOrdersTable.createdAt));
-    res.json(rows.map(r => r.po));
+    res.json(rows.map(r => poToSnake(r.po)));
   } catch (err) { dbError(res, err); }
 });
 
@@ -230,7 +253,7 @@ router.get("/vendor-portal/purchase-orders/:poId", async (req, res) => {
 
     if (!po) { res.status(404).json({ error: "PO not found" }); return; }
 
-    const lineItems = await db.select({
+    const rawItems = await db.select({
       poItem: invPoItemsTable,
       itemName: invItemsTable.name,
       itemCode: invItemsTable.itemCode,
@@ -240,7 +263,23 @@ router.get("/vendor-portal/purchase-orders/:poId", async (req, res) => {
       .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
       .where(eq(invPoItemsTable.poId, poId));
 
-    res.json({ ...po, lineItems });
+    const lineItems = rawItems.map(r => ({
+      id: r.poItem.id,
+      item_id: r.poItem.itemId,
+      quantity: r.poItem.quantity,
+      unit_rate: r.poItem.unitRate,
+      gst_rate: r.poItem.gstRate,
+      gst_amount: r.poItem.gstAmount,
+      total_amount: r.poItem.totalAmount,
+      received_qty: r.poItem.receivedQty,
+      pending_qty: r.poItem.pendingQty,
+      item_remarks: r.poItem.itemRemarks,
+      item_name: r.itemName,
+      item_code: r.itemCode,
+      uom: r.unitOfMeasure,
+    }));
+
+    res.json({ ...poToSnake(po), lineItems });
   } catch (err) { dbError(res, err); }
 });
 
@@ -257,7 +296,7 @@ router.get("/vendor-portal/purchase-orders/:poId/qr-template", async (req, res) 
 
     if (!po) { res.status(404).json({ error: "PO not found" }); return; }
 
-    const lineItems = await db.select({
+    const rawItems = await db.select({
       poItem: invPoItemsTable,
       itemName: invItemsTable.name,
       itemCode: invItemsTable.itemCode,
@@ -266,6 +305,16 @@ router.get("/vendor-portal/purchase-orders/:poId/qr-template", async (req, res) 
       .from(invPoItemsTable)
       .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
       .where(eq(invPoItemsTable.poId, poId));
+
+    const lineItems = rawItems.map(r => ({
+      id: r.poItem.id,
+      item_id: r.poItem.itemId,
+      quantity: r.poItem.quantity,
+      received_qty: r.poItem.receivedQty,
+      item_name: r.itemName,
+      item_code: r.itemCode,
+      category_id: r.categoryId,
+    }));
 
     let template = await db.select().from(invQrTemplatesTable)
       .where(and(
@@ -280,7 +329,26 @@ router.get("/vendor-portal/purchase-orders/:poId/qr-template", async (req, res) 
         .limit(1);
     }
 
-    res.json({ template: template[0] || null, po, lineItems });
+    const tpl = template[0] || null;
+    const tplSnake = tpl ? {
+      id: tpl.id,
+      org_id: tpl.orgId,
+      template_name: tpl.templateName,
+      product_category: tpl.productCategory,
+      qr_data_fields: tpl.qrDataFields,
+      label_width_mm: tpl.labelWidthMm,
+      label_height_mm: tpl.labelHeightMm,
+      label_layout: tpl.labelLayout,
+      sticker_count_rule: tpl.stickerCountRule,
+      print_format: tpl.printFormat,
+      labels_per_row: tpl.labelsPerRow,
+      labels_per_page: tpl.labelsPerPage,
+      gs1_compliant: tpl.gs1Compliant,
+      is_default_for_category: tpl.isDefaultForCategory,
+      is_active: tpl.isActive,
+    } : null;
+
+    res.json({ template: tplSnake, po: { ...poToSnake(po), lineItems }, lineItems });
   } catch (err) { dbError(res, err); }
 });
 
@@ -290,16 +358,16 @@ router.post("/vendor-portal/qr-batches", requireVendorRole("admin", "dispatcher"
     poLineItemId: z.number(),
     qrTemplateId: z.number(),
     dispatchQty: z.string().or(z.number()).transform(String),
-    batchNumber: z.string().optional(),
-    lotNumber: z.string().optional(),
-    manufacturedDate: z.string().optional(),
-    expiryDate: z.string().optional(),
-    serialNumbers: z.array(z.string()).optional().default([]),
-    cartonCount: z.number().optional(),
-    cartonQty: z.string().or(z.number()).transform(String).optional(),
-    dispatchNoteNumber: z.string().optional(),
-    invoiceNumber: z.string().optional(),
-    invoiceDate: z.string().optional(),
+    batchNumber: z.string().optional().nullable(),
+    lotNumber: z.string().optional().nullable(),
+    manufacturedDate: z.string().optional().nullable(),
+    expiryDate: z.string().optional().nullable(),
+    serialNumbers: z.array(z.string()).optional().nullable().default([]),
+    cartonCount: z.number().optional().nullable(),
+    cartonQty: z.union([z.string(), z.number().transform(String), z.null()]).optional(),
+    dispatchNoteNumber: z.string().optional().nullable(),
+    invoiceNumber: z.string().optional().nullable(),
+    invoiceDate: z.string().optional().nullable(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -335,12 +403,14 @@ router.post("/vendor-portal/qr-batches", requireVendorRole("admin", "dispatcher"
     const [vendor] = await db.select().from(invVendorsTable)
       .where(eq(invVendorsTable.id, vendorId)).limit(1);
 
+    const serials = d.serialNumbers ?? [];
+
     let stickerCount = 1;
     const rule = template.stickerCountRule;
     const qty = parseFloat(d.dispatchQty);
     if (rule === "per_unit") stickerCount = Math.ceil(qty);
     else if (rule === "per_carton") stickerCount = d.cartonCount || 1;
-    else if (rule === "per_item" && d.serialNumbers.length) stickerCount = d.serialNumbers.length;
+    else if (rule === "per_item" && serials.length) stickerCount = serials.length;
 
     const qrCodes: any[] = [];
     for (let i = 0; i < stickerCount; i++) {
@@ -357,7 +427,7 @@ router.post("/vendor-portal/qr-batches", requireVendorRole("admin", "dispatcher"
         uom: lineItem.unitOfMeasure,
         generated_date: new Date().toISOString().split("T")[0],
       };
-      if (d.serialNumbers[i]) qrData.serial_number = d.serialNumbers[i];
+      if (serials[i]) qrData.serial_number = serials[i];
       if (d.lotNumber) qrData.lot_number = d.lotNumber;
 
       qrCodes.push({
@@ -383,11 +453,11 @@ router.post("/vendor-portal/qr-batches", requireVendorRole("admin", "dispatcher"
       lotNumber: d.lotNumber,
       manufacturedDate: d.manufacturedDate || null,
       expiryDate: d.expiryDate || null,
-      serialNumbers: d.serialNumbers,
-      cartonCount: d.cartonCount,
-      cartonQty: d.cartonQty,
-      dispatchNoteNumber: d.dispatchNoteNumber,
-      invoiceNumber: d.invoiceNumber,
+      serialNumbers: serials,
+      cartonCount: d.cartonCount ?? null,
+      cartonQty: d.cartonQty ?? null,
+      dispatchNoteNumber: d.dispatchNoteNumber ?? null,
+      invoiceNumber: d.invoiceNumber ?? null,
       invoiceDate: d.invoiceDate || null,
       qrCodes,
       status: "generated",

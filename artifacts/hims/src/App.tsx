@@ -115,8 +115,7 @@ function ProtectedRoutes() {
 function AppRoutes() {
   return (
     <Switch>
-      <Route path="/vendor-portal" component={VendorPortal} />
-      <Route path="/vendor-portal/:rest*" component={VendorPortal} />
+      <Route path="/vendor-portal/*?" component={VendorPortal} />
       <Route>
         <ProtectedRoutes />
       </Route>

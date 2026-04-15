@@ -66,20 +66,19 @@ export default function VendorQRGenerator() {
   const generateMutation = useMutation({
     mutationFn: async () => {
       const body = {
-        purchase_order_id: parseInt(poId),
-        po_line_item_id: parseInt(lineItemId),
-        qr_template_id: template.id,
-        dispatch_qty: parseFloat(form.dispatch_qty) || 0,
-        batch_number: form.batch_number,
-        lot_number: form.lot_number,
-        manufactured_date: form.manufactured_date || null,
-        expiry_date: form.expiry_date || null,
-        serial_numbers: form.serial_numbers ? form.serial_numbers.split(",").map((s: string) => s.trim()) : [],
-        carton_count: parseInt(form.carton_count) || null,
-        carton_qty: parseFloat(form.carton_qty) || null,
-        invoice_number: form.invoice_number,
-        invoice_date: form.invoice_date || null,
-        notes: form.notes,
+        purchaseOrderId: parseInt(poId),
+        poLineItemId: parseInt(lineItemId),
+        qrTemplateId: template.id,
+        dispatchQty: parseFloat(form.dispatch_qty) || 0,
+        batchNumber: form.batch_number,
+        lotNumber: form.lot_number,
+        manufacturedDate: form.manufactured_date || null,
+        expiryDate: form.expiry_date || null,
+        serialNumbers: form.serial_numbers ? form.serial_numbers.split(",").map((s: string) => s.trim()) : [],
+        cartonCount: parseInt(form.carton_count) || null,
+        cartonQty: parseFloat(form.carton_qty) || null,
+        invoiceNumber: form.invoice_number,
+        invoiceDate: form.invoice_date || null,
       };
       const res = await fetch(`${API}/vendor-portal/qr-batches`, {
         method: "POST",
@@ -93,7 +92,13 @@ export default function VendorQRGenerator() {
       return res.json();
     },
     onSuccess: (data) => {
-      setGeneratedBatch(data);
+      const batch = data.batch || data;
+      setGeneratedBatch({
+        batch_id: batch.id,
+        batch_uid: batch.batchUid,
+        qr_count: (batch.qrCodes || []).length,
+        qr_codes: batch.qrCodes || [],
+      });
       setStep(4);
     },
   });
@@ -478,12 +483,16 @@ export default function VendorQRGenerator() {
 
             {generatedBatch.qr_codes && generatedBatch.qr_codes.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 max-h-96 overflow-y-auto p-2">
-                {generatedBatch.qr_codes.map((qr: any) => (
-                  <div key={qr.qr_uid} className="bg-white border border-gray-200 rounded-lg p-3 text-center">
-                    <QRCodeSVG value={qr.qr_data_string} size={100} level="M" />
-                    <p className="text-[9px] text-gray-500 font-mono mt-2 truncate">{qr.qr_uid}</p>
-                  </div>
-                ))}
+                {generatedBatch.qr_codes.map((qr: any) => {
+                  const dataStr = qr.qr_data_string || qr.qrDataString || JSON.stringify(qr.qr_data || qr.qrData || {});
+                  const uid = qr.qr_uid || qr.qrUid || "";
+                  return (
+                    <div key={uid} className="bg-white border border-gray-200 rounded-lg p-3 text-center">
+                      <QRCodeSVG value={dataStr} size={100} level="M" />
+                      <p className="text-[9px] text-gray-500 font-mono mt-2 truncate">{uid}</p>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
