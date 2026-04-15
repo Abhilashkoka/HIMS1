@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { seedCanteenInventory } from "../seed/canteen-seed";
 import {
   invCategoriesTable, invItemsTable, invVendorsTable,
   invVendorItemsTable, invRateContractsTable, invVendorPerformanceTable,
@@ -8026,6 +8027,13 @@ router.get("/inventory/narcotic-register/form1", requireAuth, requireRole("pharm
     }
 
     res.json({ financialYear: `${y}-${y + 1}`, startDate, endDate, items, format: "NDPS_FORM_1" });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/inventory/seed-canteen", requireAuth, requireRole("org_admin"), async (_req, res) => {
+  try {
+    await seedCanteenInventory();
+    res.json({ message: "Canteen inventory seed data loaded successfully" });
   } catch (err) { dbError(res, err); }
 });
 

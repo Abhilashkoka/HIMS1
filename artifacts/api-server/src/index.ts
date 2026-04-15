@@ -3,11 +3,13 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { bootstrapAiTables } from "./services/ai-bootstrap";
 import { seedDoctors } from "./seed/doctors-seed";
+import { seedCanteenInventory } from "./seed/canteen-seed";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
+seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 
 const rawPort = process.env["PORT"];
 
