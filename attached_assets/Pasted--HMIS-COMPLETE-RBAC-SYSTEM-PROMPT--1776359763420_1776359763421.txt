@@ -1,0 +1,2758 @@
+════════════════════════════════════════════════════════════════
+HMIS — COMPLETE RBAC SYSTEM PROMPT
+Custom Role-Based Access Control with Permission Matrix
+Built for Replit | Node.js + React + Sequelize + PostgreSQL
+════════════════════════════════════════════════════════════════
+
+This prompt builds the COMPLETE RBAC system for your HMIS.
+DO NOT recreate existing auth middleware or user models.
+EXTEND the existing system — add to it only.
+
+This builds:
+  A. 6 new database models (roles, permissions, etc.)
+  B. Full seed data for ALL existing HMIS modules
+     mapped to every screen + tab + action
+  C. hasPermission() engine with Redis caching
+  D. requirePermission() API middleware
+  E. usePermission() React hook
+  F. Permission Matrix Designer UI (full drag-drop)
+  G. Role Manager UI
+  H. User-Role Assignment UI
+  I. RBAC Audit Log
+
+EXISTING MODULES IN THIS HMIS (seed data covers all):
+  opd, ipd, pharmacy, inventory, lab, radiology,
+  finance, hr, billing, dashboard, referral,
+  procedures, ambulance, admin, vendor_portal,
+  duty_roster, tpa_insurance, reports
+
+NEW PACKAGES REQUIRED:
+  Server: redis ioredis node-cache
+  Client: (none — uses existing component library)
+
+════════════════════════════════════════════════════════════════
+## PART A: DATABASE MODELS
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+A.1 Create all 6 models
+─────────────────────────────────────────────────────────────
+
+File: /src/models/rbac/RbacModule.js
+File: /src/models/rbac/RbacScreen.js
+File: /src/models/rbac/RbacTab.js
+File: /src/models/rbac/RbacAction.js
+File: /src/models/rbac/Role.js
+File: /src/models/rbac/Permission.js
+File: /src/models/rbac/RbacAuditLog.js
+File: /src/models/rbac/UserRole.js
+
+```javascript
+// ─── A.1 RbacModule.js ────────────────────────
+const { DataTypes } = require('sequelize');
+module.exports = (sequelize) => {
+  return sequelize.define('RbacModule', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    module_key: {
+      type: DataTypes.STRING(50),
+      unique: true, allowNull: false
+    },
+    module_name: {
+      type: DataTypes.STRING(100),
+      allowNull: false
+    },
+    icon:         DataTypes.STRING(10),
+    description:  DataTypes.TEXT,
+    display_order: {
+      type: DataTypes.INTEGER,
+      defaultValue: 99
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    }
+  }, {
+    tableName: 'rbac_modules',
+    timestamps: true
+  });
+};
+
+// ─── A.2 RbacScreen.js ────────────────────────
+module.exports = (sequelize) => {
+  return sequelize.define('RbacScreen', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    module_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'rbac_modules',
+                    key: 'id' }
+    },
+    screen_key: {
+      type: DataTypes.STRING(80),
+      allowNull: false
+    },
+    screen_name: {
+      type: DataTypes.STRING(100),
+      allowNull: false
+    },
+    route_path:    DataTypes.STRING(200),
+    description:   DataTypes.TEXT,
+    display_order: {
+      type: DataTypes.INTEGER,
+      defaultValue: 99
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    }
+  }, {
+    tableName: 'rbac_screens',
+    timestamps: true,
+    indexes: [{
+      unique: true,
+      fields: ['module_id', 'screen_key']
+    }]
+  });
+};
+
+// ─── A.3 RbacTab.js ───────────────────────────
+module.exports = (sequelize) => {
+  return sequelize.define('RbacTab', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    screen_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'rbac_screens',
+                    key: 'id' }
+    },
+    tab_key: {
+      type: DataTypes.STRING(80),
+      allowNull: false
+    },
+    tab_name: {
+      type: DataTypes.STRING(100),
+      allowNull: false
+    },
+    description:   DataTypes.TEXT,
+    display_order: {
+      type: DataTypes.INTEGER,
+      defaultValue: 99
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    }
+  }, {
+    tableName: 'rbac_tabs',
+    timestamps: true,
+    indexes: [{
+      unique: true,
+      fields: ['screen_id', 'tab_key']
+    }]
+  });
+};
+
+// ─── A.4 RbacAction.js ────────────────────────
+module.exports = (sequelize) => {
+  return sequelize.define('RbacAction', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    action_key: {
+      type: DataTypes.STRING(50),
+      unique: true, allowNull: false
+    },
+    action_name:  DataTypes.STRING(100),
+    action_category: {
+      type: DataTypes.ENUM(
+        'read', 'write', 'delete',
+        'approve', 'export', 'admin',
+        'financial'
+      )
+    },
+    display_order: DataTypes.INTEGER
+  }, {
+    tableName: 'rbac_actions',
+    timestamps: false
+  });
+};
+
+// ─── A.5 Role.js ──────────────────────────────
+module.exports = (sequelize) => {
+  return sequelize.define('Role', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    org_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false
+    },
+    role_key: {
+      type: DataTypes.STRING(80),
+      allowNull: false
+    },
+    role_name: {
+      type: DataTypes.STRING(100),
+      allowNull: false
+    },
+    description: DataTypes.TEXT,
+    // Role inheritance
+    parent_role_id: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      references: { model: 'roles', key: 'id' }
+    },
+    // System roles cannot be deleted
+    is_system_role: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false
+    },
+    // Color for UI display
+    color: {
+      type: DataTypes.STRING(20),
+      defaultValue: '#6B7280'
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    },
+    created_by: DataTypes.INTEGER,
+    updated_by: DataTypes.INTEGER
+  }, {
+    tableName: 'roles',
+    timestamps: true,
+    indexes: [{
+      unique: true,
+      fields: ['org_id', 'role_key']
+    }]
+  });
+};
+
+// ─── A.6 Permission.js ────────────────────────
+// Core permission record
+// module_id + screen_id + tab_id + action_id
+// tab_id NULL = applies to entire screen
+// screen_id NULL = applies to entire module
+
+module.exports = (sequelize) => {
+  return sequelize.define('Permission', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    role_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'roles', key: 'id' }
+    },
+    module_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'rbac_modules',
+                    key: 'id' }
+    },
+    screen_id: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      // NULL = whole module
+      references: { model: 'rbac_screens',
+                    key: 'id' }
+    },
+    tab_id: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      // NULL = whole screen
+      references: { model: 'rbac_tabs',
+                    key: 'id' }
+    },
+    action_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'rbac_actions',
+                    key: 'id' }
+    },
+    is_allowed: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true,
+      // false = explicit deny (overrides inheritance)
+    },
+    // Contextual conditions (optional)
+    conditions: {
+      type: DataTypes.JSONB,
+      defaultValue: null
+      /*
+      Supported conditions:
+      {
+        own_branch_only: true,
+        own_records_only: true,
+        max_amount: 50000,
+        time_from: "09:00",
+        time_to: "18:00",
+        date_range: "current_month",
+        require_dual_approval: true,
+        allowed_vendor_ids: 
+      }
+      */
+    },
+    created_by: DataTypes.INTEGER
+  }, {
+    tableName: 'permissions',
+    timestamps: true,
+    indexes: [
+      {
+        unique: true,
+        fields: ['role_id', 'module_id',
+                 'screen_id', 'tab_id',
+                 'action_id'],
+        name: 'unique_permission'
+      },
+      { fields: ['role_id'] },
+      { fields: ['module_id'] }
+    ]
+  });
+};
+
+// ─── A.7 UserRole.js ──────────────────────────
+// Assigns one or more roles to a user
+// A user can have multiple roles
+
+module.exports = (sequelize) => {
+  return sequelize.define('UserRole', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true, primaryKey: true
+    },
+    user_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'users', key: 'id' }
+    },
+    role_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: 'roles', key: 'id' }
+    },
+    org_id: {
+      type: DataTypes.INTEGER,
+      allowNull: false
+    },
+    branch_id: {
+      type: DataTypes.INTEGER,
+      allowNull: true
+      // NULL = all branches
+    },
+    is_primary: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false
+    },
+    assigned_by: DataTypes.INTEGER,
+    valid_from: {
+      type: DataTypes.DATEONLY,
+      defaultValue: DataTypes.NOW
+    },
+    valid_until: {
+      type: DataTypes.DATEONLY,
+      allowNull: true
+      // NULL = permanent
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true
+    }
+  }, {
+    tableName: 'user_roles',
+    timestamps: true,
+    indexes: [{
+      unique: true,
+      fields: ['user_id', 'role_id', 'org_id']
+    }]
+  });
+};
+
+// ─── A.8 RbacAuditLog.js ─────────────────────
+module.exports = (sequelize) => {
+  return sequelize.define('RbacAuditLog', {
+    id: {
+      type: DataTypes.BIGINT,
+      autoIncrement: true, primaryKey: true
+    },
+    org_id:       DataTypes.INTEGER,
+    user_id:      DataTypes.INTEGER,
+    user_name:    DataTypes.STRING(100),
+    role_ids:     DataTypes.ARRAY(DataTypes.INTEGER),
+    // What was checked
+    module_key:   DataTypes.STRING(50),
+    screen_key:   DataTypes.STRING(80),
+    tab_key:      DataTypes.STRING(80),
+    action_key:   DataTypes.STRING(50),
+    // Result
+    result: {
+      type: DataTypes.ENUM('allowed', 'denied'),
+      allowNull: false
+    },
+    deny_reason:  DataTypes.STRING(200),
+    // Context
+    ip_address:   DataTypes.STRING(45),
+    user_agent:   DataTypes.STRING(300),
+    api_endpoint: DataTypes.STRING(200),
+    http_method:  DataTypes.STRING(10),
+    // Only log denials + sensitive actions
+    // to keep table size manageable
+    checked_at: {
+      type: DataTypes.DATE,
+      defaultValue: DataTypes.NOW
+    }
+  }, {
+    tableName: 'rbac_audit_logs',
+    timestamps: false,
+    indexes: [
+      { fields: ['user_id', 'checked_at'] },
+      { fields: ['org_id', 'result'] },
+      { fields: ['module_key', 'action_key'] }
+    ]
+  });
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART B: COMPLETE SEED DATA
+════════════════════════════════════════════════════════════════
+
+File: /src/seeders/rbacSeedData.js
+
+This seeds ALL modules, screens, tabs, actions,
+and default system roles mapped to every
+existing functionality in your HMIS.
+
+```javascript
+// ══════════════════════════════════════════════
+// SEED: ACTIONS (8 universal actions)
+// ══════════════════════════════════════════════
+const ACTIONS_SEED = [
+  { id:1, action_key:'view',      action_name:'View / Read',      action_category:'read',      display_order:1 },
+  { id:2, action_key:'create',    action_name:'Create New',       action_category:'write',     display_order:2 },
+  { id:3, action_key:'edit',      action_name:'Edit / Update',    action_category:'write',     display_order:3 },
+  { id:4, action_key:'delete',    action_name:'Delete / Remove',  action_category:'delete',    display_order:4 },
+  { id:5, action_key:'approve',   action_name:'Approve',          action_category:'approve',   display_order:5 },
+  { id:6, action_key:'reject',    action_name:'Reject',           action_category:'approve',   display_order:6 },
+  { id:7, action_key:'export',    action_name:'Export / Print',   action_category:'export',    display_order:7 },
+  { id:8, action_key:'configure', action_name:'Configure',        action_category:'admin',     display_order:8 },
+  { id:9, action_key:'void',      action_name:'Void / Cancel',    action_category:'delete',    display_order:9 },
+  { id:10,action_key:'assign',    action_name:'Assign',           action_category:'write',     display_order:10 },
+  { id:11,action_key:'disburse',  action_name:'Disburse / Pay',   action_category:'financial', display_order:11 },
+  { id:12,action_key:'import',    action_name:'Import / Upload',  action_category:'write',     display_order:12 },
+];
+
+// ══════════════════════════════════════════════
+// SEED: MODULES + SCREENS + TABS
+// Full mapping of all HMIS modules
+// ══════════════════════════════════════════════
+
+const RBAC_STRUCTURE = [
+
+  // ════════════════════════════════
+  // MODULE 1: OPD
+  // ════════════════════════════════
+  {
+    module_key: 'opd',
+    module_name: 'OPD',
+    icon: '🏥',
+    display_order: 1,
+    screens: [
+      {
+        screen_key: 'opd_appointments',
+        screen_name: 'Appointments',
+        route_path: '/opd/appointments',
+        display_order: 1,
+        tabs: [
+          { tab_key:'todays_appointments', tab_name:"Today's Appointments", display_order:1 },
+          { tab_key:'book_appointment',    tab_name:'Book Appointment',      display_order:2 },
+          { tab_key:'walkin_registration', tab_name:'Walk-in Registration',  display_order:3 },
+          { tab_key:'appointment_history', tab_name:'Appointment History',   display_order:4 },
+          { tab_key:'cancelled_appointments', tab_name:'Cancelled',          display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'opd_consultation',
+        screen_name: 'Consultation',
+        route_path: '/opd/consultation',
+        display_order: 2,
+        tabs: [
+          { tab_key:'patient_queue',       tab_name:'Patient Queue',         display_order:1 },
+          { tab_key:'vitals_tab',          tab_name:'Vitals',                display_order:2 },
+          { tab_key:'chief_complaints',    tab_name:'Chief Complaints',      display_order:3 },
+          { tab_key:'diagnosis_tab',       tab_name:'Diagnosis (ICD-10)',    display_order:4 },
+          { tab_key:'prescription_tab',    tab_name:'Prescription',          display_order:5 },
+          { tab_key:'lab_orders_tab',      tab_name:'Lab Orders',            display_order:6 },
+          { tab_key:'radiology_orders_tab',tab_name:'Radiology Orders',      display_order:7 },
+          { tab_key:'procedure_orders_tab',tab_name:'Procedures',            display_order:8 },
+          { tab_key:'referral_tab',        tab_name:'Refer Patient',         display_order:9 },
+          { tab_key:'consultation_notes',  tab_name:'Clinical Notes',        display_order:10 },
+          { tab_key:'follow_up_tab',       tab_name:'Follow-up',             display_order:11 },
+        ]
+      },
+      {
+        screen_key: 'opd_billing',
+        screen_name: 'OPD Billing',
+        route_path: '/opd/billing',
+        display_order: 3,
+        tabs: [
+          { tab_key:'pending_payments',    tab_name:'Pending Payments',      display_order:1 },
+          { tab_key:'create_bill',         tab_name:'Create Bill',           display_order:2 },
+          { tab_key:'payment_collection',  tab_name:'Collect Payment',       display_order:3 },
+          { tab_key:'bill_history',        tab_name:'Bill History',          display_order:4 },
+          { tab_key:'refunds_tab',         tab_name:'Refunds',               display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'opd_patients',
+        screen_name: 'Patient Registration',
+        route_path: '/opd/patients',
+        display_order: 4,
+        tabs: [
+          { tab_key:'patient_search',      tab_name:'Search Patient',        display_order:1 },
+          { tab_key:'new_patient',         tab_name:'New Registration',      display_order:2 },
+          { tab_key:'patient_history',     tab_name:'Visit History',         display_order:3 },
+          { tab_key:'patient_documents',   tab_name:'Documents',             display_order:4 },
+          { tab_key:'uhid_management',     tab_name:'UHID Management',       display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'opd_reports',
+        screen_name: 'OPD Reports',
+        route_path: '/opd/reports',
+        display_order: 5,
+        tabs: [
+          { tab_key:'daily_opd_report',    tab_name:'Daily OPD Report',      display_order:1 },
+          { tab_key:'doctor_wise_report',  tab_name:'Doctor-wise Report',    display_order:2 },
+          { tab_key:'revenue_report',      tab_name:'Revenue Report',        display_order:3 },
+          { tab_key:'disease_summary',     tab_name:'Disease Summary',       display_order:4 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 2: IPD
+  // ════════════════════════════════
+  {
+    module_key: 'ipd',
+    module_name: 'IPD',
+    icon: '🛏',
+    display_order: 2,
+    screens: [
+      {
+        screen_key: 'ipd_admission',
+        screen_name: 'Admissions',
+        route_path: '/ipd/admissions',
+        display_order: 1,
+        tabs: [
+          { tab_key:'admission_queue',     tab_name:'Admission Queue',       display_order:1 },
+          { tab_key:'new_admission',       tab_name:'New Admission',         display_order:2 },
+          { tab_key:'bed_allocation',      tab_name:'Bed Allocation',        display_order:3 },
+          { tab_key:'advance_deposit',     tab_name:'Advance Deposit',       display_order:4 },
+          { tab_key:'transfer_tab',        tab_name:'Ward Transfer',         display_order:5 },
+          { tab_key:'admission_history',   tab_name:'Admission History',     display_order:6 },
+        ]
+      },
+      {
+        screen_key: 'ipd_patient_chart',
+        screen_name: 'Patient Chart',
+        route_path: '/ipd/patient-chart',
+        display_order: 2,
+        tabs: [
+          { tab_key:'chart_vitals',        tab_name:'Vitals Chart',          display_order:1 },
+          { tab_key:'chart_mews',          tab_name:'MEWS Score',            display_order:2 },
+          { tab_key:'chart_notes',         tab_name:'Doctor Notes',          display_order:3 },
+          { tab_key:'chart_nursing',       tab_name:'Nursing Notes',         display_order:4 },
+          { tab_key:'chart_medications',   tab_name:'Medications (MAR)',     display_order:5 },
+          { tab_key:'chart_lab',           tab_name:'Lab Results',           display_order:6 },
+          { tab_key:'chart_radiology',     tab_name:'Radiology Results',     display_order:7 },
+          { tab_key:'chart_procedures',    tab_name:'Procedures',            display_order:8 },
+          { tab_key:'chart_diet',          tab_name:'Diet Orders',           display_order:9 },
+          { tab_key:'chart_consent',       tab_name:'Consent Forms',         display_order:10 },
+        ]
+      },
+      {
+        screen_key: 'ipd_discharge',
+        screen_name: 'Discharge',
+        route_path: '/ipd/discharge',
+        display_order: 3,
+        tabs: [
+          { tab_key:'discharge_planning',  tab_name:'Discharge Planning',    display_order:1 },
+          { tab_key:'discharge_summary',   tab_name:'Discharge Summary',     display_order:2 },
+          { tab_key:'final_billing',       tab_name:'Final Billing',         display_order:3 },
+          { tab_key:'tpa_discharge',       tab_name:'TPA/Insurance',         display_order:4 },
+          { tab_key:'discharge_approve',   tab_name:'Approve Discharge',     display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'ipd_bed_management',
+        screen_name: 'Bed Management',
+        route_path: '/ipd/beds',
+        display_order: 4,
+        tabs: [
+          { tab_key:'bed_matrix',          tab_name:'Bed Matrix',            display_order:1 },
+          { tab_key:'bed_master',          tab_name:'Bed Master',            display_order:2 },
+          { tab_key:'ward_management',     tab_name:'Ward Management',       display_order:3 },
+          { tab_key:'bed_maintenance',     tab_name:'Under Maintenance',     display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'ipd_ot',
+        screen_name: 'Operation Theatre',
+        route_path: '/ipd/ot',
+        display_order: 5,
+        tabs: [
+          { tab_key:'ot_schedule',         tab_name:'OT Schedule',           display_order:1 },
+          { tab_key:'ot_booking',          tab_name:'Book OT',               display_order:2 },
+          { tab_key:'ot_checklist',        tab_name:'OT Checklist',          display_order:3 },
+          { tab_key:'anaesthesia_notes',   tab_name:'Anaesthesia Notes',     display_order:4 },
+          { tab_key:'surgical_notes',      tab_name:'Surgical Notes',        display_order:5 },
+          { tab_key:'ot_consumables',      tab_name:'OT Consumables',        display_order:6 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 3: PHARMACY
+  // ════════════════════════════════
+  {
+    module_key: 'pharmacy',
+    module_name: 'Pharmacy',
+    icon: '💊',
+    display_order: 3,
+    screens: [
+      {
+        screen_key: 'pharmacy_dispensing',
+        screen_name: 'Dispensing',
+        route_path: '/pharmacy/dispensing',
+        display_order: 1,
+        tabs: [
+          { tab_key:'pending_prescriptions', tab_name:'Pending Rx',         display_order:1 },
+          { tab_key:'dispense_counter',    tab_name:'Dispense Counter',      display_order:2 },
+          { tab_key:'dispensed_today',     tab_name:'Dispensed Today',       display_order:3 },
+          { tab_key:'partial_dispense',    tab_name:'Partial Dispense',      display_order:4 },
+          { tab_key:'return_medicines',    tab_name:'Return Medicines',      display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'pharmacy_stock',
+        screen_name: 'Stock Management',
+        route_path: '/pharmacy/stock',
+        display_order: 2,
+        tabs: [
+          { tab_key:'current_stock',       tab_name:'Current Stock',         display_order:1 },
+          { tab_key:'stock_adjustment',    tab_name:'Stock Adjustment',      display_order:2 },
+          { tab_key:'expiry_management',   tab_name:'Expiry Management',     display_order:3 },
+          { tab_key:'low_stock_alerts',    tab_name:'Low Stock Alerts',      display_order:4 },
+          { tab_key:'batch_tracking',      tab_name:'Batch Tracking',        display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'pharmacy_billing',
+        screen_name: 'Pharmacy Billing',
+        route_path: '/pharmacy/billing',
+        display_order: 3,
+        tabs: [
+          { tab_key:'otc_billing',         tab_name:'OTC Sales',             display_order:1 },
+          { tab_key:'credit_billing',      tab_name:'Credit Bills',          display_order:2 },
+          { tab_key:'pharmacy_returns',    tab_name:'Bill Returns',          display_order:3 },
+          { tab_key:'daily_collection',    tab_name:'Daily Collection',      display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'pharmacy_drug_master',
+        screen_name: 'Drug Master',
+        route_path: '/pharmacy/drug-master',
+        display_order: 4,
+        tabs: [
+          { tab_key:'drug_list',           tab_name:'Drug List',             display_order:1 },
+          { tab_key:'add_drug',            tab_name:'Add Drug',              display_order:2 },
+          { tab_key:'formulary',           tab_name:'Formulary',             display_order:3 },
+          { tab_key:'drug_interactions_db',tab_name:'Drug Interactions DB',  display_order:4 },
+          { tab_key:'generic_mapping',     tab_name:'Generic Mapping',       display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 4: INVENTORY
+  // ════════════════════════════════
+  {
+    module_key: 'inventory',
+    module_name: 'Inventory',
+    icon: '📦',
+    display_order: 4,
+    screens: [
+      {
+        screen_key: 'inv_item_master',
+        screen_name: 'Item Master',
+        route_path: '/inventory/items',
+        display_order: 1,
+        tabs: [
+          { tab_key:'item_list',           tab_name:'Item List',             display_order:1 },
+          { tab_key:'add_item',            tab_name:'Add Item',              display_order:2 },
+          { tab_key:'item_categories',     tab_name:'Categories',            display_order:3 },
+          { tab_key:'uom_master',          tab_name:'UOM Master',            display_order:4 },
+          { tab_key:'item_import',         tab_name:'Import Items',          display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'inv_purchase_indent',
+        screen_name: 'Purchase Indent (PR)',
+        route_path: '/inventory/purchase-indent',
+        display_order: 2,
+        tabs: [
+          { tab_key:'indent_list',         tab_name:'Indent List',           display_order:1 },
+          { tab_key:'create_indent',       tab_name:'Create Indent',         display_order:2 },
+          { tab_key:'indent_approval',     tab_name:'Approve Indent',        display_order:3 },
+          { tab_key:'indent_history',      tab_name:'History',               display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'inv_purchase_orders',
+        screen_name: 'Purchase Orders',
+        route_path: '/inventory/purchase-orders',
+        display_order: 3,
+        tabs: [
+          { tab_key:'po_list',             tab_name:'PO List',               display_order:1 },
+          { tab_key:'create_po',           tab_name:'Create PO',             display_order:2 },
+          { tab_key:'po_approval',         tab_name:'Approve PO',            display_order:3 },
+          { tab_key:'po_amendment',        tab_name:'Amend PO',              display_order:4 },
+          { tab_key:'po_history',          tab_name:'History',               display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'inv_grn',
+        screen_name: 'GRN',
+        route_path: '/inventory/grn',
+        display_order: 4,
+        tabs: [
+          { tab_key:'grn_pending',         tab_name:'Pending GRN',           display_order:1 },
+          { tab_key:'grn_qr_scan',         tab_name:'QR Scan',               display_order:2 },
+          { tab_key:'grn_quality_check',   tab_name:'Quality Check',         display_order:3 },
+          { tab_key:'grn_approve',         tab_name:'Approve GRN',           display_order:4 },
+          { tab_key:'grn_history',         tab_name:'GRN History',           display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'inv_stock_issue',
+        screen_name: 'Stock Issue',
+        route_path: '/inventory/stock-issue',
+        display_order: 5,
+        tabs: [
+          { tab_key:'dept_indents',        tab_name:'Dept Indents',          display_order:1 },
+          { tab_key:'issue_stock',         tab_name:'Issue Stock',           display_order:2 },
+          { tab_key:'issue_history',       tab_name:'Issue History',         display_order:3 },
+          { tab_key:'return_stock',        tab_name:'Return from Dept',      display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'inv_vendor_portal',
+        screen_name: 'Vendor Management',
+        route_path: '/inventory/vendors',
+        display_order: 6,
+        tabs: [
+          { tab_key:'vendor_list',         tab_name:'Vendor List',           display_order:1 },
+          { tab_key:'add_vendor',          tab_name:'Add Vendor',            display_order:2 },
+          { tab_key:'vendor_portal_mgmt',  tab_name:'Portal Users',          display_order:3 },
+          { tab_key:'vendor_ai_scores',    tab_name:'AI Scores',             display_order:4 },
+          { tab_key:'qr_template_design',  tab_name:'QR Templates',          display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'inv_stock_audit',
+        screen_name: 'Stock Audit',
+        route_path: '/inventory/audit',
+        display_order: 7,
+        tabs: [
+          { tab_key:'physical_stock',      tab_name:'Physical Count',        display_order:1 },
+          { tab_key:'audit_variance',      tab_name:'Variance Report',       display_order:2 },
+          { tab_key:'audit_approve',       tab_name:'Approve Audit',         display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'inv_ai_insights',
+        screen_name: 'AI Inventory Insights',
+        route_path: '/inventory/ai',
+        display_order: 8,
+        tabs: [
+          { tab_key:'demand_forecast',     tab_name:'Demand Forecast',       display_order:1 },
+          { tab_key:'expiry_risk',         tab_name:'Expiry Risk',           display_order:2 },
+          { tab_key:'procurement_anomaly', tab_name:'Anomaly Alerts',        display_order:3 },
+          { tab_key:'nl_query',            tab_name:'AI Query',              display_order:4 },
+          { tab_key:'ai_narrative',        tab_name:'AI Briefing',           display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 5: LABORATORY
+  // ════════════════════════════════
+  {
+    module_key: 'lab',
+    module_name: 'Laboratory',
+    icon: '🧪',
+    display_order: 5,
+    screens: [
+      {
+        screen_key: 'lab_orders',
+        screen_name: 'Lab Orders',
+        route_path: '/lab/orders',
+        display_order: 1,
+        tabs: [
+          { tab_key:'pending_orders',      tab_name:'Pending Orders',        display_order:1 },
+          { tab_key:'sample_collection',   tab_name:'Sample Collection',     display_order:2 },
+          { tab_key:'sample_receiving',    tab_name:'Sample Receiving',      display_order:3 },
+          { tab_key:'processing_queue',    tab_name:'Processing Queue',      display_order:4 },
+          { tab_key:'completed_today',     tab_name:'Completed Today',       display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'lab_results',
+        screen_name: 'Results Entry',
+        route_path: '/lab/results',
+        display_order: 2,
+        tabs: [
+          { tab_key:'result_entry',        tab_name:'Enter Results',         display_order:1 },
+          { tab_key:'result_validation',   tab_name:'Validate Results',      display_order:2 },
+          { tab_key:'critical_values',     tab_name:'Critical Values',       display_order:3 },
+          { tab_key:'result_dispatch',     tab_name:'Dispatch Results',      display_order:4 },
+          { tab_key:'result_history',      tab_name:'Result History',        display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'lab_master',
+        screen_name: 'Lab Master',
+        route_path: '/lab/master',
+        display_order: 3,
+        tabs: [
+          { tab_key:'test_master',         tab_name:'Test Master',           display_order:1 },
+          { tab_key:'panel_master',        tab_name:'Test Panels',           display_order:2 },
+          { tab_key:'analyzer_config',     tab_name:'Analyzer Config',       display_order:3 },
+          { tab_key:'reference_ranges',    tab_name:'Reference Ranges',      display_order:4 },
+          { tab_key:'lab_billing_config',  tab_name:'Billing Config',        display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'lab_reports',
+        screen_name: 'Lab Reports',
+        route_path: '/lab/reports',
+        display_order: 4,
+        tabs: [
+          { tab_key:'tat_report',          tab_name:'TAT Report',            display_order:1 },
+          { tab_key:'test_volume_report',  tab_name:'Test Volume',           display_order:2 },
+          { tab_key:'critical_alert_log',  tab_name:'Critical Alert Log',    display_order:3 },
+          { tab_key:'revenue_report',      tab_name:'Revenue Report',        display_order:4 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 6: RADIOLOGY
+  // ════════════════════════════════
+  {
+    module_key: 'radiology',
+    module_name: 'Radiology',
+    icon: '🔬',
+    display_order: 6,
+    screens: [
+      {
+        screen_key: 'rad_orders',
+        screen_name: 'Radiology Orders',
+        route_path: '/radiology/orders',
+        display_order: 1,
+        tabs: [
+          { tab_key:'pending_orders',      tab_name:'Pending Orders',        display_order:1 },
+          { tab_key:'scheduled_today',     tab_name:'Scheduled Today',       display_order:2 },
+          { tab_key:'urgent_orders',       tab_name:'Urgent / STAT',         display_order:3 },
+          { tab_key:'completed_orders',    tab_name:'Completed',             display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'rad_reporting',
+        screen_name: 'Reporting',
+        route_path: '/radiology/reporting',
+        display_order: 2,
+        tabs: [
+          { tab_key:'draft_reports',       tab_name:'Draft Reports',         display_order:1 },
+          { tab_key:'dictate_report',      tab_name:'Dictate Report',        display_order:2 },
+          { tab_key:'validate_report',     tab_name:'Validate Report',       display_order:3 },
+          { tab_key:'signed_reports',      tab_name:'Signed Reports',        display_order:4 },
+          { tab_key:'pacs_viewer',         tab_name:'PACS Viewer',           display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'rad_master',
+        screen_name: 'Radiology Master',
+        route_path: '/radiology/master',
+        display_order: 3,
+        tabs: [
+          { tab_key:'modality_master',     tab_name:'Modality Master',       display_order:1 },
+          { tab_key:'procedure_master',    tab_name:'Procedure Master',      display_order:2 },
+          { tab_key:'equipment_config',    tab_name:'Equipment Config',      display_order:3 },
+          { tab_key:'reporting_templates', tab_name:'Report Templates',      display_order:4 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 7: FINANCE
+  // ════════════════════════════════
+  {
+    module_key: 'finance',
+    module_name: 'Finance',
+    icon: '💰',
+    display_order: 7,
+    screens: [
+      {
+        screen_key: 'fin_accounts',
+        screen_name: 'Accounts',
+        route_path: '/finance/accounts',
+        display_order: 1,
+        tabs: [
+          { tab_key:'chart_of_accounts',   tab_name:'Chart of Accounts',     display_order:1 },
+          { tab_key:'journal_entries',     tab_name:'Journal Entries',       display_order:2 },
+          { tab_key:'ledger_view',         tab_name:'Ledger',                display_order:3 },
+          { tab_key:'trial_balance',       tab_name:'Trial Balance',         display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'fin_billing',
+        screen_name: 'Billing & Collection',
+        route_path: '/finance/billing',
+        display_order: 2,
+        tabs: [
+          { tab_key:'daily_collection',    tab_name:'Daily Collection',      display_order:1 },
+          { tab_key:'outstanding_bills',   tab_name:'Outstanding Bills',     display_order:2 },
+          { tab_key:'tpa_receivables',     tab_name:'TPA Receivables',       display_order:3 },
+          { tab_key:'credit_patients',     tab_name:'Credit Patients',       display_order:4 },
+          { tab_key:'advance_deposits',    tab_name:'Advance Deposits',      display_order:5 },
+          { tab_key:'refunds_mgmt',        tab_name:'Refunds',               display_order:6 },
+        ]
+      },
+      {
+        screen_key: 'fin_payables',
+        screen_name: 'Payables',
+        route_path: '/finance/payables',
+        display_order: 3,
+        tabs: [
+          { tab_key:'vendor_bills',        tab_name:'Vendor Bills',          display_order:1 },
+          { tab_key:'payment_vouchers',    tab_name:'Payment Vouchers',      display_order:2 },
+          { tab_key:'payment_approval',    tab_name:'Approve Payments',      display_order:3 },
+          { tab_key:'tds_management',      tab_name:'TDS Management',        display_order:4 },
+          { tab_key:'advance_payments',    tab_name:'Advance Payments',      display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'fin_reports',
+        screen_name: 'Financial Reports',
+        route_path: '/finance/reports',
+        display_order: 4,
+        tabs: [
+          { tab_key:'pl_statement',        tab_name:'P&L Statement',         display_order:1 },
+          { tab_key:'balance_sheet',       tab_name:'Balance Sheet',         display_order:2 },
+          { tab_key:'cash_flow',           tab_name:'Cash Flow',             display_order:3 },
+          { tab_key:'ar_ageing',           tab_name:'AR Ageing',             display_order:4 },
+          { tab_key:'revenue_by_dept',     tab_name:'Revenue by Dept',       display_order:5 },
+          { tab_key:'budget_vs_actual',    tab_name:'Budget vs Actual',      display_order:6 },
+          { tab_key:'gst_reports',         tab_name:'GST Reports',           display_order:7 },
+        ]
+      },
+      {
+        screen_key: 'fin_payroll',
+        screen_name: 'Payroll',
+        route_path: '/finance/payroll',
+        display_order: 5,
+        tabs: [
+          { tab_key:'payroll_process',     tab_name:'Process Payroll',       display_order:1 },
+          { tab_key:'payroll_approve',     tab_name:'Approve Payroll',       display_order:2 },
+          { tab_key:'salary_disburse',     tab_name:'Disburse Salary',       display_order:3 },
+          { tab_key:'payslips',            tab_name:'Payslips',              display_order:4 },
+          { tab_key:'pf_esi',              tab_name:'PF / ESI',              display_order:5 },
+          { tab_key:'tds_salary',          tab_name:'TDS on Salary',         display_order:6 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 8: HR
+  // ════════════════════════════════
+  {
+    module_key: 'hr',
+    module_name: 'HR & Staff',
+    icon: '👥',
+    display_order: 8,
+    screens: [
+      {
+        screen_key: 'hr_employees',
+        screen_name: 'Employees',
+        route_path: '/hr/employees',
+        display_order: 1,
+        tabs: [
+          { tab_key:'employee_list',       tab_name:'Employee List',         display_order:1 },
+          { tab_key:'add_employee',        tab_name:'Add Employee',          display_order:2 },
+          { tab_key:'employee_profile',    tab_name:'Employee Profile',      display_order:3 },
+          { tab_key:'documents_tab',       tab_name:'Documents',             display_order:4 },
+          { tab_key:'contract_management', tab_name:'Contracts',             display_order:5 },
+          { tab_key:'separation_tab',      tab_name:'Separation',            display_order:6 },
+        ]
+      },
+      {
+        screen_key: 'hr_attendance',
+        screen_name: 'Attendance',
+        route_path: '/hr/attendance',
+        display_order: 2,
+        tabs: [
+          { tab_key:'daily_attendance',    tab_name:'Daily Attendance',      display_order:1 },
+          { tab_key:'attendance_approval', tab_name:'Approve Attendance',    display_order:2 },
+          { tab_key:'leave_management',    tab_name:'Leave Management',      display_order:3 },
+          { tab_key:'overtime_tab',        tab_name:'Overtime',              display_order:4 },
+          { tab_key:'attendance_reports',  tab_name:'Reports',               display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'hr_duty_roster',
+        screen_name: 'Duty Roster',
+        route_path: '/hr/duty-roster',
+        display_order: 3,
+        tabs: [
+          { tab_key:'roster_view',         tab_name:'Roster View',           display_order:1 },
+          { tab_key:'create_roster',       tab_name:'Create Roster',         display_order:2 },
+          { tab_key:'shift_management',    tab_name:'Shift Management',      display_order:3 },
+          { tab_key:'swap_requests',       tab_name:'Swap Requests',         display_order:4 },
+          { tab_key:'roster_publish',      tab_name:'Publish Roster',        display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'hr_recruitment',
+        screen_name: 'Recruitment',
+        route_path: '/hr/recruitment',
+        display_order: 4,
+        tabs: [
+          { tab_key:'job_openings',        tab_name:'Job Openings',          display_order:1 },
+          { tab_key:'applications',        tab_name:'Applications',          display_order:2 },
+          { tab_key:'interview_schedule',  tab_name:'Interview Schedule',    display_order:3 },
+          { tab_key:'offer_letters',       tab_name:'Offer Letters',         display_order:4 },
+          { tab_key:'onboarding',          tab_name:'Onboarding',            display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 9: BILLING (central)
+  // ════════════════════════════════
+  {
+    module_key: 'billing',
+    module_name: 'Billing',
+    icon: '🧾',
+    display_order: 9,
+    screens: [
+      {
+        screen_key: 'billing_counter',
+        screen_name: 'Billing Counter',
+        route_path: '/billing/counter',
+        display_order: 1,
+        tabs: [
+          { tab_key:'create_bill',         tab_name:'Create Bill',           display_order:1 },
+          { tab_key:'pending_bills',       tab_name:'Pending Bills',         display_order:2 },
+          { tab_key:'collect_payment',     tab_name:'Collect Payment',       display_order:3 },
+          { tab_key:'bill_amendment',      tab_name:'Amend Bill',            display_order:4 },
+          { tab_key:'bill_cancellation',   tab_name:'Cancel Bill',           display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'billing_packages',
+        screen_name: 'Rate & Packages',
+        route_path: '/billing/packages',
+        display_order: 2,
+        tabs: [
+          { tab_key:'service_rates',       tab_name:'Service Rates',         display_order:1 },
+          { tab_key:'package_master',      tab_name:'Package Master',        display_order:2 },
+          { tab_key:'discount_master',     tab_name:'Discount Master',       display_order:3 },
+          { tab_key:'rate_revision',       tab_name:'Rate Revision',         display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'billing_tpa',
+        screen_name: 'TPA / Insurance',
+        route_path: '/billing/tpa',
+        display_order: 3,
+        tabs: [
+          { tab_key:'insurance_list',      tab_name:'Insurance Companies',   display_order:1 },
+          { tab_key:'tpa_claims',          tab_name:'TPA Claims',            display_order:2 },
+          { tab_key:'pre_auth',            tab_name:'Pre-Authorization',     display_order:3 },
+          { tab_key:'claim_submission',    tab_name:'Claim Submission',      display_order:4 },
+          { tab_key:'settlement_tab',      tab_name:'Settlements',           display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 10: REFERRAL
+  // ════════════════════════════════
+  {
+    module_key: 'referral',
+    module_name: 'Referral',
+    icon: '🔄',
+    display_order: 10,
+    screens: [
+      {
+        screen_key: 'referral_incoming',
+        screen_name: 'Incoming Referrals',
+        route_path: '/referral/incoming',
+        display_order: 1,
+        tabs: [
+          { tab_key:'referral_queue',      tab_name:'Referral Queue',        display_order:1 },
+          { tab_key:'accept_referral',     tab_name:'Accept Referral',       display_order:2 },
+          { tab_key:'referral_history',    tab_name:'History',               display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'referral_outgoing',
+        screen_name: 'Outgoing Referrals',
+        route_path: '/referral/outgoing',
+        display_order: 2,
+        tabs: [
+          { tab_key:'create_referral',     tab_name:'Create Referral',       display_order:1 },
+          { tab_key:'referred_patients',   tab_name:'Referred Patients',     display_order:2 },
+          { tab_key:'referral_followup',   tab_name:'Follow-up',             display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'referral_incentives',
+        screen_name: 'Referral Incentives',
+        route_path: '/referral/incentives',
+        display_order: 3,
+        tabs: [
+          { tab_key:'incentive_config',    tab_name:'Incentive Config',      display_order:1 },
+          { tab_key:'incentive_earned',    tab_name:'Earned Incentives',     display_order:2 },
+          { tab_key:'incentive_payout',    tab_name:'Payout',                display_order:3 },
+          { tab_key:'referral_reports',    tab_name:'Reports',               display_order:4 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 11: PROCEDURES
+  // ════════════════════════════════
+  {
+    module_key: 'procedures',
+    module_name: 'Procedures',
+    icon: '⚕️',
+    display_order: 11,
+    screens: [
+      {
+        screen_key: 'proc_scheduling',
+        screen_name: 'Procedure Scheduling',
+        route_path: '/procedures/scheduling',
+        display_order: 1,
+        tabs: [
+          { tab_key:'schedule_procedure',  tab_name:'Schedule Procedure',    display_order:1 },
+          { tab_key:'procedure_queue',     tab_name:'Procedure Queue',       display_order:2 },
+          { tab_key:'completed_procedures',tab_name:'Completed',             display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'proc_master',
+        screen_name: 'Procedure Master',
+        route_path: '/procedures/master',
+        display_order: 2,
+        tabs: [
+          { tab_key:'procedure_list',      tab_name:'Procedure List',        display_order:1 },
+          { tab_key:'add_procedure',       tab_name:'Add Procedure',         display_order:2 },
+          { tab_key:'procedure_packages',  tab_name:'Packages',              display_order:3 },
+          { tab_key:'consent_templates',   tab_name:'Consent Templates',     display_order:4 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 12: AMBULANCE
+  // ════════════════════════════════
+  {
+    module_key: 'ambulance',
+    module_name: 'Ambulance',
+    icon: '🚑',
+    display_order: 12,
+    screens: [
+      {
+        screen_key: 'ambulance_dispatch',
+        screen_name: 'Dispatch',
+        route_path: '/ambulance/dispatch',
+        display_order: 1,
+        tabs: [
+          { tab_key:'active_calls',        tab_name:'Active Calls',          display_order:1 },
+          { tab_key:'new_dispatch',        tab_name:'New Dispatch',          display_order:2 },
+          { tab_key:'dispatch_history',    tab_name:'History',               display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'ambulance_fleet',
+        screen_name: 'Fleet Management',
+        route_path: '/ambulance/fleet',
+        display_order: 2,
+        tabs: [
+          { tab_key:'vehicle_list',        tab_name:'Vehicle List',          display_order:1 },
+          { tab_key:'vehicle_status',      tab_name:'Vehicle Status',        display_order:2 },
+          { tab_key:'maintenance_log',     tab_name:'Maintenance Log',       display_order:3 },
+          { tab_key:'driver_management',   tab_name:'Driver Management',     display_order:4 },
+          { tab_key:'fuel_log',            tab_name:'Fuel Log',              display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 13: DASHBOARD
+  // ════════════════════════════════
+  {
+    module_key: 'dashboard',
+    module_name: 'Dashboard',
+    icon: '📊',
+    display_order: 13,
+    screens: [
+      {
+        screen_key: 'dashboard_view',
+        screen_name: 'Dashboard View',
+        route_path: '/dashboard',
+        display_order: 1,
+        tabs: [
+          { tab_key:'my_dashboard',        tab_name:'My Dashboard',          display_order:1 },
+          { tab_key:'hospital_overview',   tab_name:'Hospital Overview',     display_order:2 },
+          { tab_key:'department_dashboards',tab_name:'Dept Dashboards',      display_order:3 },
+        ]
+      },
+      {
+        screen_key: 'dashboard_designer',
+        screen_name: 'Dashboard Designer',
+        route_path: '/dashboard/designer',
+        display_order: 2,
+        tabs: [
+          { tab_key:'widget_palette',      tab_name:'Widget Palette',        display_order:1 },
+          { tab_key:'layout_designer',     tab_name:'Layout Designer',       display_order:2 },
+          { tab_key:'theme_config',        tab_name:'Theme Config',          display_order:3 },
+          { tab_key:'publish_dashboard',   tab_name:'Publish Dashboard',     display_order:4 },
+          { tab_key:'assign_dashboard',    tab_name:'Assign to Roles',       display_order:5 },
+        ]
+      }
+    ]
+  },
+
+  // ════════════════════════════════
+  // MODULE 14: ADMIN
+  // ════════════════════════════════
+  {
+    module_key: 'admin',
+    module_name: 'Administration',
+    icon: '⚙️',
+    display_order: 14,
+    screens: [
+      {
+        screen_key: 'admin_rbac',
+        screen_name: 'RBAC & Permissions',
+        route_path: '/admin/rbac',
+        display_order: 1,
+        tabs: [
+          { tab_key:'role_manager',        tab_name:'Role Manager',          display_order:1 },
+          { tab_key:'permission_matrix',   tab_name:'Permission Matrix',     display_order:2 },
+          { tab_key:'user_role_assignment',tab_name:'User-Role Assignment',  display_order:3 },
+          { tab_key:'rbac_audit_log',      tab_name:'Audit Log',             display_order:4 },
+        ]
+      },
+      {
+        screen_key: 'admin_users',
+        screen_name: 'User Management',
+        route_path: '/admin/users',
+        display_order: 2,
+        tabs: [
+          { tab_key:'user_list',           tab_name:'User List',             display_order:1 },
+          { tab_key:'add_user',            tab_name:'Add User',              display_order:2 },
+          { tab_key:'user_profile',        tab_name:'User Profile',          display_order:3 },
+          { tab_key:'reset_password',      tab_name:'Reset Password',        display_order:4 },
+          { tab_key:'user_sessions',       tab_name:'Active Sessions',       display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'admin_org',
+        screen_name: 'Organisation Settings',
+        route_path: '/admin/organisation',
+        display_order: 3,
+        tabs: [
+          { tab_key:'org_profile',         tab_name:'Org Profile',           display_order:1 },
+          { tab_key:'branch_management',   tab_name:'Branch Management',     display_order:2 },
+          { tab_key:'department_master',   tab_name:'Dept Master',           display_order:3 },
+          { tab_key:'designation_master',  tab_name:'Designation Master',    display_order:4 },
+          { tab_key:'hospital_settings',   tab_name:'Hospital Settings',     display_order:5 },
+        ]
+      },
+      {
+        screen_key: 'admin_ai_config',
+        screen_name: 'AI Configuration',
+        route_path: '/admin/ai-config',
+        display_order: 4,
+        tabs: [
+          { tab_key:'model_status',        tab_name:'Model Status',          display_order:1 },
+          { tab_key:'routing_config',      tab_name:'Routing Config',        display_order:2 },
+          { tab_key:'ai_usage_logs',       tab_name:'Usage Logs',            display_order:3 },
+          { tab_key:'model_health',        tab_name:'Health Monitor',        display_order:4 },
+        ]
+      }
+    ]
+  }
+];
+
+// ══════════════════════════════════════════════
+// SEED: DEFAULT SYSTEM ROLES
+// One set per org — seeded on org creation
+// ══════════════════════════════════════════════
+
+const SYSTEM_ROLES_SEED = [
+  {
+    role_key: 'super_admin',
+    role_name: 'Super Admin',
+    description: 'Unrestricted access to everything',
+    is_system_role: true,
+    color: '#DC2626',
+    // Super admin: ALL permissions granted
+    // programmatically — no rows needed
+    grant_all: true
+  },
+  {
+    role_key: 'hospital_admin',
+    role_name: 'Hospital Admin',
+    description: 'Full access except delete + RBAC config',
+    is_system_role: true,
+    color: '#7C3AED',
+    grant_all_except: ['delete', 'configure']
+  },
+  {
+    role_key: 'medical_superintendent',
+    role_name: 'Medical Superintendent',
+    description: 'All clinical modules full access',
+    is_system_role: false,
+    color: '#0369A1',
+    modules: ['opd','ipd','lab','radiology',
+              'procedures','pharmacy'],
+    actions: ['view','create','edit','approve',
+              'export']
+  },
+  {
+    role_key: 'doctor',
+    role_name: 'Doctor',
+    description: 'OPD + IPD clinical access',
+    is_system_role: false,
+    color: '#0891B2',
+    grant_screens: {
+      'opd': ['opd_appointments','opd_consultation'],
+      'ipd': ['ipd_patient_chart','ipd_discharge'],
+      'lab': ['lab_orders','lab_results'],
+      'radiology': ['rad_orders','rad_reporting'],
+      'procedures': ['proc_scheduling'],
+      'referral': ['referral_outgoing']
+    }
+  },
+  {
+    role_key: 'nurse',
+    role_name: 'Nurse',
+    description: 'IPD nursing + vitals access',
+    is_system_role: false,
+    color: '#059669',
+    grant_screens: {
+      'ipd': ['ipd_patient_chart','ipd_admission'],
+      'pharmacy': ['pharmacy_dispensing'],
+    },
+    restrict_tabs: {
+      'chart_notes': ['view'],
+      'chart_medications': ['view','edit'],
+      'chart_vitals': ['view','create','edit'],
+      'chart_nursing': ['view','create','edit'],
+    }
+  },
+  {
+    role_key: 'receptionist',
+    role_name: 'Receptionist',
+    description: 'Patient registration + appointments',
+    is_system_role: false,
+    color: '#D97706',
+    grant_screens: {
+      'opd': ['opd_patients','opd_appointments',
+               'opd_billing'],
+      'ipd': ['ipd_admission'],
+      'billing': ['billing_counter'],
+      'ambulance': ['ambulance_dispatch']
+    }
+  },
+  {
+    role_key: 'pharmacist',
+    role_name: 'Pharmacist',
+    description: 'Full pharmacy access',
+    is_system_role: false,
+    color: '#7C3AED',
+    grant_modules: ['pharmacy'],
+    actions: ['view','create','edit','export']
+  },
+  {
+    role_key: 'stores_manager',
+    role_name: 'Stores Manager',
+    description: 'Full inventory management',
+    is_system_role: false,
+    color: '#B45309',
+    grant_modules: ['inventory'],
+    actions: ['view','create','edit','approve',
+              'export','void']
+  },
+  {
+    role_key: 'purchase_officer',
+    role_name: 'Purchase Officer',
+    description: 'Create POs and indents only',
+    is_system_role: false,
+    color: '#C2410C',
+    parent_role_key: 'stores_manager',
+    grant_screens: {
+      'inventory': ['inv_purchase_indent',
+                    'inv_purchase_orders',
+                    'inv_item_master']
+    },
+    restrict_tabs: {
+      'po_approval': [],   // no access
+      'indent_approval': [] // no access
+    }
+  },
+  {
+    role_key: 'grn_clerk',
+    role_name: 'GRN Clerk',
+    description: 'Receive goods and scan QR only',
+    is_system_role: false,
+    color: '#92400E',
+    grant_screens: {
+      'inventory': ['inv_grn','inv_stock_issue']
+    },
+    restrict_actions: {
+      'inv_grn': ['view','create'],
+      // Cannot approve GRN
+    }
+  },
+  {
+    role_key: 'lab_technician',
+    role_name: 'Lab Technician',
+    description: 'Sample + result entry access',
+    is_system_role: false,
+    color: '#6D28D9',
+    grant_modules: ['lab'],
+    restrict_tabs: {
+      'lab_master': [],       // no access
+      'result_validation': [] // no access - needs senior
+    }
+  },
+  {
+    role_key: 'lab_senior',
+    role_name: 'Senior Lab Technician',
+    description: 'Full lab access including validation',
+    is_system_role: false,
+    color: '#4C1D95',
+    parent_role_key: 'lab_technician',
+    grant_screens: { 'lab': ['lab_results'] },
+    unlock_tabs: ['result_validation',
+                  'critical_values']
+  },
+  {
+    role_key: 'radiologist',
+    role_name: 'Radiologist',
+    description: 'Full radiology access',
+    is_system_role: false,
+    color: '#1D4ED8',
+    grant_modules: ['radiology'],
+    actions: ['view','create','edit',
+              'approve','export']
+  },
+  {
+    role_key: 'finance_manager',
+    role_name: 'Finance Manager',
+    description: 'Full finance access',
+    is_system_role: false,
+    color: '#065F46',
+    grant_modules: ['finance','billing'],
+    actions: ['view','create','edit',
+              'approve','export','disburse']
+  },
+  {
+    role_key: 'cfo',
+    role_name: 'CFO',
+    description: 'Finance view + approve + export only',
+    is_system_role: false,
+    color: '#064E3B',
+    parent_role_key: 'finance_manager',
+    actions: ['view','approve','export','disburse']
+  },
+  {
+    role_key: 'accounts_executive',
+    role_name: 'Accounts Executive',
+    description: 'Billing and collection only',
+    is_system_role: false,
+    color: '#047857',
+    grant_screens: {
+      'finance': ['fin_billing'],
+      'billing': ['billing_counter']
+    },
+    actions: ['view','create','edit','export']
+  },
+  {
+    role_key: 'hr_manager',
+    role_name: 'HR Manager',
+    description: 'Full HR module access',
+    is_system_role: false,
+    color: '#B45309',
+    grant_modules: ['hr'],
+    actions: ['view','create','edit',
+              'approve','export']
+  },
+  {
+    role_key: 'hr_executive',
+    role_name: 'HR Executive',
+    description: 'HR limited access',
+    is_system_role: false,
+    color: '#D97706',
+    grant_screens: {
+      'hr': ['hr_employees','hr_attendance']
+    },
+    actions: ['view','create','edit']
+  },
+  {
+    role_key: 'dashboard_admin',
+    role_name: 'Dashboard Admin',
+    description: 'Can design + publish dashboards',
+    is_system_role: false,
+    color: '#7C3AED',
+    grant_modules: ['dashboard'],
+    actions: ['view','create','edit',
+              'configure','assign']
+  },
+  {
+    role_key: 'reports_viewer',
+    role_name: 'Reports Viewer',
+    description: 'View and export reports only',
+    is_system_role: false,
+    color: '#6B7280',
+    // Read-only all modules
+    grant_all_modules: true,
+    actions: ['view','export']
+  },
+];
+
+// ══════════════════════════════════════════════
+// SEED EXECUTOR
+// Run this once on system setup
+// ══════════════════════════════════════════════
+
+const runRbacSeed = async (orgId = 1) => {
+  const {
+    RbacModule, RbacScreen, RbacTab,
+    RbacAction, Role, Permission, UserRole
+  } = require('../models');
+
+  console.log('🌱 Seeding RBAC structure...');
+
+  // 1. Seed Actions
+  for (const action of ACTIONS_SEED) {
+    await RbacAction.upsert(action);
+  }
+  console.log('✅ Actions seeded');
+
+  // 2. Seed Modules → Screens → Tabs
+  const moduleMap = {};
+  const screenMap = {};
+  const tabMap = {};
+
+  for (const modDef of RBAC_STRUCTURE) {
+    const [mod] = await RbacModule.upsert({
+      module_key:    modDef.module_key,
+      module_name:   modDef.module_name,
+      icon:          modDef.icon,
+      display_order: modDef.display_order,
+      is_active:     true
+    }, { returning: true });
+    moduleMap[modDef.module_key] = mod.id;
+
+    for (const scrDef of (modDef.screens || [])) {
+      const [scr] = await RbacScreen.upsert({
+        module_id:     mod.id,
+        screen_key:    scrDef.screen_key,
+        screen_name:   scrDef.screen_name,
+        route_path:    scrDef.route_path,
+        display_order: scrDef.display_order,
+        is_active:     true
+      }, { returning: true });
+      screenMap[scrDef.screen_key] = scr.id;
+
+      for (const tabDef of (scrDef.tabs || [])) {
+        const [tab] = await RbacTab.upsert({
+          screen_id:     scr.id,
+          tab_key:       tabDef.tab_key,
+          tab_name:      tabDef.tab_name,
+          display_order: tabDef.display_order,
+          is_active:     true
+        }, { returning: true });
+        tabMap[tabDef.tab_key] = tab.id;
+      }
+    }
+  }
+  console.log('✅ Modules/Screens/Tabs seeded');
+
+  // 3. Seed System Roles
+  const actions = await RbacAction.findAll();
+  const actionMap = {};
+  actions.forEach(a => actionMap[a.action_key] = a.id);
+
+  for (const roleDef of SYSTEM_ROLES_SEED) {
+    const [role] = await Role.upsert({
+      org_id:         orgId,
+      role_key:       roleDef.role_key,
+      role_name:      roleDef.role_name,
+      description:    roleDef.description,
+      is_system_role: roleDef.is_system_role || false,
+      color:          roleDef.color,
+      is_active:      true
+    }, { returning: true });
+
+    // Grant ALL permissions for super_admin
+    if (roleDef.grant_all) {
+      for (const modKey of Object.keys(moduleMap)) {
+        for (const actionKey of Object.keys(actionMap)) {
+          await Permission.upsert({
+            role_id:    role.id,
+            module_id:  moduleMap[modKey],
+            screen_id:  null,
+            tab_id:     null,
+            action_id:  actionMap[actionKey],
+            is_allowed: true
+          });
+        }
+      }
+    }
+
+    // Grant all except certain actions
+    if (roleDef.grant_all_except) {
+      for (const modKey of Object.keys(moduleMap)) {
+        for (const actionKey of Object.keys(actionMap)) {
+          if (!roleDef.grant_all_except
+                .includes(actionKey)) {
+            await Permission.upsert({
+              role_id:    role.id,
+              module_id:  moduleMap[modKey],
+              screen_id:  null,
+              tab_id:     null,
+              action_id:  actionMap[actionKey],
+              is_allowed: true
+            });
+          }
+        }
+      }
+    }
+
+    // Grant specific modules
+    if (roleDef.grant_modules) {
+      for (const modKey of roleDef.grant_modules) {
+        const modId = moduleMap[modKey];
+        if (!modId) continue;
+        for (const actionKey of
+             (roleDef.actions || ['view'])) {
+          await Permission.upsert({
+            role_id:    role.id,
+            module_id:  modId,
+            screen_id:  null,
+            tab_id:     null,
+            action_id:  actionMap[actionKey],
+            is_allowed: true
+          });
+        }
+      }
+    }
+
+    // Grant specific screens per module
+    if (roleDef.grant_screens) {
+      for (const [modKey, screenKeys] of
+           Object.entries(roleDef.grant_screens)) {
+        const modId = moduleMap[modKey];
+        if (!modId) continue;
+        for (const scrKey of screenKeys) {
+          const scrId = screenMap[scrKey];
+          if (!scrId) continue;
+          for (const actionKey of
+               (roleDef.actions || ['view'])) {
+            await Permission.upsert({
+              role_id:    role.id,
+              module_id:  modId,
+              screen_id:  scrId,
+              tab_id:     null,
+              action_id:  actionMap[actionKey],
+              is_allowed: true
+            });
+          }
+        }
+      }
+    }
+  }
+
+  console.log('✅ System roles + permissions seeded');
+  console.log('🎉 RBAC seed complete!');
+};
+
+module.exports = { runRbacSeed, RBAC_STRUCTURE,
+                   SYSTEM_ROLES_SEED };
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: PERMISSION ENGINE (Server)
+════════════════════════════════════════════════════════════════
+
+File: /src/services/rbac/permissionEngine.js
+
+```javascript
+const { Op } = require('sequelize');
+const {
+  Permission, Role, UserRole,
+  RbacModule, RbacScreen, RbacTab,
+  RbacAction, RbacAuditLog
+} = require('../../models');
+
+// Redis cache — permissions cached per user 5 min
+let redis;
+try {
+  const Redis = require('ioredis');
+  redis = new Redis(process.env.REDIS_URL
+                   || 'redis://localhost:6379');
+} catch {
+  redis = null; // fallback: no cache
+}
+
+const CACHE_TTL = 300; // 5 minutes
+
+// ── MAIN PERMISSION CHECK ─────────────────────
+// Returns: { allowed, reason, conditions }
+const hasPermission = async (
+  userId, orgId,
+  moduleKey, screenKey = null,
+  tabKey = null, actionKey
+) => {
+
+  // 1. Try cache
+  const cacheKey = `perm:${userId}:${orgId}:`
+    + `${moduleKey}:${screenKey}:${tabKey}`
+    + `:${actionKey}`;
+
+  if (redis) {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  }
+
+  // 2. Get user's active roles
+  const userRoles = await UserRole.findAll({
+    where: {
+      user_id: userId,
+      org_id: orgId,
+      is_active: true,
+      [Op.or]: [
+        { valid_until: null },
+        { valid_until: { [Op.gte]: new Date() } }
+      ]
+    },
+    attributes: ['role_id', 'branch_id']
+  });
+
+  if (!userRoles.length) {
+    return {
+      allowed: false,
+      reason: 'No roles assigned',
+      conditions: null
+    };
+  }
+
+  const roleIds = userRoles.map(ur => ur.role_id);
+
+  // 3. Resolve full role chain (include parents)
+  const allRoleIds = await resolveRoleChain(roleIds);
+
+  // 4. Get IDs for module/screen/tab/action
+  const [module, screen, tab, action] =
+    await Promise.all([
+      RbacModule.findOne({
+        where: { module_key: moduleKey }
+      }),
+      screenKey
+        ? RbacScreen.findOne({
+            where: { screen_key: screenKey }
+          })
+        : null,
+      tabKey
+        ? RbacTab.findOne({
+            where: { tab_key: tabKey }
+          })
+        : null,
+      RbacAction.findOne({
+        where: { action_key: actionKey }
+      })
+    ]);
+
+  if (!module || !action) {
+    return {
+      allowed: false,
+      reason: 'Unknown module or action',
+      conditions: null
+    };
+  }
+
+  // 5. Build permission query
+  // Check from most specific to least specific:
+  //   tab level → screen level → module level
+  // An explicit DENY anywhere blocks access
+  // ANY allow grants access (most permissive)
+
+  const permWhere = {
+    role_id: { [Op.in]: allRoleIds },
+    module_id: module.id,
+    action_id: action.id,
+    [Op.or]: [
+      // Exact match (module + screen + tab)
+      ...(tab
+        ? [{
+            screen_id: screen?.id || null,
+            tab_id: tab.id
+          }]
+        : []),
+      // Screen-level (no tab specified)
+      ...(screen
+        ? [{ screen_id: screen.id, tab_id: null }]
+        : []),
+      // Module-level (all screens)
+      { screen_id: null, tab_id: null }
+    ]
+  };
+
+  const permissions = await Permission.findAll({
+    where: permWhere
+  });
+
+  // 6. Resolution logic:
+  //    Explicit deny wins over all
+  //    Any allow = permitted
+  let result = {
+    allowed: false,
+    reason: 'No permission found',
+    conditions: null
+  };
+
+  for (const perm of permissions) {
+    if (!perm.is_allowed) {
+      // Explicit deny — block immediately
+      result = {
+        allowed: false,
+        reason: 'Explicitly denied',
+        conditions: null
+      };
+      break;
+    }
+    // Allow found — set allowed but keep checking
+    // for any deny
+    result = {
+      allowed: true,
+      reason: 'Permitted',
+      conditions: perm.conditions || null
+    };
+  }
+
+  // 7. Cache result
+  if (redis) {
+    await redis.setex(
+      cacheKey, CACHE_TTL, JSON.stringify(result)
+    );
+  }
+
+  return result;
+};
+
+// Resolve full role chain including parent roles
+const resolveRoleChain = async (roleIds) => {
+  const resolved = new Set(roleIds);
+  const toResolve = [...roleIds];
+
+  while (toResolve.length > 0) {
+    const id = toResolve.pop();
+    const role = await Role.findByPk(id, {
+      attributes: ['parent_role_id']
+    });
+    if (role?.parent_role_id
+        && !resolved.has(role.parent_role_id)) {
+      resolved.add(role.parent_role_id);
+      toResolve.push(role.parent_role_id);
+    }
+  }
+  return [...resolved];
+};
+
+// Invalidate user permission cache
+// Call this when role assignments change
+const invalidateUserCache = async (userId, orgId) => {
+  if (!redis) return;
+  const pattern = `perm:${userId}:${orgId}:*`;
+  const keys = await redis.keys(pattern);
+  if (keys.length) await redis.del(...keys);
+};
+
+// Get all permissions for a user (for frontend)
+// Returns flat map: { 'module:screen:tab:action': bool }
+const getUserPermissionMap = async (
+  userId, orgId
+) => {
+  const cacheKey = `permmap:${userId}:${orgId}`;
+  if (redis) {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  }
+
+  // Get all modules + screens + tabs + actions
+  const [modules, actions] = await Promise.all([
+    RbacModule.findAll({
+      include: [{
+        model: RbacScreen,
+        as: 'screens',
+        include: [{ model: RbacTab, as: 'tabs' }]
+      }]
+    }),
+    RbacAction.findAll()
+  ]);
+
+  // Build flat permission map
+  const permMap = {};
+  for (const mod of modules) {
+    for (const action of actions) {
+      // Module-level check
+      const modPerm = await hasPermission(
+        userId, orgId,
+        mod.module_key, null, null,
+        action.action_key
+      );
+      permMap[
+        `${mod.module_key}:*:*:${action.action_key}`
+      ] = modPerm.allowed;
+
+      for (const scr of (mod.screens || [])) {
+        const scrPerm = await hasPermission(
+          userId, orgId,
+          mod.module_key, scr.screen_key,
+          null, action.action_key
+        );
+        permMap[
+          `${mod.module_key}:${scr.screen_key}`
+          + `:*:${action.action_key}`
+        ] = scrPerm.allowed;
+
+        for (const tab of (scr.tabs || [])) {
+          const tabPerm = await hasPermission(
+            userId, orgId,
+            mod.module_key, scr.screen_key,
+            tab.tab_key, action.action_key
+          );
+          permMap[
+            `${mod.module_key}:${scr.screen_key}`
+            + `:${tab.tab_key}:${action.action_key}`
+          ] = tabPerm.allowed;
+        }
+      }
+    }
+  }
+
+  if (redis) {
+    await redis.setex(
+      cacheKey, CACHE_TTL, JSON.stringify(permMap)
+    );
+  }
+  return permMap;
+};
+
+// Audit log writer
+const logPermissionCheck = async ({
+  userId, orgId, userName, roleIds,
+  moduleKey, screenKey, tabKey, actionKey,
+  result, denyReason,
+  ipAddress, userAgent, apiEndpoint, httpMethod
+}) => {
+  // Only log denials + sensitive financial actions
+  const logDenials = result === 'denied';
+  const sensitiveActions = ['approve', 'disburse',
+    'delete', 'void', 'configure'];
+  const isSensitive = sensitiveActions
+    .includes(actionKey);
+
+  if (!logDenials && !isSensitive) return;
+
+  await RbacAuditLog.create({
+    org_id:       orgId,
+    user_id:      userId,
+    user_name:    userName,
+    role_ids:     roleIds,
+    module_key:   moduleKey,
+    screen_key:   screenKey,
+    tab_key:      tabKey,
+    action_key:   actionKey,
+    result,
+    deny_reason:  denyReason,
+    ip_address:   ipAddress,
+    user_agent:   userAgent,
+    api_endpoint: apiEndpoint,
+    http_method:  httpMethod
+  });
+};
+
+module.exports = {
+  hasPermission,
+  getUserPermissionMap,
+  invalidateUserCache,
+  logPermissionCheck
+};
+```
+
+════════════════════════════════════════════════════════════════
+## PART D: API MIDDLEWARE
+════════════════════════════════════════════════════════════════
+
+File: /src/middleware/requirePermission.js
+
+```javascript
+const { hasPermission,
+        logPermissionCheck } =
+  require('../services/rbac/permissionEngine');
+
+// Usage in routes:
+// router.post('/approve',
+//   auth,
+//   requirePermission('inventory',
+//     'inv_purchase_orders',
+//     'po_approval', 'approve'),
+//   controller.approve
+// );
+
+const requirePermission = (
+  moduleKey,
+  screenKey = null,
+  tabKey = null,
+  actionKey = 'view'
+) => {
+  return async (req, res, next) => {
+    try {
+      const userId = req.user.id;
+      const orgId  = req.user.org_id;
+
+      const result = await hasPermission(
+        userId, orgId,
+        moduleKey, screenKey,
+        tabKey, actionKey
+      );
+
+      // Log the check
+      await logPermissionCheck({
+        userId,
+        orgId,
+        userName: req.user.name,
+        roleIds:  req.user.role_ids || [],
+        moduleKey, screenKey, tabKey, actionKey,
+        result: result.allowed
+          ? 'allowed' : 'denied',
+        denyReason: result.reason,
+        ipAddress:  req.ip,
+        userAgent:  req.headers['user-agent'],
+        apiEndpoint: req.originalUrl,
+        httpMethod: req.method
+      });
+
+      if (!result.allowed) {
+        return res.status(403).json({
+          error: 'Access denied',
+          reason: result.reason,
+          required: {
+            module: moduleKey,
+            screen: screenKey,
+            tab: tabKey,
+            action: actionKey
+          }
+        });
+      }
+
+      // Attach conditions to request
+      // (e.g. own_branch_only)
+      req.permissionConditions =
+        result.conditions;
+
+      next();
+    } catch (e) {
+      console.error('Permission check error:', e);
+      res.status(500).json({
+        error: 'Permission check failed'
+      });
+    }
+  };
+};
+
+module.exports = requirePermission;
+```
+
+════════════════════════════════════════════════════════════════
+## PART E: REACT HOOK (Frontend)
+════════════════════════════════════════════════════════════════
+
+File: /client/src/hooks/usePermission.js
+
+```javascript
+import { useContext, useCallback } from 'react';
+import { AuthContext } from '../context/AuthContext';
+
+// ── USAGE IN COMPONENTS ───────────────────────
+// const { can, canAny, canAll } = usePermission();
+//
+// Show/hide a button:
+// {can('inventory', 'inv_grn', 'grn_approve', 'approve')
+//   && <button>Approve GRN</button>}
+//
+// Show/hide a tab:
+// const showTab = can('finance', 'fin_reports',
+//                     'pl_statement', 'view');
+//
+// Disable a field:
+// <input disabled={!can('hr','hr_employees',
+//                        'add_employee','edit')}/>
+
+const usePermission = () => {
+  const { permissionMap } = useContext(AuthContext);
+  // permissionMap loaded on login from:
+  // GET /api/auth/permissions
+  // Returns flat map of all permissions for user
+
+  // Check single permission
+  const can = useCallback((
+    moduleKey,
+    screenKey = null,
+    tabKey = null,
+    actionKey = 'view'
+  ) => {
+    if (!permissionMap) return false;
+
+    // Most specific check first (tab level)
+    if (tabKey && screenKey) {
+      const key =
+        `${moduleKey}:${screenKey}:`
+        + `${tabKey}:${actionKey}`;
+      if (permissionMap[key] !== undefined) {
+        return permissionMap[key];
+      }
+    }
+
+    // Screen level
+    if (screenKey) {
+      const key =
+        `${moduleKey}:${screenKey}:*:${actionKey}`;
+      if (permissionMap[key] !== undefined) {
+        return permissionMap[key];
+      }
+    }
+
+    // Module level
+    const key =
+      `${moduleKey}:*:*:${actionKey}`;
+    return permissionMap[key] || false;
+  }, [permissionMap]);
+
+  // Check if user has ANY of the given permissions
+  const canAny = useCallback((permArray) => {
+    return permArray.some(p =>
+      can(p.module, p.screen, p.tab, p.action)
+    );
+  }, [can]);
+
+  // Check if user has ALL of the given permissions
+  const canAll = useCallback((permArray) => {
+    return permArray.every(p =>
+      can(p.module, p.screen, p.tab, p.action)
+    );
+  }, [can]);
+
+  // Get all allowed actions for a screen
+  // Returns: ['view', 'create', 'edit', ...]
+  const allowedActions = useCallback((
+    moduleKey, screenKey, tabKey = null
+  ) => {
+    const allActions = [
+      'view','create','edit','delete',
+      'approve','reject','export',
+      'configure','void','assign',
+      'disburse','import'
+    ];
+    return allActions.filter(action =>
+      can(moduleKey, screenKey, tabKey, action)
+    );
+  }, [can]);
+
+  // Check if user can access a module at all
+  const canAccessModule = useCallback((moduleKey) => {
+    return can(moduleKey, null, null, 'view');
+  }, [can]);
+
+  return {
+    can,
+    canAny,
+    canAll,
+    allowedActions,
+    canAccessModule,
+    permissionMap
+  };
+};
+
+export default usePermission;
+```
+
+════════════════════════════════════════════════════════════════
+## PART F: PERMISSION MATRIX DESIGNER UI
+════════════════════════════════════════════════════════════════
+
+File: /client/src/pages/admin/rbac/
+      PermissionMatrix.jsx
+
+```jsx
+import React, { useState, useEffect,
+                  useCallback, useMemo } from 'react';
+import { Save, Copy, ChevronDown,
+         ChevronRight, Search,
+         Check, X, Minus, Info,
+         Shield, AlertTriangle } from 'lucide-react';
+import axios from 'axios';
+import usePermission from '../../../hooks/usePermission';
+
+// ── LEGEND COLORS ─────────────────────────────
+const CELL_STYLES = {
+  allowed:   'bg-green-500 text-white',
+  denied:    'bg-red-100 text-red-400',
+  inherited: 'bg-blue-100 text-blue-500',
+  na:        'bg-gray-50 text-gray-300',
+};
+
+// ── PERMISSION CELL ───────────────────────────
+const PermCell = ({
+  value,   // true | false | null (inherited) | 'na'
+  inherited,
+  onChange,
+  isEditable
+}) => {
+  const getStyle = () => {
+    if (value === 'na') return CELL_STYLES.na;
+    if (inherited && value === null)
+      return CELL_STYLES.inherited;
+    if (value === true)  return CELL_STYLES.allowed;
+    if (value === false) return CELL_STYLES.denied;
+    return CELL_STYLES.na;
+  };
+
+  const getIcon = () => {
+    if (value === 'na')
+      return <Minus size={10}/>;
+    if (inherited && value === null)
+      return <Check size={10}/>;
+    if (value === true)
+      return <Check size={10}/>;
+    if (value === false)
+      return <X size={10}/>;
+    return <Minus size={10}/>;
+  };
+
+  const cycleValue = () => {
+    if (!isEditable) return;
+    // Cycle: null(inherited) → true → false → null
+    const next = value === null ? true
+               : value === true ? false
+               : null;
+    onChange(next);
+  };
+
+  return (
+    <button
+      onClick={cycleValue}
+      disabled={!isEditable}
+      className={`
+        w-7 h-7 rounded-lg
+        flex items-center justify-center
+        transition-all duration-150
+        ${getStyle()}
+        ${isEditable
+          ? 'hover:opacity-80 cursor-pointer'
+          : 'cursor-default'}
+        ${inherited && value === null
+          ? 'ring-1 ring-blue-300' : ''}
+      `}
+      title={
+        value === null ? 'Inherited' :
+        value === true ? 'Allowed (click to deny)' :
+        'Denied (click to clear)'
+      }
+    >
+      {getIcon()}
+    </button>
+  );
+};
+
+// ── MAIN MATRIX ───────────────────────────────
+const PermissionMatrix = () => {
+  const { can } = usePermission();
+  const [roles, setRoles] = useState([]);
+  const [selectedRole, setSelectedRole] =
+    useState(null);
+  const [rbacStructure, setRbacStructure] =
+    useState([]);
+  const [actions, setActions] = useState([]);
+  const [permissions, setPermissions] = useState({});
+  // { 'moduleId:screenId:tabId:actionId': bool|null }
+  const [inheritedPerms, setInheritedPerms] =
+    useState({});
+  const [expandedModules, setExpandedModules] =
+    useState(new Set());
+  const [expandedScreens, setExpandedScreens] =
+    useState(new Set());
+  const [searchTerm, setSearchTerm] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [hasChanges, setHasChanges] = useState(false);
+  const [copyFromRole, setCopyFromRole] =
+    useState('');
+
+  const isEditable = can('admin', 'admin_rbac',
+    'permission_matrix', 'edit');
+
+  // Load roles + structure
+  useEffect(() => {
+    Promise.all([
+      axios.get('/api/admin/rbac/roles'),
+      axios.get('/api/admin/rbac/structure'),
+      axios.get('/api/admin/rbac/actions'),
+    ]).then(([rolesRes, structRes, actRes]) => {
+      setRoles(rolesRes.data);
+      setRbacStructure(structRes.data);
+      setActions(actRes.data);
+    });
+  }, []);
+
+  // Load permissions for selected role
+  useEffect(() => {
+    if (!selectedRole) return;
+    axios.get(
+      `/api/admin/rbac/roles/${selectedRole.id}/permissions`
+    ).then(res => {
+      // Convert array to map
+      const permMap = {};
+      res.data.permissions.forEach(p => {
+        const key = `${p.module_id}:`
+          + `${p.screen_id || 'null'}:`
+          + `${p.tab_id || 'null'}:`
+          + `${p.action_id}`;
+        permMap[key] = p.is_allowed;
+      });
+      setPermissions(permMap);
+      setInheritedPerms(
+        res.data.inherited_permissions || {}
+      );
+      setHasChanges(false);
+    });
+  }, [selectedRole?.id]);
+
+  const toggleModule = (modId) => {
+    setExpandedModules(prev => {
+      const next = new Set(prev);
+      if (next.has(modId)) next.delete(modId);
+      else next.add(modId);
+      return next;
+    });
+  };
+
+  const toggleScreen = (scrId) => {
+    setExpandedScreens(prev => {
+      const next = new Set(prev);
+      if (next.has(scrId)) next.delete(scrId);
+      else next.add(scrId);
+      return next;
+    });
+  };
+
+  const updatePerm = (key, value) => {
+    setPermissions(prev => ({
+      ...prev, [key]: value
+    }));
+    setHasChanges(true);
+  };
+
+  // Module-level bulk toggle
+  const toggleModuleAction = (modId, actionId, value) => {
+    const updates = {};
+    rbacStructure.forEach(mod => {
+      if (mod.id !== modId) return;
+      const key = `${modId}:null:null:${actionId}`;
+      updates[key] = value;
+    });
+    setPermissions(prev => ({ ...prev, ...updates }));
+    setHasChanges(true);
+  };
+
+  const handleSave = async () => {
+    if (!selectedRole || !hasChanges) return;
+    setIsSaving(true);
+    try {
+      // Convert permMap back to array
+      const permArray = Object.entries(permissions)
+        .map(([key, isAllowed]) => {
+          const [moduleId, screenId,
+                 tabId, actionId] = key.split(':');
+          return {
+            module_id:  parseInt(moduleId),
+            screen_id:  screenId === 'null'
+                        ? null : parseInt(screenId),
+            tab_id:     tabId === 'null'
+                        ? null : parseInt(tabId),
+            action_id:  parseInt(actionId),
+            is_allowed: isAllowed
+          };
+        })
+        // Remove null entries (cleared = back to inherited)
+        .filter(p => p.is_allowed !== null);
+
+      await axios.put(
+        `/api/admin/rbac/roles/`
+        + `${selectedRole.id}/permissions`,
+        { permissions: permArray }
+      );
+      setHasChanges(false);
+      alert('Permissions saved successfully!');
+    } catch (e) {
+      alert('Save failed: ' + e.message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleCopyFrom = async () => {
+    if (!copyFromRole || !selectedRole) return;
+    if (!window.confirm(
+      'This will replace all current permissions.'
+      + ' Continue?'
+    )) return;
+    const res = await axios.get(
+      `/api/admin/rbac/roles/${copyFromRole}/permissions`
+    );
+    const permMap = {};
+    res.data.permissions.forEach(p => {
+      const key = `${p.module_id}:`
+        + `${p.screen_id || 'null'}:`
+        + `${p.tab_id || 'null'}:`
+        + `${p.action_id}`;
+      permMap[key] = p.is_allowed;
+    });
+    setPermissions(permMap);
+    setHasChanges(true);
+  };
+
+  const getPermValue = (modId, scrId, tabId, actId) => {
+    const key = `${modId}:${scrId || 'null'}:`
+              + `${tabId || 'null'}:${actId}`;
+    return permissions[key] !== undefined
+      ? permissions[key]
+      : null; // null = inherited
+  };
+
+  const isInherited = (
+    modId, scrId, tabId, actId
+  ) => {
+    const key = `${modId}:${scrId || 'null'}:`
+              + `${tabId || 'null'}:${actId}`;
+    return inheritedPerms[key] === true;
+  };
+
+  // Filter structure by search
+  const filteredStructure = useMemo(() => {
+    if (!searchTerm) return rbacStructure;
+    return rbacStructure.filter(mod =>
+      mod.module_name.toLowerCase()
+        .includes(searchTerm.toLowerCase())
+      || mod.screens?.some(scr =>
+        scr.screen_name.toLowerCase()
+          .includes(searchTerm.toLowerCase())
+        || scr.tabs?.some(tab =>
+          tab.tab_name.toLowerCase()
+            .includes(searchTerm.toLowerCase())
+        )
+      )
+    );
+  }, [rbacStructure, searchTerm]);
+
+  return (
+    <div className="flex flex-col h-full bg-white">
+
+      {/* TOP BAR */}
+      <div className="flex items-center gap-3 px-4
+                      py-3 border-b border-gray-200
+                      bg-gray-50 flex-shrink-0
+                      flex-wrap">
+        <Shield size={16}
+          className="text-blue-600 flex-shrink-0"/>
+        <h2 className="text-sm font-bold
+                       text-gray-800">
+          Permission Matrix
+        </h2>
+
+        {/* ROLE SELECTOR */}
+        <select
+          value={selectedRole?.id || ''}
+          onChange={e => {
+            const role = roles.find(
+              r => r.id === parseInt(e.target.value)
+            );
+            setSelectedRole(role || null);
+          }}
+          className="text-xs border border-gray-200
+                     rounded-lg px-3 py-1.5 outline-none
+                     focus:border-blue-400 min-w-48"
+        >
+          <option value="">Select a role...</option>
+          {roles.map(r => (
+            <option key={r.id} value={r.id}>
+              {r.role_name}
+              {r.is_system_role ? ' 🔒' : ''}
+            </option>
+          ))}
+        </select>
+
+        {selectedRole && (
+          <>
+            {/* COPY FROM */}
+            <div className="flex items-center gap-1">
+              <select
+                value={copyFromRole}
+                onChange={e =>
+                  setCopyFromRole(e.target.value)}
+                className="text-xs border border-gray-200
+                           rounded-lg px-2 py-1.5
+                           outline-none"
+              >
+                <option value="">Copy from role...</option>
+                {roles
+                  .filter(r => r.id !== selectedRole.id)
+                  .map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.role_name}
+                  </option>
+                ))}
+              </select>
+              {copyFromRole && (
+                <button
+                  onClick={handleCopyFrom}
+                  className="text-xs px-2 py-1.5
+                             bg-orange-100
+                             text-orange-700
+                             rounded-lg hover:bg-orange-200"
+                >
+                  <Copy size={11}/>
+                </button>
+              )}
+            </div>
+
+            {/* SEARCH */}
+            <div className="flex items-center gap-1.5
+                            bg-white border
+                            border-gray-200 rounded-lg
+                            px-2 py-1.5 flex-1
+                            min-w-32 max-w-48">
+              <Search size={11}
+                className="text-gray-400"/>
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={e =>
+                  setSearchTerm(e.target.value)}
+                placeholder="Filter..."
+                className="text-xs bg-transparent
+                           outline-none flex-1
+                           text-gray-700"
+              />
+            </div>
+
+            <div className="flex items-center
+                            gap-2 ml-auto">
+              {hasChanges && (
+                <span className="text-[10px]
+                                 text-amber-600
+                                 flex items-center
+                                 gap-1">
+                  <AlertTriangle size={11}/>
+                  Unsaved changes
+                </span>
+              )}
+              <button
+                onClick={handleSave}
+                disabled={!hasChanges
+                          || isSaving
+                          || !isEditable}
+                className="flex items-center gap-1.5
+                           px-3 py-1.5 text-xs
+                           bg-blue-600 text-white
+                           rounded-lg hover:bg-blue-700
+                           disabled:opacity-40
+                           transition-colors"
+              >
+                <Save size={12}/>
+                {isSaving ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {!selectedRole ? (
+        <div className="flex-1 flex items-center
+                        justify-center text-center
+                        p-12">
+          <div>
+            <Shield size={48}
+              className="text-gray-200 mx-auto mb-4"/>
+            <p className="text-sm text-gray-400">
+              Select a role above to configure
+              its permissions
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-auto">
+          <table className="w-full text-xs
+                            border-collapse">
+            <thead className="sticky top-0 z-10
+                              bg-white shadow-sm">
+              <tr>
+                <th className="text-left py-2 px-4
+                               text-gray-500
+                               font-semibold
+                               w-64 min-w-64
+                               border-b
+                               border-gray-200">
+                  Module / Screen / Tab
+                </th>
+                {actions.map(action => (
+                  <th key={action.id}
+                    className="text-center py-2 px-1
+                               text-gray-500
+                               font-semibold
+                               w-9 min-w-9
+                               border-b
+                               border-gray-200"
+                    title={action.action_name}
+                  >
+                    <div className="writing-mode-vertical
+                                    text-[10px]
+                                    truncate max-w-8">
+                      {action.action_name
+                        .split('/').trim()}
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filteredStructure.map(mod => (
+                <React.Fragment key={mod.id}>
+
+                  {/* MODULE ROW */}
+                  <tr className="bg-gray-50
+                                 hover:bg-gray-100
+                                 border-b
+                                 border-gray-200">
+                    <td className="py-2 px-3">
+                      <button
+                        onClick={() =>
+                          toggleModule(mod.id)}
+                        className="flex items-center
+                                   gap-2 font-bold
+                                   text-gray-700
+                                   w-full text-left"
+                      >
+                        {expandedModules.has(mod.id)
+                          ? <ChevronDown size={13}/>
+                          : <ChevronRight size={13}/>
+                        }
+                        <span className="text-base">
+                          {mod.icon}
+                        </span>
+                        {mod.module_name}
+                        <span className="text-[9px]
+                                         text-gray-400
+                                         font-normal ml-1">
+                          ({mod.screens?.length || 0}
+                          screens)
+                        </span>
+                      </button>
+                    </td>
+                    {actions.map(action => (
+                      <td key={action.id}
+                        className="text-center py-1.5
+                                   px-1">
+                        <PermCell
+                          value={getPermValue(
+                            mod.id, null, null,
+                            action.id
+                          )}
+                          inherited={isInherited(
+                            mod.id, null, null,
+                            action.id
+                          )}
+                          isEditable={isEditable}
+                          onChange={v => updatePerm(
+                            `${mod.id}:null:null:`
+                            + `${action.id}`, v
+                          )}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+
+                  {/* SCREENS */}
+                  {expandedModules.has(mod.id) &&
+                    mod.screens?.map(scr => (
+                    <React.Fragment key={scr.id}>
+
+                      {/* SCREEN ROW */}
+                      <tr className="bg-white
+                                     hover:bg-blue-50
+                                     border-b
+                                     border-gray-100">
+                        <td className="py-1.5 px-3
+                                       pl-8">
+                          <button
+                            onClick={() =>
+                              toggleScreen(scr.id)}
+                            className="flex items-center
+                                       gap-1.5 text-gray-600
+                                       w-full text-left"
+                          >
+                            {expandedScreens.has(scr.id)
+                              ?
