@@ -22,7 +22,7 @@ import PortalUsersPanel from "@/components/inventory/PortalUsersPanel";
 import GrnQrScanner from "@/components/inventory/GrnQrScanner";
 import AiSettingsPanel from "@/components/inventory/AiSettingsPanel";
 import AiInsightsPanel from "@/components/inventory/AiInsightsPanel";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 import { saveAs } from "file-saver";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -5040,18 +5040,18 @@ function getPlainValue(col: ReportColumn, row: any): string | number {
   return v;
 }
 
-function exportToExcel(columns: ReportColumn[], rows: any[], title: string) {
+async function exportToExcel(columns: ReportColumn[], rows: any[], title: string) {
   const headers = columns.map(c => c.label);
   const data = rows.map(row => columns.map(c => getPlainValue(c, row)));
-  const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
-  const colWidths = columns.map((c, i) => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(title.substring(0, 31));
+  ws.addRow(headers);
+  data.forEach(row => ws.addRow(row));
+  ws.columns = columns.map((c, i) => {
     const maxLen = Math.max(c.label.length, ...data.map(r => String(r[i] ?? "").length));
-    return { wch: Math.min(maxLen + 2, 40) };
+    return { width: Math.min(maxLen + 2, 40) };
   });
-  ws["!cols"] = colWidths;
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, title.substring(0, 31));
-  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const buf = await wb.xlsx.writeBuffer();
   saveAs(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${title.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
@@ -11009,7 +11009,7 @@ function ReportsTab() {
     }
   })();
 
-  const handleExcelExport = () => { if (rows.length > 0 && rptMeta) exportToExcel(currentColumns, rows, rptMeta.label); };
+  const handleExcelExport = async () => { if (rows.length > 0 && rptMeta) await exportToExcel(currentColumns, rows, rptMeta.label); };
   const handlePDFExport = () => { if (rows.length > 0 && rptMeta) exportToPDF(currentColumns, rows, rptMeta.label, summary); };
 
   return (
