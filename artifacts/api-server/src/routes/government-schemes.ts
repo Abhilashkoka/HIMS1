@@ -42,7 +42,7 @@ router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
-    await db.execute(sql.raw(`ALTER TABLE government_schemes DROP CONSTRAINT IF EXISTS government_schemes_scheme_type_check`));
+    await db.execute(sql`ALTER TABLE government_schemes DROP CONSTRAINT IF EXISTS government_schemes_scheme_type_check`);
     const columnsToAdd = [
       { name: 'description', type: 'TEXT' },
       { name: 'api_status', type: "VARCHAR(20) DEFAULT 'disconnected'" },
@@ -58,7 +58,7 @@ router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async
       { name: 'state', type: 'VARCHAR(50)' },
     ];
     for (const col of columnsToAdd) {
-      await db.execute(sql.raw(`ALTER TABLE government_schemes ADD COLUMN IF NOT EXISTS ${col.name} ${col.type}`));
+      await db.execute(sql`ALTER TABLE government_schemes ADD COLUMN IF NOT EXISTS ${sql.raw(col.name)} ${sql.raw(col.type)}`);
     }
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS pmjay_transactions (
