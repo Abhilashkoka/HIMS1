@@ -1112,27 +1112,31 @@ router.get("/blood-bank/donations", requireAuth, async (req: Request, res: Respo
     const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
     const offset = (pageNum - 1) * pageSize;
 
-    let conditions = "WHERE 1=1";
-    if (status && status !== "all") conditions += " AND dn.status = '" + String(status).replace(/'/g, "''") + "'";
-    if (date_from) conditions += " AND dn.donation_date >= '" + String(date_from).replace(/'/g, "''") + "'";
-    if (date_to) conditions += " AND dn.donation_date <= '" + String(date_to).replace(/'/g, "''") + "T23:59:59'";
-    if (donor_id) conditions += " AND dn.donor_id = " + parseInt(donor_id as string);
-    if (camp_id) conditions += " AND dn.camp_id = " + parseInt(camp_id as string);
+    const conditions: SQL[] = [];
+    if (status && status !== "all") conditions.push(sql`dn.status = ${String(status)}`);
+    if (date_from) conditions.push(sql`dn.donation_date >= ${String(date_from)}`);
+    if (date_to) conditions.push(sql`dn.donation_date <= ${String(date_to) + "T23:59:59"}`);
+    if (donor_id) { const id = parseInt(donor_id as string); if (!isNaN(id)) conditions.push(sql`dn.donor_id = ${id}`); }
+    if (camp_id) { const id = parseInt(camp_id as string); if (!isNaN(id)) conditions.push(sql`dn.camp_id = ${id}`); }
 
-    const countResult = await db.execute(sql.raw(
-      "SELECT COUNT(*) AS total FROM bb_donations dn " + conditions
-    ));
+    const whereClause = conditions.length > 0
+      ? sql`WHERE ${sql.join(conditions, sql` AND `)}`
+      : sql``;
+
+    const countResult = await db.execute(sql`
+      SELECT COUNT(*) AS total FROM bb_donations dn ${whereClause}
+    `);
     const total = parseInt((countResult.rows[0] as any).total);
 
-    const result = await db.execute(sql.raw(
-      "SELECT dn.*, d.donor_id AS donor_code, d.first_name, d.last_name, " +
-      "bg.full_label AS blood_group_label, c.camp_name " +
-      "FROM bb_donations dn " +
-      "JOIN bb_donors d ON d.id = dn.donor_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " +
-      "LEFT JOIN bb_donation_camps c ON c.id = dn.camp_id " +
-      conditions + " ORDER BY dn.donation_date DESC LIMIT " + pageSize + " OFFSET " + offset
-    ));
+    const result = await db.execute(sql`
+      SELECT dn.*, d.donor_id AS donor_code, d.first_name, d.last_name,
+      bg.full_label AS blood_group_label, c.camp_name
+      FROM bb_donations dn
+      JOIN bb_donors d ON d.id = dn.donor_id
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      LEFT JOIN bb_donation_camps c ON c.id = dn.camp_id
+      ${whereClause} ORDER BY dn.donation_date DESC LIMIT ${pageSize} OFFSET ${offset}
+    `);
 
     res.json({ donations: result.rows, total, page: pageNum, pageSize });
   } catch (err: any) {
