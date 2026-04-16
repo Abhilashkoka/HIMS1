@@ -1366,13 +1366,13 @@ router.post("/radiology/slots/generate", requireAuth, async (req: Request, res: 
 router.get("/radiology/slots", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { modality_id, date, pool, status } = req.query;
-    const conditions: string[] = ["1=1"];
-    if (modality_id) conditions.push(`s.modality_id = ${parseInt(modality_id as string)}`);
-    if (date) conditions.push(`s.slot_date = '${date}'`);
-    if (pool && pool !== "all") conditions.push(`s.slot_pool = '${pool}'`);
-    if (status && status !== "all") conditions.push(`s.status = '${status}'`);
-    const where = conditions.join(" AND ");
-    const result = await db.execute(sql.raw(`
+    const conditions: SQL[] = [];
+    if (modality_id) conditions.push(sql`s.modality_id = ${parseInt(modality_id as string)}`);
+    if (date) conditions.push(sql`s.slot_date = ${date as string}`);
+    if (pool && pool !== "all") conditions.push(sql`s.slot_pool = ${pool as string}`);
+    if (status && status !== "all") conditions.push(sql`s.status = ${status as string}`);
+    const where = conditions.length > 0 ? sql.join(conditions, sql` AND `) : sql`1=1`;
+    const result = await db.execute(sql`
       SELECT s.*, m.modality_name as modality_name,
              p.first_name as patient_first, p.last_name as patient_last, p.mrn as patient_mrn
       FROM radiology_slots s
@@ -1380,7 +1380,7 @@ router.get("/radiology/slots", requireAuth, async (req: Request, res: Response):
       LEFT JOIN patients p ON p.id = s.patient_id
       WHERE ${where}
       ORDER BY s.slot_start_time ASC
-    `));
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
