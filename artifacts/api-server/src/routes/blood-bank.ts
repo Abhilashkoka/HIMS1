@@ -2205,21 +2205,29 @@ router.post("/blood-bank/stock/add-to-inventory", requireAuth, async (req: Reque
 router.get("/blood-bank/stock", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, blood_group_id, component_id } = req.query;
-    let conditions = "WHERE 1=1";
-    if (status && status !== "all") conditions += " AND s.stock_status = '" + String(status).replace(/'/g, "''") + "'";
-    if (blood_group_id) conditions += " AND s.blood_group_id = " + parseInt(blood_group_id as string);
-    if (component_id) conditions += " AND s.component_id = " + parseInt(component_id as string);
 
-    const result = await db.execute(sql.raw(
-      "SELECT s.*, b.bag_number, bc.component_name, bc.component_code, bg.full_label AS blood_group_label, " +
-      "se.equipment_name AS storage_name " +
-      "FROM bb_blood_stock s " +
-      "JOIN bb_blood_bags b ON b.id = s.bag_id " +
-      "LEFT JOIN blood_components bc ON bc.id = s.component_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = s.blood_group_id " +
-      "LEFT JOIN bb_storage_equipment se ON se.id = s.storage_location_id " +
-      conditions + " ORDER BY s.expiry_date ASC LIMIT 100"
-    ));
+    const conditions: SQL[] = [sql`1=1`];
+    if (status && status !== "all") conditions.push(sql`s.stock_status = ${String(status)}`);
+    if (blood_group_id) {
+      const bgId = parseInt(blood_group_id as string);
+      if (!isNaN(bgId)) conditions.push(sql`s.blood_group_id = ${bgId}`);
+    }
+    if (component_id) {
+      const cId = parseInt(component_id as string);
+      if (!isNaN(cId)) conditions.push(sql`s.component_id = ${cId}`);
+    }
+
+    const result = await db.execute(sql`
+      SELECT s.*, b.bag_number, bc.component_name, bc.component_code, bg.full_label AS blood_group_label,
+      se.equipment_name AS storage_name
+      FROM bb_blood_stock s
+      JOIN bb_blood_bags b ON b.id = s.bag_id
+      LEFT JOIN blood_components bc ON bc.id = s.component_id
+      LEFT JOIN blood_groups bg ON bg.id = s.blood_group_id
+      LEFT JOIN bb_storage_equipment se ON se.id = s.storage_location_id
+      WHERE ${sql.join(conditions, sql` AND `)}
+      ORDER BY s.expiry_date ASC LIMIT 100
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
