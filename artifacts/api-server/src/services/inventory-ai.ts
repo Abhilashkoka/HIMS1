@@ -199,12 +199,22 @@ async function callAiService(
     const latency = Date.now() - startTime;
     if (resp.ok) {
       const data = (await resp.json()) as any;
-      const content = data.result?.content || data.result || "";
-      let parsed = null;
-      if (jsonMode) {
-        parsed = extractJson(content);
+      const rawResult = data.result;
+      let content: string;
+      let parsed: any = null;
+      if (rawResult && typeof rawResult === "object") {
+        if (typeof rawResult.content === "string") {
+          content = rawResult.content;
+          if (jsonMode) parsed = extractJson(content);
+        } else {
+          parsed = jsonMode ? rawResult : null;
+          content = JSON.stringify(rawResult);
+        }
+      } else {
+        content = rawResult == null ? "" : String(rawResult);
+        if (jsonMode && content) parsed = extractJson(content);
       }
-      return { content: String(content), parsed, latency_ms: latency };
+      return { content, parsed, latency_ms: latency };
     }
     console.log("[callAiService] Non-OK response:", resp.status);
     return { content: "", parsed: null, latency_ms: Date.now() - startTime };
