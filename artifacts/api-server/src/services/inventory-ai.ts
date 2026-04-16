@@ -190,8 +190,9 @@ async function callAiService(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           module: "inventory",
-          task: "inventory_ai",
+          task: "custom",
           custom_prompt: `${systemPrompt}\n\n${userPrompt}`,
+          temperature,
         }),
       },
       DEFAULT_TIMEOUT_MS
