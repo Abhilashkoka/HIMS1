@@ -4,6 +4,6 @@ opencv-python-headless==4.10.0.84
 numpy==2.2.1
 pytesseract==0.3.13
 scikit-image==0.24.0
-Pillow==11.1.0
-python-multipart==0.0.20
+Pillow==12.2.0
+python-multipart==0.0.22
 pydantic==2.10.4
