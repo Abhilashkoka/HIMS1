@@ -2081,17 +2081,19 @@ router.post("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Res
 router.get("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { bag_id, patient_mrn } = req.query;
-    let conditions = "WHERE 1=1";
-    if (bag_id) conditions += " AND cm.bag_id = " + parseInt(bag_id as string);
-    if (patient_mrn) conditions += " AND cm.patient_mrn = '" + String(patient_mrn).replace(/'/g, "''") + "'";
+    const bagIdNum = bag_id ? parseInt(bag_id as string) : null;
+    const patientMrn = patient_mrn ? String(patient_mrn) : null;
 
-    const result = await db.execute(sql.raw(
-      "SELECT cm.*, b.bag_number, bg.full_label AS patient_blood_group_label " +
-      "FROM bb_crossmatch cm " +
-      "JOIN bb_blood_bags b ON b.id = cm.bag_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = cm.patient_blood_group_id " +
-      conditions + " ORDER BY cm.crossmatch_date DESC LIMIT 50"
-    ));
+    const result = await db.execute(sql`
+      SELECT cm.*, b.bag_number, bg.full_label AS patient_blood_group_label
+      FROM bb_crossmatch cm
+      JOIN bb_blood_bags b ON b.id = cm.bag_id
+      LEFT JOIN blood_groups bg ON bg.id = cm.patient_blood_group_id
+      WHERE 1=1
+      ${bagIdNum !== null && !isNaN(bagIdNum) ? sql`AND cm.bag_id = ${bagIdNum}` : sql``}
+      ${patientMrn !== null ? sql`AND cm.patient_mrn = ${patientMrn}` : sql``}
+      ORDER BY cm.crossmatch_date DESC LIMIT 50
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2446,16 +2448,17 @@ router.post("/blood-bank/requisitions", requireAuth, async (req: Request, res: R
 router.get("/blood-bank/requisitions", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
-    let conditions = "WHERE 1=1";
-    if (status && status !== "all") conditions += " AND r.requisition_status = '" + String(status).replace(/'/g, "''") + "'";
+    const statusFilter = (status && status !== "all")
+      ? sql` AND r.requisition_status = ${String(status)}`
+      : sql``;
 
-    const result = await db.execute(sql.raw(
-      "SELECT r.*, bg.full_label AS patient_blood_group_label, bc.component_name " +
-      "FROM bb_requisitions r " +
-      "LEFT JOIN blood_groups bg ON bg.id = r.patient_blood_group_id " +
-      "LEFT JOIN blood_components bc ON bc.id = r.component_id " +
-      conditions + " ORDER BY r.created_at DESC LIMIT 50"
-    ));
+    const result = await db.execute(sql`
+      SELECT r.*, bg.full_label AS patient_blood_group_label, bc.component_name
+      FROM bb_requisitions r
+      LEFT JOIN blood_groups bg ON bg.id = r.patient_blood_group_id
+      LEFT JOIN blood_components bc ON bc.id = r.component_id
+      WHERE 1=1 ${statusFilter} ORDER BY r.created_at DESC LIMIT 50
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2576,17 +2579,30 @@ router.post("/blood-bank/issue", requireAuth, async (req: Request, res: Response
 router.get("/blood-bank/issues", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { requisition_id } = req.query;
-    let conditions = "WHERE 1=1";
-    if (requisition_id) conditions += " AND i.requisition_id = " + parseInt(requisition_id as string);
 
-    const result = await db.execute(sql.raw(
-      "SELECT i.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name " +
-      "FROM bb_blood_issues i " +
-      "JOIN bb_blood_bags b ON b.id = i.bag_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
-      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
-      conditions + " ORDER BY i.issue_date DESC LIMIT 50"
-    ));
+    let result;
+    if (requisition_id) {
+      const reqId = parseInt(requisition_id as string);
+      if (isNaN(reqId)) { res.status(400).json({ error: "Invalid requisition_id" }); return; }
+      result = await db.execute(sql`
+        SELECT i.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name
+        FROM bb_blood_issues i
+        JOIN bb_blood_bags b ON b.id = i.bag_id
+        LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+        LEFT JOIN blood_components bc ON bc.id = b.component_id
+        WHERE i.requisition_id = ${reqId}
+        ORDER BY i.issue_date DESC LIMIT 50
+      `);
+    } else {
+      result = await db.execute(sql`
+        SELECT i.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name
+        FROM bb_blood_issues i
+        JOIN bb_blood_bags b ON b.id = i.bag_id
+        LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+        LEFT JOIN blood_components bc ON bc.id = b.component_id
+        ORDER BY i.issue_date DESC LIMIT 50
+      `);
+    }
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2676,19 +2692,18 @@ router.post("/blood-bank/transfusions", requireAuth, async (req: Request, res: R
 router.get("/blood-bank/transfusions", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { patient_mrn } = req.query;
-    let conditions = "WHERE 1=1";
-    if (patient_mrn) conditions += " AND t.patient_mrn = '" + String(patient_mrn).replace(/'/g, "''") + "'";
 
-    const result = await db.execute(sql.raw(
-      "SELECT t.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name, " +
-      "i.issue_number " +
-      "FROM bb_transfusions t " +
-      "JOIN bb_blood_bags b ON b.id = t.bag_id " +
-      "JOIN bb_blood_issues i ON i.id = t.issue_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
-      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
-      conditions + " ORDER BY t.created_at DESC LIMIT 50"
-    ));
+    const result = await db.execute(sql`
+      SELECT t.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name,
+             i.issue_number
+      FROM bb_transfusions t
+      JOIN bb_blood_bags b ON b.id = t.bag_id
+      JOIN bb_blood_issues i ON i.id = t.issue_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      ${patient_mrn ? sql`WHERE t.patient_mrn = ${String(patient_mrn)}` : sql``}
+      ORDER BY t.created_at DESC LIMIT 50
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
