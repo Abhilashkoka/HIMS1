@@ -73,7 +73,16 @@ export default function AiInsightsPanel({ onOpenSettings }: { onOpenSettings?: (
       });
       if (res.ok) {
         const data = await res.json();
-        setNlResult(data.parsed || data);
+        const parsed = data.parsed;
+        if (parsed && (parsed.results || parsed.sql || parsed.description || parsed.error)) {
+          setNlResult(parsed);
+        } else if (parsed?.raw_content) {
+          setNlResult({ error: parsed.error || "Could not generate SQL", raw_content: parsed.raw_content });
+        } else if (data.content) {
+          setNlResult({ error: "Could not parse AI response", raw_content: data.content });
+        } else {
+          setNlResult({ error: "No results returned from AI" });
+        }
       } else {
         const err = await res.json();
         setNlResult({ error: err.error || "AI query failed" });
@@ -233,7 +242,15 @@ export default function AiInsightsPanel({ onOpenSettings }: { onOpenSettings?: (
               {nlResult && (
                 <div className="rounded-lg border bg-gray-50 p-3">
                   {nlResult.error ? (
-                    <p className="text-sm text-red-600">{nlResult.error}</p>
+                    <div>
+                      <p className="text-sm text-red-600">{nlResult.error}</p>
+                      {nlResult.raw_content && (
+                        <details className="mt-2">
+                          <summary className="text-[10px] text-muted-foreground cursor-pointer">View AI Response</summary>
+                          <pre className="text-[10px] bg-gray-100 rounded p-2 mt-1 whitespace-pre-wrap break-words">{nlResult.raw_content}</pre>
+                        </details>
+                      )}
+                    </div>
                   ) : (
                     <>
                       {nlResult.description && (

@@ -145,6 +145,36 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: nu
   }
 }
 
+function extractJson(text: string): any | null {
+  const str = String(text).trim();
+
+  const fenceMatch = str.match(/```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/);
+  if (fenceMatch && fenceMatch[1]) {
+    try {
+      return JSON.parse(fenceMatch[1].trim());
+    } catch {
+      console.log("[callAiService] Failed to parse JSON from code fence:", fenceMatch[1].substring(0, 200));
+    }
+  }
+
+  try {
+    return JSON.parse(str);
+  } catch {}
+
+  const braceStart = str.indexOf("{");
+  const braceEnd = str.lastIndexOf("}");
+  if (braceStart !== -1 && braceEnd > braceStart) {
+    try {
+      return JSON.parse(str.substring(braceStart, braceEnd + 1));
+    } catch {
+      console.log("[callAiService] Failed to parse extracted JSON object:", str.substring(braceStart, Math.min(braceStart + 200, braceEnd + 1)));
+    }
+  }
+
+  console.log("[callAiService] Could not extract JSON from AI response:", str.substring(0, 300));
+  return null;
+}
+
 async function callAiService(
   systemPrompt: string,
   userPrompt: string,
@@ -172,17 +202,14 @@ async function callAiService(
       const content = data.result?.content || data.result || "";
       let parsed = null;
       if (jsonMode) {
-        try {
-          const match = String(content).match(/```json\n?([\s\S]*?)\n?```/) || [null, content];
-          parsed = JSON.parse(match[1] || content);
-        } catch {
-          parsed = null;
-        }
+        parsed = extractJson(content);
       }
       return { content: String(content), parsed, latency_ms: latency };
     }
+    console.log("[callAiService] Non-OK response:", resp.status);
     return { content: "", parsed: null, latency_ms: Date.now() - startTime };
   } catch (e: any) {
+    console.log("[callAiService] Error:", e.message);
     return { content: "", parsed: null, latency_ms: Date.now() - startTime };
   }
 }
@@ -368,6 +395,29 @@ Respond in JSON:
         parsed: { ...result.parsed, results: [], error: `Query error: ${dbErr.message}` },
       };
     }
+  }
+
+  if (!result.parsed) {
+    return {
+      ...result,
+      parsed: {
+        is_valid: false,
+        error: "Could not parse AI response",
+        raw_content: result.content || null,
+      },
+    };
+  }
+
+  if (!result.parsed.is_valid || !result.parsed.sql) {
+    return {
+      ...result,
+      parsed: {
+        ...result.parsed,
+        is_valid: false,
+        error: result.parsed.error || "AI could not generate a valid query",
+        raw_content: result.parsed.raw_content || result.content || null,
+      },
+    };
   }
 
   return result;
