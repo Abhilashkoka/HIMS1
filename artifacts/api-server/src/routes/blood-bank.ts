@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
 
 const router = Router();
@@ -458,33 +458,44 @@ router.get("/blood-bank/donors", requireAuth, async (req: Request, res: Response
     const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
     const offset = (pageNum - 1) * pageSize;
 
-    let conditions = "WHERE 1=1";
+    const whereClauses: SQL[] = [];
     if (search) {
-      conditions += " AND (d.first_name ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.last_name ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.donor_id ILIKE '%" + String(search).replace(/'/g, "''") + "%' OR d.phone ILIKE '%" + String(search).replace(/'/g, "''") + "%')";
+      const term = `%${String(search)}%`;
+      whereClauses.push(sql`(d.first_name ILIKE ${term} OR d.last_name ILIKE ${term} OR d.donor_id ILIKE ${term} OR d.phone ILIKE ${term})`);
     }
     if (donor_type && donor_type !== "all") {
-      conditions += " AND d.donor_type = '" + String(donor_type).replace(/'/g, "''") + "'";
+      whereClauses.push(sql`d.donor_type = ${String(donor_type)}`);
     }
     if (donor_category && donor_category !== "all") {
-      conditions += " AND d.donor_category = '" + String(donor_category).replace(/'/g, "''") + "'";
+      whereClauses.push(sql`d.donor_category = ${String(donor_category)}`);
     }
     if (blood_group_id && blood_group_id !== "all") {
-      conditions += " AND d.blood_group_id = " + parseInt(blood_group_id as string);
+      const bgId = parseInt(blood_group_id as string);
+      if (!isNaN(bgId)) whereClauses.push(sql`d.blood_group_id = ${bgId}`);
     }
-    if (status === "active") conditions += " AND d.is_active = true";
-    if (status === "inactive") conditions += " AND d.is_active = false";
+    if (status === "active") whereClauses.push(sql`d.is_active = true`);
+    if (status === "inactive") whereClauses.push(sql`d.is_active = false`);
     if (status === "deferred") {
-      conditions += " AND EXISTS (SELECT 1 FROM bb_donor_deferrals dd WHERE dd.donor_id = d.id AND dd.is_active = true)";
+      whereClauses.push(sql`EXISTS (SELECT 1 FROM bb_donor_deferrals dd WHERE dd.donor_id = d.id AND dd.is_active = true)`);
     }
 
-    const countResult = await db.execute(sql.raw(
-      "SELECT COUNT(*) AS total FROM bb_donors d " + conditions
-    ));
+    const whereSQL = whereClauses.length > 0
+      ? sql`WHERE ${sql.join(whereClauses, sql` AND `)}`
+      : sql``;
+
+    const countResult = await db.execute(sql`
+      SELECT COUNT(*) AS total FROM bb_donors d ${whereSQL}
+    `);
     const total = parseInt((countResult.rows[0] as any).total);
 
-    const result = await db.execute(sql.raw(
-      "SELECT d.*, bg.full_label AS blood_group_label FROM bb_donors d LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " + conditions + " ORDER BY d.created_at DESC LIMIT " + pageSize + " OFFSET " + offset
-    ));
+    const result = await db.execute(sql`
+      SELECT d.*, bg.full_label AS blood_group_label
+      FROM bb_donors d
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      ${whereSQL}
+      ORDER BY d.created_at DESC
+      LIMIT ${pageSize} OFFSET ${offset}
+    `);
 
     res.json({ donors: result.rows, total, page: pageNum, pageSize });
   } catch (err: any) {
