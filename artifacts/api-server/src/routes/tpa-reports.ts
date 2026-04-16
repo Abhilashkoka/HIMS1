@@ -34,33 +34,33 @@ function parseFilters(query: any): ParsedFilters {
 
 function claimWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any) {
   let w = baseWhere;
-  if (f.dateFrom) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} >= ${f.dateFrom}::date`;
-  if (f.dateTo) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} <= ${f.dateTo}::date`;
-  if (f.tpaId) w = sql`${w} AND ${sql.raw(alias + ".tpa_id")} = ${f.tpaId}`;
-  if (f.scheme) w = sql`${w} AND ${sql.raw(alias + ".submission_type")} = ${f.scheme}`;
-  if (f.branch) w = sql`${w} AND ${sql.raw(alias + ".claim_number")} LIKE ${`%/${f.branch}/%`}`;
+  if (f.dateFrom) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} >= ${f.dateFrom}::date`;
+  if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
+  if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
+  if (f.scheme) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("submission_type")} = ${f.scheme}`;
+  if (f.branch) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("claim_number")} LIKE ${`%/${f.branch}/%`}`;
   return w;
 }
 
 function preauthWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any) {
   let w = baseWhere;
-  if (f.dateFrom) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} >= ${f.dateFrom}::date`;
-  if (f.dateTo) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} <= ${f.dateTo}::date`;
-  if (f.tpaId) w = sql`${w} AND ${sql.raw(alias + ".tpa_id")} = ${f.tpaId}`;
-  if (f.branch) w = sql`${w} AND ${sql.raw(alias + ".preauth_number")} LIKE ${`%/${f.branch}/%`}`;
+  if (f.dateFrom) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} >= ${f.dateFrom}::date`;
+  if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
+  if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
+  if (f.branch) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("preauth_number")} LIKE ${`%/${f.branch}/%`}`;
   return w;
 }
 
 function billWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any, opts?: { preauthAlias?: string; claimAlias?: string }) {
   let w = baseWhere;
-  if (f.dateFrom) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} >= ${f.dateFrom}::date`;
-  if (f.dateTo) w = sql`${w} AND ${sql.raw(alias + "." + dateCol)} <= ${f.dateTo}::date`;
-  if (f.tpaId) w = sql`${w} AND ${sql.raw(alias + ".tpa_id")} = ${f.tpaId}`;
+  if (f.dateFrom) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} >= ${f.dateFrom}::date`;
+  if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
+  if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
   if (f.branch && opts?.preauthAlias) {
-    w = sql`${w} AND EXISTS (SELECT 1 FROM preauth_requests _bpr WHERE _bpr.id = ${sql.raw(alias + ".preauth_id")} AND _bpr.preauth_number LIKE ${`%/${f.branch}/%`})`;
+    w = sql`${w} AND EXISTS (SELECT 1 FROM preauth_requests _bpr WHERE _bpr.id = ${sql.identifier(alias)}.${sql.identifier("preauth_id")} AND _bpr.preauth_number LIKE ${`%/${f.branch}/%`})`;
   }
   if (f.scheme && opts?.claimAlias) {
-    w = sql`${w} AND EXISTS (SELECT 1 FROM claim_submissions _bcs WHERE _bcs.admission_id = ${sql.raw(alias + ".admission_id")} AND _bcs.submission_type = ${f.scheme})`;
+    w = sql`${w} AND EXISTS (SELECT 1 FROM claim_submissions _bcs WHERE _bcs.admission_id = ${sql.identifier(alias)}.${sql.identifier("admission_id")} AND _bcs.submission_type = ${f.scheme})`;
   }
   return w;
 }
