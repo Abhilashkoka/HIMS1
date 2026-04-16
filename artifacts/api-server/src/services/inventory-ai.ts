@@ -352,18 +352,29 @@ Respond in JSON:
 export async function processNlQuery(question: string): Promise<any> {
   const schemaContext = `Database tables for hospital inventory (PostgreSQL):
 inv_items(id, item_code, name, generic_name, category_id, unit_of_measure, reorder_level, max_level, min_level, unit_cost, mrp, is_active, item_type)
-inv_stock_balance(id, item_id, branch_id, current_qty, reserved_qty)
+inv_categories(id, name, parent_id)
+inv_stock_balance(id, item_id, branch_id, batch_no, expiry_date, current_qty, unit_cost, wac_value, last_updated)
+inv_stock_ledger(id, item_id, branch_id, txn_type, qty, balance_after, ref_type, ref_id, txn_date)
 inv_purchase_orders(id, po_number, vendor_id, po_date, total_amount, status, branch_id)
 inv_po_items(id, purchase_order_id, item_id, quantity, unit_price, total_price)
 inv_vendors(id, name, contact_person, phone, email, is_active)
 inv_indents(id, indent_number, branch_id, requested_by, request_date, status, priority)
+inv_indent_items(id, indent_id, item_id, requested_qty, approved_qty)
 inv_grn(id, grn_number, purchase_order_id, grn_date, status)
+inv_grn_items(id, grn_id, item_id, batch_no, expiry_date, received_qty, accepted_qty, unit_cost)
+
+IMPORTANT NOTES:
+- There is NO "reserved_qty" column. Use current_qty in inv_stock_balance.
+- Expiry dates live on inv_stock_balance.expiry_date (per batch). For "expiring in N days" filter: expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL 'N days' AND current_qty > 0.
+- For low stock: JOIN inv_items i with aggregated SUM(current_qty) from inv_stock_balance grouped by item_id, then compare to i.reorder_level.
+- Use only the columns and tables listed above. Do NOT invent columns.
 
 RULES:
 1. Only SELECT statements allowed
-2. Never DROP, DELETE, UPDATE, INSERT, TRUNCATE
+2. Never DROP, DELETE, UPDATE, INSERT, TRUNCATE, ALTER
 3. Limit results to 100 rows unless specific count asked
-4. Use proper JOIN syntax`;
+4. Use proper JOIN syntax
+5. Always alias tables for clarity`;
 
   const prompt = `${schemaContext}
 
