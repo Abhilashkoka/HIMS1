@@ -1413,28 +1413,38 @@ router.get("/blood-bank/bags", requireAuth, async (req: Request, res: Response):
     const pageSize = Math.min(100, Math.max(1, parseInt(lim as string) || 20));
     const offset = (pageNum - 1) * pageSize;
 
-    let conditions = "WHERE 1=1";
-    if (status && status !== "all") conditions += " AND b.processing_status = '" + String(status).replace(/'/g, "''") + "'";
-    if (blood_group_id && blood_group_id !== "all") conditions += " AND b.blood_group_id = " + parseInt(blood_group_id as string);
-    if (component_id && component_id !== "all") conditions += " AND b.component_id = " + parseInt(component_id as string);
-    if (tti_status && tti_status !== "all") conditions += " AND b.tti_status = '" + String(tti_status).replace(/'/g, "''") + "'";
+    const whereParts: SQL[] = [sql`1=1`];
+    if (status && status !== "all") whereParts.push(sql`b.processing_status = ${String(status)}`);
+    if (blood_group_id && blood_group_id !== "all") {
+      const bgId = parseInt(blood_group_id as string);
+      if (!isNaN(bgId)) whereParts.push(sql`b.blood_group_id = ${bgId}`);
+    }
+    if (component_id && component_id !== "all") {
+      const cId = parseInt(component_id as string);
+      if (!isNaN(cId)) whereParts.push(sql`b.component_id = ${cId}`);
+    }
+    if (tti_status && tti_status !== "all") whereParts.push(sql`b.tti_status = ${String(tti_status)}`);
 
-    const countResult = await db.execute(sql.raw(
-      "SELECT COUNT(*) AS total FROM bb_blood_bags b " + conditions
-    ));
+    const whereClause = sql.join(whereParts, sql` AND `);
+
+    const countResult = await db.execute(sql`
+      SELECT COUNT(*) AS total FROM bb_blood_bags b WHERE ${whereClause}
+    `);
     const total = parseInt((countResult.rows[0] as any).total);
 
-    const result = await db.execute(sql.raw(
-      "SELECT b.*, bc.component_name, bc.component_code AS component_code, " +
-      "bg.full_label AS blood_group_label, dn.donation_number, " +
-      "d.first_name AS donor_first_name, d.last_name AS donor_last_name " +
-      "FROM bb_blood_bags b " +
-      "LEFT JOIN blood_components bc ON bc.id = b.component_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id " +
-      "LEFT JOIN bb_donations dn ON dn.id = b.donation_id " +
-      "LEFT JOIN bb_donors d ON d.id = dn.donor_id " +
-      conditions + " ORDER BY b.created_at DESC LIMIT " + pageSize + " OFFSET " + offset
-    ));
+    const result = await db.execute(sql`
+      SELECT b.*, bc.component_name, bc.component_code AS component_code,
+        bg.full_label AS blood_group_label, dn.donation_number,
+        d.first_name AS donor_first_name, d.last_name AS donor_last_name
+      FROM bb_blood_bags b
+      LEFT JOIN blood_components bc ON bc.id = b.component_id
+      LEFT JOIN blood_groups bg ON bg.id = b.blood_group_id
+      LEFT JOIN bb_donations dn ON dn.id = b.donation_id
+      LEFT JOIN bb_donors d ON d.id = dn.donor_id
+      WHERE ${whereClause}
+      ORDER BY b.created_at DESC
+      LIMIT ${pageSize} OFFSET ${offset}
+    `);
 
     res.json({ bags: result.rows, total, page: pageNum, pageSize });
   } catch (err: any) {
@@ -1678,18 +1688,18 @@ router.put("/blood-bank/component-separation/:id/complete", requireAuth, async (
 router.get("/blood-bank/component-separation", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
-    let query = "SELECT cs.*, dn.donation_number, b.bag_number AS source_bag_number, " +
-      "d.first_name, d.last_name, d.donor_id AS donor_code " +
-      "FROM bb_component_separation cs " +
-      "JOIN bb_donations dn ON dn.id = cs.donation_id " +
-      "JOIN bb_blood_bags b ON b.id = cs.source_bag_id " +
-      "JOIN bb_donors d ON d.id = dn.donor_id";
-    if (status && status !== "all") {
-      query += " WHERE cs.separation_status = '" + String(status).replace(/'/g, "''") + "'";
-    }
-    query += " ORDER BY cs.created_at DESC LIMIT 50";
+    const baseQuery = sql`SELECT cs.*, dn.donation_number, b.bag_number AS source_bag_number,
+      d.first_name, d.last_name, d.donor_id AS donor_code
+      FROM bb_component_separation cs
+      JOIN bb_donations dn ON dn.id = cs.donation_id
+      JOIN bb_blood_bags b ON b.id = cs.source_bag_id
+      JOIN bb_donors d ON d.id = dn.donor_id`;
 
-    const result = await db.execute(sql.raw(query));
+    const finalQuery = (status && status !== "all")
+      ? sql`${baseQuery} WHERE cs.separation_status = ${String(status)} ORDER BY cs.created_at DESC LIMIT 50`
+      : sql`${baseQuery} ORDER BY cs.created_at DESC LIMIT 50`;
+
+    const result = await db.execute(finalQuery);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
