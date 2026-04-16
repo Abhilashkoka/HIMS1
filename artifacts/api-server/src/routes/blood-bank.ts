@@ -867,13 +867,12 @@ router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, async (req
 router.get("/blood-bank/camps", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
-    let query = "SELECT * FROM bb_donation_camps";
-    if (status && status !== "all") {
-      query += " WHERE status = '" + String(status).replace(/'/g, "''") + "'";
-    }
-    query += " ORDER BY camp_date DESC";
-
-    const result = await db.execute(sql.raw(query));
+    const statusFilter = status && status !== "all" ? String(status) : null;
+    const result = await db.execute(
+      statusFilter
+        ? sql`SELECT * FROM bb_donation_camps WHERE status = ${statusFilter} ORDER BY camp_date DESC`
+        : sql`SELECT * FROM bb_donation_camps ORDER BY camp_date DESC`
+    );
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
