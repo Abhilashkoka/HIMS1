@@ -82,6 +82,10 @@ const MODULE_MAP: Record<string, string> = {
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
+  "/admin/rbac/roles": "settings",
+  "/admin/rbac/permissions": "settings",
+  "/admin/rbac/users": "settings",
+  "/admin/rbac/audit": "settings",
   "/referral-management": "referral",
   "/dashboard-management": "settings",
   "/settings": "settings",
@@ -112,6 +116,10 @@ const navigation = [
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
   { name: "Administration", href: "/admin", icon: Shield },
+  { name: "RBAC: Roles", href: "/admin/rbac/roles", icon: Shield },
+  { name: "RBAC: Permissions", href: "/admin/rbac/permissions", icon: Shield },
+  { name: "RBAC: Users", href: "/admin/rbac/users", icon: Shield },
+  { name: "RBAC: Audit", href: "/admin/rbac/audit", icon: Shield },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
 

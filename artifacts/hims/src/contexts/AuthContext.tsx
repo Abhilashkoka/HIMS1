@@ -40,6 +40,9 @@ interface AuthContextType extends AuthState {
   hasPermission: (module: string) => boolean;
   hasRole: (...roles: string[]) => boolean;
   canWriteModule: (module: string) => boolean;
+  rbacAdmin: boolean;
+  rbacPermissions: Record<string, boolean>;
+  refreshPermissions: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -81,6 +84,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const refreshingRef = useRef<Promise<boolean> | null>(null);
+  const [rbacAdmin, setRbacAdmin] = useState(false);
+  const [rbacPermissions, setRbacPermissions] = useState<Record<string, boolean>>({});
+
+  const refreshPermissions = useCallback(async () => {
+    const t = localStorage.getItem("hims_access_token");
+    if (!t) return;
+    try {
+      const r = await fetch(`${API}/auth/permissions`, { headers: { Authorization: `Bearer ${t}` } });
+      if (!r.ok) return;
+      const data = await r.json();
+      setRbacAdmin(!!data.admin);
+      setRbacPermissions(data.permissions || {});
+    } catch {}
+  }, []);
 
   const logout = useCallback(async () => {
     const token = localStorage.getItem("hims_access_token");
@@ -93,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {}
     }
     clearStored();
+    setRbacAdmin(false); setRbacPermissions({});
     setState({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, isLoading: false });
     if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -154,6 +172,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!state.isAuthenticated) return;
     resetInactivityTimer();
     scheduleTokenRefresh();
+    refreshPermissions();
 
     if (heartbeatRef.current) clearInterval(heartbeatRef.current);
     heartbeatRef.current = setInterval(async () => {
@@ -227,7 +246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule }}>
+    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, refreshPermissions }}>
       {children}
     </AuthContext.Provider>
   );

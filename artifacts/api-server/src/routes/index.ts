@@ -89,6 +89,7 @@ import financeRouter from "./finance";
 import dashboardMgmtRouter from "./dashboard-mgmt";
 import vendorPortalRouter from "./vendor-portal";
 import inventoryAiRouter from "./inventory-ai";
+import rbacRouter from "./rbac";
 
 const router: IRouter = Router();
 
@@ -182,5 +183,6 @@ router.use(financeRouter);
 router.use("/dashboards", dashboardMgmtRouter);
 router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
+router.use(rbacRouter);
 
 export default router;

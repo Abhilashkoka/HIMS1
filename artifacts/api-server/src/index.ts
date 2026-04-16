@@ -2,6 +2,7 @@ import { createServer } from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
+import { bootstrapRbac } from "./services/rbac/seed-runner";
 import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
 import { initSocketServer } from "./realtime/socketServer";
@@ -9,6 +10,7 @@ import sseRouter from "./realtime/sseRouter";
 
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 bootstrapVendorPortalTables().catch(e => console.error("[VendorPortal] Bootstrap failed:", e));
+bootstrapRbac().catch(e => console.error("[RBAC] Bootstrap failed:", e));
 seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 
