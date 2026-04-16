@@ -959,17 +959,17 @@ router.put("/blood-bank/camps/:id", requireAuth, async (req: Request, res: Respo
 router.get("/blood-bank/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, status } = req.query;
-    let conditions = "WHERE 1=1";
-    if (date) conditions += " AND a.appointment_date = '" + String(date).replace(/'/g, "''") + "'";
-    if (status && status !== "all") conditions += " AND a.status = '" + String(status).replace(/'/g, "''") + "'";
+    const dateCondition = date ? sql` AND a.appointment_date = ${String(date)}` : sql``;
+    const statusCondition = (status && status !== "all") ? sql` AND a.status = ${String(status)}` : sql``;
 
-    const result = await db.execute(sql.raw(
-      "SELECT a.*, d.donor_id AS donor_code, d.first_name, d.last_name, bg.full_label AS blood_group_label " +
-      "FROM bb_donor_appointments a " +
-      "LEFT JOIN bb_donors d ON d.id = a.donor_id " +
-      "LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id " +
-      conditions + " ORDER BY a.appointment_date DESC, a.appointment_time"
-    ));
+    const result = await db.execute(sql`
+      SELECT a.*, d.donor_id AS donor_code, d.first_name, d.last_name, bg.full_label AS blood_group_label
+      FROM bb_donor_appointments a
+      LEFT JOIN bb_donors d ON d.id = a.donor_id
+      LEFT JOIN blood_groups bg ON bg.id = d.blood_group_id
+      WHERE 1=1 ${dateCondition} ${statusCondition}
+      ORDER BY a.appointment_date DESC, a.appointment_time
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
