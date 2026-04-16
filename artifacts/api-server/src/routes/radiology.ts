@@ -1662,16 +1662,15 @@ router.get("/radiology/checkin/queue", requireAuth, async (req: Request, res: Re
   try {
     const { date, status } = req.query;
     const dateFilter = date || new Date().toISOString().split("T")[0];
-    const conditions: string[] = [`a.appointment_date = '${dateFilter}'`];
+    let statusSql: SQL;
     if (status === "checked_in") {
-      conditions.push(`a.status = 'checked_in'`);
+      statusSql = sql`a.status = 'checked_in'`;
     } else if (status === "pending") {
-      conditions.push(`a.status = 'scheduled'`);
+      statusSql = sql`a.status = 'scheduled'`;
     } else {
-      conditions.push(`a.status IN ('scheduled','checked_in')`);
+      statusSql = sql`a.status IN ('scheduled','checked_in')`;
     }
-    const where = conditions.join(" AND ");
-    const result = await db.execute(sql.raw(`
+    const result = await db.execute(sql`
       SELECT a.id as appointment_id, a.appointment_number, a.appointment_time, a.status as appt_status, a.check_in_time,
              o.id as order_id, o.order_number, o.accession_number, o.source, o.urgency,
              o.investigation_name, o.modality, o.payment_status, o.status as order_status,
@@ -1690,9 +1689,9 @@ router.get("/radiology/checkin/queue", requireAuth, async (req: Request, res: Re
       LEFT JOIN radiology_modalities m ON m.id = a.modality_id
       LEFT JOIN radiology_checkins c ON c.order_id = o.id
       LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
-      WHERE ${where}
+      WHERE a.appointment_date = ${dateFilter} AND ${statusSql}
       ORDER BY a.appointment_time ASC
-    `));
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
