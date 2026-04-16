@@ -1051,15 +1051,16 @@ async function generateAccessionNumber(): Promise<string> {
 router.get("/radiology/orders", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, source, date, patient_id, urgency, page = "1", limit = "50" } = req.query;
-    const conditions: string[] = ["1=1"];
-    if (status && status !== "all") conditions.push(`o.status = '${status}'`);
-    if (source && source !== "all") conditions.push(`o.source = '${source}'`);
-    if (urgency && urgency !== "all") conditions.push(`o.urgency = '${urgency}'`);
-    if (patient_id) conditions.push(`o.patient_id = ${parseInt(patient_id as string)}`);
-    if (date) conditions.push(`o.created_at::date = '${date}'`);
-    const offset = (parseInt(page as string) - 1) * parseInt(limit as string);
-    const where = conditions.join(" AND ");
-    const result = await db.execute(sql.raw(`
+    const limitNum = parseInt(limit as string);
+    const offset = (parseInt(page as string) - 1) * limitNum;
+    const conditions: SQL[] = [];
+    if (status && status !== "all") conditions.push(sql`o.status = ${status as string}`);
+    if (source && source !== "all") conditions.push(sql`o.source = ${source as string}`);
+    if (urgency && urgency !== "all") conditions.push(sql`o.urgency = ${urgency as string}`);
+    if (patient_id) conditions.push(sql`o.patient_id = ${parseInt(patient_id as string)}`);
+    if (date) conditions.push(sql`o.created_at::date = ${date as string}::date`);
+    const where = conditions.length > 0 ? sql.join(conditions, sql` AND `) : sql`1=1`;
+    const result = await db.execute(sql`
       SELECT o.*, p.first_name, p.last_name, p.mrn, p.phone,
              im.investigation_name as inv_name, im.modality as inv_modality,
              m.modality_name as modality_name
@@ -1069,9 +1070,9 @@ router.get("/radiology/orders", requireAuth, async (req: Request, res: Response)
       LEFT JOIN radiology_modalities m ON m.id = o.assigned_modality_id
       WHERE ${where}
       ORDER BY o.created_at DESC
-      LIMIT ${parseInt(limit as string)} OFFSET ${offset}
-    `));
-    const countResult = await db.execute(sql.raw(`SELECT COUNT(*) as total FROM radiology_orders o WHERE ${where}`));
+      LIMIT ${limitNum} OFFSET ${offset}
+    `);
+    const countResult = await db.execute(sql`SELECT COUNT(*) as total FROM radiology_orders o WHERE ${where}`);
     res.json({ orders: result.rows, total: parseInt(countResult.rows[0]?.total || "0") });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
