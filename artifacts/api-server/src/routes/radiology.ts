@@ -1224,14 +1224,12 @@ router.patch("/radiology/orders/:id/status", requireAuth, async (req: Request, r
     const { id } = req.params;
     const { status, cancelled_reason } = req.body;
     const user = (req as any).user;
-    let extra = "";
-    if (status === "cancelled" && cancelled_reason) {
-      extra = `, cancelled_reason = '${cancelled_reason.replace(/'/g, "''")}', cancelled_by = ${user?.id || "NULL"}`;
-    }
-    const result = await db.execute(sql.raw(`
-      UPDATE radiology_orders SET status = '${status}'${extra}, updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
-    `));
+    const orderId = parseInt(id);
+    const result = await db.execute(
+      status === "cancelled" && cancelled_reason
+        ? sql`UPDATE radiology_orders SET status = ${status}, cancelled_reason = ${cancelled_reason}, cancelled_by = ${user?.id ?? null}, updated_at = NOW() WHERE id = ${orderId} RETURNING *`
+        : sql`UPDATE radiology_orders SET status = ${status}, updated_at = NOW() WHERE id = ${orderId} RETURNING *`
+    );
     if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
     res.json(result.rows[0]);
   } catch (err: any) {
@@ -1482,12 +1480,14 @@ router.patch("/radiology/slots/:id/block", requireAuth, async (req: Request, res
 router.get("/radiology/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, modality_id, status, source } = req.query;
-    const conditions: string[] = ["1=1"];
-    if (date) conditions.push(`a.appointment_date = '${date}'`);
-    if (modality_id) conditions.push(`a.modality_id = ${parseInt(modality_id as string)}`);
-    if (status && status !== "all") conditions.push(`a.status = '${status}'`);
-    const where = conditions.join(" AND ");
-    const result = await db.execute(sql.raw(`
+    const conditions: SQL[] = [];
+    if (date) conditions.push(sql`a.appointment_date = ${date}`);
+    if (modality_id) conditions.push(sql`a.modality_id = ${parseInt(modality_id as string)}`);
+    if (status && status !== "all") conditions.push(sql`a.status = ${status}`);
+    const whereClause = conditions.length > 0
+      ? sql`WHERE ${sql.join(conditions, sql` AND `)}`
+      : sql``;
+    const result = await db.execute(sql`
       SELECT a.*, p.first_name, p.last_name, p.mrn, p.phone,
              m.modality_name as modality_name,
              o.order_number, o.source, o.urgency, o.investigation_name,
@@ -1496,9 +1496,9 @@ router.get("/radiology/appointments", requireAuth, async (req: Request, res: Res
       LEFT JOIN patients p ON p.id = a.patient_id
       LEFT JOIN radiology_modalities m ON m.id = a.modality_id
       LEFT JOIN radiology_orders o ON o.id = a.order_id
-      WHERE ${where}
+      ${whereClause}
       ORDER BY a.appointment_time ASC
-    `));
+    `);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
