@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { eq, desc, sql, and } from "drizzle-orm";
+import { eq, desc, sql, and, SQL } from "drizzle-orm";
 import { db, labReportsTable, patientsTable, doctorsTable } from "@workspace/db";
 import { requireAuth } from "../middleware/auth";
 

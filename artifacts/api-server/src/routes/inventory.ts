@@ -7580,7 +7580,7 @@ function narcBranchScope(req: Request, tableAlias = "nr") {
   if (req.user!.role === "org_admin") return sql``;
   const bid = req.user!.branchId;
   if (!bid) return sql`AND FALSE`;
-  return sql.raw(`AND ${tableAlias}.branch_id = ${Number(bid)}`);
+  return sql`AND ${sql.raw(tableAlias)}.branch_id = ${Number(bid)}`;
 }
 
 router.get("/inventory/narcotic-register", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
