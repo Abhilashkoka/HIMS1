@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -20,7 +21,7 @@ import AttendanceBiometricsTab from "./hr/AttendanceBiometricsTab";
 const API = import.meta.env.VITE_API_URL || "/api";
 
 function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => r.json()) });
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => r.json()) });
 }
 
 const tabs = [
@@ -126,7 +127,7 @@ function EmployeesTab() {
   const { data: designations = [] } = useFetch<any[]>(["hr-designations"], "/hr/designations");
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/employees`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/employees`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-employees"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowAdd(false); },
   });
 
@@ -266,7 +267,7 @@ function AttendanceTab() {
   const [form, setForm] = useState<any>({ employeeId: "", date: dateFilter, status: "present", source: "manual" });
 
   const markMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/attendance`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), shiftId: data.shiftId ? parseInt(data.shiftId) : undefined }) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/attendance`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), shiftId: data.shiftId ? parseInt(data.shiftId) : undefined }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-attendance"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowMark(false); },
   });
 
@@ -373,7 +374,7 @@ function LeavesTab() {
 
   const applyMutation = useMutation({
     mutationFn: async (data: any) => {
-      const r = await fetch(`${API}/hr/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), leaveTypeId: parseInt(data.leaveTypeId) }) });
+      const r = await authFetch(`${API}/hr/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), leaveTypeId: parseInt(data.leaveTypeId) }) });
       if (!r.ok) { const err = await r.json().catch(() => ({})); throw new Error(err.error || "Failed to submit leave"); }
       return r.json();
     },
@@ -381,12 +382,12 @@ function LeavesTab() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: async (id: number) => { const r = await fetch(`${API}/hr/leaves/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: 1 }) }); if (!r.ok) throw new Error("Failed to approve"); return r.json(); },
+    mutationFn: async (id: number) => { const r = await authFetch(`${API}/hr/leaves/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: 1 }) }); if (!r.ok) throw new Error("Failed to approve"); return r.json(); },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); },
   });
 
   const rejectMutation = useMutation({
-    mutationFn: async (id: number) => { const r = await fetch(`${API}/hr/leaves/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectionReason: "Not approved" }) }); if (!r.ok) throw new Error("Failed to reject"); return r.json(); },
+    mutationFn: async (id: number) => { const r = await authFetch(`${API}/hr/leaves/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectionReason: "Not approved" }) }); if (!r.ok) throw new Error("Failed to reject"); return r.json(); },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-leaves"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); },
   });
 
@@ -489,12 +490,12 @@ function PayrollTab() {
   const [form, setForm] = useState({ month: new Date().getMonth() + 1, year: new Date().getFullYear() });
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/payroll`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/payroll`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-payroll"] }); setShowCreate(false); },
   });
 
   const processMutation = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/hr/payroll/${id}/process`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ processedBy: "HR Manager" }) }).then(r => r.json()),
+    mutationFn: (id: number) => authFetch(`${API}/hr/payroll/${id}/process`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ processedBy: "HR Manager" }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-payroll"] }); qc.invalidateQueries({ queryKey: ["hr-payslips"] }); },
   });
 
@@ -600,7 +601,7 @@ function DutyRosterTab() {
   const [form, setForm] = useState<any>({ employeeId: "", shiftId: "", date: today, departmentId: "" });
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/duty-roster`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), shiftId: parseInt(data.shiftId), departmentId: data.departmentId ? parseInt(data.departmentId) : undefined }) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/duty-roster`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId), shiftId: parseInt(data.shiftId), departmentId: data.departmentId ? parseInt(data.departmentId) : undefined }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-duty-roster"] }); setShowAdd(false); },
   });
 
@@ -692,17 +693,17 @@ function RecruitmentTab() {
   const [showApplicant, setShowApplicant] = useState(false);
 
   const postMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/recruitment`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, departmentId: data.departmentId ? parseInt(data.departmentId) : undefined, designationId: data.designationId ? parseInt(data.designationId) : undefined }) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/recruitment`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, departmentId: data.departmentId ? parseInt(data.departmentId) : undefined, designationId: data.designationId ? parseInt(data.designationId) : undefined }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-recruitment"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowPost(false); },
   });
 
   const addApplicantMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/applicants`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, recruitmentId: selectedJob }) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/applicants`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, recruitmentId: selectedJob }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-applicants"] }); setShowApplicant(false); },
   });
 
   const updateStageMutation = useMutation({
-    mutationFn: ({ id, stage }: { id: number; stage: string }) => fetch(`${API}/hr/applicants/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage }) }).then(r => r.json()),
+    mutationFn: ({ id, stage }: { id: number; stage: string }) => authFetch(`${API}/hr/applicants/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-applicants"] }); },
   });
 
@@ -847,7 +848,7 @@ function TrainingTab() {
   const [form, setForm] = useState<any>({ title: "", trainer: "", startDate: "", endDate: "" });
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/training`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, departmentId: data.departmentId ? parseInt(data.departmentId) : undefined, maxParticipants: data.maxParticipants ? parseInt(data.maxParticipants) : undefined }) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/training`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, departmentId: data.departmentId ? parseInt(data.departmentId) : undefined, maxParticipants: data.maxParticipants ? parseInt(data.maxParticipants) : undefined }) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-training"] }); setShowAdd(false); },
   });
 
@@ -966,12 +967,12 @@ function ComplianceTab() {
   const complianceTypes = ["ESIC", "PF", "TDS", "Professional Tax", "Labor Law", "POSH", "Fire Safety", "Medical License", "Other"];
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/compliance`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/compliance`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-compliance"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); setShowAdd(false); },
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/compliance/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: ({ id, ...data }: any) => authFetch(`${API}/hr/compliance/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["hr-compliance"] }); qc.invalidateQueries({ queryKey: ["hr-stats"] }); },
   });
 
@@ -1060,7 +1061,7 @@ function SeparationTab() {
   const { data: employees = [] } = useFetch<any[]>(["hr-employees-active"], "/hr/employees?status=active");
   const { data: detail } = useQuery<any>({
     queryKey: ["hr-separation-detail", selectedId],
-    queryFn: () => fetch(`${API}/hr/separations/${selectedId}`).then(r => r.json()),
+    queryFn: () => authFetch(`${API}/hr/separations/${selectedId}`).then(r => r.json()),
     enabled: !!selectedId,
   });
 
@@ -1071,7 +1072,7 @@ function SeparationTab() {
   });
 
   const initiateMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/separations`, {
+    mutationFn: (data: any) => authFetch(`${API}/hr/separations`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...data, employeeId: parseInt(data.employeeId) }),
     }).then(r => r.json()),
@@ -1083,7 +1084,7 @@ function SeparationTab() {
   });
 
   const updateSepMutation = useMutation({
-    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/separations/${id}`, {
+    mutationFn: ({ id, ...data }: any) => authFetch(`${API}/hr/separations/${id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     }).then(r => r.json()),
@@ -1096,7 +1097,7 @@ function SeparationTab() {
   });
 
   const clearItemMutation = useMutation({
-    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/clearance/${id}`, {
+    mutationFn: ({ id, ...data }: any) => authFetch(`${API}/hr/clearance/${id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     }).then(r => r.json()),
@@ -1104,7 +1105,7 @@ function SeparationTab() {
   });
 
   const fnfMutation = useMutation({
-    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/fnf/${id}`, {
+    mutationFn: ({ id, ...data }: any) => authFetch(`${API}/hr/fnf/${id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     }).then(r => r.json()),

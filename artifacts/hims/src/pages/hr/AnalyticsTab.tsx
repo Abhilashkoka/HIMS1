@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useQuery } from "@tanstack/react-query";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -106,7 +107,7 @@ export default function AnalyticsTab() {
   const { data, isLoading, isError } = useQuery<any>({
     queryKey: ["hr-analytics"],
     queryFn: async () => {
-      const r = await fetch(`${API}/hr/analytics`);
+      const r = await authFetch(`${API}/hr/analytics`);
       if (!r.ok) throw new Error(`Failed: ${r.status}`);
       return r.json();
     },

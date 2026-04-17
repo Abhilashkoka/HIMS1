@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ const API = import.meta.env.VITE_API_URL || "/api";
 function useFetch<T>(key: string[], url: string, enabled = true) {
   return useQuery<T>({
     queryKey: key,
-    queryFn: async () => { const r = await fetch(`${API}${url}`); if (!r.ok) throw new Error(`${r.status}`); return r.json(); },
+    queryFn: async () => { const r = await authFetch(`${API}${url}`); if (!r.ok) throw new Error(`${r.status}`); return r.json(); },
     enabled,
   });
 }
@@ -75,12 +76,12 @@ function CycleManager({ onSelectCycle }: { onSelectCycle: (id: number) => void }
   const [form, setForm] = useState({ title: "", type: "annual", startDate: "", endDate: "" });
 
   const create = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/appraisal-cycles`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/appraisal-cycles`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["appraisal-cycles"] }); setOpen(false); setForm({ title: "", type: "annual", startDate: "", endDate: "" }); },
   });
 
   const activate = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/hr/appraisal-cycles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "active" }) }).then(r => r.json()),
+    mutationFn: (id: number) => authFetch(`${API}/hr/appraisal-cycles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "active" }) }).then(r => r.json()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-cycles"] }),
   });
 
@@ -162,7 +163,7 @@ function AppraisalList({ cycleId, onBack, onSelect }: { cycleId: number; onBack:
   const [selEmpId, setSelEmpId] = useState("");
 
   const createSingle = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/appraisals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/appraisals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["appraisals", cycleId] }); setOpen(false); setSelEmpId(""); },
   });
 
@@ -170,7 +171,7 @@ function AppraisalList({ cycleId, onBack, onSelect }: { cycleId: number; onBack:
     mutationFn: () => {
       const activeEmps = employees.filter((e: any) => (e.employee?.status || e.status) === "active");
       const ids = activeEmps.map((e: any) => e.employee?.id || e.id);
-      return fetch(`${API}/hr/appraisals/bulk-create`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cycleId, employeeIds: ids }) }).then(r => r.json());
+      return authFetch(`${API}/hr/appraisals/bulk-create`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cycleId, employeeIds: ids }) }).then(r => r.json());
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisals", cycleId] }),
   });
@@ -274,32 +275,32 @@ function AppraisalDetail({ appraisalId, onBack }: { appraisalId: number; onBack:
   const [hodForm, setHodForm] = useState({ hodRating: "", hodComments: "", finalRating: "", recommendation: "" });
 
   const addKra = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/kras`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: (data: any) => authFetch(`${API}/hr/kras`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }); setKraOpen(false); setKraForm({ title: "", description: "", weightage: "", target: "" }); },
   });
 
   const updateKra = useMutation({
-    mutationFn: ({ id, ...data }: any) => fetch(`${API}/hr/kras/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+    mutationFn: ({ id, ...data }: any) => authFetch(`${API}/hr/kras/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }),
   });
 
   const deleteKra = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/hr/kras/${id}`, { method: "DELETE" }).then(r => r.json()),
+    mutationFn: (id: number) => authFetch(`${API}/hr/kras/${id}`, { method: "DELETE" }).then(r => r.json()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }),
   });
 
   const selfAssess = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/appraisals/${appraisalId}/self-assess`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/hr/appraisals/${appraisalId}/self-assess`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }),
   });
 
   const peerReview = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/appraisals/${appraisalId}/peer-review`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/hr/appraisals/${appraisalId}/peer-review`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }),
   });
 
   const hodSignoff = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/hr/appraisals/${appraisalId}/hod-signoff`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/hr/appraisals/${appraisalId}/hod-signoff`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["appraisal-detail", appraisalId] }),
   });
 

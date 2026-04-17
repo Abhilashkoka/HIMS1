@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ import {
 
 const API = import.meta.env.VITE_API_URL || "/api";
 function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => r.json()) });
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => r.json()) });
 }
 
 const COLORS = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4"];
@@ -392,7 +393,7 @@ function DevicesView() {
 
   const addMutation = useMutation({
     mutationFn: async (data: any) => {
-      const r = await fetch(`${API}/hr/biometric-devices`, {
+      const r = await authFetch(`${API}/hr/biometric-devices`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...data, departmentId: data.departmentId ? parseInt(data.departmentId) : undefined }),
       });
@@ -404,7 +405,7 @@ function DevicesView() {
 
   const syncMutation = useMutation({
     mutationFn: async (id: number) => {
-      const r = await fetch(`${API}/hr/biometric-devices/${id}/sync`, { method: "POST" });
+      const r = await authFetch(`${API}/hr/biometric-devices/${id}/sync`, { method: "POST" });
       if (!r.ok) throw new Error("Sync failed");
       return r.json();
     },
@@ -413,7 +414,7 @@ function DevicesView() {
 
   const toggleMutation = useMutation({
     mutationFn: async ({ id, status }: { id: number; status: string }) => {
-      const r = await fetch(`${API}/hr/biometric-devices/${id}`, {
+      const r = await authFetch(`${API}/hr/biometric-devices/${id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
