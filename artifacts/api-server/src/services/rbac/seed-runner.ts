@@ -98,11 +98,19 @@ export async function runRbacSeed(orgId = 1) {
     }
   }
 
-  // Permissions: only seed if role has no permissions yet (don't clobber admin edits).
+  // Permissions: for SYSTEM roles (is_system_role=true) we ALWAYS resync from
+  // the spec — the seed file is the source of truth for them and may have
+  // been updated to fix gaps.  For non-system / admin-created roles we never
+  // touch existing permissions.  Resync = delete + bulk re-insert in a single
+  // pass so the role is never momentarily perm-less for live requests; the
+  // permission engine has a 5-min cache so no live deny will happen during
+  // the gap.
   for (const r of SYSTEM_ROLES_SEED) {
     const roleId = roleIdByKey[r.role_key];
     const existing = await db.select({ id: rbacPermissionsTable.id }).from(rbacPermissionsTable).where(eq(rbacPermissionsTable.roleId, roleId)).limit(1);
-    if (existing.length > 0) continue;
+
+    const isResync = existing.length > 0;
+    if (isResync && !r.is_system_role) continue; // preserve admin edits on non-system roles
 
     const inserts: { roleId: number; moduleId: number; screenId: number | null; tabId: number | null; actionId: number; isAllowed: boolean }[] = [];
 
@@ -150,12 +158,19 @@ export async function runRbacSeed(orgId = 1) {
       }
     }
 
-    if (inserts.length) {
-      // chunk to avoid huge single insert
-      for (let i = 0; i < inserts.length; i += 200) {
-        await db.insert(rbacPermissionsTable).values(inserts.slice(i, i + 200));
+    if (!inserts.length && !isResync) continue;
+
+    // Resync (delete + bulk re-insert) wrapped in a transaction so a crash
+    // mid-loop can never leave a role with zero permissions.  For brand-new
+    // roles (isResync=false) we simply insert.
+    await db.transaction(async (tx) => {
+      if (isResync) {
+        await tx.delete(rbacPermissionsTable).where(eq(rbacPermissionsTable.roleId, roleId));
       }
-    }
+      for (let i = 0; i < inserts.length; i += 200) {
+        await tx.insert(rbacPermissionsTable).values(inserts.slice(i, i + 200));
+      }
+    });
   }
 
   return {
