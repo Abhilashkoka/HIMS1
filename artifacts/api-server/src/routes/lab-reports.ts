@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql } from "drizzle-orm";
 import { db, labReportsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
@@ -15,7 +17,7 @@ import {
 
 const router: IRouter = Router();
 
-router.get("/lab-reports", async (req, res): Promise<void> => {
+router.get("/lab-reports", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListLabReportsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -55,7 +57,7 @@ router.get("/lab-reports", async (req, res): Promise<void> => {
   res.json(ListLabReportsResponse.parse(reports));
 });
 
-router.post("/lab-reports", async (req, res): Promise<void> => {
+router.post("/lab-reports", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreateLabReportBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -80,7 +82,7 @@ router.post("/lab-reports", async (req, res): Promise<void> => {
   res.status(201).json(report);
 });
 
-router.get("/lab-reports/:id", async (req, res): Promise<void> => {
+router.get("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetLabReportParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -117,7 +119,7 @@ router.get("/lab-reports/:id", async (req, res): Promise<void> => {
   res.json(GetLabReportResponse.parse(report));
 });
 
-router.patch("/lab-reports/:id", async (req, res): Promise<void> => {
+router.patch("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateLabReportParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
@@ -9,7 +10,7 @@ router.use("/pharmacy/buffer", requireAuth, requirePharmacyAccess("buffer"));
 
 // ── Critical Drug List ──
 
-router.get("/pharmacy/buffer/critical-drugs", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/critical-drugs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const activeOnly = _req.query.active !== "false";
     const parts = [sql`SELECT * FROM critical_drug_list`];
@@ -20,7 +21,7 @@ router.get("/pharmacy/buffer/critical-drugs", async (_req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/buffer/critical-drugs", async (req: Request, res: Response) => {
+router.post("/pharmacy/buffer/critical-drugs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { drug_master_id, drug_name, criticality_reason, minimum_buffer_days, approved_by, valid_from, valid_to, is_nlem, notes } = req.body;
     if (!criticality_reason) return res.status(400).json({ error: "criticality_reason required" });
@@ -33,7 +34,7 @@ router.post("/pharmacy/buffer/critical-drugs", async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/buffer/critical-drugs/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/buffer/critical-drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -55,7 +56,7 @@ router.patch("/pharmacy/buffer/critical-drugs/:id", async (req: Request, res: Re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/pharmacy/buffer/critical-drugs/:id", async (req: Request, res: Response) => {
+router.delete("/pharmacy/buffer/critical-drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`UPDATE critical_drug_list SET is_active = false, updated_at = NOW() WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Deactivated" });
@@ -64,7 +65,7 @@ router.delete("/pharmacy/buffer/critical-drugs/:id", async (req: Request, res: R
 
 // ── Real-Time Buffer Compliance Dashboard ──
 
-router.get("/pharmacy/buffer/compliance", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/compliance", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const branchId = _req.query.branch_id ? Number(_req.query.branch_id) : null;
     const result = await db.execute(sql`
@@ -120,7 +121,7 @@ router.get("/pharmacy/buffer/compliance", async (_req: Request, res: Response) =
 
 // ── Alerts ──
 
-router.get("/pharmacy/buffer/alerts", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const status = _req.query.status as string || "all";
     const parts = [sql`SELECT * FROM critical_drug_alerts`];
@@ -131,7 +132,7 @@ router.get("/pharmacy/buffer/alerts", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/buffer/alerts", async (req: Request, res: Response) => {
+router.post("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { drug_master_id, drug_name, alert_type, current_doh, branch_id, notes } = req.body;
     const result = await db.execute(sql`
@@ -143,7 +144,7 @@ router.post("/pharmacy/buffer/alerts", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/buffer/alerts/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/buffer/alerts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -169,7 +170,7 @@ router.patch("/pharmacy/buffer/alerts/:id", async (req: Request, res: Response) 
 
 // ── Buffer Stock Assessments ──
 
-router.get("/pharmacy/buffer/assessments", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT a.*, 
@@ -183,7 +184,7 @@ router.get("/pharmacy/buffer/assessments", async (_req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/buffer/assessments", async (req: Request, res: Response) => {
+router.post("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { branch_id, assessed_by, notes } = req.body;
     const result = await db.execute(sql`
@@ -237,7 +238,7 @@ router.post("/pharmacy/buffer/assessments", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/buffer/assessments/:id", async (req: Request, res: Response) => {
+router.get("/pharmacy/buffer/assessments/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const aResult = await db.execute(sql`SELECT * FROM buffer_stock_assessments WHERE id = ${Number(id)}`);
@@ -250,7 +251,7 @@ router.get("/pharmacy/buffer/assessments/:id", async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/buffer/assessments/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/buffer/assessments/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, approved_by, notes } = req.body;
@@ -268,7 +269,7 @@ router.patch("/pharmacy/buffer/assessments/:id", async (req: Request, res: Respo
 
 // ── Dashboard Summary ──
 
-router.get("/pharmacy/buffer/dashboard", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const totalCritical = await db.execute(sql`SELECT COUNT(*) as count FROM critical_drug_list WHERE is_active = true`);
     const nlemCount = await db.execute(sql`SELECT COUNT(*) as count FROM critical_drug_list WHERE is_active = true AND is_nlem = true`);
@@ -304,7 +305,7 @@ router.get("/pharmacy/buffer/dashboard", async (_req: Request, res: Response) =>
 
 // ── Reports ──
 
-router.get("/pharmacy/buffer/reports/compliance-summary", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/reports/compliance-summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT a.id, a.assessment_date, a.assessed_by, a.status, a.approved_by,
@@ -322,7 +323,7 @@ router.get("/pharmacy/buffer/reports/compliance-summary", async (_req: Request, 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/buffer/reports/nlem-availability", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/reports/nlem-availability", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT cd.id, cd.drug_master_id, cd.minimum_buffer_days, cd.is_nlem,
@@ -348,7 +349,7 @@ router.get("/pharmacy/buffer/reports/nlem-availability", async (_req: Request, r
   }
 });
 
-router.get("/pharmacy/buffer/reports/stockout-history", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/reports/stockout-history", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT drug_name, alert_type, current_doh, triggered_at, resolved_at, status,
@@ -365,7 +366,7 @@ router.get("/pharmacy/buffer/reports/stockout-history", async (_req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/buffer/reports/emergency-procurement", async (_req: Request, res: Response) => {
+router.get("/pharmacy/buffer/reports/emergency-procurement", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT a.*, 

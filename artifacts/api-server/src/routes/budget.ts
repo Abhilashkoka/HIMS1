@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -23,7 +25,7 @@ function getCurrentFinancialYear(): string {
   return `${year - 1}-${year.toString().slice(2)}`;
 }
 
-router.get("/budget/allocations", async (req, res) => {
+router.get("/budget/allocations", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -44,7 +46,7 @@ router.get("/budget/allocations", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/budget/allocations", async (req, res) => {
+router.post("/budget/allocations", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   const body = z.object({
     branchId: z.number().optional().nullable(),
     departmentId: z.number(),
@@ -60,7 +62,7 @@ router.post("/budget/allocations", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/budget/allocations/bulk", async (req, res) => {
+router.post("/budget/allocations/bulk", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   const body = z.object({
     allocations: z.array(z.object({
       id: z.number().optional(),
@@ -103,7 +105,7 @@ router.post("/budget/allocations/bulk", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/budget/allocations/:id", async (req, res) => {
+router.patch("/budget/allocations/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -122,7 +124,7 @@ router.patch("/budget/allocations/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/utilization-summary", async (req, res) => {
+router.get("/budget/utilization-summary", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -155,7 +157,7 @@ router.get("/budget/utilization-summary", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/gate-check", async (req, res) => {
+router.get("/budget/gate-check", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { departmentId, budgetHead, branchId, financialYear } = req.query;
     if (!departmentId) { res.status(400).json({ error: "departmentId is required" }); return; }
@@ -208,7 +210,7 @@ router.get("/budget/gate-check", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/revision-requests", async (req, res) => {
+router.get("/budget/revision-requests", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { status, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -233,7 +235,7 @@ router.get("/budget/revision-requests", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/budget/revision-requests", async (req, res) => {
+router.post("/budget/revision-requests", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   const body = z.object({
     allocationId: z.number(),
     requestedBy: z.string(),
@@ -248,7 +250,7 @@ router.post("/budget/revision-requests", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/budget/revision-requests/:id/approve", async (req, res) => {
+router.patch("/budget/revision-requests/:id/approve", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -277,7 +279,7 @@ router.patch("/budget/revision-requests/:id/approve", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/budget/revision-requests/:id/reject", async (req, res) => {
+router.patch("/budget/revision-requests/:id/reject", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -297,7 +299,7 @@ router.patch("/budget/revision-requests/:id/reject", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/dashboard", async (req, res) => {
+router.get("/budget/dashboard", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -360,7 +362,7 @@ router.get("/budget/dashboard", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/reports/budget-vs-actual", async (req, res) => {
+router.get("/budget/reports/budget-vs-actual", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -390,7 +392,7 @@ router.get("/budget/reports/budget-vs-actual", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/reports/over-budget", async (req, res) => {
+router.get("/budget/reports/over-budget", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -416,7 +418,7 @@ router.get("/budget/reports/over-budget", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/reports/revision-history", async (req, res) => {
+router.get("/budget/reports/revision-history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
@@ -438,7 +440,7 @@ router.get("/budget/reports/revision-history", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/financial-years", async (_req, res) => {
+router.get("/budget/financial-years", requireAuth, requireRbac("finance",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT DISTINCT financial_year FROM budget_allocations ORDER BY financial_year DESC
@@ -450,7 +452,7 @@ router.get("/budget/financial-years", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/budget/heads", async (_req, res) => {
+router.get("/budget/heads", requireAuth, requireRbac("finance",null,null,"view"), async (_req, res) => {
   res.json(BUDGET_HEADS);
 });
 

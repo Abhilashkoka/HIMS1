@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -100,7 +101,7 @@ function maskAnonymous(rows: any[]): any[] {
   });
 }
 
-router.get("/pharmacy/ade/errors", async (_req, res) => {
+router.get("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT me.*, 
@@ -116,7 +117,7 @@ router.get("/pharmacy/ade/errors", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/ade/errors/:id", async (req, res) => {
+router.get("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -134,7 +135,7 @@ router.get("/pharmacy/ade/errors/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/ade/errors", async (req, res) => {
+router.post("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const p = meCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
@@ -168,7 +169,7 @@ router.post("/pharmacy/ade/errors", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/ade/errors/:id", async (req, res) => {
+router.patch("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['status', 'description', 'immediate_action_taken', 'patient_outcome', 'error_type', 'error_stage', 'discovery_stage', 'severity'];
@@ -188,7 +189,7 @@ router.patch("/pharmacy/ade/errors/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/ade/errors/:id/submit", async (req, res) => {
+router.post("/pharmacy/ade/errors/:id/submit", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -203,7 +204,7 @@ router.post("/pharmacy/ade/errors/:id/submit", async (req, res) => {
 
 // ───── ADE Report endpoints ─────
 
-router.get("/pharmacy/ade/reports", async (_req, res) => {
+router.get("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT a.*, dm.brand_name AS drug_name
@@ -216,7 +217,7 @@ router.get("/pharmacy/ade/reports", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/ade/reports/:id", async (req, res) => {
+router.get("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -231,7 +232,7 @@ router.get("/pharmacy/ade/reports/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/ade/reports", async (req, res) => {
+router.post("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const p = adeCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
@@ -270,7 +271,7 @@ router.post("/pharmacy/ade/reports", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/ade/reports/:id", async (req, res) => {
+router.patch("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['status', 'reported_to_pvpi', 'pvpi_reference_number', 'treatment_given', 'outcome'];
@@ -288,7 +289,7 @@ router.patch("/pharmacy/ade/reports/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/ade/reports/:id/pvpi", async (req, res) => {
+router.post("/pharmacy/ade/reports/:id/pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -321,7 +322,7 @@ router.post("/pharmacy/ade/reports/:id/pvpi", async (req, res) => {
 
 // ───── RCA Investigation endpoints ─────
 
-router.get("/pharmacy/ade/rca", async (_req, res) => {
+router.get("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT rca.*,
@@ -337,7 +338,7 @@ router.get("/pharmacy/ade/rca", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/ade/rca/:id", async (req, res) => {
+router.get("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -355,7 +356,7 @@ router.get("/pharmacy/ade/rca/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/ade/rca", async (req, res) => {
+router.post("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const p = rcaCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
@@ -375,7 +376,7 @@ router.post("/pharmacy/ade/rca", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/ade/rca/:id", async (req, res) => {
+router.patch("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['root_causes', 'contributing_factors', 'corrective_actions', 'preventive_actions', 'status', 'assigned_to'];
@@ -413,7 +414,7 @@ router.patch("/pharmacy/ade/rca/:id", async (req, res) => {
 
 // ───── Dashboard & Reports ─────
 
-router.get("/pharmacy/ade/dashboard", async (req, res) => {
+router.get("/pharmacy/ade/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const days = parseInt(req.query.days as string) || 30;
   try {
     const [errorsByType, errorsByStage, errorsBySeverity, adesBySeverity, openRcas, trend, nearMissRate] = await Promise.all([
@@ -459,7 +460,7 @@ router.get("/pharmacy/ade/dashboard", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/ade/capa-status", async (_req, res) => {
+router.get("/pharmacy/ade/capa-status", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT rca.id, rca.rca_number, rca.status, rca.assigned_to, rca.created_at,
@@ -478,7 +479,7 @@ router.get("/pharmacy/ade/capa-status", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/ade/naranjo-questions", async (_req, res) => {
+router.get("/pharmacy/ade/naranjo-questions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   res.json(NARANJO_QUESTIONS);
 });
 

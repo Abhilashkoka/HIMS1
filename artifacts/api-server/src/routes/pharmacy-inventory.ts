@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -12,7 +13,7 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
 
 // ===================== PHARMACY STOCK LEDGER =====================
 
-router.get("/pharmacy/inventory/stock", async (req, res) => {
+router.get("/pharmacy/inventory/stock", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const search = (req.query.q as string || '').trim();
   const expiryFilter = req.query.expiry as string || null;
   const coldChain = req.query.cold_chain as string || null;
@@ -50,7 +51,7 @@ router.get("/pharmacy/inventory/stock", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/inventory/stock/summary", async (_req, res) => {
+router.get("/pharmacy/inventory/stock/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
@@ -84,7 +85,7 @@ router.get("/pharmacy/inventory/stock/summary", async (_req, res) => {
 
 // ===================== NEAR-EXPIRY DASHBOARD =====================
 
-router.get("/pharmacy/inventory/near-expiry", async (_req, res) => {
+router.get("/pharmacy/inventory/near-expiry", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT ps.id, ps.batch_no, ps.expiry_date, ps.qty_available, ps.mrp, ps.unit_cost,
@@ -120,7 +121,7 @@ router.get("/pharmacy/inventory/near-expiry", async (_req, res) => {
 
 // ===================== PHARMACY INDENTS =====================
 
-router.get("/pharmacy/inventory/indents", async (req, res) => {
+router.get("/pharmacy/inventory/indents", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || null;
   try {
     let cond = sql`1=1`;
@@ -132,7 +133,7 @@ router.get("/pharmacy/inventory/indents", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/inventory/indents", async (req, res) => {
+router.post("/pharmacy/inventory/indents", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     requested_by: z.string().min(1),
     items: z.array(z.object({
@@ -160,7 +161,7 @@ router.post("/pharmacy/inventory/indents", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/inventory/indents/:id/status", async (req, res) => {
+router.patch("/pharmacy/inventory/indents/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -183,7 +184,7 @@ router.patch("/pharmacy/inventory/indents/:id/status", async (req, res) => {
 });
 
 // Auto-indent trigger: drugs below reorder level
-router.get("/pharmacy/inventory/auto-indent-candidates", async (_req, res) => {
+router.get("/pharmacy/inventory/auto-indent-candidates", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength,
@@ -213,7 +214,7 @@ router.get("/pharmacy/inventory/auto-indent-candidates", async (_req, res) => {
 
 // ===================== CONSUMPTION ANALYTICS =====================
 
-router.get("/pharmacy/inventory/consumption", async (req, res) => {
+router.get("/pharmacy/inventory/consumption", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const drugId = req.query.drug_id ? validId(req.query.drug_id as string) : null;
   const months = parseInt(req.query.months as string) || 12;
   try {
@@ -232,7 +233,7 @@ router.get("/pharmacy/inventory/consumption", async (req, res) => {
 });
 
 // DSoH risk matrix
-router.get("/pharmacy/inventory/dsoh-risk", async (_req, res) => {
+router.get("/pharmacy/inventory/dsoh-risk", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength,
@@ -270,7 +271,7 @@ router.get("/pharmacy/inventory/dsoh-risk", async (_req, res) => {
 });
 
 // Cold chain dashboard
-router.get("/pharmacy/inventory/cold-chain", async (_req, res) => {
+router.get("/pharmacy/inventory/cold-chain", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT ps.*, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
@@ -288,7 +289,7 @@ router.get("/pharmacy/inventory/cold-chain", async (_req, res) => {
 
 // ===================== INVENTORY STATS =====================
 
-router.get("/pharmacy/inventory/stats", async (_req, res) => {
+router.get("/pharmacy/inventory/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const stats = await db.execute(sql`
       SELECT

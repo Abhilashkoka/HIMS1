@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { sql, eq, desc } from "drizzle-orm";
 import { db, patientsTable, doctorsTable, opdVisitsTable, ipdAdmissionsTable, bedsTable, labReportsTable, appointmentsTable, opdQueueTable, activityLogTable, departmentsTable } from "@workspace/db";
@@ -11,7 +13,7 @@ import {
 
 const router: IRouter = Router();
 
-router.get("/dashboard/stats", async (_req, res): Promise<void> => {
+router.get("/dashboard/stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayEnd = new Date();
@@ -59,7 +61,7 @@ router.get("/dashboard/stats", async (_req, res): Promise<void> => {
   }));
 });
 
-router.get("/dashboard/recent-activity", async (req, res): Promise<void> => {
+router.get("/dashboard/recent-activity", requireAuth, requireRbac("dashboard",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetRecentActivityQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -71,7 +73,7 @@ router.get("/dashboard/recent-activity", async (req, res): Promise<void> => {
   res.json(GetRecentActivityResponse.parse(activities));
 });
 
-router.get("/dashboard/department-stats", async (_req, res): Promise<void> => {
+router.get("/dashboard/department-stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
   const departments = await db.select().from(departmentsTable);
 
   const stats = await Promise.all(departments.map(async (dept) => {
@@ -98,7 +100,7 @@ router.get("/dashboard/department-stats", async (_req, res): Promise<void> => {
   res.json(GetDepartmentStatsResponse.parse(stats));
 });
 
-router.get("/dashboard/opd-trends", async (_req, res): Promise<void> => {
+router.get("/dashboard/opd-trends", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
   const trends = [];
   for (let i = 6; i >= 0; i--) {
     const date = new Date();

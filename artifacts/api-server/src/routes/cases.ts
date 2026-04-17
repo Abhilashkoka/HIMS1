@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, casesTable, patientsTable } from "@workspace/db";
@@ -20,7 +22,7 @@ async function generateCaseNumber(): Promise<string> {
   return `CASE-${String(next).padStart(5, "0")}`;
 }
 
-router.get("/cases", async (req, res): Promise<void> => {
+router.get("/cases", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListCasesQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -56,7 +58,7 @@ router.get("/cases", async (req, res): Promise<void> => {
   res.json(ListCasesResponse.parse(cases));
 });
 
-router.post("/cases", async (req, res): Promise<void> => {
+router.post("/cases", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreateCaseBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -82,7 +84,7 @@ router.post("/cases", async (req, res): Promise<void> => {
   );
 });
 
-router.get("/cases/:id", async (req, res): Promise<void> => {
+router.get("/cases/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetCaseParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -114,7 +116,7 @@ router.get("/cases/:id", async (req, res): Promise<void> => {
   res.json(GetCaseResponse.parse(c));
 });
 
-router.patch("/cases/:id", async (req, res): Promise<void> => {
+router.patch("/cases/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateCaseParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

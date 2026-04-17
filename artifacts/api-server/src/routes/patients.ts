@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, ilike, or, desc } from "drizzle-orm";
 import { db, patientsTable, vitalsTable, opdVisitsTable, prescriptionsTable, labReportsTable, ipdAdmissionsTable } from "@workspace/db";
@@ -27,7 +29,7 @@ function generateMRN(): string {
   return `MRN-${timestamp}${random}`;
 }
 
-router.get("/patients", async (req, res): Promise<void> => {
+router.get("/patients", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListPatientsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -58,7 +60,7 @@ router.get("/patients", async (req, res): Promise<void> => {
   res.json(parsed.success ? parsed.data : mapped);
 });
 
-router.post("/patients", async (req, res): Promise<void> => {
+router.post("/patients", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreatePatientBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -74,7 +76,7 @@ router.post("/patients", async (req, res): Promise<void> => {
   res.status(201).json(GetPatientResponse.parse(patient));
 });
 
-router.get("/patients/:id", async (req, res): Promise<void> => {
+router.get("/patients/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPatientParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -90,7 +92,7 @@ router.get("/patients/:id", async (req, res): Promise<void> => {
   res.json(GetPatientResponse.parse(patient));
 });
 
-router.patch("/patients/:id", async (req, res): Promise<void> => {
+router.patch("/patients/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdatePatientParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -112,7 +114,7 @@ router.patch("/patients/:id", async (req, res): Promise<void> => {
   res.json(UpdatePatientResponse.parse(patient));
 });
 
-router.delete("/patients/:id", async (req, res): Promise<void> => {
+router.delete("/patients/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req, res): Promise<void> => {
   const params = DeletePatientParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -128,7 +130,7 @@ router.delete("/patients/:id", async (req, res): Promise<void> => {
   res.sendStatus(204);
 });
 
-router.get("/patients/:id/timeline", async (req, res): Promise<void> => {
+router.get("/patients/:id/timeline", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPatientTimelineParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -222,7 +224,7 @@ router.get("/patients/:id/timeline", async (req, res): Promise<void> => {
   res.json(GetPatientTimelineResponse.parse(timeline));
 });
 
-router.get("/patients/:id/vitals", async (req, res): Promise<void> => {
+router.get("/patients/:id/vitals", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPatientVitalsParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -233,7 +235,7 @@ router.get("/patients/:id/vitals", async (req, res): Promise<void> => {
   res.json(GetPatientVitalsResponse.parse(vitals));
 });
 
-router.post("/patients/:id/vitals", async (req, res): Promise<void> => {
+router.post("/patients/:id/vitals", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const params = RecordVitalsParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -56,7 +57,7 @@ const storageLogSchema = z.object({
   remarks: z.string().optional(),
 });
 
-router.get("/pharmacy/high-alert/drugs", async (req, res) => {
+router.get("/pharmacy/high-alert/drugs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const activeOnly = req.query.active !== "false";
     const category = req.query.category as string | undefined;
@@ -76,7 +77,7 @@ router.get("/pharmacy/high-alert/drugs", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/drugs/:id", async (req, res) => {
+router.get("/pharmacy/high-alert/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -91,7 +92,7 @@ router.get("/pharmacy/high-alert/drugs/:id", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/drugs", async (req, res) => {
+router.post("/pharmacy/high-alert/drugs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = highAlertSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
@@ -113,7 +114,7 @@ router.post("/pharmacy/high-alert/drugs", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.put("/pharmacy/high-alert/drugs/:id", async (req, res) => {
+router.put("/pharmacy/high-alert/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = highAlertSchema.partial().safeParse(req.body);
@@ -141,7 +142,7 @@ router.put("/pharmacy/high-alert/drugs/:id", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.patch("/pharmacy/high-alert/drugs/:id/deactivate", async (req, res) => {
+router.patch("/pharmacy/high-alert/drugs/:id/deactivate", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -153,7 +154,7 @@ router.patch("/pharmacy/high-alert/drugs/:id/deactivate", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.patch("/pharmacy/high-alert/drugs/:id/activate", async (req, res) => {
+router.patch("/pharmacy/high-alert/drugs/:id/activate", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -165,7 +166,7 @@ router.patch("/pharmacy/high-alert/drugs/:id/activate", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/check/:drugMasterId", async (req, res) => {
+router.get("/pharmacy/high-alert/check/:drugMasterId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const drugId = parseInt(req.params.drugMasterId);
   if (isNaN(drugId)) { res.status(400).json({ error: "Invalid drug ID" }); return; }
   try {
@@ -182,7 +183,7 @@ router.get("/pharmacy/high-alert/check/:drugMasterId", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/double-check/first", async (req, res) => {
+router.post("/pharmacy/high-alert/double-check/first", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = doubleCheckFirstSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
@@ -201,7 +202,7 @@ router.post("/pharmacy/high-alert/double-check/first", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/double-check/second", async (req, res) => {
+router.post("/pharmacy/high-alert/double-check/second", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = doubleCheckSecondSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
@@ -226,7 +227,7 @@ router.post("/pharmacy/high-alert/double-check/second", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/double-check/override", async (req, res) => {
+router.post("/pharmacy/high-alert/double-check/override", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = overrideSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
@@ -246,7 +247,7 @@ router.post("/pharmacy/high-alert/double-check/override", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/double-checks", async (req, res) => {
+router.get("/pharmacy/high-alert/double-checks", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { drug_master_id, patient_id, pending, limit: lim } = req.query;
     let conditions = sql`1=1`;
@@ -268,7 +269,7 @@ router.get("/pharmacy/high-alert/double-checks", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/storage-log", async (req, res) => {
+router.post("/pharmacy/high-alert/storage-log", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = storageLogSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
@@ -282,7 +283,7 @@ router.post("/pharmacy/high-alert/storage-log", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/storage-logs", async (req, res) => {
+router.get("/pharmacy/high-alert/storage-logs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { drug_master_id, date, branch_id } = req.query;
     let conditions = sql`1=1`;
@@ -304,7 +305,7 @@ router.get("/pharmacy/high-alert/storage-logs", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/dispense-log", async (req, res) => {
+router.get("/pharmacy/high-alert/dispense-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { drug_master_id, from_date, to_date, pharmacist } = req.query;
     let conditions = sql`dc.both_checks_passed = true`;
@@ -329,7 +330,7 @@ router.get("/pharmacy/high-alert/dispense-log", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.get("/pharmacy/high-alert/compliance-report", async (req, res) => {
+router.get("/pharmacy/high-alert/compliance-report", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const month = req.query.month as string || new Date().toISOString().slice(0, 7);
     const startDate = `${month}-01`;
@@ -391,7 +392,7 @@ router.get("/pharmacy/high-alert/compliance-report", async (req, res) => {
   } catch (err) { dbErr(res, err); }
 });
 
-router.post("/pharmacy/high-alert/seed-ismp", async (_req, res) => {
+router.post("/pharmacy/high-alert/seed-ismp", requireAuth, requireRbac("pharmacy",null,null,"create"), async (_req, res) => {
   try {
     const ismpDrugs = [
       { name: "Potassium Chloride", category: "concentrated_electrolyte", rationale: "Concentrated electrolyte - fatal if given undiluted IV push", storage: true, storageNotes: "Store in red-lidded bins, separate from general stock. Locked cabinet required.", label: "CONCENTRATED ELECTROLYTE - Must be diluted before use" },

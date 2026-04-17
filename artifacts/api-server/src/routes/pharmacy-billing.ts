@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -12,7 +13,7 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
 
 // ===================== TPA / INSURANCE MASTER =====================
 
-router.get("/pharmacy/billing/tpa", async (_req, res) => {
+router.get("/pharmacy/billing/tpa", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT t.*,
@@ -24,7 +25,7 @@ router.get("/pharmacy/billing/tpa", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/billing/tpa", async (req, res) => {
+router.post("/pharmacy/billing/tpa", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     tpa_name: z.string().min(1),
     insurance_company: z.string().min(1),
@@ -47,7 +48,7 @@ router.post("/pharmacy/billing/tpa", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/pharmacy/billing/tpa/:id", async (req, res) => {
+router.put("/pharmacy/billing/tpa/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -78,14 +79,14 @@ router.put("/pharmacy/billing/tpa/:id", async (req, res) => {
 
 // ===================== CREDIT ACCOUNTS =====================
 
-router.get("/pharmacy/billing/credit-accounts", async (_req, res) => {
+router.get("/pharmacy/billing/credit-accounts", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`SELECT * FROM credit_accounts ORDER BY account_name`);
     res.json(rows.rows);
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/billing/credit-accounts", async (req, res) => {
+router.post("/pharmacy/billing/credit-accounts", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     account_name: z.string().min(1),
     account_type: z.enum(["corporate", "govt", "staff"]),
@@ -106,7 +107,7 @@ router.post("/pharmacy/billing/credit-accounts", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/pharmacy/billing/credit-accounts/:id", async (req, res) => {
+router.put("/pharmacy/billing/credit-accounts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -134,7 +135,7 @@ router.put("/pharmacy/billing/credit-accounts/:id", async (req, res) => {
 
 // ===================== PHARMACY BILLS =====================
 
-router.get("/pharmacy/billing/bills", async (req, res) => {
+router.get("/pharmacy/billing/bills", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const billType = req.query.bill_type as string || null;
   const status = req.query.payment_status as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
@@ -156,7 +157,7 @@ router.get("/pharmacy/billing/bills", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/billing/bills/:id", async (req, res) => {
+router.get("/pharmacy/billing/bills/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
@@ -174,7 +175,7 @@ router.get("/pharmacy/billing/bills/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/billing/bills", async (req, res) => {
+router.post("/pharmacy/billing/bills", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     patient_id: z.number().optional(),
     prescription_id: z.number().optional(),
@@ -249,7 +250,7 @@ router.post("/pharmacy/billing/bills", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/billing/bills/:id/payment", async (req, res) => {
+router.patch("/pharmacy/billing/bills/:id/payment", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -271,7 +272,7 @@ router.patch("/pharmacy/billing/bills/:id/payment", async (req, res) => {
 });
 
 // IPD charge posting
-router.post("/pharmacy/billing/ipd-charges", async (req, res) => {
+router.post("/pharmacy/billing/ipd-charges", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     admission_id: z.number(),
     patient_id: z.number(),
@@ -311,7 +312,7 @@ router.post("/pharmacy/billing/ipd-charges", async (req, res) => {
 
 // ===================== INSURANCE CLAIMS =====================
 
-router.get("/pharmacy/billing/claims", async (req, res) => {
+router.get("/pharmacy/billing/claims", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || null;
   const tpaId = req.query.tpa_id ? validId(req.query.tpa_id as string) : null;
   try {
@@ -333,7 +334,7 @@ router.get("/pharmacy/billing/claims", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/billing/claims/:id", async (req, res) => {
+router.patch("/pharmacy/billing/claims/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -372,7 +373,7 @@ router.patch("/pharmacy/billing/claims/:id", async (req, res) => {
 
 // ===================== BILLING STATS =====================
 
-router.get("/pharmacy/billing/stats", async (_req, res) => {
+router.get("/pharmacy/billing/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const stats = await db.execute(sql`
       SELECT

@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import {
   db,
   bedBlockingRequestsTable,
@@ -215,7 +216,7 @@ async function checkBillingClearanceForDischarge(admissionId: number): Promise<{
   }
 }
 
-router.post("/ipd/bed-blocking", async (req, res): Promise<void> => {
+router.post("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, bedId, admissionType, expectedAdmissionDate, costEstimate, notes } = req.body as {
       patientId: number; bedId: number; admissionType?: string; expectedAdmissionDate?: string;
@@ -259,7 +260,7 @@ router.post("/ipd/bed-blocking", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/ipd/bed-blocking/:id/pay", async (req, res): Promise<void> => {
+router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { amount, paymentMode, paymentReference } = req.body as {
@@ -332,7 +333,7 @@ router.post("/ipd/bed-blocking/:id/pay", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/ipd/bed-blocking/:id/cancel", async (req, res): Promise<void> => {
+router.post("/ipd/bed-blocking/:id/cancel", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body as { reason?: string };
@@ -360,7 +361,7 @@ router.post("/ipd/bed-blocking/:id/cancel", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/bed-blocking", async (req, res): Promise<void> => {
+router.get("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     await expireOverdueBlockingRequests();
 
@@ -391,7 +392,7 @@ router.get("/ipd/bed-blocking", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/bed-blocking/:id", async (req, res): Promise<void> => {
+router.get("/ipd/bed-blocking/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -412,7 +413,7 @@ router.get("/ipd/bed-blocking/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/ipd/deposits", async (req, res): Promise<void> => {
+router.post("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, admissionId, depositType, amount, paymentMode, paymentReference, notes } = req.body as {
       patientId: number; admissionId?: number; depositType?: string; amount: number;
@@ -473,7 +474,7 @@ router.post("/ipd/deposits", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/deposits", async (req, res): Promise<void> => {
+router.get("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
@@ -502,7 +503,7 @@ router.get("/ipd/deposits", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/deposits/ledger", async (req, res): Promise<void> => {
+router.get("/ipd/deposits/ledger", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
@@ -523,7 +524,7 @@ router.get("/ipd/deposits/ledger", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/ipd/deposits/topup", async (req, res): Promise<void> => {
+router.post("/ipd/deposits/topup", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, admissionId, amount, paymentMode, paymentReference, notes } = req.body as {
       patientId: number; admissionId: number; amount: number;
@@ -582,7 +583,7 @@ router.post("/ipd/deposits/topup", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/ipd/running-bills", async (req, res): Promise<void> => {
+router.post("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { admissionId, patientId, chargeCategory, description, quantity, unitRate, departmentName, orderedBy } = req.body as {
       admissionId: number; patientId: number; chargeCategory: string; description: string;
@@ -617,7 +618,7 @@ router.post("/ipd/running-bills", async (req, res): Promise<void> => {
   }
 });
 
-router.patch("/ipd/running-bills/:id", async (req, res): Promise<void> => {
+router.patch("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { chargeCategory, description, quantity, unitRate, departmentName } = req.body as {
@@ -652,7 +653,7 @@ router.patch("/ipd/running-bills/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.delete("/ipd/running-bills/:id", async (req, res): Promise<void> => {
+router.delete("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,"void"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const [existing] = await db.select().from(ipdRunningBillsTable).where(eq(ipdRunningBillsTable.id, id));
@@ -667,7 +668,7 @@ router.delete("/ipd/running-bills/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/running-bills", async (req, res): Promise<void> => {
+router.get("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
@@ -685,7 +686,7 @@ router.get("/ipd/running-bills", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/running-bills/summary", async (req, res): Promise<void> => {
+router.get("/ipd/running-bills/summary", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
@@ -741,7 +742,7 @@ router.get("/ipd/running-bills/summary", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/utilization-alerts", async (req, res): Promise<void> => {
+router.get("/ipd/utilization-alerts", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     const conditions = [sql`acknowledged = false`];
@@ -762,7 +763,7 @@ router.get("/ipd/utilization-alerts", async (req, res): Promise<void> => {
   }
 });
 
-router.patch("/ipd/utilization-alerts/:id/acknowledge", async (req, res): Promise<void> => {
+router.patch("/ipd/utilization-alerts/:id/acknowledge", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     await db.update(ipdUtilizationAlertsTable).set({
@@ -777,7 +778,7 @@ router.patch("/ipd/utilization-alerts/:id/acknowledge", async (req, res): Promis
   }
 });
 
-router.post("/ipd/discharge-billing/finalize", async (req, res): Promise<void> => {
+router.post("/ipd/discharge-billing/finalize", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { admissionId } = req.body as { admissionId: number };
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
@@ -832,7 +833,7 @@ router.post("/ipd/discharge-billing/finalize", async (req, res): Promise<void> =
   }
 });
 
-router.post("/ipd/discharge-billing/clearance", async (req, res): Promise<void> => {
+router.post("/ipd/discharge-billing/clearance", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { admissionId } = req.body as { admissionId: number };
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
@@ -909,7 +910,7 @@ router.post("/ipd/discharge-billing/clearance", async (req, res): Promise<void> 
   }
 });
 
-router.post("/ipd/refunds", async (req, res): Promise<void> => {
+router.post("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { admissionId, patientId, refundAmount, refundMode, reason } = req.body as {
       admissionId: number; patientId: number; refundAmount: number; refundMode?: string; reason?: string;
@@ -948,7 +949,7 @@ router.post("/ipd/refunds", async (req, res): Promise<void> => {
   }
 });
 
-router.patch("/ipd/refunds/:id", async (req, res): Promise<void> => {
+router.patch("/ipd/refunds/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { action, refundMode, refundReference } = req.body as {
@@ -1018,7 +1019,7 @@ router.patch("/ipd/refunds/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/refunds", async (req, res): Promise<void> => {
+router.get("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     const status = req.query.status as string | undefined;
@@ -1046,7 +1047,7 @@ router.get("/ipd/refunds", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/ipd/deposit-dashboard", async (req, res): Promise<void> => {
+router.get("/ipd/deposit-dashboard", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT

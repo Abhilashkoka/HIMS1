@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -12,7 +13,7 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
 
 // ===================== COUNSELLING SESSIONS =====================
 
-router.get("/pharmacy/counselling/sessions", async (req, res) => {
+router.get("/pharmacy/counselling/sessions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = req.query.patient_id ? validId(req.query.patient_id as string) : null;
   const understanding = req.query.understanding as string || null;
   const followUp = req.query.follow_up as string || null;
@@ -36,7 +37,7 @@ router.get("/pharmacy/counselling/sessions", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/counselling/sessions/:id", async (req, res) => {
+router.get("/pharmacy/counselling/sessions/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
@@ -53,7 +54,7 @@ router.get("/pharmacy/counselling/sessions/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/counselling/sessions", async (req, res) => {
+router.post("/pharmacy/counselling/sessions", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     patient_id: z.number().optional(),
     dispense_order_id: z.number().optional(),
@@ -102,11 +103,11 @@ const DEFAULT_CHECKLISTS: Record<string, string[]> = {
   general: ["Take as directed by physician", "Complete the full course", "Store properly", "Report any side effects", "Do not share medication"],
 };
 
-router.get("/pharmacy/counselling/checklists", async (_req, res) => {
+router.get("/pharmacy/counselling/checklists", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   res.json(DEFAULT_CHECKLISTS);
 });
 
-router.get("/pharmacy/counselling/checklist/:category", async (req, res) => {
+router.get("/pharmacy/counselling/checklist/:category", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const category = req.params.category.toLowerCase();
   const checklist = DEFAULT_CHECKLISTS[category] || DEFAULT_CHECKLISTS.general;
   res.json({ category, points: checklist });
@@ -114,7 +115,7 @@ router.get("/pharmacy/counselling/checklist/:category", async (req, res) => {
 
 // ===================== MEDICATION REMINDERS =====================
 
-router.get("/pharmacy/counselling/reminders", async (req, res) => {
+router.get("/pharmacy/counselling/reminders", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = req.query.patient_id ? validId(req.query.patient_id as string) : null;
   const active = req.query.active as string || null;
   try {
@@ -141,7 +142,7 @@ router.get("/pharmacy/counselling/reminders", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/counselling/reminders", async (req, res) => {
+router.post("/pharmacy/counselling/reminders", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     patient_id: z.number(),
     drug_master_id: z.number().optional(),
@@ -166,7 +167,7 @@ router.post("/pharmacy/counselling/reminders", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/counselling/reminders/:id", async (req, res) => {
+router.patch("/pharmacy/counselling/reminders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -193,7 +194,7 @@ router.patch("/pharmacy/counselling/reminders/:id", async (req, res) => {
 
 // ===================== PATIENT FEEDBACK =====================
 
-router.get("/pharmacy/counselling/feedback", async (req, res) => {
+router.get("/pharmacy/counselling/feedback", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = req.query.patient_id ? validId(req.query.patient_id as string) : null;
   const minRating = req.query.min_rating ? parseInt(req.query.min_rating as string) : null;
   const maxRating = req.query.max_rating ? parseInt(req.query.max_rating as string) : null;
@@ -215,7 +216,7 @@ router.get("/pharmacy/counselling/feedback", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/counselling/feedback", async (req, res) => {
+router.post("/pharmacy/counselling/feedback", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     patient_id: z.number().optional(),
     dispense_order_id: z.number().optional(),
@@ -236,7 +237,7 @@ router.post("/pharmacy/counselling/feedback", async (req, res) => {
 
 // ===================== ADHERENCE TRACKING =====================
 
-router.get("/pharmacy/counselling/adherence", async (req, res) => {
+router.get("/pharmacy/counselling/adherence", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = req.query.patient_id ? validId(req.query.patient_id as string) : null;
   try {
     let cond = sql`1=1`;
@@ -264,7 +265,7 @@ router.get("/pharmacy/counselling/adherence", async (req, res) => {
 
 // ===================== STATS =====================
 
-router.get("/pharmacy/counselling/stats", async (_req, res) => {
+router.get("/pharmacy/counselling/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const stats = await db.execute(sql`
       SELECT
@@ -285,7 +286,7 @@ router.get("/pharmacy/counselling/stats", async (_req, res) => {
 
 // ===================== WHATSAPP NOTIFICATION HOOK =====================
 
-router.post("/notifications/whatsapp", async (req, res) => {
+router.post("/notifications/whatsapp", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     patient_id: z.number(),
     type: z.enum(["prescription_ready", "medication_reminder", "refill_alert", "follow_up"]),

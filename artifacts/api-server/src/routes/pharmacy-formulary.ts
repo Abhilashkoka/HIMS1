@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
@@ -14,14 +15,14 @@ function nextReqNumber(): string {
 
 // ── Committees ──
 
-router.get("/pharmacy/formulary/committees", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/committees", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM formulary_committees WHERE is_active = true ORDER BY committee_name`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/formulary/committees", async (req: Request, res: Response) => {
+router.post("/pharmacy/formulary/committees", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { committee_name, chairperson_id, secretary_id, members, meeting_frequency } = req.body;
     if (!committee_name) return res.status(400).json({ error: "committee_name required" });
@@ -34,7 +35,7 @@ router.post("/pharmacy/formulary/committees", async (req: Request, res: Response
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/formulary/committees/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/formulary/committees/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -54,7 +55,7 @@ router.patch("/pharmacy/formulary/committees/:id", async (req: Request, res: Res
 
 // ── Meetings ──
 
-router.get("/pharmacy/formulary/meetings", async (req: Request, res: Response) => {
+router.get("/pharmacy/formulary/meetings", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const committeeId = req.query.committee_id ? Number(req.query.committee_id) : null;
     const parts = [sql`SELECT m.*, c.committee_name FROM formulary_meetings m LEFT JOIN formulary_committees c ON c.id = m.committee_id`];
@@ -65,7 +66,7 @@ router.get("/pharmacy/formulary/meetings", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/formulary/meetings", async (req: Request, res: Response) => {
+router.post("/pharmacy/formulary/meetings", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { committee_id, meeting_date, meeting_time, venue, agenda } = req.body;
     if (!committee_id || !meeting_date) return res.status(400).json({ error: "committee_id and meeting_date required" });
@@ -78,7 +79,7 @@ router.post("/pharmacy/formulary/meetings", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/formulary/meetings/:id", async (req: Request, res: Response) => {
+router.get("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT m.*, c.committee_name, c.members as committee_members
@@ -93,7 +94,7 @@ router.get("/pharmacy/formulary/meetings/:id", async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/formulary/meetings/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -118,7 +119,7 @@ router.patch("/pharmacy/formulary/meetings/:id", async (req: Request, res: Respo
 
 // ── Formulary Requests ──
 
-router.get("/pharmacy/formulary/requests", async (req: Request, res: Response) => {
+router.get("/pharmacy/formulary/requests", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const status = req.query.status as string || "all";
     const parts = [sql`SELECT * FROM formulary_requests`];
@@ -129,7 +130,7 @@ router.get("/pharmacy/formulary/requests", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/formulary/requests", async (req: Request, res: Response) => {
+router.post("/pharmacy/formulary/requests", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { request_type, drug_master_id, proposed_drug_details, requested_by, clinical_justification,
             evidence_references, nlem_aligned, who_essential, urgency } = req.body;
@@ -147,7 +148,7 @@ router.post("/pharmacy/formulary/requests", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/formulary/requests/:id", async (req: Request, res: Response) => {
+router.get("/pharmacy/formulary/requests/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM formulary_requests WHERE id = ${Number(req.params.id)}`);
     if (result.rows.length === 0) return res.status(404).json({ error: "Not found" });
@@ -155,7 +156,7 @@ router.get("/pharmacy/formulary/requests/:id", async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/formulary/requests/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/formulary/requests/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -181,14 +182,14 @@ router.patch("/pharmacy/formulary/requests/:id", async (req: Request, res: Respo
 
 // ── Restriction Rules ──
 
-router.get("/pharmacy/formulary/restrictions", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/restrictions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM formulary_restriction_rules WHERE is_active = true ORDER BY drug_name, restriction_type`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/formulary/restrictions", async (req: Request, res: Response) => {
+router.post("/pharmacy/formulary/restrictions", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { drug_master_id, drug_name, restriction_type, restriction_notes, approved_by, valid_from, valid_to } = req.body;
     if (!restriction_type) return res.status(400).json({ error: "restriction_type required" });
@@ -202,7 +203,7 @@ router.post("/pharmacy/formulary/restrictions", async (req: Request, res: Respon
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/pharmacy/formulary/restrictions/:id", async (req: Request, res: Response) => {
+router.delete("/pharmacy/formulary/restrictions/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`UPDATE formulary_restriction_rules SET is_active = false WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Restriction deactivated" });
@@ -211,7 +212,7 @@ router.delete("/pharmacy/formulary/restrictions/:id", async (req: Request, res: 
 
 // ── Dashboard ──
 
-router.get("/pharmacy/formulary/dashboard", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const committeeCount = await db.execute(sql`SELECT COUNT(*) as count FROM formulary_committees WHERE is_active = true`);
     const requestCounts = await db.execute(sql`SELECT status, COUNT(*) as count FROM formulary_requests GROUP BY status`);
@@ -254,7 +255,7 @@ router.get("/pharmacy/formulary/dashboard", async (_req: Request, res: Response)
 
 // ── Reports ──
 
-router.get("/pharmacy/formulary/reports/revision-history", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/reports/revision-history", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT * FROM formulary_requests WHERE committee_decision IS NOT NULL
@@ -264,7 +265,7 @@ router.get("/pharmacy/formulary/reports/revision-history", async (_req: Request,
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/formulary/reports/decision-log", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/reports/decision-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT r.*, m.meeting_date, m.meeting_number
@@ -277,7 +278,7 @@ router.get("/pharmacy/formulary/reports/decision-log", async (_req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/formulary/reports/nlem-coverage", async (_req: Request, res: Response) => {
+router.get("/pharmacy/formulary/reports/nlem-coverage", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const approved = await db.execute(sql`
       SELECT *, proposed_drug_details FROM formulary_requests

@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
@@ -7,7 +8,7 @@ import { sql } from "drizzle-orm";
 const router = Router();
 router.use("/pharmacy/abdm", requireAuth, requirePharmacyAccess("abdm"));
 
-router.get("/pharmacy/abdm/dashboard", async (_req: Request, res: Response) => {
+router.get("/pharmacy/abdm/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const [links, epres, consents] = await Promise.all([
       db.execute(sql`SELECT count(*) as total, count(*) FILTER (WHERE link_status='active') as active FROM abdm_patient_links`),
@@ -24,7 +25,7 @@ router.get("/pharmacy/abdm/dashboard", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/patient-links", async (req: Request, res: Response) => {
+router.get("/pharmacy/abdm/patient-links", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search } = req.query;
     const parts = [sql`SELECT l.*, (p.first_name || ' ' || p.last_name) as patient_name, p.mrn FROM abdm_patient_links l LEFT JOIN patients p ON l.patient_id = p.id`];
@@ -38,7 +39,7 @@ router.get("/pharmacy/abdm/patient-links", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/abdm/patient-links", async (req: Request, res: Response) => {
+router.post("/pharmacy/abdm/patient-links", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, abha_id, abha_address, consent_given, consent_expiry } = req.body;
     if (!patient_id || !abha_id) return res.status(400).json({ error: "patient_id and abha_id required" });
@@ -51,7 +52,7 @@ router.post("/pharmacy/abdm/patient-links", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/abdm/patient-links/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/abdm/patient-links/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -68,7 +69,7 @@ router.patch("/pharmacy/abdm/patient-links/:id", async (req: Request, res: Respo
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/eprescriptions", async (req: Request, res: Response) => {
+router.get("/pharmacy/abdm/eprescriptions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, source, search } = req.query;
     const parts = [sql`SELECT e.*, (p.first_name || ' ' || p.last_name) as patient_name, p.mrn FROM eprescriptions_received e LEFT JOIN patients p ON e.patient_id = p.id`];
@@ -83,7 +84,7 @@ router.get("/pharmacy/abdm/eprescriptions", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/abdm/eprescriptions", async (req: Request, res: Response) => {
+router.post("/pharmacy/abdm/eprescriptions", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { source, eprescription_id, fhir_resource_id, prescription_content, patient_id, doctor_name, doctor_hpr_id, notes } = req.body;
     if (!source) return res.status(400).json({ error: "source required" });
@@ -96,7 +97,7 @@ router.post("/pharmacy/abdm/eprescriptions", async (req: Request, res: Response)
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/abdm/eprescriptions/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/abdm/eprescriptions/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -113,7 +114,7 @@ router.patch("/pharmacy/abdm/eprescriptions/:id", async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/consents", async (req: Request, res: Response) => {
+router.get("/pharmacy/abdm/consents", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, patient_id } = req.query;
     const parts = [sql`SELECT c.*, (p.first_name || ' ' || p.last_name) as patient_name, p.mrn FROM consent_artefacts c LEFT JOIN patients p ON c.patient_id = p.id`];
@@ -127,7 +128,7 @@ router.get("/pharmacy/abdm/consents", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/abdm/consents", async (req: Request, res: Response) => {
+router.post("/pharmacy/abdm/consents", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, purpose, hi_types, consent_id, valid_from, valid_to, notes } = req.body;
     if (!patient_id || !purpose) return res.status(400).json({ error: "patient_id and purpose required" });
@@ -140,7 +141,7 @@ router.post("/pharmacy/abdm/consents", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/pharmacy/abdm/consents/:id", async (req: Request, res: Response) => {
+router.patch("/pharmacy/abdm/consents/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -159,7 +160,7 @@ router.patch("/pharmacy/abdm/consents/:id", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/reports/adoption", async (_req: Request, res: Response) => {
+router.get("/pharmacy/abdm/reports/adoption", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT 
@@ -174,7 +175,7 @@ router.get("/pharmacy/abdm/reports/adoption", async (_req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/reports/eprescription-sources", async (_req: Request, res: Response) => {
+router.get("/pharmacy/abdm/reports/eprescription-sources", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT source, count(*) as count, 
@@ -186,7 +187,7 @@ router.get("/pharmacy/abdm/reports/eprescription-sources", async (_req: Request,
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/pharmacy/abdm/reports/telemedicine-compliance", async (_req: Request, res: Response) => {
+router.get("/pharmacy/abdm/reports/telemedicine-compliance", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT e.id, e.doctor_name, e.doctor_hpr_id, e.status, e.received_at, e.verified_at,
@@ -201,7 +202,7 @@ router.get("/pharmacy/abdm/reports/telemedicine-compliance", async (_req: Reques
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/abdm/verify-abha", async (req: Request, res: Response) => {
+router.post("/pharmacy/abdm/verify-abha", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { abha_id } = req.body;
     if (!abha_id) return res.status(400).json({ error: "abha_id required" });
@@ -210,7 +211,7 @@ router.post("/pharmacy/abdm/verify-abha", async (req: Request, res: Response) =>
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/pharmacy/abdm/parse-fhir", async (req: Request, res: Response) => {
+router.post("/pharmacy/abdm/parse-fhir", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { fhir_content } = req.body;
     if (!fhir_content) return res.status(400).json({ error: "fhir_content required" });

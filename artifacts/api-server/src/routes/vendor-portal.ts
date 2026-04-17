@@ -1,3 +1,4 @@
+import { requireAuth } from "../middleware/auth";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -23,7 +24,7 @@ import { requireVendorAuth, requireVendorRole, generateVendorToken, type VendorA
 const router = Router();
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-router.post("/vendor-portal/accept-invite", async (req, res) => {
+router.post("/vendor-portal/accept-invite", requireAuth, async (req, res) => {
   const body = z.object({
     token: z.string(),
     password: z.string().min(8),
@@ -81,7 +82,7 @@ router.post("/vendor-portal/accept-invite", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/vendor-portal/login", async (req, res) => {
+router.post("/vendor-portal/login", requireAuth, async (req, res) => {
   const body = z.object({
     email: z.string().email(),
     password: z.string(),
@@ -133,7 +134,7 @@ router.post("/vendor-portal/login", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/vendor-portal/forgot-password", async (req, res) => {
+router.post("/vendor-portal/forgot-password", requireAuth, async (req, res) => {
   const body = z.object({ email: z.string().email() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -161,7 +162,7 @@ router.post("/vendor-portal/forgot-password", async (req, res) => {
 
 router.use("/vendor-portal", requireVendorAuth);
 
-router.get("/vendor-portal/dashboard", async (req, res) => {
+router.get("/vendor-portal/dashboard", requireAuth, async (req, res) => {
   try {
     const vendorId = req.vendor!.vendorId;
 
@@ -226,7 +227,7 @@ function poToSnake(po: any) {
   };
 }
 
-router.get("/vendor-portal/purchase-orders", async (req, res) => {
+router.get("/vendor-portal/purchase-orders", requireAuth, async (req, res) => {
   try {
     const vendorId = req.vendor!.vendorId;
     const rows = await db.select({
@@ -239,7 +240,7 @@ router.get("/vendor-portal/purchase-orders", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/purchase-orders/:poId", async (req, res) => {
+router.get("/vendor-portal/purchase-orders/:poId", requireAuth, async (req, res) => {
   try {
     const vendorId = req.vendor!.vendorId;
     const poId = parseInt(req.params.poId);
@@ -283,7 +284,7 @@ router.get("/vendor-portal/purchase-orders/:poId", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/purchase-orders/:poId/qr-template", async (req, res) => {
+router.get("/vendor-portal/purchase-orders/:poId/qr-template", requireAuth, async (req, res) => {
   try {
     const poId = parseInt(req.params.poId);
     if (isNaN(poId)) { res.status(400).json({ error: "Invalid PO ID" }); return; }
@@ -477,7 +478,7 @@ router.post("/vendor-portal/qr-batches", requireVendorRole("admin", "dispatcher"
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/qr-batches/:batchId", async (req, res) => {
+router.get("/vendor-portal/qr-batches/:batchId", requireAuth, async (req, res) => {
   try {
     const batchId = parseInt(req.params.batchId);
     if (isNaN(batchId)) { res.status(400).json({ error: "Invalid batch ID" }); return; }
@@ -505,7 +506,7 @@ router.get("/vendor-portal/qr-batches/:batchId", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/qr-batches/:batchId/pdf", async (req, res) => {
+router.get("/vendor-portal/qr-batches/:batchId/pdf", requireAuth, async (req, res) => {
   try {
     const batchId = parseInt(req.params.batchId);
     if (isNaN(batchId)) { res.status(400).json({ error: "Invalid batch ID" }); return; }
@@ -657,7 +658,7 @@ router.put("/vendor-portal/qr-batches/:batchId/mark-dispatched", requireVendorRo
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/dispatch-notes", async (req, res) => {
+router.get("/vendor-portal/dispatch-notes", requireAuth, async (req, res) => {
   try {
     const rows = await db.select().from(invVendorDispatchNotesTable)
       .where(eq(invVendorDispatchNotesTable.vendorId, req.vendor!.vendorId))
@@ -751,7 +752,7 @@ router.post("/vendor-portal/dispatch-notes/:dnId/upload-invoice", requireVendorR
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/vendor-portal/profile", async (req, res) => {
+router.get("/vendor-portal/profile", requireAuth, async (req, res) => {
   try {
     const [user] = await db.select({
       id: invVendorPortalUsersTable.id,
@@ -773,7 +774,7 @@ router.get("/vendor-portal/profile", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/vendor-portal/profile", async (req, res) => {
+router.put("/vendor-portal/profile", requireAuth, async (req, res) => {
   const body = z.object({
     name: z.string().optional(),
     phone: z.string().optional(),

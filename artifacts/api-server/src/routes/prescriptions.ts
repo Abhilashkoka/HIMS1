@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, max, inArray } from "drizzle-orm";
 import { db, prescriptionsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
@@ -32,7 +34,7 @@ const prescriptionSelect = {
   createdAt: prescriptionsTable.createdAt,
 };
 
-router.get("/prescriptions", async (req, res): Promise<void> => {
+router.get("/prescriptions", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListPrescriptionsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -57,7 +59,7 @@ router.get("/prescriptions", async (req, res): Promise<void> => {
   res.json(prescriptions);
 });
 
-router.post("/prescriptions", async (req, res): Promise<void> => {
+router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreatePrescriptionBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -168,7 +170,7 @@ router.post("/prescriptions", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/prescriptions/:id", async (req, res): Promise<void> => {
+router.get("/prescriptions/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPrescriptionParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

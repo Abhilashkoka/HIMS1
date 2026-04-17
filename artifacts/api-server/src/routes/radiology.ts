@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { eq, desc, sql, and, SQL } from "drizzle-orm";
 import { db, labReportsTable, patientsTable, doctorsTable } from "@workspace/db";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -29,11 +30,11 @@ const radiologyTestCatalog = [
   { id: 20, testName: "Bone Densitometry (DEXA Scan)", testCode: "RAD-020", category: "Special", modality: "DEXA", bodyPart: "Full Body", price: 2500, preparationInstructions: "Do not take calcium supplements 24 hours before scan" },
 ];
 
-router.get("/radiology/tests", async (_req, res): Promise<void> => {
+router.get("/radiology/tests", requireAuth, requireRbac("radiology",null,null,"view"), async (_req, res): Promise<void> => {
   res.json(radiologyTestCatalog);
 });
 
-router.get("/radiology/reports", async (req, res): Promise<void> => {
+router.get("/radiology/reports", requireAuth, requireRbac("radiology",null,null,"view"), async (req, res): Promise<void> => {
   const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
   const status = req.query.status as string | undefined;
   let conditions: any[] = [eq(labReportsTable.testCategory, "radiology")];
@@ -68,7 +69,7 @@ router.get("/radiology/reports", async (req, res): Promise<void> => {
 // STAGE 1: MASTER SETUP & CONFIGURATION
 // ═══════════════════════════════════════════════════════════════════════
 
-router.get("/radiology/config", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/config", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM radiology_config ORDER BY id LIMIT 1`);
     res.json(result.rows[0] || null);
@@ -77,7 +78,7 @@ router.get("/radiology/config", requireAuth, async (_req: Request, res: Response
   }
 });
 
-router.post("/radiology/config", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/config", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       department_head_id, aerb_registration_number, aerb_valid_upto,
@@ -155,7 +156,7 @@ router.post("/radiology/config", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.get("/radiology/investigations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/investigations", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { modality, active_only } = req.query;
     const modalityFilter = modality && modality !== "all" ? sql`AND modality = ${String(modality)}` : sql``;
@@ -174,7 +175,7 @@ router.get("/radiology/investigations", requireAuth, async (req: Request, res: R
   }
 });
 
-router.post("/radiology/investigations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/investigations", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       investigation_name, modality, body_region, laterality_applicable,
@@ -222,7 +223,7 @@ router.post("/radiology/investigations", requireAuth, async (req: Request, res: 
   }
 });
 
-router.put("/radiology/investigations/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/investigations/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -271,7 +272,7 @@ router.put("/radiology/investigations/:id", requireAuth, async (req: Request, re
   }
 });
 
-router.get("/radiology/modalities", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/modalities", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM radiology_modalities WHERE is_active = true ORDER BY modality_type, modality_name`);
     res.json(result.rows);
@@ -280,7 +281,7 @@ router.get("/radiology/modalities", requireAuth, async (_req: Request, res: Resp
   }
 });
 
-router.post("/radiology/modalities", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/modalities", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       modality_name, modality_type, equipment_name, manufacturer,
@@ -317,7 +318,7 @@ router.post("/radiology/modalities", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.put("/radiology/modalities/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/modalities/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -368,7 +369,7 @@ router.put("/radiology/modalities/:id", requireAuth, async (req: Request, res: R
   }
 });
 
-router.get("/radiology/report-templates", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/report-templates", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM report_templates WHERE is_active = true ORDER BY modality, template_name`);
     res.json(result.rows);
@@ -377,7 +378,7 @@ router.get("/radiology/report-templates", requireAuth, async (_req: Request, res
   }
 });
 
-router.post("/radiology/report-templates", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/report-templates", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { template_name, modality, investigation_id, sections, critical_findings_list, walkin_template, is_default } = req.body;
     if (!template_name) { res.status(400).json({ error: "template_name is required" }); return; }
@@ -396,7 +397,7 @@ router.post("/radiology/report-templates", requireAuth, async (req: Request, res
   }
 });
 
-router.put("/radiology/report-templates/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/report-templates/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -421,7 +422,7 @@ router.put("/radiology/report-templates/:id", requireAuth, async (req: Request, 
   }
 });
 
-router.get("/radiology/dose-reference-levels", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/dose-reference-levels", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT drl.*, im.investigation_name
@@ -435,7 +436,7 @@ router.get("/radiology/dose-reference-levels", requireAuth, async (_req: Request
   }
 });
 
-router.post("/radiology/dose-reference-levels", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/dose-reference-levels", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { investigation_id, modality, body_region, adult_ctdi_vol_mgy, adult_dlp_mgy_cm, adult_dap_mgy_cm2, paediatric_ctdi_vol_mgy, reference_source } = req.body;
     const result = await db.execute(sql`
@@ -449,7 +450,7 @@ router.post("/radiology/dose-reference-levels", requireAuth, async (req: Request
   }
 });
 
-router.get("/radiology/contrast-agents", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/contrast-agents", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM contrast_agents WHERE is_active = true ORDER BY agent_name`);
     res.json(result.rows);
@@ -458,7 +459,7 @@ router.get("/radiology/contrast-agents", requireAuth, async (_req: Request, res:
   }
 });
 
-router.post("/radiology/contrast-agents", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/contrast-agents", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { agent_name, manufacturer, agent_type, concentration, osmolality, standard_adult_dose_ml, standard_paediatric_dose_ml_per_kg } = req.body;
     if (!agent_name || !agent_type) { res.status(400).json({ error: "agent_name and agent_type are required" }); return; }
@@ -474,7 +475,7 @@ router.post("/radiology/contrast-agents", requireAuth, async (req: Request, res:
   }
 });
 
-router.put("/radiology/contrast-agents/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/contrast-agents/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -499,7 +500,7 @@ router.put("/radiology/contrast-agents/:id", requireAuth, async (req: Request, r
   }
 });
 
-router.get("/radiology/mri-implants", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/mri-implants", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { search } = req.query;
     const searchFilter = search ? sql`AND (implant_name ILIKE ${'%' + String(search) + '%'} OR manufacturer ILIKE ${'%' + String(search) + '%'})` : sql``;
@@ -510,7 +511,7 @@ router.get("/radiology/mri-implants", requireAuth, async (req: Request, res: Res
   }
 });
 
-router.post("/radiology/mri-implants", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/mri-implants", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { implant_name, manufacturer, model, implant_category, mri_safety_status, conditions, field_strength_limit_tesla } = req.body;
     if (!implant_name || !mri_safety_status) { res.status(400).json({ error: "implant_name and mri_safety_status are required" }); return; }
@@ -526,7 +527,7 @@ router.post("/radiology/mri-implants", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.get("/radiology/referral-sources", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/referral-sources", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { search, source_type } = req.query;
     const searchFilter = search ? sql`AND (doctor_name ILIKE ${'%' + String(search) + '%'} OR clinic_hospital_name ILIKE ${'%' + String(search) + '%'})` : sql``;
@@ -541,7 +542,7 @@ router.get("/radiology/referral-sources", requireAuth, async (req: Request, res:
   }
 });
 
-router.post("/radiology/referral-sources", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/referral-sources", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { source_type, doctor_name, qualification, registration_number, clinic_hospital_name, address, city, state, pincode, phone, email } = req.body;
     if (!source_type) { res.status(400).json({ error: "source_type is required" }); return; }
@@ -557,7 +558,7 @@ router.post("/radiology/referral-sources", requireAuth, async (req: Request, res
   }
 });
 
-router.put("/radiology/referral-sources/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/referral-sources/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -582,7 +583,7 @@ router.put("/radiology/referral-sources/:id", requireAuth, async (req: Request, 
   }
 });
 
-router.get("/radiology/corporate-accounts", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/corporate-accounts", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT ca.*, (SELECT COUNT(*)::int FROM corporate_employees ce WHERE ce.corporate_account_id = ca.id AND ce.is_active = true) AS employee_count
@@ -594,7 +595,7 @@ router.get("/radiology/corporate-accounts", requireAuth, async (_req: Request, r
   }
 });
 
-router.post("/radiology/corporate-accounts", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/corporate-accounts", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { company_name, industry, hr_contact_name, hr_phone, hr_email, credit_limit, payment_cycle_days } = req.body;
     if (!company_name) { res.status(400).json({ error: "company_name is required" }); return; }
@@ -610,7 +611,7 @@ router.post("/radiology/corporate-accounts", requireAuth, async (req: Request, r
   }
 });
 
-router.put("/radiology/corporate-accounts/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/corporate-accounts/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -636,7 +637,7 @@ router.put("/radiology/corporate-accounts/:id", requireAuth, async (req: Request
   }
 });
 
-router.get("/radiology/corporate-employees", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/corporate-employees", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { account_id } = req.query;
     const accFilter = account_id ? sql`AND ce.corporate_account_id = ${parseInt(String(account_id))}` : sql``;
@@ -654,7 +655,7 @@ router.get("/radiology/corporate-employees", requireAuth, async (req: Request, r
   }
 });
 
-router.post("/radiology/corporate-employees", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/corporate-employees", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { corporate_account_id, employee_name, employee_id, date_of_birth, gender, designation, department, phone, email, package_authorized } = req.body;
     if (!corporate_account_id || !employee_name || !employee_id) {
@@ -672,7 +673,7 @@ router.post("/radiology/corporate-employees", requireAuth, async (req: Request, 
   }
 });
 
-router.get("/radiology/critical-findings", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/critical-findings", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM critical_findings_master WHERE is_active = true ORDER BY modality, finding_name`);
     res.json(result.rows);
@@ -681,7 +682,7 @@ router.get("/radiology/critical-findings", requireAuth, async (_req: Request, re
   }
 });
 
-router.post("/radiology/critical-findings", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/critical-findings", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { finding_name, modality, severity, notification_required, notification_timeout_mins, walkin_escalation_protocol } = req.body;
     if (!finding_name || !severity) { res.status(400).json({ error: "finding_name and severity are required" }); return; }
@@ -697,7 +698,7 @@ router.post("/radiology/critical-findings", requireAuth, async (req: Request, re
   }
 });
 
-router.put("/radiology/critical-findings/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/radiology/critical-findings/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -737,7 +738,7 @@ async function generateWalkinNumber(): Promise<string> {
 }
 
 // Search patients for walk-in registration
-router.get("/radiology/walkin/patient-search", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/patient-search", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { q } = req.query;
     if (!q || String(q).length < 2) { res.json([]); return; }
@@ -761,7 +762,7 @@ router.get("/radiology/walkin/patient-search", requireAuth, async (req: Request,
 });
 
 // Get walkin patient history
-router.get("/radiology/walkin/patient-history/:patientId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/patient-history/:patientId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const patientId = parseInt(req.params.patientId);
     if (isNaN(patientId)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -783,7 +784,7 @@ router.get("/radiology/walkin/patient-history/:patientId", requireAuth, async (r
 });
 
 // Quick patient registration (new walk-in patient)
-router.post("/radiology/walkin/quick-register", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/walkin/quick-register", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       first_name, last_name, date_of_birth, gender, phone,
@@ -830,7 +831,7 @@ router.post("/radiology/walkin/quick-register", requireAuth, async (req: Request
 });
 
 // List walk-in registrations
-router.get("/radiology/walkin/registrations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/registrations", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, date, registration_type } = req.query;
     let conditions = sql`1=1`;
@@ -854,7 +855,7 @@ router.get("/radiology/walkin/registrations", requireAuth, async (req: Request, 
 });
 
 // Get single walk-in registration
-router.get("/radiology/walkin/registrations/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/registrations/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -874,7 +875,7 @@ router.get("/radiology/walkin/registrations/:id", requireAuth, async (req: Reque
 });
 
 // Create walk-in registration
-router.post("/radiology/walkin/registrations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/walkin/registrations", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       patient_id, registration_type, patient_category,
@@ -959,7 +960,7 @@ router.post("/radiology/walkin/registrations", requireAuth, async (req: Request,
 });
 
 // Radiologist approval for self-referral
-router.post("/radiology/walkin/registrations/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/walkin/registrations/:id/approve", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -997,7 +998,7 @@ router.post("/radiology/walkin/registrations/:id/approve", requireAuth, async (r
 });
 
 // Get investigations available for walk-in (filtered)
-router.get("/radiology/walkin/available-investigations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/available-investigations", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { self_referral } = req.query;
     let filter = sql`is_active = true AND walkin_allowed = true`;
@@ -1014,7 +1015,7 @@ router.get("/radiology/walkin/available-investigations", requireAuth, async (req
 });
 
 // Get pending approvals (for radiologist dashboard)
-router.get("/radiology/walkin/pending-approvals", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/walkin/pending-approvals", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT wr.*, p.first_name, p.last_name, p.phone, p.gender, p.date_of_birth, p.mrn
@@ -1048,7 +1049,7 @@ async function generateAccessionNumber(): Promise<string> {
 }
 
 // List orders with filters
-router.get("/radiology/orders", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/orders", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, source, date, patient_id, urgency, page = "1", limit = "50" } = req.query;
     const limitNum = parseInt(limit as string);
@@ -1080,7 +1081,7 @@ router.get("/radiology/orders", requireAuth, async (req: Request, res: Response)
 });
 
 // Order stats (dashboard counts) - MUST be before /:id route
-router.get("/radiology/orders/stats/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/orders/stats/summary", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT
@@ -1104,7 +1105,7 @@ router.get("/radiology/orders/stats/summary", requireAuth, async (_req: Request,
 });
 
 // Get single order
-router.get("/radiology/orders/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/orders/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -1127,7 +1128,7 @@ router.get("/radiology/orders/:id", requireAuth, async (req: Request, res: Respo
 });
 
 // Create order (unified for all sources)
-router.post("/radiology/orders", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/orders", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       patient_id, source, visit_id, admission_id, walkin_registration_id,
@@ -1219,7 +1220,7 @@ router.post("/radiology/orders", requireAuth, async (req: Request, res: Response
 });
 
 // Update order status
-router.patch("/radiology/orders/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.patch("/radiology/orders/:id/status", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { status, cancelled_reason } = req.body;
@@ -1238,7 +1239,7 @@ router.patch("/radiology/orders/:id/status", requireAuth, async (req: Request, r
 });
 
 // Collect payment for walk-in order
-router.post("/radiology/orders/:id/collect-payment", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/orders/:id/collect-payment", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { amount, payment_mode, payment_reference } = req.body;
@@ -1261,7 +1262,7 @@ router.post("/radiology/orders/:id/collect-payment", requireAuth, async (req: Re
 });
 
 // Radiologist approve order (for self-referral)
-router.post("/radiology/orders/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/orders/:id/approve", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { action, notes } = req.body;
@@ -1303,7 +1304,7 @@ router.post("/radiology/orders/:id/approve", requireAuth, async (req: Request, r
 // ═══════════════════════════════════════════════════════════════
 
 // Generate slots for a modality on a given date
-router.post("/radiology/slots/generate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/slots/generate", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { modality_id, date, start_time, end_time, slot_duration_mins, walkin_count, scheduled_count, emergency_count } = req.body;
     if (!modality_id || !date) { res.status(400).json({ error: "modality_id and date required" }); return; }
@@ -1363,7 +1364,7 @@ router.post("/radiology/slots/generate", requireAuth, async (req: Request, res: 
 });
 
 // Get slots for a modality on a date
-router.get("/radiology/slots", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/slots", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { modality_id, date, pool, status } = req.query;
     const conditions: SQL[] = [];
@@ -1388,7 +1389,7 @@ router.get("/radiology/slots", requireAuth, async (req: Request, res: Response):
 });
 
 // Slot availability summary for a modality/date
-router.get("/radiology/slots/availability", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/slots/availability", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { modality_id, date } = req.query;
     if (!modality_id || !date) { res.status(400).json({ error: "modality_id and date required" }); return; }
@@ -1411,7 +1412,7 @@ router.get("/radiology/slots/availability", requireAuth, async (req: Request, re
 });
 
 // Book a slot
-router.post("/radiology/slots/:id/book", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/slots/:id/book", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { order_id, patient_id } = req.body;
@@ -1460,7 +1461,7 @@ router.post("/radiology/slots/:id/book", requireAuth, async (req: Request, res: 
 });
 
 // Block/unblock slot
-router.patch("/radiology/slots/:id/block", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.patch("/radiology/slots/:id/block", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { block, reason } = req.body;
@@ -1477,7 +1478,7 @@ router.patch("/radiology/slots/:id/block", requireAuth, async (req: Request, res
 });
 
 // List appointments
-router.get("/radiology/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/appointments", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, modality_id, status, source } = req.query;
     const conditions: SQL[] = [];
@@ -1506,7 +1507,7 @@ router.get("/radiology/appointments", requireAuth, async (req: Request, res: Res
 });
 
 // Get single appointment
-router.get("/radiology/appointments/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/appointments/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -1528,7 +1529,7 @@ router.get("/radiology/appointments/:id", requireAuth, async (req: Request, res:
 });
 
 // Cancel appointment
-router.post("/radiology/appointments/:id/cancel", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/appointments/:id/cancel", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -1554,7 +1555,7 @@ router.post("/radiology/appointments/:id/cancel", requireAuth, async (req: Reque
 });
 
 // Reschedule appointment
-router.post("/radiology/appointments/:id/reschedule", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/appointments/:id/reschedule", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { new_slot_id } = req.body;
@@ -1603,7 +1604,7 @@ router.post("/radiology/appointments/:id/reschedule", requireAuth, async (req: R
 });
 
 // Check-in appointment
-router.post("/radiology/appointments/:id/checkin", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/appointments/:id/checkin", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -1621,7 +1622,7 @@ router.post("/radiology/appointments/:id/checkin", requireAuth, async (req: Requ
 });
 
 // Modality list for scheduling (with slot counts for a date)
-router.get("/radiology/scheduling/modalities", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/scheduling/modalities", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { date } = req.query;
     const dateFilter = date || new Date().toISOString().split("T")[0];
@@ -1658,7 +1659,7 @@ router.get("/radiology/scheduling/modalities", requireAuth, async (req: Request,
 // ═══════════════════════════════════════════════════════════════
 
 // Get orders ready for check-in (scheduled status with appointments)
-router.get("/radiology/checkin/queue", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/checkin/queue", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, status } = req.query;
     const dateFilter = date || new Date().toISOString().split("T")[0];
@@ -1699,7 +1700,7 @@ router.get("/radiology/checkin/queue", requireAuth, async (req: Request, res: Re
 });
 
 // Initialize check-in for an order
-router.post("/radiology/checkin/initialize", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/checkin/initialize", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { order_id, appointment_id } = req.body;
     if (!order_id) { res.status(400).json({ error: "order_id required" }); return; }
@@ -1753,7 +1754,7 @@ router.post("/radiology/checkin/initialize", requireAuth, async (req: Request, r
 });
 
 // Get check-in details
-router.get("/radiology/checkin/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -1778,7 +1779,7 @@ router.get("/radiology/checkin/:id", requireAuth, async (req: Request, res: Resp
 });
 
 // Update check-in fields (identity, payment, prescription, safety)
-router.patch("/radiology/checkin/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.patch("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -1822,7 +1823,7 @@ router.patch("/radiology/checkin/:id", requireAuth, async (req: Request, res: Re
 });
 
 // Complete check-in (verify all requirements met)
-router.post("/radiology/checkin/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/radiology/checkin/:id/complete", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const user = (req as any).user;
@@ -1870,7 +1871,7 @@ router.post("/radiology/checkin/:id/complete", requireAuth, async (req: Request,
 
 // ==================== STAGE 6: IMAGE ACQUISITION ====================
 
-router.get("/radiology/acquisition/worklist", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/acquisition/worklist", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, status, modality } = req.query;
     let query = sql`
@@ -1896,7 +1897,7 @@ router.get("/radiology/acquisition/worklist", requireAuth, async (req: Request, 
   }
 });
 
-router.post("/radiology/acquisition/start", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/acquisition/start", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { order_id } = req.body;
     const user = (req as any).user;
@@ -1926,7 +1927,7 @@ router.post("/radiology/acquisition/start", requireAuth, async (req: Request, re
   }
 });
 
-router.get("/radiology/acquisition/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -1948,7 +1949,7 @@ router.get("/radiology/acquisition/:id", requireAuth, async (req: Request, res: 
   }
 });
 
-router.patch("/radiology/acquisition/:id", requireAuth, async (req: Request, res: Response) => {
+router.patch("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -1975,7 +1976,7 @@ router.patch("/radiology/acquisition/:id", requireAuth, async (req: Request, res
   }
 });
 
-router.post("/radiology/acquisition/:id/complete", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/acquisition/:id/complete", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const acqRes = await db.execute(sql`SELECT * FROM radiology_acquisitions WHERE id = ${parseInt(id)}`);
@@ -1998,7 +1999,7 @@ router.post("/radiology/acquisition/:id/complete", requireAuth, async (req: Requ
 
 // ==================== STAGE 7: RADIOLOGIST REPORTING ====================
 
-router.get("/radiology/reporting/worklist", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reporting/worklist", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, modality, urgency } = req.query;
     let query = sql`
@@ -2030,7 +2031,7 @@ router.get("/radiology/reporting/worklist", requireAuth, async (req: Request, re
   }
 });
 
-router.post("/radiology/reporting/start", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/reporting/start", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { order_id } = req.body;
     const user = (req as any).user;
@@ -2067,7 +2068,7 @@ router.post("/radiology/reporting/start", requireAuth, async (req: Request, res:
 
 // ==================== STAGE 10: REPORTS & ANALYTICS ====================
 
-router.get("/radiology/reports/walkin-daily-register", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/walkin-daily-register", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, registration_type, modality } = req.query;
     const filterDate = date || new Date().toISOString().split("T")[0];
@@ -2109,7 +2110,7 @@ router.get("/radiology/reports/walkin-daily-register", requireAuth, async (req: 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/walkin-revenue", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/walkin-revenue", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { period, start_date, end_date } = req.query;
     const endD = (end_date as string) || new Date().toISOString().split("T")[0];
@@ -2128,7 +2129,7 @@ router.get("/radiology/reports/walkin-revenue", requireAuth, async (req: Request
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/referrer-analytics", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/referrer-analytics", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { start_date, end_date } = req.query;
     const endD = (end_date as string) || new Date().toISOString().split("T")[0];
@@ -2140,7 +2141,7 @@ router.get("/radiology/reports/referrer-analytics", requireAuth, async (req: Req
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/corporate-checkup", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/corporate-checkup", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { start_date, end_date, corporate_name } = req.query;
     const endD = (end_date as string) || new Date().toISOString().split("T")[0];
@@ -2153,7 +2154,7 @@ router.get("/radiology/reports/corporate-checkup", requireAuth, async (req: Requ
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/walkin-delivery-status", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/walkin-delivery-status", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const filterDate = (req.query.date as string) || new Date().toISOString().split("T")[0];
     const result = await db.execute(sql`SELECT rd.id, rd.report_id, rd.order_id, p.first_name, p.last_name, p.mrn, p.phone, o.order_number, o.investigation_name, o.modality, wr.walkin_number, wr.registration_type, rd.patient_whatsapp_sent, rd.patient_sms_sent, rd.patient_email_sent, rd.patient_portal_link_sent, rd.report_printed, rd.cd_burned, rd.counter_collected, rd.portal_views, rd.portal_link_url, rd.created_at FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id JOIN patients p ON p.id=rd.patient_id LEFT JOIN walkin_registrations wr ON wr.id=o.walkin_registration_id WHERE DATE(rd.created_at)=${filterDate} ORDER BY rd.created_at DESC`);
@@ -2162,7 +2163,7 @@ router.get("/radiology/reports/walkin-delivery-status", requireAuth, async (req:
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/self-referral-audit", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/self-referral-audit", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const endD = (req.query.end_date as string) || new Date().toISOString().split("T")[0];
     const startD = (req.query.start_date as string) || (() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split("T")[0]; })();
@@ -2172,7 +2173,7 @@ router.get("/radiology/reports/self-referral-audit", requireAuth, async (req: Re
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/daily-register", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/daily-register", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const filterDate = (req.query.date as string) || new Date().toISOString().split("T")[0];
     const result = await db.execute(sql`SELECT o.order_number, o.investigation_name, o.modality, o.source, o.status, o.urgency, p.first_name, p.last_name, p.mrn, p.gender, p.date_of_birth, a.status AS acquisition_status, r.status AS report_status, r.is_critical, rd.patient_whatsapp_sent, rd.patient_sms_sent, rd.counter_collected FROM radiology_orders o JOIN patients p ON p.id=o.patient_id LEFT JOIN radiology_acquisitions a ON a.order_id=o.id LEFT JOIN radiology_reports r ON r.order_id=o.id LEFT JOIN radiology_report_deliveries rd ON rd.order_id=o.id WHERE DATE(o.created_at)=${filterDate} ORDER BY o.created_at DESC`);
@@ -2181,7 +2182,7 @@ router.get("/radiology/reports/daily-register", requireAuth, async (req: Request
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/modality-utilization", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/modality-utilization", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const endD = (req.query.end_date as string) || new Date().toISOString().split("T")[0];
     const startD = (req.query.start_date as string) || (() => { const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString().split("T")[0]; })();
@@ -2192,7 +2193,7 @@ router.get("/radiology/reports/modality-utilization", requireAuth, async (req: R
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/dashboard/walkin-kpis", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/dashboard/walkin-kpis", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split("T")[0];
     const kpis = await db.execute(sql`SELECT (SELECT COUNT(*) FROM walkin_registrations WHERE DATE(created_at)=${today}) AS today_registrations, (SELECT COALESCE(SUM(rob.amount),0) FROM radiology_order_bills rob JOIN radiology_orders o ON o.id=rob.radiology_order_id JOIN walkin_registrations wr ON wr.id=o.walkin_registration_id WHERE DATE(rob.paid_at)=${today} AND rob.payment_status='paid') AS today_revenue, (SELECT COUNT(*) FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id WHERE o.walkin_registration_id IS NOT NULL AND DATE(rd.created_at)=${today} AND (rd.patient_whatsapp_sent OR rd.patient_sms_sent OR rd.patient_email_sent OR rd.counter_collected)) AS delivered_today, (SELECT COUNT(*) FROM radiology_report_deliveries rd JOIN radiology_orders o ON o.id=rd.order_id WHERE o.walkin_registration_id IS NOT NULL AND DATE(rd.created_at)=${today} AND NOT(rd.patient_whatsapp_sent OR rd.patient_sms_sent OR rd.patient_email_sent OR rd.counter_collected)) AS pending_delivery_today`);
@@ -2201,7 +2202,7 @@ router.get("/radiology/dashboard/walkin-kpis", requireAuth, async (req: Request,
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/radiology/reports/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -2231,7 +2232,7 @@ router.get("/radiology/reports/:id", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.patch("/radiology/reports/:id", requireAuth, async (req: Request, res: Response) => {
+router.patch("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -2258,7 +2259,7 @@ router.patch("/radiology/reports/:id", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.post("/radiology/reports/:id/finalize", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const user = (req as any).user;
@@ -2295,7 +2296,7 @@ router.post("/radiology/reports/:id/finalize", requireAuth, async (req: Request,
   }
 });
 
-router.post("/radiology/reports/:id/amend", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/reports/:id/amend", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { reason, new_findings, new_impression, new_recommendations } = req.body;
@@ -2340,7 +2341,7 @@ router.post("/radiology/reports/:id/amend", requireAuth, async (req: Request, re
   }
 });
 
-router.post("/radiology/critical-notifications", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/critical-notifications", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { report_id, order_id, patient_id, notification_type, target_name, target_phone, target_email, attempt_number, outcome, notes } = req.body;
     const user = (req as any).user;
@@ -2368,7 +2369,7 @@ router.post("/radiology/critical-notifications", requireAuth, async (req: Reques
   }
 });
 
-router.get("/radiology/critical-notifications/:orderId", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/critical-notifications/:orderId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
     const result = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE order_id = ${parseInt(orderId)} ORDER BY attempted_at`);
@@ -2380,7 +2381,7 @@ router.get("/radiology/critical-notifications/:orderId", requireAuth, async (req
 
 // ==================== STAGE 8: REPORT DELIVERY ====================
 
-router.get("/radiology/deliveries", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/deliveries", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, date, source } = req.query;
     let query = sql`
@@ -2406,7 +2407,7 @@ router.get("/radiology/deliveries", requireAuth, async (req: Request, res: Respo
   }
 });
 
-router.post("/radiology/deliveries/initialize", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/deliveries/initialize", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { report_id } = req.body;
     const reportRes = await db.execute(sql`
@@ -2438,7 +2439,7 @@ router.post("/radiology/deliveries/initialize", requireAuth, async (req: Request
   }
 });
 
-router.get("/radiology/deliveries/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -2463,7 +2464,7 @@ router.get("/radiology/deliveries/:id", requireAuth, async (req: Request, res: R
   }
 });
 
-router.patch("/radiology/deliveries/:id", requireAuth, async (req: Request, res: Response) => {
+router.patch("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const fields = req.body;
@@ -2491,7 +2492,7 @@ router.patch("/radiology/deliveries/:id", requireAuth, async (req: Request, res:
   }
 });
 
-router.post("/radiology/deliveries/:id/counter-collect", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/deliveries/:id/counter-collect", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { collected_by_name, collected_by_relation, collector_id_verified } = req.body;
@@ -2520,7 +2521,7 @@ router.post("/radiology/deliveries/:id/counter-collect", requireAuth, async (req
   }
 });
 
-router.post("/radiology/deliveries/:id/send", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { channel } = req.body;
@@ -2585,7 +2586,7 @@ router.post("/radiology/deliveries/:id/send", requireAuth, async (req: Request, 
   }
 });
 
-router.post("/radiology/deliveries/:id/print", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/deliveries/:id/print", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { is_duplicate } = req.body;
@@ -2609,7 +2610,7 @@ router.post("/radiology/deliveries/:id/print", requireAuth, async (req: Request,
   }
 });
 
-router.post("/radiology/deliveries/:id/burn-cd", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/deliveries/:id/burn-cd", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -2631,7 +2632,7 @@ router.post("/radiology/deliveries/:id/burn-cd", requireAuth, async (req: Reques
 
 // ==================== STAGE 9: IPD-SPECIFIC WORKFLOWS ====================
 
-router.get("/radiology/portable/requests", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/portable/requests", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, ward, priority } = req.query;
     let query = sql`
@@ -2657,7 +2658,7 @@ router.get("/radiology/portable/requests", requireAuth, async (req: Request, res
   }
 });
 
-router.post("/radiology/portable/requests", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/portable/requests", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { order_id, ward, bed_number, room_number, request_priority, special_instructions } = req.body;
     const user = (req as any).user;
@@ -2681,7 +2682,7 @@ router.post("/radiology/portable/requests", requireAuth, async (req: Request, re
   }
 });
 
-router.patch("/radiology/portable/requests/:id", requireAuth, async (req: Request, res: Response) => {
+router.patch("/radiology/portable/requests/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, assigned_technologist_name, portable_equipment, transport_notes, completion_notes } = req.body;
@@ -2711,7 +2712,7 @@ router.patch("/radiology/portable/requests/:id", requireAuth, async (req: Reques
   }
 });
 
-router.get("/radiology/icu/standing-orders", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/icu/standing-orders", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { ward, active_only } = req.query;
     let query = sql`
@@ -2731,7 +2732,7 @@ router.get("/radiology/icu/standing-orders", requireAuth, async (req: Request, r
   }
 });
 
-router.post("/radiology/icu/standing-orders", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/icu/standing-orders", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, ward, bed_number, investigation_name, modality, frequency, custom_schedule, clinical_indication, start_date, end_date } = req.body;
     const user = (req as any).user;
@@ -2762,7 +2763,7 @@ router.post("/radiology/icu/standing-orders", requireAuth, async (req: Request, 
   }
 });
 
-router.patch("/radiology/icu/standing-orders/:id", requireAuth, async (req: Request, res: Response) => {
+router.patch("/radiology/icu/standing-orders/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { is_active, end_date } = req.body;
@@ -2779,7 +2780,7 @@ router.patch("/radiology/icu/standing-orders/:id", requireAuth, async (req: Requ
   }
 });
 
-router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const soRes = await db.execute(sql`SELECT * FROM radiology_icu_standing_orders WHERE id = ${parseInt(id)}`);
@@ -2810,7 +2811,7 @@ router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, async (re
 
 // ==================== BILLING GATE ====================
 
-router.get("/radiology/billing/gate/check/:orderId", requireAuth, async (req: Request, res: Response) => {
+router.get("/radiology/billing/gate/check/:orderId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
     const orderRes = await db.execute(sql`
@@ -2841,7 +2842,7 @@ router.get("/radiology/billing/gate/check/:orderId", requireAuth, async (req: Re
   }
 });
 
-router.post("/radiology/billing/walkin/collect-payment", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/billing/walkin/collect-payment", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { order_id, patient_id, amount, payment_mode } = req.body;
     const payment_reference = req.body.payment_reference ?? null;
@@ -2864,7 +2865,7 @@ router.post("/radiology/billing/walkin/collect-payment", requireAuth, async (req
   }
 });
 
-router.post("/radiology/billing/corporate/post-charge", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/billing/corporate/post-charge", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { corporate_account_id, amount, order_id, patient_id } = req.body;
     const employee_id = req.body.employee_id ?? null;
@@ -2886,7 +2887,7 @@ router.post("/radiology/billing/corporate/post-charge", requireAuth, async (req:
   }
 });
 
-router.post("/radiology/tpa/walkin/claim/create", requireAuth, async (req: Request, res: Response) => {
+router.post("/radiology/tpa/walkin/claim/create", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { order_id, tpa_id, patient_id } = req.body;
     const auth_number = req.body.auth_number ?? null;

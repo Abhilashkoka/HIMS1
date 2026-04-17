@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { getAbdmService } from "../services/abdm";
 import { validateAadhaar } from "@workspace/shared";
@@ -9,7 +11,7 @@ function isBusinessError(err: any): boolean {
   return msg.includes("Invalid") || msg.includes("expired") || msg.includes("not verified");
 }
 
-router.post("/abha/aadhaar/otp", async (req, res): Promise<void> => {
+router.post("/abha/aadhaar/otp", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const { aadhaar } = req.body;
   if (!aadhaar || typeof aadhaar !== "string") {
     res.status(400).json({ error: "aadhaar is required" });
@@ -32,7 +34,7 @@ router.post("/abha/aadhaar/otp", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/abha/aadhaar/verify", async (req, res): Promise<void> => {
+router.post("/abha/aadhaar/verify", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const { txnId, otp } = req.body;
   if (!txnId || typeof txnId !== "string") {
     res.status(400).json({ error: "txnId is required" });
@@ -53,7 +55,7 @@ router.post("/abha/aadhaar/verify", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/abha/create", async (req, res): Promise<void> => {
+router.post("/abha/create", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const { txnId } = req.body;
   if (!txnId || typeof txnId !== "string") {
     res.status(400).json({ error: "txnId is required" });

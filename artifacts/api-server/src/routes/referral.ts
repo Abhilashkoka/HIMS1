@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -496,7 +497,7 @@ bootstrapReferralTables();
 // PARTNER MANAGEMENT
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/partners/search", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/partners/search", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { q } = req.query as any;
@@ -512,7 +513,7 @@ router.get("/referral/partners/search", requireAuth, async (req: Request, res: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/partners/quick-add", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/partners/quick-add", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { doctor_name, phone, city, specialisation, registration_number, is_rmp } = req.body;
@@ -550,7 +551,7 @@ router.post("/referral/partners/quick-add", requireAuth, async (req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/partners", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/partners", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rp");
     const { type, status, health_band, search, page = "1", limit = "20" } = req.query as any;
@@ -581,7 +582,7 @@ router.get("/referral/partners", requireAuth, async (req: Request, res: Response
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/partners/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/partners/:id", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows } = await pool.query(`
@@ -608,7 +609,7 @@ router.get("/referral/partners/:id", requireAuth, async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/partners", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/partners", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const b = req.body;
@@ -633,7 +634,7 @@ router.post("/referral/partners", requireAuth, async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/referral/partners/:id", requireAuth, async (req: Request, res: Response) => {
+router.put("/referral/partners/:id", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const fields = ['partner_name','partner_type','contact_person','designation','phone','alternate_phone','email','whatsapp','address','city','district','state','pincode','registration_number','gst_number','pan_number','bank_account_number','bank_ifsc','bank_name','bank_branch','is_rmp','nmc_registration_number','specialisation','agreement_signed','agreement_date','agreement_valid_from','agreement_valid_to','is_active'];
@@ -650,7 +651,7 @@ router.put("/referral/partners/:id", requireAuth, async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/partners/:id/kyc-verify", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/partners/:id/kyc-verify", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows: partner } = await pool.query("SELECT * FROM referral_partners WHERE id = $1", [req.params.id]);
@@ -669,7 +670,7 @@ router.post("/referral/partners/:id/kyc-verify", requireAuth, async (req: Reques
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/partners/:id/assign-plan", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/partners/:id/assign-plan", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows: partner } = await pool.query("SELECT * FROM referral_partners WHERE id = $1", [req.params.id]);
@@ -690,7 +691,7 @@ router.post("/referral/partners/:id/assign-plan", requireAuth, async (req: Reque
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/partners/:id/ledger", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/partners/:id/ledger", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date } = req.query as any;
     let where = "partner_id = $1";
@@ -705,7 +706,7 @@ router.get("/referral/partners/:id/ledger", requireAuth, async (req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/partners/:id/dashboard", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/partners/:id/dashboard", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const pid = req.params.id;
     const [partnerQ, trendQ, healthQ, recentQ, anomalyQ, balanceQ] = await Promise.all([
@@ -738,7 +739,7 @@ function generateReferralNumber(branchId: number): string {
   return `RT/${year}/${branchCode}/${String(seq).padStart(7, '0')}`;
 }
 
-router.post("/referral/incoming", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/incoming", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const b = req.body;
@@ -777,7 +778,7 @@ router.post("/referral/incoming", requireAuth, async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/outgoing", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/outgoing", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const b = req.body;
@@ -814,7 +815,7 @@ router.post("/referral/outgoing", requireAuth, async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/internal", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/internal", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const b = req.body;
@@ -830,7 +831,7 @@ router.post("/referral/internal", requireAuth, async (req: Request, res: Respons
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/transactions", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/transactions", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rt");
     const { direction, status, partner_id, from_date, to_date, search, page = "1", limit = "20" } = req.query as any;
@@ -863,7 +864,7 @@ router.get("/referral/transactions", requireAuth, async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/transactions/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/transactions/:id", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`
       SELECT rt.*, 
@@ -883,7 +884,7 @@ router.get("/referral/transactions/:id", requireAuth, async (req: Request, res: 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/referral/transactions/:id/patient-arrived", requireAuth, async (req: Request, res: Response) => {
+router.put("/referral/transactions/:id/patient-arrived", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET patient_arrived = TRUE, patient_arrived_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *
@@ -893,7 +894,7 @@ router.put("/referral/transactions/:id/patient-arrived", requireAuth, async (req
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/transactions/:id/request-feedback", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/transactions/:id/request-feedback", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET feedback_requested = TRUE, feedback_requested_at = NOW(), feedback_reminder_count = feedback_reminder_count + 1, updated_at = NOW() WHERE id = $1 RETURNING *
@@ -902,7 +903,7 @@ router.post("/referral/transactions/:id/request-feedback", requireAuth, async (r
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/transactions/:id/receive-feedback", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/transactions/:id/receive-feedback", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET feedback_received = TRUE, feedback_received_at = NOW(), feedback_notes = $2, updated_at = NOW() WHERE id = $1 RETURNING *
@@ -915,7 +916,7 @@ router.post("/referral/transactions/:id/receive-feedback", requireAuth, async (r
 // AI ENDPOINTS
 // ═══════════════════════════════════════════════════════
 
-router.post("/referral/ai/extract-letter", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/extract-letter", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { letter_text } = req.body;
     if (!letter_text) return res.status(400).json({ error: "letter_text required" });
@@ -944,7 +945,7 @@ router.post("/referral/ai/extract-letter", requireAuth, async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/ai/detect-urgency", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/detect-urgency", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { clinical_text } = req.body;
     if (!clinical_text) return res.status(400).json({ error: "clinical_text required" });
@@ -972,7 +973,7 @@ router.post("/referral/ai/detect-urgency", requireAuth, async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/ai/match-specialist", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/match-specialist", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { specialty_needed, urgency, clinical_summary } = req.body;
 
@@ -1007,7 +1008,7 @@ router.post("/referral/ai/match-specialist", requireAuth, async (req: Request, r
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/ai/predict-noshow", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/predict-noshow", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { partner_id, urgency, patient_age, distance_km, appointment_date } = req.body;
     let riskScore = 0;
@@ -1047,7 +1048,7 @@ router.post("/referral/ai/predict-noshow", requireAuth, async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/ai/generate-letter", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/generate-letter", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     try {
@@ -1077,7 +1078,7 @@ router.post("/referral/ai/generate-letter", requireAuth, async (req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/ai/detect-anomalies", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/ai/detect-anomalies", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { partner_id } = req.body;
     const flags: any[] = [];
@@ -1110,7 +1111,7 @@ router.post("/referral/ai/detect-anomalies", requireAuth, async (req: Request, r
 // INCENTIVE MANAGEMENT
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/incentive/pending", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/incentive/pending", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rt");
     const { rows } = await pool.query(`
@@ -1126,7 +1127,7 @@ router.get("/referral/incentive/pending", requireAuth, async (req: Request, res:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/incentive/approve/:transactionId", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/incentive/approve/:transactionId", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows: tx } = await pool.query("SELECT rt.*, rp.is_rmp FROM referral_transactions rt LEFT JOIN referral_partners rp ON rt.referred_by_partner_id = rp.id WHERE rt.id = $1", [req.params.transactionId]);
@@ -1149,7 +1150,7 @@ router.post("/referral/incentive/approve/:transactionId", requireAuth, async (re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/incentive/approve-bulk", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/incentive/approve-bulk", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { transaction_ids } = req.body;
@@ -1167,14 +1168,14 @@ router.post("/referral/incentive/approve-bulk", requireAuth, async (req: Request
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/referral/incentive/hold/:transactionId", requireAuth, async (req: Request, res: Response) => {
+router.put("/referral/incentive/hold/:transactionId", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`UPDATE referral_transactions SET incentive_status = 'on_hold', notes = COALESCE(notes, '') || ' | HOLD: ' || $2, updated_at = NOW() WHERE id = $1 RETURNING *`, [req.params.transactionId, req.body.reason || 'No reason specified']);
     res.json(rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/referral/incentive/dispute/:transactionId", requireAuth, async (req: Request, res: Response) => {
+router.put("/referral/incentive/dispute/:transactionId", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`UPDATE referral_transactions SET incentive_status = 'disputed', notes = COALESCE(notes, '') || ' | DISPUTE: ' || $2, compliance_flag = 'disputed', updated_at = NOW() WHERE id = $1 RETURNING *`, [req.params.transactionId, req.body.dispute_reason || 'No reason specified']);
     res.json(rows[0]);
@@ -1185,7 +1186,7 @@ router.put("/referral/incentive/dispute/:transactionId", requireAuth, async (req
 // INCENTIVE PLANS
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/incentive-plans", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/incentive-plans", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows } = await pool.query(`SELECT rip.*, rp.partner_name FROM referral_incentive_plans rip LEFT JOIN referral_partners rp ON rip.partner_id = rp.id WHERE rip.org_id = $1 ORDER BY rip.created_at DESC`, [u.orgId]);
@@ -1193,7 +1194,7 @@ router.get("/referral/incentive-plans", requireAuth, async (req: Request, res: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/incentive-plans", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/incentive-plans", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const b = req.body;
@@ -1213,7 +1214,7 @@ router.post("/referral/incentive-plans", requireAuth, async (req: Request, res: 
 // PAYMENT BATCHES
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/payments/batches", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/payments/batches", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "rpb");
     const { status, partner_id } = req.query as any;
@@ -1233,7 +1234,7 @@ router.get("/referral/payments/batches", requireAuth, async (req: Request, res: 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/payments/create-batches", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/payments/create-batches", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows: approved } = await pool.query(`
@@ -1263,7 +1264,7 @@ router.post("/referral/payments/create-batches", requireAuth, async (req: Reques
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/payments/batches/:id/approve", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/payments/batches/:id/approve", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows } = await pool.query(`UPDATE referral_payment_batches SET status = 'approved', approved_by = $2, approved_at = NOW() WHERE id = $1 RETURNING *`, [req.params.id, u.id]);
@@ -1271,7 +1272,7 @@ router.post("/referral/payments/batches/:id/approve", requireAuth, async (req: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/payments/batches/:id/mark-paid", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/payments/batches/:id/mark-paid", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { payment_reference, payment_date } = req.body;
@@ -1298,7 +1299,7 @@ router.post("/referral/payments/batches/:id/mark-paid", requireAuth, async (req:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/payments/tds-report", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/payments/tds-report", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { financial_year } = req.query as any;
@@ -1328,7 +1329,7 @@ router.get("/referral/payments/tds-report", requireAuth, async (req: Request, re
 // ANALYTICS & DASHBOARD
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/analytics/dashboard", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/analytics/dashboard", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const orgId = u?.orgId ?? u?.org_id ?? 1;
@@ -1388,7 +1389,7 @@ router.get("/referral/analytics/dashboard", requireAuth, async (req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/analytics/partner-performance", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/analytics/partner-performance", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows } = await pool.query(`
@@ -1410,7 +1411,7 @@ router.get("/referral/analytics/partner-performance", requireAuth, async (req: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/referral/analytics/leakage", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/analytics/leakage", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { rows } = await pool.query(`
@@ -1430,7 +1431,7 @@ router.get("/referral/analytics/leakage", requireAuth, async (req: Request, res:
 // PATIENT LOYALTY
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/loyalty/:patientId", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/loyalty/:patientId", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query("SELECT * FROM patient_loyalty WHERE patient_id = $1", [req.params.patientId]);
     if (!rows[0]) return res.json({ patient_id: req.params.patientId, total_points: 0, available_points: 0, points_log: [] });
@@ -1438,7 +1439,7 @@ router.get("/referral/loyalty/:patientId", requireAuth, async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/referral/loyalty/redeem", requireAuth, async (req: Request, res: Response) => {
+router.post("/referral/loyalty/redeem", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, points_to_redeem, visit_id } = req.body;
     const { rows } = await pool.query("SELECT * FROM patient_loyalty WHERE patient_id = $1", [patient_id]);
@@ -1460,7 +1461,7 @@ router.post("/referral/loyalty/redeem", requireAuth, async (req: Request, res: R
 // COMPLIANCE AUDIT LOG
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/compliance/audit-log", requireAuth, async (req: Request, res: Response) => {
+router.get("/referral/compliance/audit-log", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
     const { severity, event_type, page = "1", limit = "50" } = req.query as any;
@@ -1483,7 +1484,7 @@ router.get("/referral/compliance/audit-log", requireAuth, async (req: Request, r
 // PARTNER TYPES LIST
 // ═══════════════════════════════════════════════════════
 
-router.get("/referral/partner-types", requireAuth, async (_req: Request, res: Response) => {
+router.get("/referral/partner-types", requireAuth, requireRbac("referral",null,null,"view"), async (_req: Request, res: Response) => {
   res.json([
     { value: 'hospital', label: 'Hospital' },
     { value: 'clinic', label: 'Clinic' },

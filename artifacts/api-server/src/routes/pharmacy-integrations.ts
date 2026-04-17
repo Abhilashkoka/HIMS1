@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -69,7 +70,7 @@ const attendanceSchema = z.object({
   remarks: z.string().optional(),
 });
 
-router.get("/opd/prescriptions/new", async (_req, res) => {
+router.get("/opd/prescriptions/new", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT p.id, p.patient_id, p.doctor_id, p.visit_id, p.medications, p.instructions,
@@ -93,7 +94,7 @@ router.get("/opd/prescriptions/new", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/prescription/acknowledge", async (req, res) => {
+router.post("/pharmacy/prescription/acknowledge", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = acknowledgeSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { hmis_prescription_id } = parsed.data;
@@ -150,7 +151,7 @@ router.post("/pharmacy/prescription/acknowledge", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/ipd/admissions/:id/active_medications", async (req, res) => {
+router.get("/ipd/admissions/:id/active_medications", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const admId = parseInt(req.params.id);
   if (isNaN(admId)) { res.status(400).json({ error: "Invalid admission ID" }); return; }
   try {
@@ -215,7 +216,7 @@ router.get("/ipd/admissions/:id/active_medications", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/ipd/medications/issue_confirmation", async (req, res) => {
+router.post("/ipd/medications/issue_confirmation", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = issueConfirmSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { admission_id, items } = parsed.data;
@@ -247,7 +248,7 @@ router.post("/ipd/medications/issue_confirmation", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/ipd/discharge/return_list", async (req, res) => {
+router.post("/ipd/discharge/return_list", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = dischargeReturnSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { admission_id } = parsed.data;
@@ -284,7 +285,7 @@ router.post("/ipd/discharge/return_list", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/billing/charges/add", async (req, res) => {
+router.post("/billing/charges/add", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = billingChargeSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { patient_id, items, bill_type, notes } = parsed.data;
@@ -312,7 +313,7 @@ router.post("/billing/charges/add", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/billing/patient/:id/pharmacy_credit", async (req, res) => {
+router.get("/billing/patient/:id/pharmacy_credit", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = parseInt(req.params.id);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   try {
@@ -362,7 +363,7 @@ router.get("/billing/patient/:id/pharmacy_credit", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/stock/deduct", async (req, res) => {
+router.post("/inventory/stock/deduct", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = stockDeductSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { drug_master_id, batch_no, quantity, reason, reference_type, reference_id } = parsed.data;
@@ -392,7 +393,7 @@ router.post("/inventory/stock/deduct", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/stock/reinstate", async (req, res) => {
+router.post("/inventory/stock/reinstate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = stockReinstateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { drug_master_id, batch_no, quantity, reason, reference_type, reference_id } = parsed.data;
@@ -417,7 +418,7 @@ router.post("/inventory/stock/reinstate", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/stock/drug/:id", async (req, res) => {
+router.get("/inventory/stock/drug/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const drugId = parseInt(req.params.id);
   if (isNaN(drugId)) { res.status(400).json({ error: "Invalid drug ID" }); return; }
   try {
@@ -449,7 +450,7 @@ router.get("/inventory/stock/drug/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/hr/staff/pharmacists", async (_req, res) => {
+router.get("/hr/staff/pharmacists", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const pharmacists = await db.execute(sql`
       SELECT e.id, e.employee_code, e.first_name || ' ' || e.last_name AS full_name,
@@ -469,7 +470,7 @@ router.get("/hr/staff/pharmacists", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/attendance/log", async (req, res) => {
+router.post("/hr/attendance/log", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const parsed = attendanceSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const { employee_id, action, source, remarks } = parsed.data;
@@ -512,7 +513,7 @@ router.post("/hr/attendance/log", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/patients/:id/allergies", async (req, res) => {
+router.get("/patients/:id/allergies", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = parseInt(req.params.id);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   try {
@@ -543,7 +544,7 @@ router.get("/patients/:id/allergies", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/patients/:id/current_medications", async (req, res) => {
+router.get("/patients/:id/current_medications", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const patientId = parseInt(req.params.id);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   try {
@@ -594,7 +595,7 @@ router.get("/patients/:id/current_medications", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/doctors/:id/profile", async (req, res) => {
+router.get("/doctors/:id/profile", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const doctorId = parseInt(req.params.id);
   if (isNaN(doctorId)) { res.status(400).json({ error: "Invalid doctor ID" }); return; }
   try {

@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
@@ -62,7 +64,7 @@ import {
 
 const router: IRouter = Router();
 
-router.get("/ipd/admissions", async (req, res): Promise<void> => {
+router.get("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListIpdAdmissionsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -107,7 +109,7 @@ router.get("/ipd/admissions", async (req, res): Promise<void> => {
   res.json(ListIpdAdmissionsResponse.parse(admissions));
 });
 
-router.post("/ipd/admissions", async (req, res): Promise<void> => {
+router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreateIpdAdmissionBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -145,7 +147,7 @@ router.post("/ipd/admissions", async (req, res): Promise<void> => {
   res.status(201).json(admission);
 });
 
-router.get("/ipd/admissions/:id", async (req, res): Promise<void> => {
+router.get("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetIpdAdmissionParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -188,7 +190,7 @@ router.get("/ipd/admissions/:id", async (req, res): Promise<void> => {
   res.json(GetIpdAdmissionResponse.parse(admission));
 });
 
-router.patch("/ipd/admissions/:id", async (req, res): Promise<void> => {
+router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateIpdAdmissionParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -234,7 +236,7 @@ router.patch("/ipd/admissions/:id", async (req, res): Promise<void> => {
   res.json(UpdateIpdAdmissionResponse.parse(admission));
 });
 
-router.get("/ipd/beds", async (req, res): Promise<void> => {
+router.get("/ipd/beds", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListBedsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -275,7 +277,7 @@ router.get("/ipd/beds", async (req, res): Promise<void> => {
   res.json(ListBedsResponse.parse(beds));
 });
 
-router.post("/ipd/beds", async (req, res): Promise<void> => {
+router.post("/ipd/beds", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreateBedBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -286,7 +288,7 @@ router.post("/ipd/beds", async (req, res): Promise<void> => {
   res.status(201).json(bed);
 });
 
-router.patch("/ipd/beds/:id", async (req, res): Promise<void> => {
+router.patch("/ipd/beds/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateBedParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

@@ -1,10 +1,12 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, billsTable, patientsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
-router.get("/bills", async (req, res): Promise<void> => {
+router.get("/bills", requireAuth, requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
   const paymentStatus = req.query.paymentStatus as string | undefined;
 
@@ -41,7 +43,7 @@ router.get("/bills", async (req, res): Promise<void> => {
   res.json(bills);
 });
 
-router.post("/bills", async (req, res): Promise<void> => {
+router.post("/bills", requireAuth, requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   const { patientId, billType, items, subtotal, discount, tax, totalAmount, paymentMode, paidAmount, notes } = req.body;
 
   const billCount = await db.select({ count: sql<number>`count(*)` }).from(billsTable);
@@ -65,7 +67,7 @@ router.post("/bills", async (req, res): Promise<void> => {
   res.status(201).json(bill);
 });
 
-router.get("/bills/:id", async (req, res): Promise<void> => {
+router.get("/bills/:id", requireAuth, requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   const id = parseInt(req.params.id);
 
   const [bill] = await db

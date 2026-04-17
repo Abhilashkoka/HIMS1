@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -31,7 +32,7 @@ function calculateBUD(openedAt: Date, budDays: number, manufacturerExpiry: strin
   return { beyondUseDate: budDate, budRuleDays: budDays };
 }
 
-router.post("/pharmacy/vial-tracking/calculate-bud", async (req, res) => {
+router.post("/pharmacy/vial-tracking/calculate-bud", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     drugId: z.number().int().positive(),
     openedAt: z.string().optional(),
@@ -54,7 +55,7 @@ router.post("/pharmacy/vial-tracking/calculate-bud", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/vials", async (req, res) => {
+router.get("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || "active";
   const location = req.query.location as string || null;
   const search = req.query.search as string || null;
@@ -77,7 +78,7 @@ router.get("/pharmacy/vial-tracking/vials", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/vials/:id", async (req, res) => {
+router.get("/pharmacy/vial-tracking/vials/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -94,7 +95,7 @@ router.get("/pharmacy/vial-tracking/vials/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/vial-tracking/vials", async (req, res) => {
+router.post("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     drugId: z.number().int().positive(),
     drugName: z.string().min(1),
@@ -140,7 +141,7 @@ router.post("/pharmacy/vial-tracking/vials", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/vial-tracking/vials/:id/withdraw", async (req, res) => {
+router.post("/pharmacy/vial-tracking/vials/:id/withdraw", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const vialId = validId(req.params.id);
   if (!vialId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -185,7 +186,7 @@ router.post("/pharmacy/vial-tracking/vials/:id/withdraw", async (req, res) => {
   }
 });
 
-router.post("/pharmacy/vial-tracking/vials/:id/discard", async (req, res) => {
+router.post("/pharmacy/vial-tracking/vials/:id/discard", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const vialId = validId(req.params.id);
   if (!vialId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -207,7 +208,7 @@ router.post("/pharmacy/vial-tracking/vials/:id/discard", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/usage-log", async (req, res) => {
+router.get("/pharmacy/vial-tracking/usage-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const vialId = req.query.vialId ? validId(req.query.vialId as string) : null;
   try {
     let cond = sql`1=1`;
@@ -224,7 +225,7 @@ router.get("/pharmacy/vial-tracking/usage-log", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/packages", async (req, res) => {
+router.get("/pharmacy/vial-tracking/packages", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || "active";
   try {
     let cond = sql`1=1`;
@@ -243,7 +244,7 @@ router.get("/pharmacy/vial-tracking/packages", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/vial-tracking/packages", async (req, res) => {
+router.post("/pharmacy/vial-tracking/packages", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     itemName: z.string().min(1),
     itemType: z.enum(["iv_tubing", "blood_set", "saline_bag", "sterile_drape", "catheter", "other"]),
@@ -282,7 +283,7 @@ router.post("/pharmacy/vial-tracking/packages", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/vial-tracking/packages/:id/discard", async (req, res) => {
+router.post("/pharmacy/vial-tracking/packages/:id/discard", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -303,7 +304,7 @@ router.post("/pharmacy/vial-tracking/packages/:id/discard", async (req, res) => 
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/dashboard", async (_req, res) => {
+router.get("/pharmacy/vial-tracking/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const stats = await db.execute(sql`
       SELECT
@@ -318,7 +319,7 @@ router.get("/pharmacy/vial-tracking/dashboard", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/reports/wastage", async (_req, res) => {
+router.get("/pharmacy/vial-tracking/reports/wastage", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT v.id, v.vial_number, v.drug_name, v.strength, v.vial_size_ml, v.remaining_volume_ml,
@@ -338,7 +339,7 @@ router.get("/pharmacy/vial-tracking/reports/wastage", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/reports/compliance", async (_req, res) => {
+router.get("/pharmacy/vial-tracking/reports/compliance", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT
@@ -355,7 +356,7 @@ router.get("/pharmacy/vial-tracking/reports/compliance", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/vial-tracking/reports/utilization", async (_req, res) => {
+router.get("/pharmacy/vial-tracking/reports/utilization", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT v.drug_name, v.strength,

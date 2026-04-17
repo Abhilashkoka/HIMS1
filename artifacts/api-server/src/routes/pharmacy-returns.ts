@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -10,7 +11,7 @@ router.use("/pharmacy/returns", requireAuth, requirePharmacyAccess("returns"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-router.get("/pharmacy/returns", async (req, res) => {
+router.get("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const returnType = req.query.return_type as string || null;
   const status = req.query.status as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
@@ -29,7 +30,7 @@ router.get("/pharmacy/returns", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/:id", async (req, res) => {
+router.get("/pharmacy/returns/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
@@ -44,7 +45,7 @@ router.get("/pharmacy/returns/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/lookup-bill/:billNumber", async (req, res) => {
+router.get("/pharmacy/returns/lookup-bill/:billNumber", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const billNumber = req.params.billNumber.trim();
   if (!billNumber) { res.status(400).json({ error: "Bill number required" }); return; }
   try {
@@ -70,7 +71,7 @@ router.get("/pharmacy/returns/lookup-bill/:billNumber", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/ipd-items/:admissionId", async (req, res) => {
+router.get("/pharmacy/returns/ipd-items/:admissionId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const admissionId = validId(req.params.admissionId);
   if (!admissionId) { res.status(400).json({ error: "Invalid admission id" }); return; }
   try {
@@ -99,7 +100,7 @@ router.get("/pharmacy/returns/ipd-items/:admissionId", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/returns", async (req, res) => {
+router.post("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     return_type: z.enum(["patient_return", "IPD_discharge_return", "expired_return", "vendor_return", "damaged_return"]),
     original_bill_id: z.number().optional(),
@@ -164,7 +165,7 @@ router.post("/pharmacy/returns", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/returns/:id/status", async (req, res) => {
+router.patch("/pharmacy/returns/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
@@ -186,7 +187,7 @@ router.patch("/pharmacy/returns/:id/status", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/stats/summary", async (_req, res) => {
+router.get("/pharmacy/returns/stats/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const stats = await db.execute(sql`
       SELECT
@@ -206,7 +207,7 @@ router.get("/pharmacy/returns/stats/summary", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/reports/by-type", async (req, res) => {
+router.get("/pharmacy/returns/reports/by-type", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const days = parseInt(req.query.days as string) || 30;
   try {
     const rows = await db.execute(sql`

@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq } from "drizzle-orm";
 import { db, settingsTable } from "@workspace/db";
@@ -17,12 +19,12 @@ async function getOrCreateSettings() {
   return settings;
 }
 
-router.get("/settings", async (_req, res): Promise<void> => {
+router.get("/settings", requireAuth, requireRbac("admin",null,null,"view"), async (_req, res): Promise<void> => {
   const settings = await getOrCreateSettings();
   res.json(GetSettingsResponse.parse(settings));
 });
 
-router.patch("/settings", async (req, res): Promise<void> => {
+router.patch("/settings", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res): Promise<void> => {
   const parsed = UpdateSettingsBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });

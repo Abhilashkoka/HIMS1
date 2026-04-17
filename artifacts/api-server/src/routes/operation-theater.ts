@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router } from "express";
 import { eq, and, desc, sql, gte, lte } from "drizzle-orm";
 import { db } from "@workspace/db";
@@ -22,7 +24,7 @@ import {
 
 const router = Router();
 
-router.get("/ot/rooms", async (req, res): Promise<void> => {
+router.get("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListOtRoomsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -42,7 +44,7 @@ router.get("/ot/rooms", async (req, res): Promise<void> => {
   res.json(rooms.map((r) => ListOtRoomsResponseItem.parse(r)));
 });
 
-router.get("/ot/rooms/:id", async (req, res): Promise<void> => {
+router.get("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (isNaN(id)) {
     res.status(400).json({ error: "Invalid ID" });
@@ -62,7 +64,7 @@ router.get("/ot/rooms/:id", async (req, res): Promise<void> => {
   res.json(ListOtRoomsResponseItem.parse(room));
 });
 
-router.post("/ot/rooms", async (req, res): Promise<void> => {
+router.post("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreateOtRoomBody.safeParse(req.body);
   if (!body.success) {
     res.status(400).json({ error: body.error.message });
@@ -82,7 +84,7 @@ router.post("/ot/rooms", async (req, res): Promise<void> => {
   res.status(201).json(ListOtRoomsResponseItem.parse(room));
 });
 
-router.patch("/ot/rooms/:id", async (req, res): Promise<void> => {
+router.patch("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (isNaN(id)) {
     res.status(400).json({ error: "Invalid ID" });
@@ -109,7 +111,7 @@ router.patch("/ot/rooms/:id", async (req, res): Promise<void> => {
   res.json(ListOtRoomsResponseItem.parse(room));
 });
 
-router.get("/ot/bookings", async (req, res): Promise<void> => {
+router.get("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListOtBookingsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -192,7 +194,7 @@ router.get("/ot/bookings", async (req, res): Promise<void> => {
   res.json(bookings.map((b) => ListOtBookingsResponseItem.parse(b)));
 });
 
-router.get("/ot/bookings/:id", async (req, res): Promise<void> => {
+router.get("/ot/bookings/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (isNaN(id)) {
     res.status(400).json({ error: "Invalid ID" });
@@ -263,7 +265,7 @@ router.get("/ot/bookings/:id", async (req, res): Promise<void> => {
   res.json(ListOtBookingsResponseItem.parse(booking));
 });
 
-router.post("/ot/bookings", async (req, res): Promise<void> => {
+router.post("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreateOtBookingBody.safeParse(req.body);
   if (!body.success) {
     res.status(400).json({ error: body.error.message });
@@ -359,7 +361,7 @@ router.post("/ot/bookings", async (req, res): Promise<void> => {
   res.status(201).json(ListOtBookingsResponseItem.parse(full));
 });
 
-router.patch("/ot/bookings/:id", async (req, res): Promise<void> => {
+router.patch("/ot/bookings/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (isNaN(id)) {
     res.status(400).json({ error: "Invalid ID" });

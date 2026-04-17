@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable, ipdAdmissionsTable, prescriptionsTable, labReportsTable, vitalsTable, casesTable } from "@workspace/db";
@@ -14,7 +16,7 @@ import {
 
 const router: IRouter = Router();
 
-router.get("/opd/queue", async (req, res): Promise<void> => {
+router.get("/opd/queue", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListOpdQueueQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -70,7 +72,7 @@ router.get("/opd/queue", async (req, res): Promise<void> => {
   res.json(ListOpdQueueResponse.parse(entries));
 });
 
-router.post("/opd/queue", async (req, res): Promise<void> => {
+router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = AddToOpdQueueBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -119,7 +121,7 @@ router.post("/opd/queue", async (req, res): Promise<void> => {
   res.status(201).json(entry);
 });
 
-router.patch("/opd/queue/:id", async (req, res): Promise<void> => {
+router.patch("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateQueueEntryParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -156,7 +158,7 @@ router.patch("/opd/queue/:id", async (req, res): Promise<void> => {
   res.json(UpdateQueueEntryResponse.parse(entry));
 });
 
-router.delete("/opd/queue/:id", async (req, res): Promise<void> => {
+router.delete("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req, res): Promise<void> => {
   const params = RemoveFromOpdQueueParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -172,7 +174,7 @@ router.delete("/opd/queue/:id", async (req, res): Promise<void> => {
   res.sendStatus(204);
 });
 
-router.get("/opd/queue/stats", async (_req, res): Promise<void> => {
+router.get("/opd/queue/stats", requireAuth, requireRbac("opd",null,null,"view"), async (_req, res): Promise<void> => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayEnd = new Date();
@@ -203,7 +205,7 @@ router.get("/opd/queue/stats", async (_req, res): Promise<void> => {
   }));
 });
 
-router.post("/opd/queue/:id/transfer-to-ipd", async (req, res): Promise<void> => {
+router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const queueId = parseInt(req.params.id);
   if (isNaN(queueId)) {
     res.status(400).json({ error: "Invalid queue ID" });

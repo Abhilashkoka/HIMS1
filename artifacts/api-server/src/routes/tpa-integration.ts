@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail } from "../lib/audit-logger";
 
 interface IdRow { id: number; }
@@ -112,7 +113,7 @@ router.use("/finance", requireAuth);
 router.use("/documents", requireAuth);
 router.use("/notifications/send", requireAuth);
 
-router.post("/tpa/admission/link", async (req: Request, res: Response) => {
+router.post("/tpa/admission/link", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { admission_id, insurance_profile_id, policy_number, tpa_id, preauth_id, active_rate_card_id, linked_by } = req.body;
     if (!admission_id || !insurance_profile_id) {
@@ -163,7 +164,7 @@ router.post("/tpa/admission/link", async (req: Request, res: Response) => {
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/ipd/admission/:id/charges", async (req: Request, res: Response) => {
+router.get("/ipd/admission/:id/charges", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const admissionId = Number(req.params.id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
@@ -265,7 +266,7 @@ router.get("/ipd/admission/:id/charges", async (req: Request, res: Response) => 
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/ipd/discharge/tpa-clearance", async (req: Request, res: Response) => {
+router.post("/ipd/discharge/tpa-clearance", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { admission_id, clearance_status, remarks, cleared_by } = req.body;
     if (!admission_id || !clearance_status) {
@@ -310,7 +311,7 @@ router.post("/ipd/discharge/tpa-clearance", async (req: Request, res: Response) 
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/billing/patient/:id/running-bill", async (req: Request, res: Response) => {
+router.get("/billing/patient/:id/running-bill", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const patientId = Number(req.params.id);
     if (isNaN(patientId)) return res.status(400).json({ error: "Invalid patient ID" });
@@ -370,7 +371,7 @@ router.get("/billing/patient/:id/running-bill", async (req: Request, res: Respon
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/billing/insurance-split/update", async (req: Request, res: Response) => {
+router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id, items } = req.body;
     if (!bill_id || !items || !Array.isArray(items) || items.length === 0) {
@@ -435,7 +436,7 @@ router.post("/billing/insurance-split/update", async (req: Request, res: Respons
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/billing/patient/:id/final-settle", async (req: Request, res: Response) => {
+router.post("/billing/patient/:id/final-settle", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const patientId = Number(req.params.id);
     if (isNaN(patientId)) return res.status(400).json({ error: "Invalid patient ID" });
@@ -490,7 +491,7 @@ router.post("/billing/patient/:id/final-settle", async (req: Request, res: Respo
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/pharmacy/bills/:admission_id", async (req: Request, res: Response) => {
+router.get("/pharmacy/bills/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
@@ -530,7 +531,7 @@ router.get("/pharmacy/bills/:admission_id", async (req: Request, res: Response) 
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/pharmacy/insurance/exclusion-flag", async (req: Request, res: Response) => {
+router.post("/pharmacy/insurance/exclusion-flag", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id, items } = req.body;
     if (!bill_id || !items || !Array.isArray(items) || items.length === 0) {
@@ -566,7 +567,7 @@ router.post("/pharmacy/insurance/exclusion-flag", async (req: Request, res: Resp
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/lab/reports/:admission_id", async (req: Request, res: Response) => {
+router.get("/lab/reports/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
@@ -600,7 +601,7 @@ router.get("/lab/reports/:admission_id", async (req: Request, res: Response) => 
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/radiology/reports/:admission_id", async (req: Request, res: Response) => {
+router.get("/radiology/reports/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
@@ -634,7 +635,7 @@ router.get("/radiology/reports/:admission_id", async (req: Request, res: Respons
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/ot/records/:admission_id", async (req: Request, res: Response) => {
+router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
@@ -687,7 +688,7 @@ router.get("/ot/records/:admission_id", async (req: Request, res: Response) => {
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/finance/journal/post", async (req: Request, res: Response) => {
+router.post("/finance/journal/post", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, entries } = req.body;
     if (!tpa_id || !entries || !Array.isArray(entries) || entries.length === 0) {
@@ -744,7 +745,7 @@ router.post("/finance/journal/post", async (req: Request, res: Response) => {
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/finance/tpa-ledger/:tpa_id", async (req: Request, res: Response) => {
+router.get("/finance/tpa-ledger/:tpa_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const tpaId = Number(req.params.tpa_id);
     if (isNaN(tpaId)) return res.status(400).json({ error: "Invalid TPA ID" });
@@ -804,7 +805,7 @@ router.get("/finance/tpa-ledger/:tpa_id", async (req: Request, res: Response) =>
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/documents/upload", async (req: Request, res: Response) => {
+router.post("/documents/upload", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claim_id, document_name, document_type, file_url, file_content_base64, metadata, uploaded_by } = req.body;
     if (!claim_id || !document_name || !document_type) {
@@ -844,7 +845,7 @@ router.post("/documents/upload", async (req: Request, res: Response) => {
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.get("/documents/bundle/:claim_id", async (req: Request, res: Response) => {
+router.get("/documents/bundle/:claim_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const claimId = Number(req.params.claim_id);
     if (isNaN(claimId)) return res.status(400).json({ error: "Invalid claim ID" });
@@ -905,7 +906,7 @@ router.get("/documents/bundle/:claim_id", async (req: Request, res: Response) =>
   } catch (e: unknown) { handleError(e, res); }
 });
 
-router.post("/notifications/send", async (req: Request, res: Response) => {
+router.post("/notifications/send", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { channel, alert_type, subject, message, recipients, priority, metadata } = req.body;
     if (!channel || !message) {

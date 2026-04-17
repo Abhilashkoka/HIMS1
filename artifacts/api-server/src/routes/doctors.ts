@@ -1,3 +1,4 @@
+import { requireAuth } from "../middleware/auth";
 import { Router, type IRouter } from "express";
 import { eq } from "drizzle-orm";
 import { db, doctorsTable, departmentsTable } from "@workspace/db";
@@ -11,7 +12,7 @@ import {
 
 const router: IRouter = Router();
 
-router.get("/doctors", async (req, res): Promise<void> => {
+router.get("/doctors", requireAuth, async (req, res): Promise<void> => {
   const params = ListDoctorsQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -44,7 +45,7 @@ router.get("/doctors", async (req, res): Promise<void> => {
   res.json(ListDoctorsResponse.parse(doctors));
 });
 
-router.post("/doctors", async (req, res): Promise<void> => {
+router.post("/doctors", requireAuth, async (req, res): Promise<void> => {
   const parsed = CreateDoctorBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -55,7 +56,7 @@ router.post("/doctors", async (req, res): Promise<void> => {
   res.status(201).json(doctor);
 });
 
-router.get("/doctors/:id", async (req, res): Promise<void> => {
+router.get("/doctors/:id", requireAuth, async (req, res): Promise<void> => {
   const params = GetDoctorParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });

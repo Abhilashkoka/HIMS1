@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -9,7 +10,7 @@ const router = Router();
 router.use("/pharmacy/reports", requireAuth, requirePharmacyAccess("reports"));
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-router.get("/pharmacy/reports/dashboard", async (_req, res) => {
+router.get("/pharmacy/reports/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const kpis = await db.execute(sql`
       SELECT
@@ -83,7 +84,7 @@ router.get("/pharmacy/reports/dashboard", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/daily-dispensing", async (req, res) => {
+router.get("/pharmacy/reports/daily-dispensing", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date().toISOString().split('T')[0];
   const dateTo = req.query.to as string || dateFrom;
   try {
@@ -109,7 +110,7 @@ router.get("/pharmacy/reports/daily-dispensing", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/counter-sales", async (req, res) => {
+router.get("/pharmacy/reports/counter-sales", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date().toISOString().split('T')[0];
   const dateTo = req.query.to as string || dateFrom;
   try {
@@ -133,7 +134,7 @@ router.get("/pharmacy/reports/counter-sales", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/pending-prescriptions", async (_req, res) => {
+router.get("/pharmacy/reports/pending-prescriptions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dord.id, dord.dispense_number, dord.status, dord.created_at,
@@ -149,7 +150,7 @@ router.get("/pharmacy/reports/pending-prescriptions", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/stock-statement", async (req, res) => {
+router.get("/pharmacy/reports/stock-statement", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const search = (req.query.q as string || '').trim();
   try {
     let cond = sql`ps.qty_available > 0`;
@@ -179,7 +180,7 @@ router.get("/pharmacy/reports/stock-statement", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/dead-stock", async (req, res) => {
+router.get("/pharmacy/reports/dead-stock", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const days = parseInt(req.query.days as string) || 90;
   try {
     const rows = await db.execute(sql`
@@ -198,7 +199,7 @@ router.get("/pharmacy/reports/dead-stock", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/abc-analysis", async (_req, res) => {
+router.get("/pharmacy/reports/abc-analysis", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       WITH drug_values AS (
@@ -234,7 +235,7 @@ router.get("/pharmacy/reports/abc-analysis", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/stock-valuation", async (_req, res) => {
+router.get("/pharmacy/reports/stock-valuation", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dc.name as category,
@@ -259,7 +260,7 @@ router.get("/pharmacy/reports/stock-valuation", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/daily-sales-register", async (req, res) => {
+router.get("/pharmacy/reports/daily-sales-register", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date().toISOString().split('T')[0];
   const dateTo = req.query.to as string || dateFrom;
   try {
@@ -295,7 +296,7 @@ router.get("/pharmacy/reports/daily-sales-register", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/gst-register", async (req, res) => {
+router.get("/pharmacy/reports/gst-register", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
   try {
@@ -318,7 +319,7 @@ router.get("/pharmacy/reports/gst-register", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/revenue", async (req, res) => {
+router.get("/pharmacy/reports/revenue", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
   const dateTo = req.query.to as string || new Date().toISOString().split('T')[0];
   try {
@@ -345,7 +346,7 @@ router.get("/pharmacy/reports/revenue", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/insurance-claims", async (_req, res) => {
+router.get("/pharmacy/reports/insurance-claims", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT ic.claim_number, ic.status, ic.claim_amount, ic.approved_amount,
@@ -372,7 +373,7 @@ router.get("/pharmacy/reports/insurance-claims", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/schedule-h-log", async (req, res) => {
+router.get("/pharmacy/reports/schedule-h-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
   const dateTo = req.query.to as string || new Date().toISOString().split('T')[0];
   try {
@@ -395,7 +396,7 @@ router.get("/pharmacy/reports/schedule-h-log", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/narcotic-register", async (req, res) => {
+router.get("/pharmacy/reports/narcotic-register", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string || new Date(Date.now() - 90 * 86400000).toISOString().split('T')[0];
   const dateTo = req.query.to as string || new Date().toISOString().split('T')[0];
   try {
@@ -418,7 +419,7 @@ router.get("/pharmacy/reports/narcotic-register", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/nabh-audit", async (_req, res) => {
+router.get("/pharmacy/reports/nabh-audit", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const metrics = await db.execute(sql`
       SELECT
@@ -447,14 +448,14 @@ router.get("/pharmacy/reports/nabh-audit", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/config", async (_req, res) => {
+router.get("/pharmacy/reports/config", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`SELECT * FROM pharmacy_reports_config ORDER BY report_type, report_name`);
     res.json(rows.rows);
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/reports/config", async (req, res) => {
+router.post("/pharmacy/reports/config", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     report_name: z.string().min(1),
     report_type: z.string().min(1),

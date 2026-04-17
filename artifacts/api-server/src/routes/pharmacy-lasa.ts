@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -111,7 +112,7 @@ router.use("/pharmacy/lasa", (req, res, next) => {
   next();
 });
 
-router.get("/pharmacy/lasa/pairs", async (req, res) => {
+router.get("/pharmacy/lasa/pairs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const search = req.query.search as string | undefined;
   const riskLevel = req.query.riskLevel as string | undefined;
   const similarityType = req.query.similarityType as string | undefined;
@@ -137,7 +138,7 @@ router.get("/pharmacy/lasa/pairs", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/pairs/:id", async (req, res) => {
+router.get("/pharmacy/lasa/pairs/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -155,7 +156,7 @@ router.get("/pharmacy/lasa/pairs/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/lasa/pairs", async (req, res) => {
+router.post("/pharmacy/lasa/pairs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     drugAId: z.number().nullable().optional(),
     drugBId: z.number().nullable().optional(),
@@ -183,7 +184,7 @@ router.post("/pharmacy/lasa/pairs", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/lasa/pairs/:id", async (req, res) => {
+router.patch("/pharmacy/lasa/pairs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -218,7 +219,7 @@ router.patch("/pharmacy/lasa/pairs/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/lasa/pairs/:id/toggle", async (req, res) => {
+router.patch("/pharmacy/lasa/pairs/:id/toggle", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -230,7 +231,7 @@ router.patch("/pharmacy/lasa/pairs/:id/toggle", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/check-alert", async (req, res) => {
+router.get("/pharmacy/lasa/check-alert", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const drugId = req.query.drugId ? parseInt(req.query.drugId as string) : null;
   const drugName = req.query.drugName as string | undefined;
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
@@ -278,7 +279,7 @@ router.get("/pharmacy/lasa/check-alert", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/check-rack-adjacency", async (req, res) => {
+router.get("/pharmacy/lasa/check-rack-adjacency", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const drugId = req.query.drugId ? parseInt(req.query.drugId as string) : null;
   const rackCode = req.query.rackCode as string | undefined;
   const shelf = req.query.shelf as string | undefined;
@@ -328,7 +329,7 @@ router.get("/pharmacy/lasa/check-rack-adjacency", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/incidents", async (req, res) => {
+router.get("/pharmacy/lasa/incidents", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string | undefined;
   const incidentType = req.query.incidentType as string | undefined;
   const limit = Math.min(parseInt(req.query.limit as string) || 100, 500);
@@ -350,7 +351,7 @@ router.get("/pharmacy/lasa/incidents", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/lasa/incidents", async (req, res) => {
+router.post("/pharmacy/lasa/incidents", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     lasaPairId: z.number().nullable().optional(),
     incidentType: z.enum(["near_miss", "error"]),
@@ -385,7 +386,7 @@ router.post("/pharmacy/lasa/incidents", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/lasa/incidents/:id", async (req, res) => {
+router.patch("/pharmacy/lasa/incidents/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -407,7 +408,7 @@ router.patch("/pharmacy/lasa/incidents/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/incidents/monthly-trend", async (req, res) => {
+router.get("/pharmacy/lasa/incidents/monthly-trend", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const months = parseInt(req.query.months as string) || 12;
   try {
     const rows = await db.execute(sql`
@@ -432,7 +433,7 @@ router.get("/pharmacy/lasa/incidents/monthly-trend", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/segregation-compliance", async (req, res) => {
+router.get("/pharmacy/lasa/segregation-compliance", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT lp.id as pair_id, lp.drug_a_name, lp.drug_b_name, lp.risk_level,
@@ -476,7 +477,7 @@ router.get("/pharmacy/lasa/segregation-compliance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/printable-list", async (_req, res) => {
+router.get("/pharmacy/lasa/printable-list", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT drug_a_name, drug_b_name, drug_a_tallman, drug_b_tallman,
@@ -597,7 +598,7 @@ const SEED_LASA_PAIRS = [
   { a: "Metronidazole", b: "Miconazole", at: "metro**NIDAZ**ole", bt: "mico**NAZ**ole", type: "sound-alike", risk: "medium", source: "Indian" },
 ];
 
-router.post("/pharmacy/lasa/verify-high-risk", async (req, res) => {
+router.post("/pharmacy/lasa/verify-high-risk", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     orderId: z.number(),
     pairId: z.number(),
@@ -660,7 +661,7 @@ router.post("/pharmacy/lasa/verify-high-risk", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/lasa/verification-status", async (req, res) => {
+router.get("/pharmacy/lasa/verification-status", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const orderId = req.query.orderId ? parseInt(req.query.orderId as string) : null;
   if (!orderId) { res.status(400).json({ error: "orderId required" }); return; }
   try {
@@ -675,7 +676,7 @@ router.get("/pharmacy/lasa/verification-status", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/lasa/seed", async (_req, res) => {
+router.post("/pharmacy/lasa/seed", requireAuth, requireRbac("pharmacy",null,null,"create"), async (_req, res) => {
   try {
     const existing = await db.execute(sql`SELECT count(*) as cnt FROM lasa_pairs`);
     if (parseInt((existing.rows[0] as any).cnt) > 0) {

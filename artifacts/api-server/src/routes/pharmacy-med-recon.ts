@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -114,7 +115,7 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
   }
 })();
 
-router.get("/pharmacy/med-reconciliation/quality-metrics", async (_req, res) => {
+router.get("/pharmacy/med-reconciliation/quality-metrics", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const totalAdmissions = await db.execute(sql`
       SELECT count(*) AS total FROM ipd_admissions WHERE status = 'admitted' OR discharge_date > NOW() - INTERVAL '30 days'
@@ -209,7 +210,7 @@ router.get("/pharmacy/med-reconciliation/quality-metrics", async (_req, res) => 
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/med-reconciliation/admission-status/:admissionId", async (req, res) => {
+router.get("/pharmacy/med-reconciliation/admission-status/:admissionId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const admissionId = validId(req.params.admissionId);
   if (!admissionId) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -241,7 +242,7 @@ router.get("/pharmacy/med-reconciliation/admission-status/:admissionId", async (
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation/trigger-transfer", async (req, res) => {
+router.post("/pharmacy/med-reconciliation/trigger-transfer", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     admissionId: z.number(),
     patientId: z.number(),
@@ -302,7 +303,7 @@ router.post("/pharmacy/med-reconciliation/trigger-transfer", async (req, res) =>
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/med-reconciliation", async (req, res) => {
+router.get("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { status, type, admissionId, patientId } = req.query;
     const st = status ? (status as string) : null;
@@ -331,7 +332,7 @@ router.get("/pharmacy/med-reconciliation", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/med-reconciliation/:id", async (req, res) => {
+router.get("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -365,7 +366,7 @@ router.get("/pharmacy/med-reconciliation/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation", async (req, res) => {
+router.post("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     admissionId: z.number(),
     patientId: z.number(),
@@ -390,7 +391,7 @@ router.post("/pharmacy/med-reconciliation", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/med-reconciliation/:id", async (req, res) => {
+router.patch("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -441,7 +442,7 @@ router.patch("/pharmacy/med-reconciliation/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation/:id/home-medications", async (req, res) => {
+router.post("/pharmacy/med-reconciliation/:id/home-medications", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const reconId = validId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -482,7 +483,7 @@ router.post("/pharmacy/med-reconciliation/:id/home-medications", async (req, res
   } catch (err) { dbError(res, err); }
 });
 
-router.delete("/pharmacy/med-reconciliation/home-medications/:id", async (req, res) => {
+router.delete("/pharmacy/med-reconciliation/home-medications/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -492,7 +493,7 @@ router.delete("/pharmacy/med-reconciliation/home-medications/:id", async (req, r
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", async (req, res) => {
+router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const reconId = validId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -693,7 +694,7 @@ router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", async (req,
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/med-reconciliation/discrepancies/:id", async (req, res) => {
+router.patch("/pharmacy/med-reconciliation/discrepancies/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
@@ -726,7 +727,7 @@ router.patch("/pharmacy/med-reconciliation/discrepancies/:id", async (req, res) 
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", async (req, res) => {
+router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const reconId = validId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -818,7 +819,7 @@ router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", async (r
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/med-reconciliation/:id/discharge-card", async (req, res) => {
+router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const reconId = validId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   const lang = (req.query.lang as string) || "en";
@@ -887,7 +888,7 @@ router.get("/pharmacy/med-reconciliation/:id/discharge-card", async (req, res) =
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/med-reconciliation/:id/push-to-discharge-summary", async (req, res) => {
+router.post("/pharmacy/med-reconciliation/:id/push-to-discharge-summary", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const reconId = validId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {

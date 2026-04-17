@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -26,7 +28,7 @@ const optStr = z.string().optional().transform(v => emptyToNull(v));
 const stripNulls = (obj: Record<string, any>) => Object.fromEntries(Object.entries(obj).filter(([_, v]) => v !== null && v !== undefined));
 
 // ─── HR Dashboard Stats ───
-router.get("/hr/stats", async (_req, res) => {
+router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const [empCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
     const [leaveCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrLeavesTable).where(eq(hrLeavesTable.status, "pending"));
@@ -44,7 +46,7 @@ router.get("/hr/stats", async (_req, res) => {
 });
 
 // ─── HR Analytics ───
-router.get("/hr/analytics", async (_req, res) => {
+router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const [totalActive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
     const [totalInactive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "inactive"));
@@ -206,14 +208,14 @@ router.get("/hr/analytics", async (_req, res) => {
 });
 
 // ─── Designations ───
-router.get("/hr/designations", async (_req, res) => {
+router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.select().from(hrDesignationsTable).orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
     res.json(rows);
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/designations", async (req, res) => {
+router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({ title: z.string().min(1), category: z.string().optional(), level: z.number().optional() }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
@@ -223,7 +225,7 @@ router.post("/hr/designations", async (req, res) => {
 });
 
 // ─── Employees ───
-router.get("/hr/employees", async (req, res) => {
+router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const search = req.query.search as string | undefined;
     const status = req.query.status as string | undefined;
@@ -258,7 +260,7 @@ router.get("/hr/employees", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/hr/employees/:id", async (req, res) => {
+router.get("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -306,7 +308,7 @@ const EmployeeBody = z.object({
   bloodGroup: optStr,
 });
 
-router.post("/hr/employees", async (req, res) => {
+router.post("/hr/employees", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = EmployeeBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -318,7 +320,7 @@ router.post("/hr/employees", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/employees/:id", async (req, res) => {
+router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -331,7 +333,7 @@ router.patch("/hr/employees/:id", async (req, res) => {
 });
 
 // ─── HR Roles ───
-router.get("/hr/roles", async (req, res) => {
+router.get("/hr/roles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
     let q = db.select().from(hrRolesTable).$dynamic();
@@ -340,7 +342,7 @@ router.get("/hr/roles", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/roles", async (req, res) => {
+router.post("/hr/roles", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ employeeId: z.number(), role: z.string(), permissions: z.array(z.string()).optional() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -350,11 +352,11 @@ router.post("/hr/roles", async (req, res) => {
 });
 
 // ─── Shifts ───
-router.get("/hr/shifts", async (_req, res) => {
+router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try { res.json(await db.select().from(hrShiftsTable).orderBy(hrShiftsTable.startTime)); } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/shifts", async (req, res) => {
+router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ name: z.string().min(1), startTime: z.string(), endTime: z.string(), breakMinutes: z.number().optional(), isNightShift: z.boolean().optional() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -364,7 +366,7 @@ router.post("/hr/shifts", async (req, res) => {
 });
 
 // ─── Attendance ───
-router.get("/hr/attendance", async (req, res) => {
+router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = req.query.date as string | undefined;
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
@@ -384,7 +386,7 @@ router.get("/hr/attendance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/attendance", async (req, res) => {
+router.post("/hr/attendance", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     employeeId: z.number(), date: z.string(), shiftId: z.number().optional(),
     checkIn: z.string().optional(), checkOut: z.string().optional(),
@@ -397,7 +399,7 @@ router.post("/hr/attendance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/attendance/:id", async (req, res) => {
+router.patch("/hr/attendance/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -408,12 +410,12 @@ router.patch("/hr/attendance/:id", async (req, res) => {
 });
 
 // ─── Leave Types ───
-router.get("/hr/leave-types", async (_req, res) => {
+router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try { res.json(await db.select().from(hrLeaveTypesTable)); } catch (err) { dbError(res, err); }
 });
 
 // ─── Leaves ───
-router.get("/hr/leaves", async (req, res) => {
+router.get("/hr/leaves", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   const status = req.query.status as string | undefined;
   try {
@@ -438,7 +440,7 @@ router.get("/hr/leaves", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/leaves", async (req, res) => {
+router.post("/hr/leaves", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     employeeId: z.number(), leaveTypeId: z.number(), fromDate: z.string(), toDate: z.string(),
     days: z.string(), reason: z.string().optional(),
@@ -450,7 +452,7 @@ router.post("/hr/leaves", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/leaves/:id/approve", async (req, res) => {
+router.patch("/hr/leaves/:id/approve", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({ approvedBy: z.number() }).safeParse(req.body);
@@ -463,7 +465,7 @@ router.patch("/hr/leaves/:id/approve", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/leaves/:id/reject", async (req, res) => {
+router.patch("/hr/leaves/:id/reject", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({ rejectionReason: z.string().optional() }).safeParse(req.body);
@@ -477,7 +479,7 @@ router.patch("/hr/leaves/:id/reject", async (req, res) => {
 });
 
 // ─── Duty Roster ───
-router.get("/hr/duty-roster", async (req, res) => {
+router.get("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateFrom = req.query.from as string | undefined;
   const dateTo = req.query.to as string | undefined;
   const deptId = req.query.departmentId ? parseInt(req.query.departmentId as string) : undefined;
@@ -510,7 +512,7 @@ router.get("/hr/duty-roster", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/duty-roster", async (req, res) => {
+router.post("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     employeeId: z.number(), shiftId: z.number(), date: z.string(),
     departmentId: z.number().optional(), createdBy: z.string().optional(),
@@ -523,11 +525,11 @@ router.post("/hr/duty-roster", async (req, res) => {
 });
 
 // ─── Payroll ───
-router.get("/hr/payroll", async (_req, res) => {
+router.get("/hr/payroll", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try { res.json(await db.select().from(hrPayrollTable).orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month))); } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/payroll", async (req, res) => {
+router.post("/hr/payroll", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ month: z.number(), year: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -536,7 +538,7 @@ router.post("/hr/payroll", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/payroll/:id/process", async (req, res) => {
+router.patch("/hr/payroll/:id/process", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -584,7 +586,7 @@ router.patch("/hr/payroll/:id/process", async (req, res) => {
 });
 
 // ─── Payslips ───
-router.get("/hr/payslips", async (req, res) => {
+router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   const payrollId = req.query.payrollId ? parseInt(req.query.payrollId as string) : undefined;
   try {
@@ -608,7 +610,7 @@ router.get("/hr/payslips", async (req, res) => {
 });
 
 // ─── Recruitment ───
-router.get("/hr/recruitment", async (_req, res) => {
+router.get("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db
       .select({ job: hrRecruitmentTable, departmentName: departmentsTable.name, designationTitle: hrDesignationsTable.title })
@@ -620,7 +622,7 @@ router.get("/hr/recruitment", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/recruitment", async (req, res) => {
+router.post("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     title: z.string().min(1), departmentId: z.number().optional(), designationId: z.number().optional(),
     positions: z.number().optional(), employmentType: z.string().optional(),
@@ -634,7 +636,7 @@ router.post("/hr/recruitment", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/recruitment/:id", async (req, res) => {
+router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -645,7 +647,7 @@ router.patch("/hr/recruitment/:id", async (req, res) => {
 });
 
 // ─── Applicants ───
-router.get("/hr/applicants", async (req, res) => {
+router.get("/hr/applicants", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const jobId = req.query.recruitmentId ? parseInt(req.query.recruitmentId as string) : undefined;
   try {
     let q = db.select().from(hrApplicantsTable).orderBy(desc(hrApplicantsTable.createdAt)).$dynamic();
@@ -654,7 +656,7 @@ router.get("/hr/applicants", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/applicants", async (req, res) => {
+router.post("/hr/applicants", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     recruitmentId: z.number(), name: z.string().min(1), email: z.string().optional(),
     phone: z.string().optional(), experience: z.string().optional(), qualification: z.string().optional(),
@@ -666,7 +668,7 @@ router.post("/hr/applicants", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/applicants/:id", async (req, res) => {
+router.patch("/hr/applicants/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -677,7 +679,7 @@ router.patch("/hr/applicants/:id", async (req, res) => {
 });
 
 // ─── Training Programs ───
-router.get("/hr/training", async (_req, res) => {
+router.get("/hr/training", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db
       .select({ program: hrTrainingProgramsTable, departmentName: departmentsTable.name })
@@ -688,7 +690,7 @@ router.get("/hr/training", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/training", async (req, res) => {
+router.post("/hr/training", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     title: z.string().min(1), description: optStr, trainer: optStr,
     departmentId: z.number().optional(), startDate: optDate, endDate: optDate,
@@ -702,7 +704,7 @@ router.post("/hr/training", async (req, res) => {
 });
 
 // ─── Training Assignments ───
-router.get("/hr/training-assignments", async (req, res) => {
+router.get("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const progId = req.query.programId ? parseInt(req.query.programId as string) : undefined;
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
@@ -725,7 +727,7 @@ router.get("/hr/training-assignments", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/training-assignments", async (req, res) => {
+router.post("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ programId: z.number(), employeeId: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -735,7 +737,7 @@ router.post("/hr/training-assignments", async (req, res) => {
 });
 
 // ─── Certifications ───
-router.get("/hr/certifications", async (req, res) => {
+router.get("/hr/certifications", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
     let q = db
@@ -753,7 +755,7 @@ router.get("/hr/certifications", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/certifications", async (req, res) => {
+router.post("/hr/certifications", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     employeeId: z.number(), name: z.string().min(1), issuingAuthority: z.string().optional(),
     certificateNumber: optStr, issueDate: optDate, expiryDate: optDate,
@@ -766,7 +768,7 @@ router.post("/hr/certifications", async (req, res) => {
 });
 
 // ─── Compliance ───
-router.get("/hr/compliance", async (req, res) => {
+router.get("/hr/compliance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const status = req.query.status as string | undefined;
   const type = req.query.type as string | undefined;
   try {
@@ -779,7 +781,7 @@ router.get("/hr/compliance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/compliance", async (req, res) => {
+router.post("/hr/compliance", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     type: z.string(), title: z.string().min(1), description: optStr,
     dueDate: optDate, assignedTo: optStr,
@@ -791,7 +793,7 @@ router.post("/hr/compliance", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/compliance/:id", async (req, res) => {
+router.patch("/hr/compliance/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -818,7 +820,7 @@ const DEFAULT_CLEARANCE_ITEMS = [
   { department: "Reporting Manager", item: "Pending work reassigned" },
 ];
 
-router.get("/hr/separations", async (req, res) => {
+router.get("/hr/separations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const statusFilter = req.query.status as string | undefined;
     let q = db.select({
@@ -839,7 +841,7 @@ router.get("/hr/separations", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/hr/separations/:id", async (req, res) => {
+router.get("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -880,7 +882,7 @@ router.get("/hr/separations/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/separations", async (req, res) => {
+router.post("/hr/separations", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     employeeId: z.number(),
     type: z.string().optional(),
@@ -910,7 +912,7 @@ router.post("/hr/separations", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/separations/:id", async (req, res) => {
+router.patch("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -932,7 +934,7 @@ router.patch("/hr/separations/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/clearance/:id", async (req, res) => {
+router.patch("/hr/clearance/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -947,7 +949,7 @@ router.patch("/hr/clearance/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/fnf/:id", async (req, res) => {
+router.patch("/hr/fnf/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -977,14 +979,14 @@ router.patch("/hr/fnf/:id", async (req, res) => {
 });
 
 // ─── Appraisal Cycles ───
-router.get("/hr/appraisal-cycles", async (_req, res) => {
+router.get("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.select().from(hrAppraisalCyclesTable).orderBy(desc(hrAppraisalCyclesTable.createdAt));
     res.json(rows);
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/appraisal-cycles", async (req, res) => {
+router.post("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       title: z.string().min(1),
@@ -999,7 +1001,7 @@ router.post("/hr/appraisal-cycles", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/appraisal-cycles/:id", async (req, res) => {
+router.patch("/hr/appraisal-cycles/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1013,7 +1015,7 @@ router.patch("/hr/appraisal-cycles/:id", async (req, res) => {
 });
 
 // ─── Appraisals ───
-router.get("/hr/appraisals", async (req, res) => {
+router.get("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
     const status = req.query.status as string | undefined;
@@ -1040,7 +1042,7 @@ router.get("/hr/appraisals", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/appraisals", async (req, res) => {
+router.post("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       employeeId: z.number(),
@@ -1053,7 +1055,7 @@ router.post("/hr/appraisals", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/appraisals/bulk-create", async (req, res) => {
+router.post("/hr/appraisals/bulk-create", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       cycleId: z.number(),
@@ -1066,7 +1068,7 @@ router.post("/hr/appraisals/bulk-create", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/hr/appraisals/:id", async (req, res) => {
+router.get("/hr/appraisals/:id", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1104,7 +1106,7 @@ router.get("/hr/appraisals/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/appraisals/:id/self-assess", async (req, res) => {
+router.patch("/hr/appraisals/:id/self-assess", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1128,7 +1130,7 @@ router.patch("/hr/appraisals/:id/self-assess", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/appraisals/:id/peer-review", async (req, res) => {
+router.patch("/hr/appraisals/:id/peer-review", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1156,7 +1158,7 @@ router.patch("/hr/appraisals/:id/peer-review", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/appraisals/:id/hod-signoff", async (req, res) => {
+router.patch("/hr/appraisals/:id/hod-signoff", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1185,7 +1187,7 @@ router.patch("/hr/appraisals/:id/hod-signoff", async (req, res) => {
 });
 
 // ─── KRAs ───
-router.get("/hr/kras", async (req, res) => {
+router.get("/hr/kras", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const employeeId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
     const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
@@ -1199,7 +1201,7 @@ router.get("/hr/kras", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/kras", async (req, res) => {
+router.post("/hr/kras", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       employeeId: z.number(),
@@ -1215,7 +1217,7 @@ router.post("/hr/kras", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/kras/:id", async (req, res) => {
+router.patch("/hr/kras/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1228,7 +1230,7 @@ router.patch("/hr/kras/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.delete("/hr/kras/:id", async (req, res) => {
+router.delete("/hr/kras/:id", requireAuth, requireRbac("hr",null,null,"void"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1238,7 +1240,7 @@ router.delete("/hr/kras/:id", async (req, res) => {
 });
 
 // ─── Biometric Devices ───
-router.get("/hr/biometric-devices", async (_req, res) => {
+router.get("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db
       .select({
@@ -1252,7 +1254,7 @@ router.get("/hr/biometric-devices", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/biometric-devices", async (req, res) => {
+router.post("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     deviceCode: z.string(), name: z.string(), type: z.string().optional(),
     location: z.string().optional(), departmentId: z.number().optional(),
@@ -1265,7 +1267,7 @@ router.post("/hr/biometric-devices", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/hr/biometric-devices/:id", async (req, res) => {
+router.patch("/hr/biometric-devices/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -1280,7 +1282,7 @@ router.patch("/hr/biometric-devices/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/biometric-devices/:id/sync", async (req, res) => {
+router.post("/hr/biometric-devices/:id/sync", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -1293,7 +1295,7 @@ router.post("/hr/biometric-devices/:id/sync", async (req, res) => {
 });
 
 // ─── Biometric Logs ───
-router.get("/hr/biometric-logs", async (req, res) => {
+router.get("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = req.query.date as string | undefined;
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   const deviceId = req.query.deviceId ? parseInt(req.query.deviceId as string) : undefined;
@@ -1327,7 +1329,7 @@ router.get("/hr/biometric-logs", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/hr/biometric-logs", async (req, res) => {
+router.post("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({
     deviceId: z.number(), employeeId: z.number(),
     punchType: z.enum(["in", "out"]),
@@ -1346,7 +1348,7 @@ router.post("/hr/biometric-logs", async (req, res) => {
 });
 
 // ─── Attendance Dashboard (real-time stats) ───
-router.get("/hr/attendance-dashboard", async (req, res) => {
+router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
   try {
     const totalActive = await db.select({ count: sql<number>`count(*)::int` })
@@ -1448,7 +1450,7 @@ router.get("/hr/attendance-dashboard", async (req, res) => {
 });
 
 // ─── Shift-wise attendance summary ───
-router.get("/hr/attendance-by-shift", async (req, res) => {
+router.get("/hr/attendance-by-shift", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
   try {
     const rows = await db

@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
@@ -103,7 +104,7 @@ const DEFAULT_DRUG_LISTS: Record<string, { name: string; strength: string; form:
 
 // ───── Cart Master CRUD ─────
 
-router.get("/pharmacy/crash-cart/carts", async (_req, res) => {
+router.get("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT cc.*,
@@ -134,7 +135,7 @@ router.get("/pharmacy/crash-cart/carts", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/crash-cart/carts/:id", async (req, res) => {
+router.get("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -144,7 +145,7 @@ router.get("/pharmacy/crash-cart/carts/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const p = cartCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
@@ -162,7 +163,7 @@ router.post("/pharmacy/crash-cart/carts", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/crash-cart/carts/:id", async (req, res) => {
+router.patch("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['cart_name', 'location_type', 'check_frequency_hours', 'responsible_pharmacist_id', 'responsible_nurse_id', 'is_active'];
@@ -182,7 +183,7 @@ router.patch("/pharmacy/crash-cart/carts/:id", async (req, res) => {
 
 // ───── Drug List Management ─────
 
-router.get("/pharmacy/crash-cart/carts/:id/drugs", async (req, res) => {
+router.get("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -197,7 +198,7 @@ router.get("/pharmacy/crash-cart/carts/:id/drugs", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts/:id/drugs", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const cartId = validId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = drugItemSchema.safeParse(req.body);
@@ -213,7 +214,7 @@ router.post("/pharmacy/crash-cart/carts/:id/drugs", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.delete("/pharmacy/crash-cart/drugs/:id", async (req, res) => {
+router.delete("/pharmacy/crash-cart/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -222,7 +223,7 @@ router.delete("/pharmacy/crash-cart/drugs/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts/:id/load-defaults", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts/:id/load-defaults", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const cartId = validId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   try {
@@ -252,7 +253,7 @@ router.post("/pharmacy/crash-cart/carts/:id/load-defaults", async (req, res) => 
 
 // ───── Check Workflow ─────
 
-router.get("/pharmacy/crash-cart/carts/:id/checks", async (req, res) => {
+router.get("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -266,7 +267,7 @@ router.get("/pharmacy/crash-cart/carts/:id/checks", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts/:id/checks", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const cartId = validId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = checkSchema.safeParse(req.body);
@@ -335,7 +336,7 @@ router.post("/pharmacy/crash-cart/carts/:id/checks", async (req, res) => {
 
 // ───── Seal Management ─────
 
-router.get("/pharmacy/crash-cart/carts/:id/seals", async (req, res) => {
+router.get("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -346,7 +347,7 @@ router.get("/pharmacy/crash-cart/carts/:id/seals", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts/:id/seals", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const cartId = validId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = sealSchema.safeParse(req.body);
@@ -362,7 +363,7 @@ router.post("/pharmacy/crash-cart/carts/:id/seals", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/seals/:id/break", async (req, res) => {
+router.post("/pharmacy/crash-cart/seals/:id/break", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { broken_by, break_reason } = req.body;
@@ -379,7 +380,7 @@ router.post("/pharmacy/crash-cart/seals/:id/break", async (req, res) => {
 
 // ───── Replenishment ─────
 
-router.get("/pharmacy/crash-cart/carts/:id/replenishments", async (req, res) => {
+router.get("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -390,7 +391,7 @@ router.get("/pharmacy/crash-cart/carts/:id/replenishments", async (req, res) => 
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/carts/:id/replenishments", async (req, res) => {
+router.post("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const cartId = validId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = replenishSchema.safeParse(req.body);
@@ -406,7 +407,7 @@ router.post("/pharmacy/crash-cart/carts/:id/replenishments", async (req, res) =>
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/crash-cart/replenishments/:id/complete", async (req, res) => {
+router.post("/pharmacy/crash-cart/replenishments/:id/complete", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { verified_by } = req.body;
@@ -423,7 +424,7 @@ router.post("/pharmacy/crash-cart/replenishments/:id/complete", async (req, res)
 
 // ───── Reports & Dashboard ─────
 
-router.get("/pharmacy/crash-cart/near-expiry", async (_req, res) => {
+router.get("/pharmacy/crash-cart/near-expiry", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT cc.id AS check_id, cc.cart_master_id, ccm.cart_name, ccm.cart_code,
@@ -444,7 +445,7 @@ router.get("/pharmacy/crash-cart/near-expiry", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/crash-cart/compliance-report", async (req, res) => {
+router.get("/pharmacy/crash-cart/compliance-report", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const months = parseInt(req.query.months as string) || 1;
   try {
     const r = await db.execute(sql`
@@ -468,7 +469,7 @@ router.get("/pharmacy/crash-cart/compliance-report", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/crash-cart/seal-audit", async (_req, res) => {
+router.get("/pharmacy/crash-cart/seal-audit", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT cs.*, ccm.cart_name, ccm.cart_code
@@ -482,7 +483,7 @@ router.get("/pharmacy/crash-cart/seal-audit", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/crash-cart/replenishment-report", async (_req, res) => {
+router.get("/pharmacy/crash-cart/replenishment-report", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT items.value->>'drug_id' AS drug_id,

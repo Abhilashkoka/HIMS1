@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -66,7 +67,7 @@ function generateScheduleDates(startDate: Date, durationDays: number | null, max
   return dates;
 }
 
-router.post("/pharmacy/udd/orders", async (req, res) => {
+router.post("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   try {
     const { admissionId, patientId, drugName, drugId, genericName, strength, dosageForm,
       dose, route, frequency, orderType, startDate, endDate, durationDays,
@@ -118,7 +119,7 @@ router.post("/pharmacy/udd/orders", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/orders", async (req, res) => {
+router.get("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { admissionId, patientId, status } = req.query;
     const aId = validIntParam(admissionId);
@@ -141,7 +142,7 @@ router.get("/pharmacy/udd/orders", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/orders/:id", async (req, res) => {
+router.get("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -156,7 +157,7 @@ router.get("/pharmacy/udd/orders/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/orders/:id/status", async (req, res) => {
+router.patch("/pharmacy/udd/orders/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -197,7 +198,7 @@ router.patch("/pharmacy/udd/orders/:id/status", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/orders/:id", async (req, res) => {
+router.patch("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -244,7 +245,7 @@ router.patch("/pharmacy/udd/orders/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/schedules", async (req, res) => {
+router.get("/pharmacy/udd/schedules", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { admissionId, patientId, date, orderId } = req.query;
     const aId = validIntParam(admissionId);
@@ -267,7 +268,7 @@ router.get("/pharmacy/udd/schedules", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/udd/schedules/generate", async (req, res) => {
+router.post("/pharmacy/udd/schedules/generate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   try {
     const { orderId, days } = req.body;
     if (!orderId) return res.status(400).json({ error: "orderId is required" });
@@ -299,7 +300,7 @@ router.post("/pharmacy/udd/schedules/generate", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/udd/cart-fills/generate", async (req, res) => {
+router.post("/pharmacy/udd/cart-fills/generate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   try {
     const { wardId, fillDate, shiftPeriod, generatedByName } = req.body;
     if (!wardId || !fillDate) return res.status(400).json({ error: "wardId and fillDate are required" });
@@ -356,7 +357,7 @@ router.post("/pharmacy/udd/cart-fills/generate", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/cart-fills", async (req, res) => {
+router.get("/pharmacy/udd/cart-fills", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { wardId, fillDate, status } = req.query;
     const wId = validIntParam(wardId);
@@ -377,7 +378,7 @@ router.get("/pharmacy/udd/cart-fills", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/cart-fills/:id", async (req, res) => {
+router.get("/pharmacy/udd/cart-fills/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -403,7 +404,7 @@ router.get("/pharmacy/udd/cart-fills/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/cart-fill-items/:id", async (req, res) => {
+router.patch("/pharmacy/udd/cart-fill-items/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -428,7 +429,7 @@ router.patch("/pharmacy/udd/cart-fill-items/:id", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/cart-fills/:id/verify", async (req, res) => {
+router.patch("/pharmacy/udd/cart-fills/:id/verify", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -467,7 +468,7 @@ router.patch("/pharmacy/udd/cart-fills/:id/verify", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/cart-fills/:id/dispatch", async (req, res) => {
+router.patch("/pharmacy/udd/cart-fills/:id/dispatch", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -485,7 +486,7 @@ router.patch("/pharmacy/udd/cart-fills/:id/dispatch", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/udd/mar", async (req, res) => {
+router.post("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   try {
     const { scheduleId, orderId, admissionId, patientId, drugName, dose, route,
       scheduledDate, scheduledTime, status, site, missedReason, heldReason,
@@ -521,7 +522,7 @@ router.post("/pharmacy/udd/mar", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/mar", async (req, res) => {
+router.get("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { admissionId, patientId, date, startDate, endDate } = req.query;
     const aId = validIntParam(admissionId);
@@ -544,7 +545,7 @@ router.get("/pharmacy/udd/mar", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/mar/grid", async (req, res) => {
+router.get("/pharmacy/udd/mar/grid", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { admissionId, date } = req.query;
     if (!admissionId) return res.status(400).json({ error: "admissionId is required" });
@@ -588,7 +589,7 @@ router.get("/pharmacy/udd/mar/grid", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/reconciliation", async (req, res) => {
+router.get("/pharmacy/udd/reconciliation", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { wardId, date, shift } = req.query;
     if (!wardId || !date) return res.status(400).json({ error: "wardId and date are required" });
@@ -696,7 +697,7 @@ router.get("/pharmacy/udd/reconciliation", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/pharmacy/udd/prn-requests", async (req, res) => {
+router.post("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   try {
     const { orderId, admissionId, patientId, drugName, dose, reason, requestedByName } = req.body;
     if (!orderId || !admissionId || !patientId || !drugName || !dose || !reason) {
@@ -753,7 +754,7 @@ router.post("/pharmacy/udd/prn-requests", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/prn-requests", async (req, res) => {
+router.get("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { admissionId, status, wardId } = req.query;
     const aId = validIntParam(admissionId);
@@ -778,7 +779,7 @@ router.get("/pharmacy/udd/prn-requests", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/prn-requests/:id/review", async (req, res) => {
+router.patch("/pharmacy/udd/prn-requests/:id/review", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -795,7 +796,7 @@ router.patch("/pharmacy/udd/prn-requests/:id/review", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/pharmacy/udd/prn-requests/:id/dispense", async (req, res) => {
+router.patch("/pharmacy/udd/prn-requests/:id/dispense", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
@@ -811,7 +812,7 @@ router.patch("/pharmacy/udd/prn-requests/:id/dispense", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/prn-requests/:orderId/usage", async (req, res) => {
+router.get("/pharmacy/udd/prn-requests/:orderId/usage", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const orderId = validId(req.params.orderId);
     if (!orderId) return res.status(400).json({ error: "Invalid order ID" });
@@ -836,7 +837,7 @@ router.get("/pharmacy/udd/prn-requests/:orderId/usage", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/dashboard", async (req, res) => {
+router.get("/pharmacy/udd/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { wardId } = req.query;
     const today = new Date().toISOString().split("T")[0];
@@ -957,14 +958,14 @@ router.get("/pharmacy/udd/dashboard", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/wards", async (_req, res) => {
+router.get("/pharmacy/udd/wards", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const result = await db.execute(sql`SELECT id, name, block, floor FROM wards ORDER BY name`);
     res.json(result.rows);
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/ward-patients", async (req, res) => {
+router.get("/pharmacy/udd/ward-patients", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { wardId } = req.query;
     if (!wardId) return res.status(400).json({ error: "wardId is required" });
@@ -987,7 +988,7 @@ router.get("/pharmacy/udd/ward-patients", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/udd/frequency-config", async (_req, res) => {
+router.get("/pharmacy/udd/frequency-config", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const configResult = await db.execute(sql`
       SELECT * FROM udd_frequency_config ORDER BY frequency_code
@@ -1005,7 +1006,7 @@ router.get("/pharmacy/udd/frequency-config", async (_req, res) => {
   }
 });
 
-router.put("/pharmacy/udd/frequency-config", async (req, res) => {
+router.put("/pharmacy/udd/frequency-config", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
     const config = req.body as Record<string, string[]>;
     if (!config || typeof config !== 'object') return res.status(400).json({ error: "Config must be an object of frequency_code -> times[]" });

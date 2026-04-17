@@ -2,12 +2,13 @@ import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
 // ─── BLOOD BANK CONFIG ─────────────────────────────────────────────────
 
-router.get("/blood-bank/config", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/config", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM blood_bank_config ORDER BY id LIMIT 1`);
     res.json(result.rows[0] || null);
@@ -16,7 +17,7 @@ router.get("/blood-bank/config", requireAuth, async (_req: Request, res: Respons
   }
 });
 
-router.post("/blood-bank/config", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/config", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       blood_bank_name, dcgi_license_number, license_valid_upto,
@@ -80,7 +81,7 @@ router.post("/blood-bank/config", requireAuth, async (req: Request, res: Respons
 
 // ─── BLOOD COMPONENTS ──────────────────────────────────────────────────
 
-router.get("/blood-bank/components", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/components", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM blood_components ORDER BY component_code`);
     res.json(result.rows);
@@ -89,7 +90,7 @@ router.get("/blood-bank/components", requireAuth, async (_req: Request, res: Res
   }
 });
 
-router.post("/blood-bank/components", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/components", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { component_code, component_name, component_type, storage_temp_min_celsius, storage_temp_max_celsius, storage_equipment_type, shelf_life_days, volume_ml_min, volume_ml_max, requires_agitation, component_code_suffix } = req.body;
     if (!component_code || !component_name || !component_type) {
@@ -106,7 +107,7 @@ router.post("/blood-bank/components", requireAuth, async (req: Request, res: Res
   }
 });
 
-router.put("/blood-bank/components/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/components/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { component_name, storage_temp_min_celsius, storage_temp_max_celsius, storage_equipment_type, shelf_life_days, volume_ml_min, volume_ml_max, requires_agitation, component_code_suffix, is_active } = req.body;
@@ -133,7 +134,7 @@ router.put("/blood-bank/components/:id", requireAuth, async (req: Request, res: 
 
 // ─── BLOOD GROUPS ──────────────────────────────────────────────────────
 
-router.get("/blood-bank/blood-groups", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/blood-groups", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM blood_groups ORDER BY id`);
     res.json(result.rows);
@@ -142,7 +143,7 @@ router.get("/blood-bank/blood-groups", requireAuth, async (_req: Request, res: R
   }
 });
 
-router.put("/blood-bank/blood-groups/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/blood-groups/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { minimum_stock_alert, critical_stock_alert } = req.body;
@@ -161,7 +162,7 @@ router.put("/blood-bank/blood-groups/:id", requireAuth, async (req: Request, res
 
 // ─── TTI TESTS ─────────────────────────────────────────────────────────
 
-router.get("/blood-bank/tti-tests", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/tti-tests", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT * FROM tti_tests ORDER BY is_mandatory DESC, test_code`);
     res.json(result.rows);
@@ -170,7 +171,7 @@ router.get("/blood-bank/tti-tests", requireAuth, async (_req: Request, res: Resp
   }
 });
 
-router.post("/blood-bank/tti-tests", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/tti-tests", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { test_code, test_name, test_type, is_mandatory, kit_name, manufacturer, lot_number, interpretation_reactive, interpretation_non_reactive, result_type } = req.body;
     if (!test_code || !test_name || !test_type) {
@@ -187,7 +188,7 @@ router.post("/blood-bank/tti-tests", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.put("/blood-bank/tti-tests/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/tti-tests/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { test_name, kit_name, manufacturer, lot_number, interpretation_reactive, interpretation_non_reactive, is_active } = req.body;
@@ -212,7 +213,7 @@ router.put("/blood-bank/tti-tests/:id", requireAuth, async (req: Request, res: R
 
 // ─── STORAGE EQUIPMENT ─────────────────────────────────────────────────
 
-router.get("/blood-bank/storage-equipment", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/storage-equipment", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT se.*, tc.monitoring_type, tc.manual_log_frequency_hours, tc.sensor_device_id, tc.alert_delay_minutes
@@ -226,7 +227,7 @@ router.get("/blood-bank/storage-equipment", requireAuth, async (_req: Request, r
   }
 });
 
-router.post("/blood-bank/storage-equipment", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/storage-equipment", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { equipment_name, equipment_type, location_description, temp_min_celsius, temp_max_celsius, capacity_units, last_calibration_date, calibration_due_date, amc_vendor, amc_valid_upto, monitoring_type, manual_log_frequency_hours, sensor_device_id, alert_delay_minutes } = req.body;
     if (!equipment_name || !equipment_type) {
@@ -260,7 +261,7 @@ router.post("/blood-bank/storage-equipment", requireAuth, async (req: Request, r
   }
 });
 
-router.put("/blood-bank/storage-equipment/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/storage-equipment/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { equipment_name, location_description, temp_min_celsius, temp_max_celsius, capacity_units, last_calibration_date, calibration_due_date, amc_vendor, amc_valid_upto, is_active } = req.body;
@@ -293,7 +294,7 @@ router.put("/blood-bank/storage-equipment/:id", requireAuth, async (req: Request
 
 // ─── DEFERRAL MASTER ───────────────────────────────────────────────────
 
-router.get("/blood-bank/deferrals", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/deferrals", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const search = req.query.search as string;
     let result;
@@ -313,7 +314,7 @@ router.get("/blood-bank/deferrals", requireAuth, async (req: Request, res: Respo
   }
 });
 
-router.post("/blood-bank/deferrals", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/deferrals", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { deferral_type, deferral_reason, category, deferral_period_days, applicable_gender, description, regulatory_reference } = req.body;
     if (!deferral_reason || !category) {
@@ -334,7 +335,7 @@ router.post("/blood-bank/deferrals", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.put("/blood-bank/deferrals/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/deferrals/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { deferral_reason, category, deferral_period_days, applicable_gender, description, regulatory_reference, is_active } = req.body;
@@ -358,7 +359,7 @@ router.put("/blood-bank/deferrals/:id", requireAuth, async (req: Request, res: R
 
 // ─── COMPATIBILITY MATRIX ──────────────────────────────────────────────
 
-router.get("/blood-bank/compatibility-matrix", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/compatibility-matrix", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const componentType = (req.query.component_type as string) || "PRBC";
     const result = await db.execute(sql`
@@ -379,7 +380,7 @@ router.get("/blood-bank/compatibility-matrix", requireAuth, async (req: Request,
 
 // ─── ALERTS (LICENSE EXPIRY, CALIBRATION DUE) ──────────────────────────
 
-router.get("/blood-bank/alerts", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/alerts", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const alerts: any[] = [];
 
@@ -430,7 +431,7 @@ router.get("/blood-bank/alerts", requireAuth, async (_req: Request, res: Respons
 
 // ─── STOCK SUMMARY (for dashboard) ─────────────────────────────────────
 
-router.get("/blood-bank/stock-summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/stock-summary", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT bg.id, bg.full_label, bg.abo_group, bg.rh_factor,
@@ -451,7 +452,7 @@ router.get("/blood-bank/stock-summary", requireAuth, async (_req: Request, res: 
 
 // ─── DONOR REGISTRATION & LISTING ────────────────────────────────────
 
-router.get("/blood-bank/donors", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { search, donor_type, donor_category, blood_group_id, status, page, limit: lim } = req.query;
     const pageNum = Math.max(1, parseInt(page as string) || 1);
@@ -503,7 +504,7 @@ router.get("/blood-bank/donors", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.get("/blood-bank/donors/next-id", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors/next-id", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors`);
     const count = parseInt((result.rows[0] as any).cnt) + 1;
@@ -514,7 +515,7 @@ router.get("/blood-bank/donors/next-id", requireAuth, async (_req: Request, res:
   }
 });
 
-router.get("/blood-bank/donors/stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors/stats", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE is_active = true`);
     const deferred = await db.execute(sql`SELECT COUNT(DISTINCT donor_id) AS cnt FROM bb_donor_deferrals WHERE is_active = true`);
@@ -536,7 +537,7 @@ router.get("/blood-bank/donors/stats", requireAuth, async (_req: Request, res: R
   }
 });
 
-router.get("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
@@ -584,7 +585,7 @@ router.get("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.post("/blood-bank/donors", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/donors", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       first_name, last_name, date_of_birth, gender, blood_group_id,
@@ -644,7 +645,7 @@ router.post("/blood-bank/donors", requireAuth, async (req: Request, res: Respons
   }
 });
 
-router.put("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/donors/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
@@ -693,7 +694,7 @@ router.put("/blood-bank/donors/:id", requireAuth, async (req: Request, res: Resp
 
 // ─── DONOR SCREENING ─────────────────────────────────────────────────
 
-router.post("/blood-bank/donors/:id/screening", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/donors/:id/screening", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const donorId = parseInt(req.params.id);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
@@ -791,7 +792,7 @@ router.post("/blood-bank/donors/:id/screening", requireAuth, async (req: Request
   }
 });
 
-router.get("/blood-bank/donors/:id/screenings", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors/:id/screenings", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const donorId = parseInt(req.params.id);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
@@ -811,7 +812,7 @@ router.get("/blood-bank/donors/:id/screenings", requireAuth, async (req: Request
 
 // ─── DONOR DEFERRALS ──────────────────────────────────────────────────
 
-router.get("/blood-bank/donor-deferrals/active", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donor-deferrals/active", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT dd.*, d.donor_id AS donor_code, d.first_name, d.last_name,
@@ -828,7 +829,7 @@ router.get("/blood-bank/donor-deferrals/active", requireAuth, async (_req: Reque
   }
 });
 
-router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid deferral ID" }); return; }
@@ -864,7 +865,7 @@ router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, async (req
 
 // ─── DONATION CAMPS ───────────────────────────────────────────────────
 
-router.get("/blood-bank/camps", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/camps", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
     const statusFilter = status && status !== "all" ? String(status) : null;
@@ -879,7 +880,7 @@ router.get("/blood-bank/camps", requireAuth, async (req: Request, res: Response)
   }
 });
 
-router.post("/blood-bank/camps", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/camps", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       camp_name, organizer, venue, city, camp_date,
@@ -914,7 +915,7 @@ router.post("/blood-bank/camps", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.put("/blood-bank/camps/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/camps/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid camp ID" }); return; }
@@ -955,7 +956,7 @@ router.put("/blood-bank/camps/:id", requireAuth, async (req: Request, res: Respo
 
 // ─── DONOR APPOINTMENTS ───────────────────────────────────────────────
 
-router.get("/blood-bank/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/appointments", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, status } = req.query;
     const dateCondition = date ? sql` AND a.appointment_date = ${String(date)}` : sql``;
@@ -975,7 +976,7 @@ router.get("/blood-bank/appointments", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.post("/blood-bank/appointments", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/appointments", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       donor_id, walk_in_name, walk_in_phone,
@@ -1010,7 +1011,7 @@ router.post("/blood-bank/appointments", requireAuth, async (req: Request, res: R
   }
 });
 
-router.put("/blood-bank/appointments/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/appointments/:id/status", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid appointment ID" }); return; }
@@ -1036,7 +1037,7 @@ router.put("/blood-bank/appointments/:id/status", requireAuth, async (req: Reque
 
 // ─── DONOR ELIGIBILITY CHECK ──────────────────────────────────────────
 
-router.get("/blood-bank/donors/:id/eligibility", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donors/:id/eligibility", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const donorId = parseInt(req.params.id);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
@@ -1105,7 +1106,7 @@ router.get("/blood-bank/donors/:id/eligibility", requireAuth, async (req: Reques
 
 // ─── DONATIONS LISTING ────────────────────────────────────────────────
 
-router.get("/blood-bank/donations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donations", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, date_from, date_to, donor_id, camp_id, page, limit: lim } = req.query;
     const pageNum = Math.max(1, parseInt(page as string) || 1);
@@ -1144,7 +1145,7 @@ router.get("/blood-bank/donations", requireAuth, async (req: Request, res: Respo
   }
 });
 
-router.get("/blood-bank/donations/stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donations/stats", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const today = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE donation_date::date = CURRENT_DATE`);
     const thisMonth = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donations WHERE donation_date >= date_trunc('month', CURRENT_DATE)`);
@@ -1166,7 +1167,7 @@ router.get("/blood-bank/donations/stats", requireAuth, async (_req: Request, res
   }
 });
 
-router.get("/blood-bank/donations/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/donations/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
@@ -1212,7 +1213,7 @@ router.get("/blood-bank/donations/:id", requireAuth, async (req: Request, res: R
 
 // ─── START DONATION ───────────────────────────────────────────────────
 
-router.post("/blood-bank/donations", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/donations", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       donor_id, screening_id, camp_id, donation_type,
@@ -1291,7 +1292,7 @@ router.post("/blood-bank/donations", requireAuth, async (req: Request, res: Resp
 
 // ─── COMPLETE / ABORT DONATION ────────────────────────────────────────
 
-router.put("/blood-bank/donations/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/donations/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
@@ -1367,7 +1368,7 @@ router.put("/blood-bank/donations/:id/complete", requireAuth, async (req: Reques
   }
 });
 
-router.put("/blood-bank/donations/:id/abort", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/donations/:id/abort", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
@@ -1406,7 +1407,7 @@ router.put("/blood-bank/donations/:id/abort", requireAuth, async (req: Request, 
 
 // ─── BLOOD BAGS ───────────────────────────────────────────────────────
 
-router.get("/blood-bank/bags", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/bags", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, blood_group_id, component_id, tti_status, page, limit: lim } = req.query;
     const pageNum = Math.max(1, parseInt(page as string) || 1);
@@ -1452,7 +1453,7 @@ router.get("/blood-bank/bags", requireAuth, async (req: Request, res: Response):
   }
 });
 
-router.put("/blood-bank/bags/:id/status", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/bags/:id/status", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
@@ -1489,7 +1490,7 @@ router.put("/blood-bank/bags/:id/status", requireAuth, async (req: Request, res:
 
 // ─── POST-DONATION TRACKING ──────────────────────────────────────────
 
-router.post("/blood-bank/donations/:id/post-tracking", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/donations/:id/post-tracking", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const donationId = parseInt(req.params.id);
     if (isNaN(donationId)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
@@ -1529,7 +1530,7 @@ router.post("/blood-bank/donations/:id/post-tracking", requireAuth, async (req: 
 
 // ─── ADVERSE REACTIONS ────────────────────────────────────────────────
 
-router.get("/blood-bank/adverse-reactions", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/adverse-reactions", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT ar.*, d.donor_id AS donor_code, d.first_name, d.last_name,
@@ -1546,7 +1547,7 @@ router.get("/blood-bank/adverse-reactions", requireAuth, async (_req: Request, r
   }
 });
 
-router.post("/blood-bank/adverse-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/adverse-reactions", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       donation_id, donor_id, reaction_category, reaction_severity,
@@ -1593,7 +1594,7 @@ router.post("/blood-bank/adverse-reactions", requireAuth, async (req: Request, r
 // STAGE 4: COMPONENT SEPARATION & PROCESSING
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post("/blood-bank/component-separation", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/component-separation", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       donation_id, source_bag_id, separation_method, centrifuge_type,
@@ -1635,7 +1636,7 @@ router.post("/blood-bank/component-separation", requireAuth, async (req: Request
   }
 });
 
-router.put("/blood-bank/component-separation/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/component-separation/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1685,7 +1686,7 @@ router.put("/blood-bank/component-separation/:id/complete", requireAuth, async (
   }
 });
 
-router.get("/blood-bank/component-separation", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/component-separation", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
     const baseQuery = sql`SELECT cs.*, dn.donation_number, b.bag_number AS source_bag_number,
@@ -1706,7 +1707,7 @@ router.get("/blood-bank/component-separation", requireAuth, async (req: Request,
   }
 });
 
-router.post("/blood-bank/component-processing", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/component-processing", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { bag_id, processing_type, equipment_used, parameters } = req.body;
 
@@ -1737,7 +1738,7 @@ router.post("/blood-bank/component-processing", requireAuth, async (req: Request
   }
 });
 
-router.put("/blood-bank/component-processing/:id/complete", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/component-processing/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -1759,7 +1760,7 @@ router.put("/blood-bank/component-processing/:id/complete", requireAuth, async (
   }
 });
 
-router.get("/blood-bank/component-processing", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/component-processing", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT cp.*, b.bag_number, bc.component_name
@@ -1775,7 +1776,7 @@ router.get("/blood-bank/component-processing", requireAuth, async (_req: Request
   }
 });
 
-router.post("/blood-bank/quality-control", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/quality-control", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { bag_id, qc_type, expected_value, observed_value, unit, result: qcResult, remarks } = req.body;
 
@@ -1815,7 +1816,7 @@ router.post("/blood-bank/quality-control", requireAuth, async (req: Request, res
   }
 });
 
-router.get("/blood-bank/quality-control/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/quality-control/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const bagId = parseInt(req.params.bagId);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
@@ -1833,7 +1834,7 @@ router.get("/blood-bank/quality-control/:bagId", requireAuth, async (req: Reques
 // STAGE 5: TTI TESTING & BLOOD GROUPING
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post("/blood-bank/tti-results", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/tti-results", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       bag_id, donation_id, donor_id, tti_test_id, test_method, sample_id,
@@ -1913,7 +1914,7 @@ router.post("/blood-bank/tti-results", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.get("/blood-bank/tti-results/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/tti-results/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const bagId = parseInt(req.params.bagId);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
@@ -1931,7 +1932,7 @@ router.get("/blood-bank/tti-results/:bagId", requireAuth, async (req: Request, r
   }
 });
 
-router.get("/blood-bank/tti-results-summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/tti-results-summary", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const pending = await db.execute(sql`
       SELECT COUNT(*) AS cnt FROM bb_blood_bags WHERE tti_status = 'pending'
@@ -1957,7 +1958,7 @@ router.get("/blood-bank/tti-results-summary", requireAuth, async (_req: Request,
   }
 });
 
-router.post("/blood-bank/blood-grouping", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/blood-grouping", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       bag_id, donation_id, donor_id,
@@ -2018,7 +2019,7 @@ router.post("/blood-bank/blood-grouping", requireAuth, async (req: Request, res:
   }
 });
 
-router.get("/blood-bank/blood-grouping/:bagId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/blood-grouping/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const bagId = parseInt(req.params.bagId);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
@@ -2036,7 +2037,7 @@ router.get("/blood-bank/blood-grouping/:bagId", requireAuth, async (req: Request
   }
 });
 
-router.post("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/crossmatch", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       bag_id, patient_mrn, patient_name, patient_blood_group_id,
@@ -2078,7 +2079,7 @@ router.post("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Res
   }
 });
 
-router.get("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/crossmatch", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { bag_id, patient_mrn } = req.query;
     const bagIdNum = bag_id ? parseInt(bag_id as string) : null;
@@ -2100,7 +2101,7 @@ router.get("/blood-bank/crossmatch", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.put("/blood-bank/bags/:id/release", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/bags/:id/release", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
@@ -2156,7 +2157,7 @@ router.put("/blood-bank/bags/:id/release", requireAuth, async (req: Request, res
 // STAGE 6: INVENTORY & STOCK MANAGEMENT
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post("/blood-bank/stock/add-to-inventory", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/stock/add-to-inventory", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       bag_id, storage_location_id, shelf_number, slot_position,
@@ -2202,7 +2203,7 @@ router.post("/blood-bank/stock/add-to-inventory", requireAuth, async (req: Reque
   }
 });
 
-router.get("/blood-bank/stock", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/stock", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status, blood_group_id, component_id } = req.query;
 
@@ -2234,7 +2235,7 @@ router.get("/blood-bank/stock", requireAuth, async (req: Request, res: Response)
   }
 });
 
-router.get("/blood-bank/stock/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/stock/summary", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'available'`);
     const reserved = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_stock WHERE stock_status = 'reserved'`);
@@ -2272,7 +2273,7 @@ router.get("/blood-bank/stock/summary", requireAuth, async (_req: Request, res: 
   }
 });
 
-router.post("/blood-bank/stock/transfer", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/stock/transfer", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { stock_id, to_location_id, to_shelf, transfer_reason, notes } = req.body;
     if (!stock_id || !to_location_id) { res.status(400).json({ error: "stock_id and to_location_id required" }); return; }
@@ -2306,7 +2307,7 @@ router.post("/blood-bank/stock/transfer", requireAuth, async (req: Request, res:
   }
 });
 
-router.get("/blood-bank/stock/transfers", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/stock/transfers", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT st.*, b.bag_number,
@@ -2324,7 +2325,7 @@ router.get("/blood-bank/stock/transfers", requireAuth, async (_req: Request, res
   }
 });
 
-router.post("/blood-bank/stock/discard", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/stock/discard", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { bag_id, stock_id, discard_reason, discard_method, certificate_number, notes } = req.body;
     if (!bag_id || !discard_reason) { res.status(400).json({ error: "bag_id and discard_reason required" }); return; }
@@ -2351,7 +2352,7 @@ router.post("/blood-bank/stock/discard", requireAuth, async (req: Request, res: 
   }
 });
 
-router.get("/blood-bank/stock/discards", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/stock/discards", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT sd.*, b.bag_number, bg.full_label AS blood_group_label, bc.component_name
@@ -2367,7 +2368,7 @@ router.get("/blood-bank/stock/discards", requireAuth, async (_req: Request, res:
   }
 });
 
-router.post("/blood-bank/temperature-log", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/temperature-log", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { equipment_id, recorded_temperature, min_temperature, max_temperature, deviation_action_taken } = req.body;
     if (!equipment_id || recorded_temperature === undefined) {
@@ -2397,7 +2398,7 @@ router.post("/blood-bank/temperature-log", requireAuth, async (req: Request, res
   }
 });
 
-router.get("/blood-bank/temperature-log/:equipmentId", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/temperature-log/:equipmentId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const equipmentId = parseInt(req.params.equipmentId);
     if (isNaN(equipmentId)) { res.status(400).json({ error: "Invalid equipment ID" }); return; }
@@ -2417,7 +2418,7 @@ router.get("/blood-bank/temperature-log/:equipmentId", requireAuth, async (req: 
 // STAGE 7: REQUISITION & ISSUE
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post("/blood-bank/requisitions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/requisitions", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       patient_mrn, patient_name, patient_age, patient_gender,
@@ -2453,7 +2454,7 @@ router.post("/blood-bank/requisitions", requireAuth, async (req: Request, res: R
   }
 });
 
-router.get("/blood-bank/requisitions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/requisitions", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
     const statusFilter = (status && status !== "all")
@@ -2473,7 +2474,7 @@ router.get("/blood-bank/requisitions", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.put("/blood-bank/requisitions/:id/approve", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/requisitions/:id/approve", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -2494,7 +2495,7 @@ router.put("/blood-bank/requisitions/:id/approve", requireAuth, async (req: Requ
   }
 });
 
-router.put("/blood-bank/requisitions/:id/reject", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/requisitions/:id/reject", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -2515,7 +2516,7 @@ router.put("/blood-bank/requisitions/:id/reject", requireAuth, async (req: Reque
   }
 });
 
-router.post("/blood-bank/issue", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/issue", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       requisition_id, bag_id, stock_id, crossmatch_id,
@@ -2584,7 +2585,7 @@ router.post("/blood-bank/issue", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.get("/blood-bank/issues", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/issues", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { requisition_id } = req.query;
 
@@ -2617,7 +2618,7 @@ router.get("/blood-bank/issues", requireAuth, async (req: Request, res: Response
   }
 });
 
-router.put("/blood-bank/issues/:id/return", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/issues/:id/return", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -2651,7 +2652,7 @@ router.put("/blood-bank/issues/:id/return", requireAuth, async (req: Request, re
   }
 });
 
-router.post("/blood-bank/transfusions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/transfusions", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       issue_id, bag_id, patient_mrn, patient_name,
@@ -2697,7 +2698,7 @@ router.post("/blood-bank/transfusions", requireAuth, async (req: Request, res: R
   }
 });
 
-router.get("/blood-bank/transfusions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/transfusions", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { patient_mrn } = req.query;
 
@@ -2718,7 +2719,7 @@ router.get("/blood-bank/transfusions", requireAuth, async (req: Request, res: Re
   }
 });
 
-router.get("/blood-bank/requisition-stats", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/requisition-stats", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const pending = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE requisition_status = 'pending'`);
     const approved = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_requisitions WHERE requisition_status = 'approved'`);
@@ -2740,7 +2741,7 @@ router.get("/blood-bank/requisition-stats", requireAuth, async (_req: Request, r
 // STAGE 8: REPORTS & ANALYTICS
 // ═══════════════════════════════════════════════════════════════════════
 
-router.get("/blood-bank/reports/donor-statistics", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/donor-statistics", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const totalDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors`);
     const activeDonors = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_donors WHERE is_active = true`);
@@ -2786,7 +2787,7 @@ router.get("/blood-bank/reports/donor-statistics", requireAuth, async (_req: Req
   }
 });
 
-router.get("/blood-bank/reports/collection-trends", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/collection-trends", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const monthlyDonations = await db.execute(sql`
       SELECT TO_CHAR(donation_date, 'YYYY-MM') AS month,
@@ -2837,7 +2838,7 @@ router.get("/blood-bank/reports/collection-trends", requireAuth, async (_req: Re
   }
 });
 
-router.get("/blood-bank/reports/wastage-analysis", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/wastage-analysis", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const totalDiscarded = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_stock_discards`);
 
@@ -2880,7 +2881,7 @@ router.get("/blood-bank/reports/wastage-analysis", requireAuth, async (_req: Req
   }
 });
 
-router.get("/blood-bank/reports/stock-utilization", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/stock-utilization", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const totalIssued = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_issues`);
     const totalTransfused = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_blood_issues WHERE return_status = 'transfused'`);
@@ -2930,7 +2931,7 @@ router.get("/blood-bank/reports/stock-utilization", requireAuth, async (_req: Re
   }
 });
 
-router.get("/blood-bank/reports/tti-positivity", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/tti-positivity", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const byTest = await db.execute(sql`
       SELECT tt.test_name, tt.test_code,
@@ -2970,7 +2971,7 @@ router.get("/blood-bank/reports/tti-positivity", requireAuth, async (_req: Reque
   }
 });
 
-router.get("/blood-bank/reports/component-production", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/reports/component-production", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const byComponent = await db.execute(sql`
       SELECT bc.component_name, bc.component_code, COUNT(*) AS cnt
@@ -3020,7 +3021,7 @@ router.get("/blood-bank/reports/component-production", requireAuth, async (_req:
 // STAGE 9: HEMOVIGILANCE & REGULATORY
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post("/blood-bank/transfusion-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/transfusion-reactions", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       transfusion_id, issue_id, bag_id, patient_mrn, patient_name,
@@ -3054,7 +3055,7 @@ router.post("/blood-bank/transfusion-reactions", requireAuth, async (req: Reques
   }
 });
 
-router.get("/blood-bank/transfusion-reactions", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/transfusion-reactions", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
     const validStatuses = ["pending", "under_investigation", "completed", "closed"];
@@ -3076,7 +3077,7 @@ router.get("/blood-bank/transfusion-reactions", requireAuth, async (req: Request
   }
 });
 
-router.put("/blood-bank/transfusion-reactions/:id/investigate", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/transfusion-reactions/:id/investigate", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -3110,7 +3111,7 @@ router.put("/blood-bank/transfusion-reactions/:id/investigate", requireAuth, asy
   }
 });
 
-router.get("/blood-bank/transfusion-reactions/summary", requireAuth, async (_req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/transfusion-reactions/summary", requireAuth, requireRbac("ipd",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
   try {
     const total = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_transfusion_reactions`);
     const pending = await db.execute(sql`SELECT COUNT(*) AS cnt FROM bb_transfusion_reactions WHERE investigation_status = 'pending'`);
@@ -3138,7 +3139,7 @@ router.get("/blood-bank/transfusion-reactions/summary", requireAuth, async (_req
   }
 });
 
-router.post("/blood-bank/lookback-traceback", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/lookback-traceback", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       case_type, trigger_event, donor_id, patient_mrn,
@@ -3169,7 +3170,7 @@ router.post("/blood-bank/lookback-traceback", requireAuth, async (req: Request, 
   }
 });
 
-router.get("/blood-bank/lookback-traceback", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/lookback-traceback", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { case_type } = req.query;
     const validTypes = ["lookback", "traceback"];
@@ -3190,7 +3191,7 @@ router.get("/blood-bank/lookback-traceback", requireAuth, async (req: Request, r
   }
 });
 
-router.put("/blood-bank/lookback-traceback/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/lookback-traceback/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -3223,7 +3224,7 @@ router.put("/blood-bank/lookback-traceback/:id", requireAuth, async (req: Reques
   }
 });
 
-router.post("/blood-bank/regulatory-compliance", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.post("/blood-bank/regulatory-compliance", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const {
       compliance_type, title, description, due_date,
@@ -3250,7 +3251,7 @@ router.post("/blood-bank/regulatory-compliance", requireAuth, async (req: Reques
   }
 });
 
-router.get("/blood-bank/regulatory-compliance", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get("/blood-bank/regulatory-compliance", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.query;
     const validStatuses = ["pending", "in_progress", "completed", "waived"];
@@ -3273,7 +3274,7 @@ router.get("/blood-bank/regulatory-compliance", requireAuth, async (req: Request
   }
 });
 
-router.put("/blood-bank/regulatory-compliance/:id", requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.put("/blood-bank/regulatory-compliance/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }

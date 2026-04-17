@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import {
   AI_ZONES,
   AI_ZONE_LABELS,
@@ -20,13 +21,13 @@ import { pool } from "@workspace/db";
 
 const router = Router();
 
-router.get("/inventory/ai/zones", (_req: Request, res: Response) => {
+router.get("/inventory/ai/zones", requireAuth, requireRbac("inventory",null,null,"view"), (_req: Request, res: Response) => {
   res.json(
     AI_ZONES.map((z) => ({ id: z, label: AI_ZONE_LABELS[z] }))
   );
 });
 
-router.get("/inventory/ai/settings", requireAuth, async (req: Request, res: Response) => {
+router.get("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const scope = (req.query.scope as string) || "org";
@@ -47,7 +48,7 @@ router.get("/inventory/ai/settings", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.put("/inventory/ai/settings", requireAuth, async (req: Request, res: Response) => {
+router.put("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     if (!["admin", "super_admin", "org_admin", "branch_admin"].includes(u.role)) {
@@ -71,7 +72,7 @@ router.put("/inventory/ai/settings", requireAuth, async (req: Request, res: Resp
   }
 });
 
-router.get("/inventory/ai/settings/all-branches", requireAuth, async (req: Request, res: Response) => {
+router.get("/inventory/ai/settings/all-branches", requireAuth, requireRbac("inventory",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows: branches } = await pool.query(
       `SELECT b.id, b.name, b.code, b.is_active,
@@ -89,7 +90,7 @@ router.get("/inventory/ai/settings/all-branches", requireAuth, async (req: Reque
   }
 });
 
-router.get("/inventory/ai/status", requireAuth, async (req: Request, res: Response) => {
+router.get("/inventory/ai/status", requireAuth, requireRbac("inventory",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const branchId = u.branchId || null;
@@ -107,7 +108,7 @@ router.get("/inventory/ai/status", requireAuth, async (req: Request, res: Respon
   }
 });
 
-router.post("/inventory/ai/demand-forecast", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/demand-forecast", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("demand_forecast", u.branchId);
@@ -119,7 +120,7 @@ router.post("/inventory/ai/demand-forecast", requireAuth, async (req: Request, r
   }
 });
 
-router.post("/inventory/ai/anomaly-detect", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/anomaly-detect", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("anomaly_detection", u.branchId);
@@ -131,7 +132,7 @@ router.post("/inventory/ai/anomaly-detect", requireAuth, async (req: Request, re
   }
 });
 
-router.post("/inventory/ai/validate-indent", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/validate-indent", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("indent_validation", u.branchId);
@@ -143,7 +144,7 @@ router.post("/inventory/ai/validate-indent", requireAuth, async (req: Request, r
   }
 });
 
-router.post("/inventory/ai/vendor-score", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/vendor-score", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("vendor_scoring", u.branchId);
@@ -155,7 +156,7 @@ router.post("/inventory/ai/vendor-score", requireAuth, async (req: Request, res:
   }
 });
 
-router.post("/inventory/ai/nl-query", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/nl-query", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("nl_query", u.branchId);
@@ -169,7 +170,7 @@ router.post("/inventory/ai/nl-query", requireAuth, async (req: Request, res: Res
   }
 });
 
-router.post("/inventory/ai/daily-narrative", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/daily-narrative", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("daily_narrative", u.branchId);
@@ -181,7 +182,7 @@ router.post("/inventory/ai/daily-narrative", requireAuth, async (req: Request, r
   }
 });
 
-router.post("/inventory/ai/drug-interactions", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/drug-interactions", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("drug_interaction", u.branchId);
@@ -193,7 +194,7 @@ router.post("/inventory/ai/drug-interactions", requireAuth, async (req: Request,
   }
 });
 
-router.post("/inventory/ai/expiry-risk", requireAuth, async (req: Request, res: Response) => {
+router.post("/inventory/ai/expiry-risk", requireAuth, requireRbac("inventory",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
     const enabled = await isAiEnabled("expiry_risk", u.branchId);
@@ -205,7 +206,7 @@ router.post("/inventory/ai/expiry-risk", requireAuth, async (req: Request, res: 
   }
 });
 
-router.get("/inventory/ai/dashboard-stats", requireAuth, async (_req: Request, res: Response) => {
+router.get("/inventory/ai/dashboard-stats", requireAuth, requireRbac("inventory",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const stats = await getAiDashboardStats();
     res.json(stats);

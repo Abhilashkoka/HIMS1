@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and, count, max, lte, gte, inArray } from "drizzle-orm";
 import { generateLabReportPdf } from "../services/labReportPdf";
@@ -78,7 +80,7 @@ function dbError(res: any, err: any) {
   }
 }
 
-router.get("/pathology/test-master", async (req, res): Promise<void> => {
+router.get("/pathology/test-master", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const department = req.query.department as string | undefined;
   const active = req.query.active as string | undefined;
 
@@ -95,7 +97,7 @@ router.get("/pathology/test-master", async (req, res): Promise<void> => {
   res.json(tests);
 });
 
-router.get("/pathology/test-master/:id", async (req, res): Promise<void> => {
+router.get("/pathology/test-master/:id", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid test ID" }); return; }
   const [test] = await db.select().from(pathTestMasterTable).where(eq(pathTestMasterTable.id, id));
@@ -103,7 +105,7 @@ router.get("/pathology/test-master/:id", async (req, res): Promise<void> => {
   res.json(test);
 });
 
-router.post("/pathology/test-master", async (req, res): Promise<void> => {
+router.post("/pathology/test-master", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathTestMasterBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
@@ -112,7 +114,7 @@ router.post("/pathology/test-master", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.patch("/pathology/test-master/:id", async (req, res): Promise<void> => {
+router.patch("/pathology/test-master/:id", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid test ID" }); return; }
   const body = UpdatePathTestMasterBody.safeParse(req.body);
@@ -128,7 +130,7 @@ router.patch("/pathology/test-master/:id", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.get("/pathology/orders", async (req, res): Promise<void> => {
+router.get("/pathology/orders", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const patientId = req.query.patientId ? validId(req.query.patientId as string) : undefined;
   const status = req.query.status as string | undefined;
   const priority = req.query.priority as string | undefined;
@@ -165,7 +167,7 @@ router.get("/pathology/orders", async (req, res): Promise<void> => {
   res.json(orders);
 });
 
-router.get("/pathology/orders/:id", async (req, res): Promise<void> => {
+router.get("/pathology/orders/:id", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid order ID" }); return; }
 
@@ -212,7 +214,7 @@ router.get("/pathology/orders/:id", async (req, res): Promise<void> => {
   res.json({ ...order, tests, samples });
 });
 
-router.post("/pathology/orders", async (req, res): Promise<void> => {
+router.post("/pathology/orders", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathOrderBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -265,7 +267,7 @@ router.post("/pathology/orders", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.patch("/pathology/orders/:id", async (req, res): Promise<void> => {
+router.patch("/pathology/orders/:id", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid order ID" }); return; }
   const body = UpdatePathOrderBody.safeParse(req.body);
@@ -280,7 +282,7 @@ router.patch("/pathology/orders/:id", async (req, res): Promise<void> => {
   res.json(order);
 });
 
-router.get("/pathology/samples", async (req, res): Promise<void> => {
+router.get("/pathology/samples", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
   const conditions: any[] = [];
   if (orderId) conditions.push(eq(pathSamplesTable.orderId, orderId));
@@ -310,7 +312,7 @@ function computeTatStatus(startTime: Date | string, tatMinutes: number): { elaps
   return { elapsed, remaining, pct, status };
 }
 
-router.get("/pathology/work-queue", async (req, res): Promise<void> => {
+router.get("/pathology/work-queue", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const department = req.query.department as string | undefined;
   const status = req.query.status as string | undefined;
 
@@ -404,7 +406,7 @@ router.get("/pathology/work-queue", async (req, res): Promise<void> => {
   res.json(Array.from(grouped.values()));
 });
 
-router.post("/pathology/samples", async (req, res): Promise<void> => {
+router.post("/pathology/samples", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathSampleBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -485,7 +487,7 @@ router.post("/pathology/samples", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.patch("/pathology/samples/:id", async (req, res): Promise<void> => {
+router.patch("/pathology/samples/:id", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid sample ID" }); return; }
   const body = UpdatePathSampleBody.safeParse(req.body);
@@ -543,7 +545,7 @@ function formatRange(range: { low: string | null; high: string | null }): string
   return "";
 }
 
-router.get("/pathology/results", async (req, res): Promise<void> => {
+router.get("/pathology/results", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const sampleId = validId(req.query.sampleId as string);
   if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
   const results = await db
@@ -554,7 +556,7 @@ router.get("/pathology/results", async (req, res): Promise<void> => {
   res.json(results);
 });
 
-router.get("/pathology/reference-ranges", async (req, res): Promise<void> => {
+router.get("/pathology/reference-ranges", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const testId = validId(req.query.testId as string);
   if (!testId) { res.status(400).json({ error: "Valid testId is required" }); return; }
   const parameter = req.query.parameter as string | undefined;
@@ -580,7 +582,7 @@ router.get("/pathology/reference-ranges", async (req, res): Promise<void> => {
   res.json(ranges);
 });
 
-router.get("/pathology/results/:testId/delta-check", async (req, res): Promise<void> => {
+router.get("/pathology/results/:testId/delta-check", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const testId = validId(req.params.testId);
   const patientId = validId(req.query.patientId as string);
   if (!testId || !patientId) { res.status(400).json({ error: "Valid testId and patientId required" }); return; }
@@ -634,7 +636,7 @@ router.get("/pathology/results/:testId/delta-check", async (req, res): Promise<v
   res.json(deltaResults);
 });
 
-router.post("/pathology/results", async (req, res): Promise<void> => {
+router.post("/pathology/results", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathResultsBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -1010,7 +1012,7 @@ async function syncLabReportStatus(
   }
 }
 
-router.get("/pathology/reports/pdf/:filename", async (req, res): Promise<void> => {
+router.get("/pathology/reports/pdf/:filename", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const fs = await import("fs");
   const path = await import("path");
   const fileName = req.params.filename;
@@ -1032,7 +1034,7 @@ router.get("/pathology/reports/pdf/:filename", async (req, res): Promise<void> =
   stream.pipe(res);
 });
 
-router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> => {
+router.patch("/pathology/results/:id/submit", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
   const body = SubmitPathResultBody.safeParse(req.body);
@@ -1061,7 +1063,7 @@ router.patch("/pathology/results/:id/submit", async (req, res): Promise<void> =>
   res.json(result);
 });
 
-router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> => {
+router.patch("/pathology/results/:id/approve", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
   const body = ApprovePathResultBody.safeParse(req.body);
@@ -1098,7 +1100,7 @@ router.patch("/pathology/results/:id/approve", async (req, res): Promise<void> =
   res.json(result);
 });
 
-router.patch("/pathology/results/:id/reject", async (req, res): Promise<void> => {
+router.patch("/pathology/results/:id/reject", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
   const body = RejectPathResultBody.safeParse(req.body);
@@ -1113,7 +1115,7 @@ router.patch("/pathology/results/:id/reject", async (req, res): Promise<void> =>
   res.json(result);
 });
 
-router.post("/pathology/results/:id/rerun", async (req, res): Promise<void> => {
+router.post("/pathology/results/:id/rerun", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
 
@@ -1139,7 +1141,7 @@ router.post("/pathology/results/:id/rerun", async (req, res): Promise<void> => {
   res.status(201).json(rerun);
 });
 
-router.get("/pathology/billing", async (req, res): Promise<void> => {
+router.get("/pathology/billing", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
   const status = req.query.status as string | undefined;
   const conditions: any[] = [];
@@ -1154,7 +1156,7 @@ router.get("/pathology/billing", async (req, res): Promise<void> => {
   res.json(bills);
 });
 
-router.post("/pathology/billing", async (req, res): Promise<void> => {
+router.post("/pathology/billing", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathBillBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -1174,7 +1176,7 @@ router.post("/pathology/billing", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.patch("/pathology/billing/:id", async (req, res): Promise<void> => {
+router.patch("/pathology/billing/:id", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid bill ID" }); return; }
   const body = UpdatePathBillBody.safeParse(req.body);
@@ -1189,7 +1191,7 @@ router.patch("/pathology/billing/:id", async (req, res): Promise<void> => {
   res.json(bill);
 });
 
-router.get("/pathology/reports", async (req, res): Promise<void> => {
+router.get("/pathology/reports", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
   const conditions: any[] = [];
   if (orderId) conditions.push(eq(pathReportsTable.orderId, orderId));
@@ -1202,7 +1204,7 @@ router.get("/pathology/reports", async (req, res): Promise<void> => {
   res.json(reports);
 });
 
-router.post("/pathology/reports", async (req, res): Promise<void> => {
+router.post("/pathology/reports", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathReportBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -1230,7 +1232,7 @@ router.post("/pathology/reports", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.post("/pathology/reports/:id/regenerate", async (req, res): Promise<void> => {
+router.post("/pathology/reports/:id/regenerate", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid report ID" }); return; }
 
@@ -1274,7 +1276,7 @@ router.post("/pathology/reports/:id/regenerate", async (req, res): Promise<void>
   }
 });
 
-router.get("/pathology/qc-log", async (req, res): Promise<void> => {
+router.get("/pathology/qc-log", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const testId = req.query.testId ? validId(req.query.testId as string) : undefined;
   const conditions: any[] = [];
   if (testId) conditions.push(eq(pathQcLogTable.testId, testId));
@@ -1303,7 +1305,7 @@ router.get("/pathology/qc-log", async (req, res): Promise<void> => {
   res.json(logs);
 });
 
-router.post("/pathology/qc-log", async (req, res): Promise<void> => {
+router.post("/pathology/qc-log", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathQcLogBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -1325,7 +1327,7 @@ router.post("/pathology/qc-log", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.get("/pathology/analytics", async (req, res): Promise<void> => {
+router.get("/pathology/analytics", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const range = (req.query.range as string) || "daily";
   const now = new Date();
   const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
@@ -1533,7 +1535,7 @@ router.get("/pathology/analytics", async (req, res): Promise<void> => {
   });
 });
 
-router.get("/pathology/critical-alerts", async (_req, res): Promise<void> => {
+router.get("/pathology/critical-alerts", requireAuth, requireRbac("lab",null,null,"view"), async (_req, res): Promise<void> => {
   const alerts = await db
     .select()
     .from(pathCriticalAlertsTable)
@@ -1541,7 +1543,7 @@ router.get("/pathology/critical-alerts", async (_req, res): Promise<void> => {
   res.json(alerts);
 });
 
-router.post("/pathology/critical-alerts", async (req, res): Promise<void> => {
+router.post("/pathology/critical-alerts", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = CreatePathCriticalAlertBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -1557,7 +1559,7 @@ router.post("/pathology/critical-alerts", async (req, res): Promise<void> => {
   } catch (err: any) { dbError(res, err); }
 });
 
-router.patch("/pathology/critical-alerts/:id/acknowledge", async (req, res): Promise<void> => {
+router.patch("/pathology/critical-alerts/:id/acknowledge", requireAuth, requireRbac("lab",null,null,"edit"), async (req, res): Promise<void> => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid alert ID" }); return; }
   const body = AcknowledgePathCriticalAlertBody.safeParse(req.body);
@@ -1572,7 +1574,7 @@ router.patch("/pathology/critical-alerts/:id/acknowledge", async (req, res): Pro
   res.json(alert);
 });
 
-router.get("/pathology/sample-events", async (req, res): Promise<void> => {
+router.get("/pathology/sample-events", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const sampleId = validId(req.query.sampleId as string);
   if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
   const events = await db
@@ -1583,7 +1585,7 @@ router.get("/pathology/sample-events", async (req, res): Promise<void> => {
   res.json(events);
 });
 
-router.get("/pathology/tat-summary", async (_req, res): Promise<void> => {
+router.get("/pathology/tat-summary", requireAuth, requireRbac("lab",null,null,"view"), async (_req, res): Promise<void> => {
   const tatConfigs = await db.select().from(pathTatConfigTable);
   const tatMap = new Map<number, any>();
   for (const c of tatConfigs) tatMap.set(c.testId, c);
@@ -1713,7 +1715,7 @@ router.get("/pathology/tat-summary", async (_req, res): Promise<void> => {
   });
 });
 
-router.post("/pathology/tat-breach-check", async (_req, res): Promise<void> => {
+router.post("/pathology/tat-breach-check", requireAuth, requireRbac("lab",null,null,"create"), async (_req, res): Promise<void> => {
   const tatConfigs = await db.select().from(pathTatConfigTable);
   const tatMap = new Map<number, any>();
   for (const c of tatConfigs) tatMap.set(c.testId, c);
@@ -1801,7 +1803,7 @@ router.post("/pathology/tat-breach-check", async (_req, res): Promise<void> => {
   res.json({ breachedCount: breached.length, newlyLogged, breached });
 });
 
-router.get("/pathology/tat-config", async (_req, res): Promise<void> => {
+router.get("/pathology/tat-config", requireAuth, requireRbac("lab",null,null,"view"), async (_req, res): Promise<void> => {
   const configs = await db
     .select({
       id: pathTatConfigTable.id,
@@ -1817,7 +1819,7 @@ router.get("/pathology/tat-config", async (_req, res): Promise<void> => {
   res.json(configs);
 });
 
-router.post("/pathology/tat-config", async (req, res): Promise<void> => {
+router.post("/pathology/tat-config", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {
   const body = UpsertPathTatConfigBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "@workspace/db";
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 router.use(requireAuth);
@@ -795,14 +796,14 @@ async function seedDashboards() {
   } catch (e: any) { console.error("[DashMgmt] Bootstrap error:", e.message); }
 })();
 
-router.get("/widget-library", async (req: Request, res: Response) => {
+router.get("/widget-library", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`SELECT * FROM dash_widget_library WHERE is_active=true ORDER BY module_source, sort_order, widget_name`);
     res.json(rows);
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/my-dashboards", async (req: Request, res: Response) => {
+router.get("/my-dashboards", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { userId, role } = getUser(req);
     const { rows } = await pool.query(`
@@ -822,14 +823,14 @@ router.get("/my-dashboards", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/assignments", async (req: Request, res: Response) => {
+router.get("/assignments", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`SELECT a.*, d.dashboard_name FROM dash_assignments a JOIN dash_dashboards d ON d.id=a.dashboard_id ORDER BY a.priority DESC`);
     res.json(rows);
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/assignments", async (req: Request, res: Response) => {
+router.post("/assignments", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { dashboard_id, assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority } = req.body;
@@ -839,7 +840,7 @@ router.post("/assignments", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.put("/assignments/:id", async (req: Request, res: Response) => {
+router.put("/assignments/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, is_active } = req.body;
     const { rows } = await pool.query(`UPDATE dash_assignments SET assignment_type=COALESCE($2,assignment_type), role_name=$3, user_id=$4, department_id=$5, branch_id=$6, display_mode=COALESCE($7,display_mode), embed_in_module=$8, embed_position=COALESCE($9,embed_position), forced_filters=COALESCE($10,forced_filters), can_personalise=COALESCE($11,can_personalise), can_add_widgets=COALESCE($12,can_add_widgets), can_change_filters=COALESCE($13,can_change_filters), priority=COALESCE($14,priority), is_active=COALESCE($15,is_active), updated_at=NOW() WHERE id=$1 RETURNING *`,
@@ -848,14 +849,14 @@ router.put("/assignments/:id", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.delete("/assignments/:id", async (req: Request, res: Response) => {
+router.delete("/assignments/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
   try {
     await pool.query(`DELETE FROM dash_assignments WHERE id=$1`, [req.params.id]);
     res.json({ success: true });
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/", async (req: Request, res: Response) => {
+router.get("/", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { orgId } = getUser(req);
     const status = (req.query.status as string) || null;
@@ -868,7 +869,7 @@ router.get("/", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/", async (req: Request, res: Response) => {
+router.post("/", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId, orgId } = getUser(req);
     const { dashboard_name, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color } = req.body;
@@ -881,7 +882,7 @@ router.post("/", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/:id", async (req: Request, res: Response) => {
+router.get("/:id", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows: dr } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
     if (!dr.length) return res.status(404).json({ error: "Dashboard not found" });
@@ -891,7 +892,7 @@ router.get("/:id", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.put("/:id", async (req: Request, res: Response) => {
+router.put("/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { dashboard_name, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, custom_css } = req.body;
@@ -902,7 +903,7 @@ router.put("/:id", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/publish", async (req: Request, res: Response) => {
+router.post("/:id/publish", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { rows: wr } = await pool.query(`SELECT COUNT(*) as c FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
@@ -915,14 +916,14 @@ router.post("/:id/publish", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/archive", async (req: Request, res: Response) => {
+router.post("/:id/archive", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`UPDATE dash_dashboards SET status='archived', updated_at=NOW() WHERE id=$1 RETURNING *`, [req.params.id]);
     res.json(rows[0]);
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/clone", async (req: Request, res: Response) => {
+router.post("/:id/clone", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { rows: orig } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
@@ -939,7 +940,7 @@ router.post("/:id/clone", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.delete("/:id", async (req: Request, res: Response) => {
+router.delete("/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`SELECT is_system_template FROM dash_dashboards WHERE id=$1`, [req.params.id]);
     if (rows[0]?.is_system_template) return res.status(400).json({ error: "Cannot delete system template" });
@@ -948,14 +949,14 @@ router.delete("/:id", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/:id/versions", async (req: Request, res: Response) => {
+router.get("/:id/versions", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`SELECT * FROM dash_versions WHERE dashboard_id=$1 ORDER BY version_number DESC LIMIT 20`, [req.params.id]);
     res.json(rows);
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/restore/:version", async (req: Request, res: Response) => {
+router.post("/:id/restore/:version", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { rows: vr } = await pool.query(`SELECT * FROM dash_versions WHERE dashboard_id=$1 AND version_number=$2`, [req.params.id, req.params.version]);
     if (!vr.length) return res.status(404).json({ error: "Version not found" });
@@ -963,7 +964,7 @@ router.post("/:id/restore/:version", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/widgets", async (req: Request, res: Response) => {
+router.post("/:id/widgets", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { widget_key, grid_x, grid_y, grid_w, grid_h, config } = req.body;
     const { rows: wl } = await pool.query(`SELECT id FROM dash_widget_library WHERE widget_key=$1`, [widget_key]);
@@ -974,7 +975,7 @@ router.post("/:id/widgets", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.put("/:id/widgets/:wid", async (req: Request, res: Response) => {
+router.put("/:id/widgets/:wid", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { grid_x, grid_y, grid_w, grid_h, config, is_visible, drill_down_enabled, drill_down_target, alert_enabled, alert_conditions } = req.body;
     const { rows } = await pool.query(`UPDATE dash_dashboard_widgets SET grid_x=COALESCE($3,grid_x), grid_y=COALESCE($4,grid_y), grid_w=COALESCE($5,grid_w), grid_h=COALESCE($6,grid_h), config=COALESCE($7,config), is_visible=COALESCE($8,is_visible), drill_down_enabled=COALESCE($9,drill_down_enabled), drill_down_target=COALESCE($10,drill_down_target), alert_enabled=COALESCE($11,alert_enabled), alert_conditions=COALESCE($12,alert_conditions), updated_at=NOW() WHERE id=$1 AND dashboard_id=$2 RETURNING *`,
@@ -983,14 +984,14 @@ router.put("/:id/widgets/:wid", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.delete("/:id/widgets/:wid", async (req: Request, res: Response) => {
+router.delete("/:id/widgets/:wid", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
   try {
     await pool.query(`DELETE FROM dash_dashboard_widgets WHERE id=$1 AND dashboard_id=$2`, [req.params.wid, req.params.id]);
     res.json({ success: true });
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/layout", async (req: Request, res: Response) => {
+router.post("/:id/layout", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { widgets } = req.body;
@@ -1006,7 +1007,7 @@ router.post("/:id/layout", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/data/widget", async (req: Request, res: Response) => {
+router.post("/data/widget", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { widget_key, filters } = req.body;
     const fn = queryEngine[widget_key];
@@ -1016,7 +1017,7 @@ router.post("/data/widget", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message, widget_key: req.body.widget_key }); }
 });
 
-router.post("/data/dashboard", async (req: Request, res: Response) => {
+router.post("/data/dashboard", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { dashboard_id, filters } = req.body;
     const { rows: widgets } = await pool.query(`SELECT widget_key FROM dash_dashboard_widgets WHERE dashboard_id=$1 AND is_visible=true`, [dashboard_id]);
@@ -1033,7 +1034,7 @@ router.post("/data/dashboard", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/:id/my-layout", async (req: Request, res: Response) => {
+router.get("/:id/my-layout", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { rows } = await pool.query(`SELECT * FROM dash_user_personalisation WHERE user_id=$1 AND dashboard_id=$2`, [userId, req.params.id]);
@@ -1041,7 +1042,7 @@ router.get("/:id/my-layout", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/my-layout", async (req: Request, res: Response) => {
+router.post("/:id/my-layout", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { layout_overrides, hidden_widget_ids, saved_filters } = req.body;
@@ -1051,7 +1052,7 @@ router.post("/:id/my-layout", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/:id/favourite", async (req: Request, res: Response) => {
+router.post("/:id/favourite", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { rows } = await pool.query(`INSERT INTO dash_user_personalisation (user_id, dashboard_id, is_favourite) VALUES ($1,$2,true) ON CONFLICT (user_id, dashboard_id) DO UPDATE SET is_favourite=NOT dash_user_personalisation.is_favourite RETURNING is_favourite`,
@@ -1060,7 +1061,7 @@ router.post("/:id/favourite", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/ai/nl-query", async (req: Request, res: Response) => {
+router.post("/ai/nl-query", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { query: userQuery } = req.body;
@@ -1092,7 +1093,7 @@ router.post("/ai/nl-query", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/ai/suggest-widgets", async (req: Request, res: Response) => {
+router.post("/ai/suggest-widgets", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { role, existing_widgets } = req.body;
     const existingSet = new Set(existing_widgets || []);
@@ -1110,14 +1111,14 @@ router.post("/ai/suggest-widgets", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/ai/layout-advice", async (req: Request, res: Response) => {
+router.post("/ai/layout-advice", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { widget_id } = req.body;
     res.json({ widget_id, suggested_config: null, advice: "Widget configuration looks good. No changes recommended." });
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/ai/anomalies", async (req: Request, res: Response) => {
+router.get("/ai/anomalies", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const anomalies: any[] = [];
     try {
@@ -1137,14 +1138,14 @@ router.get("/ai/anomalies", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/ai/narrative", async (req: Request, res: Response) => {
+router.get("/ai/narrative", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const data = await queryEngine.ai_morning_narrative({});
     res.json(data);
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/ai/smart-dashboard", async (req: Request, res: Response) => {
+router.post("/ai/smart-dashboard", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId } = getUser(req);
     const { name, role, focus, dashboard_type } = req.body;
@@ -1551,7 +1552,7 @@ async function loadCustomWidgetsIntoEngine() {
   } catch {}
 }
 
-router.get("/custom-widgets/schema", async (req: Request, res: Response) => {
+router.get("/custom-widgets/schema", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     getUser(req);
     const schema = Object.entries(SAFE_TABLES).map(([key, val]) => ({
@@ -1578,7 +1579,7 @@ router.get("/custom-widgets/schema", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/custom-widgets/preview", async (req: Request, res: Response) => {
+router.post("/custom-widgets/preview", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     getUser(req);
     const { source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, widget_category, display_config, widget_name } = req.body;
@@ -1608,7 +1609,7 @@ router.post("/custom-widgets/preview", async (req: Request, res: Response) => {
   }
 });
 
-router.get("/custom-widgets", async (req: Request, res: Response) => {
+router.get("/custom-widgets", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { userId, orgId } = getUser(req);
     const { rows } = await pool.query(`SELECT * FROM dash_custom_widgets WHERE is_active=true AND org_id=$1 ORDER BY created_at DESC`, [orgId]);
@@ -1616,7 +1617,7 @@ router.get("/custom-widgets", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.post("/custom-widgets", async (req: Request, res: Response) => {
+router.post("/custom-widgets", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { userId, orgId } = getUser(req);
     const { widget_name, widget_category, description, source_table, metric_column, metric_aggregate, group_by_column, date_column, date_range, filters, display_config, default_width, default_height } = req.body;
@@ -1669,7 +1670,7 @@ router.post("/custom-widgets", async (req: Request, res: Response) => {
   }
 });
 
-router.put("/custom-widgets/:id", async (req: Request, res: Response) => {
+router.put("/custom-widgets/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { userId, orgId } = getUser(req);
     const { id } = req.params;
@@ -1712,7 +1713,7 @@ router.put("/custom-widgets/:id", async (req: Request, res: Response) => {
   } catch (e: any) { safeError(res, e); }
 });
 
-router.delete("/custom-widgets/:id", async (req: Request, res: Response) => {
+router.delete("/custom-widgets/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const { userId, orgId } = getUser(req);
     const { id } = req.params;

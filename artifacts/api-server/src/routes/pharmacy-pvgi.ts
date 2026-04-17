@@ -1,4 +1,5 @@
 import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
@@ -17,7 +18,7 @@ function validId(v: string) { const n = parseInt(v, 10); return n > 0 ? n : null
 //  DRUG QUALITY COMPLAINTS
 // ═══════════════════════════════════════════════════════════════
 
-router.get("/pharmacy/pvgi/complaints", async (req, res) => {
+router.get("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const { status } = req.query;
   try {
     let q = sql`SELECT * FROM drug_quality_complaints`;
@@ -28,7 +29,7 @@ router.get("/pharmacy/pvgi/complaints", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/complaints/:id", async (req, res) => {
+router.get("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -38,7 +39,7 @@ router.get("/pharmacy/pvgi/complaints/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/pvgi/complaints", async (req, res) => {
+router.post("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const {
     drug_master_id, drug_name, batch_no, manufacturer,
     complaint_type, description, quantity_affected,
@@ -68,7 +69,7 @@ router.post("/pharmacy/pvgi/complaints", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/pvgi/complaints/:id", async (req, res) => {
+router.patch("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const {
@@ -107,7 +108,7 @@ router.patch("/pharmacy/pvgi/complaints/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/complaints/batch-check/:batchNo", async (req, res) => {
+router.get("/pharmacy/pvgi/complaints/batch-check/:batchNo", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const batchNo = req.params.batchNo;
   try {
     const r = await db.execute(sql`
@@ -146,7 +147,7 @@ function calculateNaranjoScore(answers: number[]): { score: number; causality: s
   return { score, causality };
 }
 
-router.get("/pharmacy/pvgi/adr-reports", async (req, res) => {
+router.get("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const { status } = req.query;
   try {
     let q = sql`SELECT * FROM pvpi_adr_reports`;
@@ -157,7 +158,7 @@ router.get("/pharmacy/pvgi/adr-reports", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/adr-reports/:id", async (req, res) => {
+router.get("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -167,7 +168,7 @@ router.get("/pharmacy/pvgi/adr-reports/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/pvgi/adr-reports", async (req, res) => {
+router.post("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const {
     patient_id, patient_name, patient_age, patient_gender, patient_weight,
     suspect_drug_id, suspect_drug_name, batch_no, dose, frequency, route,
@@ -215,7 +216,7 @@ router.post("/pharmacy/pvgi/adr-reports", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.patch("/pharmacy/pvgi/adr-reports/:id", async (req, res) => {
+router.patch("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
 
@@ -259,7 +260,7 @@ router.patch("/pharmacy/pvgi/adr-reports/:id", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", async (req, res) => {
+router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
@@ -282,7 +283,7 @@ router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", async (req, res) => {
 //  NARANJO CALCULATOR (standalone)
 // ═══════════════════════════════════════════════════════════════
 
-router.post("/pharmacy/pvgi/naranjo-calculate", async (req, res) => {
+router.post("/pharmacy/pvgi/naranjo-calculate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const { answers } = req.body;
   if (!Array.isArray(answers) || answers.length !== 10) {
     return res.status(400).json({ error: "Exactly 10 answers required (each: -1, 0, 1, or 2)" });
@@ -291,7 +292,7 @@ router.post("/pharmacy/pvgi/naranjo-calculate", async (req, res) => {
   res.json({ score, causality, questions: NARANJO_QUESTIONS });
 });
 
-router.get("/pharmacy/pvgi/naranjo-questions", async (_req, res) => {
+router.get("/pharmacy/pvgi/naranjo-questions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   res.json({ questions: NARANJO_QUESTIONS });
 });
 
@@ -299,7 +300,7 @@ router.get("/pharmacy/pvgi/naranjo-questions", async (_req, res) => {
 //  SIGNAL DETECTION
 // ═══════════════════════════════════════════════════════════════
 
-router.get("/pharmacy/pvgi/signals", async (_req, res) => {
+router.get("/pharmacy/pvgi/signals", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const r = await db.execute(sql`
       SELECT suspect_drug_name, suspect_drug_id,
@@ -322,7 +323,7 @@ router.get("/pharmacy/pvgi/signals", async (_req, res) => {
 //  DASHBOARD & REPORTS
 // ═══════════════════════════════════════════════════════════════
 
-router.get("/pharmacy/pvgi/dashboard", async (_req, res) => {
+router.get("/pharmacy/pvgi/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const complaints = await db.execute(sql`
       SELECT status, COUNT(*) as count FROM drug_quality_complaints GROUP BY status
@@ -361,7 +362,7 @@ router.get("/pharmacy/pvgi/dashboard", async (_req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/reports/complaint-log", async (req, res) => {
+router.get("/pharmacy/pvgi/reports/complaint-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const { from, to } = req.query;
   try {
     let q = sql`SELECT * FROM drug_quality_complaints`;
@@ -372,7 +373,7 @@ router.get("/pharmacy/pvgi/reports/complaint-log", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/reports/adr-log", async (req, res) => {
+router.get("/pharmacy/pvgi/reports/adr-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const { from, to } = req.query;
   try {
     let q = sql`SELECT * FROM pvpi_adr_reports`;
@@ -383,7 +384,7 @@ router.get("/pharmacy/pvgi/reports/adr-log", async (req, res) => {
   } catch (e) { dbError(res, e); }
 });
 
-router.get("/pharmacy/pvgi/reports/annual-summary", async (req, res) => {
+router.get("/pharmacy/pvgi/reports/annual-summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const year = req.query.year || new Date().getFullYear();
   try {
     const complaints = await db.execute(sql`

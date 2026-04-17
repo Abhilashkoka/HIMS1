@@ -1,3 +1,5 @@
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 
@@ -675,7 +677,7 @@ bootstrapFinanceTables().then(() => {
 // CHART OF ACCOUNTS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/accounts", async (req, res) => {
+router.get("/finance/accounts", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { tree } = req.query;
@@ -703,7 +705,7 @@ router.get("/finance/accounts", async (req, res) => {
   }
 });
 
-router.post("/finance/accounts", async (req, res) => {
+router.post("/finance/accounts", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);
     const { account_code, account_name, account_type, account_subtype, parent_account_id, level, is_posting_account, gst_applicable, tds_section, is_bank_account, bank_name, bank_account_number, ifsc_code } = req.body;
@@ -718,7 +720,7 @@ router.post("/finance/accounts", async (req, res) => {
   }
 });
 
-router.put("/finance/accounts/:id", async (req, res) => {
+router.put("/finance/accounts/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const { account_name, account_subtype, gst_applicable, tds_section, is_active, is_bank_account, bank_name, bank_account_number, ifsc_code } = req.body;
@@ -732,7 +734,7 @@ router.put("/finance/accounts/:id", async (req, res) => {
   }
 });
 
-router.get("/finance/accounts/:id/ledger", async (req, res) => {
+router.get("/finance/accounts/:id/ledger", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { from_date, to_date } = req.query;
     const fd = from_date || '2025-04-01';
@@ -761,7 +763,7 @@ router.get("/finance/accounts/:id/ledger", async (req, res) => {
 // FINANCIAL PERIODS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/periods", async (req, res) => {
+router.get("/finance/periods", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -774,7 +776,7 @@ router.get("/finance/periods", async (req, res) => {
   }
 });
 
-router.post("/finance/periods/:id/close", async (req, res) => {
+router.post("/finance/periods/:id/close", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -812,7 +814,7 @@ async function getCurrentPeriod(orgId: number): Promise<any> {
   return result.rows[0] || null;
 }
 
-router.get("/finance/journals", async (req, res) => {
+router.get("/finance/journals", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { status, entry_type, from_date, to_date, page = '1', limit = '50' } = req.query;
@@ -832,7 +834,7 @@ router.get("/finance/journals", async (req, res) => {
   }
 });
 
-router.get("/finance/journals/:id", async (req, res) => {
+router.get("/finance/journals/:id", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const entry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
     if (entry.rows.length === 0) return res.status(404).json({ error: "Not found" });
@@ -846,7 +848,7 @@ router.get("/finance/journals/:id", async (req, res) => {
   }
 });
 
-router.post("/finance/journals", async (req, res) => {
+router.post("/finance/journals", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const { entry_date, entry_type, narration, lines, source_module, source_id } = req.body;
@@ -886,7 +888,7 @@ router.post("/finance/journals", async (req, res) => {
   }
 });
 
-router.post("/finance/journals/:id/approve", async (req, res) => {
+router.post("/finance/journals/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const entry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
@@ -904,7 +906,7 @@ router.post("/finance/journals/:id/approve", async (req, res) => {
   }
 });
 
-router.post("/finance/journals/:id/post", async (req, res) => {
+router.post("/finance/journals/:id/post", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -947,7 +949,7 @@ router.post("/finance/journals/:id/post", async (req, res) => {
   }
 });
 
-router.post("/finance/journals/:id/reverse", async (req, res) => {
+router.post("/finance/journals/:id/reverse", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   const client = await pool.connect();
   try {
     const { orgId, branchId, userId } = getUser(req);
@@ -993,7 +995,7 @@ router.post("/finance/journals/:id/reverse", async (req, res) => {
 // FINANCIAL REPORTS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/reports/trial-balance", async (req, res) => {
+router.get("/finance/reports/trial-balance", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { from_date, to_date } = req.query;
@@ -1023,7 +1025,7 @@ router.get("/finance/reports/trial-balance", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/pl", async (req, res) => {
+router.get("/finance/reports/pl", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { from_date, to_date } = req.query;
@@ -1074,7 +1076,7 @@ router.get("/finance/reports/pl", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/balance-sheet", async (req, res) => {
+router.get("/finance/reports/balance-sheet", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { as_at } = req.query;
@@ -1120,7 +1122,7 @@ router.get("/finance/reports/balance-sheet", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/cash-flow", async (req, res) => {
+router.get("/finance/reports/cash-flow", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { from_date, to_date } = req.query;
@@ -1156,7 +1158,7 @@ router.get("/finance/reports/cash-flow", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/collection-summary", async (req, res) => {
+router.get("/finance/reports/collection-summary", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { from_date, to_date } = req.query;
     const fd = from_date || new Date().toISOString().slice(0, 10);
@@ -1174,7 +1176,7 @@ router.get("/finance/reports/collection-summary", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/doctor-revenue", async (req, res) => {
+router.get("/finance/reports/doctor-revenue", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { from_date, to_date } = req.query;
     const fd = from_date || '2025-04-01';
@@ -1197,7 +1199,7 @@ router.get("/finance/reports/doctor-revenue", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/dept-revenue", async (req, res) => {
+router.get("/finance/reports/dept-revenue", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { from_date, to_date } = req.query;
     const fd = from_date || '2025-04-01';
@@ -1218,7 +1220,7 @@ router.get("/finance/reports/dept-revenue", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/ar-ageing", async (req, res) => {
+router.get("/finance/reports/ar-ageing", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT pb.id, pb.bill_number, p.first_name || ' ' || p.last_name AS patient_name,
@@ -1244,7 +1246,7 @@ router.get("/finance/reports/ar-ageing", async (req, res) => {
   }
 });
 
-router.get("/finance/reports/ap-ageing", async (req, res) => {
+router.get("/finance/reports/ap-ageing", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1274,7 +1276,7 @@ router.get("/finance/reports/ap-ageing", async (req, res) => {
 // SUPPLIERS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/suppliers", async (req, res) => {
+router.get("/finance/suppliers", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { search } = req.query;
@@ -1289,7 +1291,7 @@ router.get("/finance/suppliers", async (req, res) => {
   }
 });
 
-router.post("/finance/suppliers", async (req, res) => {
+router.post("/finance/suppliers", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);
     const b = req.body;
@@ -1305,7 +1307,7 @@ router.post("/finance/suppliers", async (req, res) => {
   }
 });
 
-router.put("/finance/suppliers/:id", async (req, res) => {
+router.put("/finance/suppliers/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const b = req.body;
@@ -1319,7 +1321,7 @@ router.put("/finance/suppliers/:id", async (req, res) => {
   }
 });
 
-router.get("/finance/suppliers/:id/ledger", async (req, res) => {
+router.get("/finance/suppliers/:id/ledger", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const invoices = await pool.query(
       `SELECT 'invoice' AS type, system_reference AS reference, invoice_date AS date, total_amount AS debit, 0 AS credit, status FROM fin_purchase_invoices WHERE supplier_id = $1 ORDER BY invoice_date`,
@@ -1346,7 +1348,7 @@ router.get("/finance/suppliers/:id/ledger", async (req, res) => {
 // PURCHASE INVOICES
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/purchase-invoices", async (req, res) => {
+router.get("/finance/purchase-invoices", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { status, supplier_id } = req.query;
@@ -1363,7 +1365,7 @@ router.get("/finance/purchase-invoices", async (req, res) => {
   }
 });
 
-router.post("/finance/purchase-invoices", async (req, res) => {
+router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
@@ -1390,7 +1392,7 @@ router.post("/finance/purchase-invoices", async (req, res) => {
   }
 });
 
-router.post("/finance/purchase-invoices/:id/approve", async (req, res) => {
+router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -1409,7 +1411,7 @@ router.post("/finance/purchase-invoices/:id/approve", async (req, res) => {
 // VENDOR PAYMENTS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/vendor-payments", async (req, res) => {
+router.get("/finance/vendor-payments", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1422,7 +1424,7 @@ router.get("/finance/vendor-payments", async (req, res) => {
   }
 });
 
-router.post("/finance/vendor-payments", async (req, res) => {
+router.post("/finance/vendor-payments", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
@@ -1443,7 +1445,7 @@ router.post("/finance/vendor-payments", async (req, res) => {
   }
 });
 
-router.post("/finance/vendor-payments/:id/approve", async (req, res) => {
+router.post("/finance/vendor-payments/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -1462,7 +1464,7 @@ router.post("/finance/vendor-payments/:id/approve", async (req, res) => {
 // PAYROLL
 // ═══════════════════════════════════════════════════════
 
-router.post("/finance/payroll/run", async (req, res) => {
+router.post("/finance/payroll/run", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const { payroll_month, department_id } = req.body;
@@ -1478,7 +1480,7 @@ router.post("/finance/payroll/run", async (req, res) => {
   }
 });
 
-router.get("/finance/payroll/run/:id", async (req, res) => {
+router.get("/finance/payroll/run/:id", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const run = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
     if (run.rows.length === 0) return res.status(404).json({ error: "Not found" });
@@ -1489,7 +1491,7 @@ router.get("/finance/payroll/run/:id", async (req, res) => {
   }
 });
 
-router.post("/finance/payroll/run/:id/calculate", async (req, res) => {
+router.post("/finance/payroll/run/:id/calculate", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const run = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
@@ -1563,7 +1565,7 @@ router.post("/finance/payroll/run/:id/calculate", async (req, res) => {
   }
 });
 
-router.post("/finance/payroll/run/:id/approve", async (req, res) => {
+router.post("/finance/payroll/run/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -1577,7 +1579,7 @@ router.post("/finance/payroll/run/:id/approve", async (req, res) => {
   }
 });
 
-router.post("/finance/payroll/run/:id/process", async (req, res) => {
+router.post("/finance/payroll/run/:id/process", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -1591,7 +1593,7 @@ router.post("/finance/payroll/run/:id/process", async (req, res) => {
   }
 });
 
-router.get("/finance/payroll/summary", async (req, res) => {
+router.get("/finance/payroll/summary", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1609,7 +1611,7 @@ router.get("/finance/payroll/summary", async (req, res) => {
 // GST
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/gst/gstr1", async (req, res) => {
+router.get("/finance/gst/gstr1", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { period_id, from_date, to_date } = req.query;
@@ -1634,7 +1636,7 @@ router.get("/finance/gst/gstr1", async (req, res) => {
   }
 });
 
-router.get("/finance/gst/gstr3b", async (req, res) => {
+router.get("/finance/gst/gstr3b", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { period_id } = req.query;
@@ -1664,7 +1666,7 @@ router.get("/finance/gst/gstr3b", async (req, res) => {
   }
 });
 
-router.get("/finance/gst/itc-summary", async (req, res) => {
+router.get("/finance/gst/itc-summary", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1685,7 +1687,7 @@ router.get("/finance/gst/itc-summary", async (req, res) => {
 // TDS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/tds/transactions", async (req, res) => {
+router.get("/finance/tds/transactions", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { quarter, financial_year } = req.query;
@@ -1702,7 +1704,7 @@ router.get("/finance/tds/transactions", async (req, res) => {
   }
 });
 
-router.get("/finance/tds/liability", async (req, res) => {
+router.get("/finance/tds/liability", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { financial_year } = req.query;
@@ -1723,7 +1725,7 @@ router.get("/finance/tds/liability", async (req, res) => {
   }
 });
 
-router.post("/finance/tds/challan", async (req, res) => {
+router.post("/finance/tds/challan", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { challan_number, challan_date, bsr_code, transaction_ids } = req.body;
     if (!transaction_ids?.length) return res.status(400).json({ error: "No transactions specified" });
@@ -1742,7 +1744,7 @@ router.post("/finance/tds/challan", async (req, res) => {
 // FIXED ASSETS
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/assets", async (req, res) => {
+router.get("/finance/assets", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { status, category } = req.query;
@@ -1759,7 +1761,7 @@ router.get("/finance/assets", async (req, res) => {
   }
 });
 
-router.post("/finance/assets", async (req, res) => {
+router.post("/finance/assets", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
@@ -1781,7 +1783,7 @@ router.post("/finance/assets", async (req, res) => {
   }
 });
 
-router.put("/finance/assets/:id", async (req, res) => {
+router.put("/finance/assets/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const b = req.body;
@@ -1795,7 +1797,7 @@ router.put("/finance/assets/:id", async (req, res) => {
   }
 });
 
-router.post("/finance/assets/depreciation/run", async (req, res) => {
+router.post("/finance/assets/depreciation/run", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const assets = await pool.query(
@@ -1829,7 +1831,7 @@ router.post("/finance/assets/depreciation/run", async (req, res) => {
   }
 });
 
-router.get("/finance/assets/schedule", async (req, res) => {
+router.get("/finance/assets/schedule", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1843,7 +1845,7 @@ router.get("/finance/assets/schedule", async (req, res) => {
   }
 });
 
-router.get("/finance/assets/insurance-expiry", async (req, res) => {
+router.get("/finance/assets/insurance-expiry", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1861,7 +1863,7 @@ router.get("/finance/assets/insurance-expiry", async (req, res) => {
 // BUDGET
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/budget", async (req, res) => {
+router.get("/finance/budget", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { financial_year } = req.query;
@@ -1880,7 +1882,7 @@ router.get("/finance/budget", async (req, res) => {
   }
 });
 
-router.post("/finance/budget", async (req, res) => {
+router.post("/finance/budget", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
@@ -1896,7 +1898,7 @@ router.post("/finance/budget", async (req, res) => {
   }
 });
 
-router.post("/finance/budget/:id/approve", async (req, res) => {
+router.post("/finance/budget/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const result = await pool.query(
@@ -1910,7 +1912,7 @@ router.post("/finance/budget/:id/approve", async (req, res) => {
   }
 });
 
-router.get("/finance/budget/variance", async (req, res) => {
+router.get("/finance/budget/variance", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { financial_year } = req.query;
@@ -1937,7 +1939,7 @@ router.get("/finance/budget/variance", async (req, res) => {
 // BANK RECONCILIATION
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/bank-recon/history", async (req, res) => {
+router.get("/finance/bank-recon/history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -1953,7 +1955,7 @@ router.get("/finance/bank-recon/history", async (req, res) => {
   }
 });
 
-router.get("/finance/bank-recon/unmatched", async (req, res) => {
+router.get("/finance/bank-recon/unmatched", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { bank_account_id } = req.query;
     const result = await pool.query(
@@ -1966,7 +1968,7 @@ router.get("/finance/bank-recon/unmatched", async (req, res) => {
   }
 });
 
-router.post("/finance/bank-recon/statement", async (req, res) => {
+router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const { bank_account_id, transactions } = req.body;
@@ -1987,7 +1989,7 @@ router.post("/finance/bank-recon/statement", async (req, res) => {
   }
 });
 
-router.post("/finance/bank-recon/complete", async (req, res) => {
+router.post("/finance/bank-recon/complete", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);
     const { bank_account_id, reconciliation_date, bank_closing_balance, system_closing_balance, notes } = req.body;
@@ -2008,7 +2010,7 @@ router.post("/finance/bank-recon/complete", async (req, res) => {
 // CORPORATE MANAGEMENT
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/corporate", async (req, res) => {
+router.get("/finance/corporate", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -2021,7 +2023,7 @@ router.get("/finance/corporate", async (req, res) => {
   }
 });
 
-router.post("/finance/corporate", async (req, res) => {
+router.post("/finance/corporate", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);
     const b = req.body;
@@ -2037,7 +2039,7 @@ router.post("/finance/corporate", async (req, res) => {
   }
 });
 
-router.put("/finance/corporate/:id", async (req, res) => {
+router.put("/finance/corporate/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { userId } = getUser(req);
     const b = req.body;
@@ -2051,7 +2053,7 @@ router.put("/finance/corporate/:id", async (req, res) => {
   }
 });
 
-router.get("/finance/corporate/outstanding", async (req, res) => {
+router.get("/finance/corporate/outstanding", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -2075,7 +2077,7 @@ router.get("/finance/corporate/outstanding", async (req, res) => {
 // FINANCE DASHBOARD
 // ═══════════════════════════════════════════════════════
 
-router.get("/finance/dashboard", async (req, res) => {
+router.get("/finance/dashboard", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const today = new Date().toISOString().slice(0, 10);
     const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
@@ -2127,7 +2129,7 @@ router.get("/finance/dashboard", async (req, res) => {
 // AI FINANCE ENDPOINTS
 // ═══════════════════════════════════════════════════════
 
-router.post("/finance/ai/revenue-forecast", async (req, res) => {
+router.post("/finance/ai/revenue-forecast", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const last30 = await pool.query(
       `SELECT created_at::date AS day, COALESCE(SUM(total_amount),0) AS revenue
@@ -2155,7 +2157,7 @@ router.post("/finance/ai/revenue-forecast", async (req, res) => {
   }
 });
 
-router.post("/finance/ai/bill-anomaly", async (req, res) => {
+router.post("/finance/ai/bill-anomaly", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -2186,7 +2188,7 @@ router.post("/finance/ai/bill-anomaly", async (req, res) => {
   }
 });
 
-router.get("/finance/ai/ar-risk", async (req, res) => {
+router.get("/finance/ai/ar-risk", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT p.first_name || ' ' || p.last_name AS patient_name, pb.bill_number, pb.total_amount,
@@ -2212,7 +2214,7 @@ router.get("/finance/ai/ar-risk", async (req, res) => {
   }
 });
 
-router.get("/finance/ai/cash-flow-forecast", async (req, res) => {
+router.get("/finance/ai/cash-flow-forecast", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const cashRes = await pool.query(
@@ -2251,7 +2253,7 @@ router.get("/finance/ai/cash-flow-forecast", async (req, res) => {
   }
 });
 
-router.get("/finance/ai/budget-advisory", async (req, res) => {
+router.get("/finance/ai/budget-advisory", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const result = await pool.query(
@@ -2279,7 +2281,7 @@ router.get("/finance/ai/budget-advisory", async (req, res) => {
   }
 });
 
-router.get("/finance/ai/cost-analysis", async (req, res) => {
+router.get("/finance/ai/cost-analysis", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
     const { from_date, to_date } = req.query;
