@@ -24,6 +24,10 @@
   --color-accent-foreground: hsl(var(--accent-foreground));
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
@@ -40,10 +44,13 @@
   --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
   --color-sidebar-border: hsl(var(--sidebar-border));
   --color-sidebar-ring: hsl(var(--sidebar-ring));
+  --font-sans: var(--font-sans);
+  --font-serif: var(--font-serif);
+  --font-mono: var(--font-mono);
 }
 
-/* LIGHT MODE - Default theme with placeholder values */
 :root {
+  /* Triage Action Center Palette */
   --button-outline: rgba(0,0,0, .10);
   --badge-outline: rgba(0,0,0, .05);
   --opaque-button-border-intensity: -8;
@@ -51,47 +58,64 @@
   --elevate-1: rgba(0,0,0, .03);
   --elevate-2: rgba(0,0,0, .08);
 
-  --background: 0 0% 100%;
-  --foreground: 240 10% 3.9%;
+  /* Deep professional blue & warm white */
+  --background: 40 20% 98%; /* Warm white */
+  --foreground: 220 40% 15%; /* Deep blue foreground */
   --card: 0 0% 100%;
-  --card-foreground: 240 10% 3.9%;
+  --card-foreground: 220 40% 15%;
   --popover: 0 0% 100%;
-  --popover-foreground: 240 10% 3.9%;
-  --primary: 240 5.9% 10%;
-  --primary-foreground: 0 0% 98%;
-  --secondary: 240 4.8% 95.9%;
-  --secondary-foreground: 240 5.9% 10%;
-  --muted: 240 4.8% 95.9%;
-  --muted-foreground: 240 3.8% 46.1%;
-  --accent: 240 4.8% 95.9%;
-  --accent-foreground: 240 5.9% 10%;
-  --destructive: 0 84.2% 60.2%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 240 5.9% 90%;
-  --input: 240 5.9% 90%;
-  --ring: 240 5.9% 10%;
-  --chart-1: 12 76% 61%;
-  --chart-2: 173 58% 39%;
-  --chart-3: 197 37% 24%;
-  --chart-4: 43 74% 66%;
-  --chart-5: 27 87% 67%;
-  --sidebar: 0 0% 98%;
-  --sidebar-foreground: 240 5.3% 26.1%;
-  --sidebar-primary: 240 5.9% 10%;
-  --sidebar-primary-foreground: 0 0% 98%;
-  --sidebar-accent: 240 4.8% 95.9%;
-  --sidebar-accent-foreground: 240 5.9% 10%;
-  --sidebar-border: 220 13% 91%;
-  --sidebar-ring: 240 5.9% 10%;
+  --popover-foreground: 220 40% 15%;
+  
+  --primary: 220 40% 20%; /* Deep Blue */
+  --primary-foreground: 40 20% 98%;
+  
+  --secondary: 40 10% 90%;
+  --secondary-foreground: 220 40% 20%;
+  
+  --muted: 40 10% 92%;
+  --muted-foreground: 220 20% 45%;
+  
+  --accent: 220 20% 94%; /* Light blueish grey */
+  --accent-foreground: 220 40% 15%;
+  
+  /* Urgent Saffron/Clay Red */
+  --destructive: 15 80% 50%;
+  --destructive-foreground: 0 0% 100%;
+
+  /* Ambers */
+  --warning: 35 90% 50%;
+  --warning-foreground: 0 0% 100%;
+
+  /* Green */
+  --success: 150 60% 35%;
+  --success-foreground: 0 0% 100%;
+
+  --border: 40 10% 88%;
+  --input: 40 10% 88%;
+  --ring: 220 40% 20%;
+  
+  --chart-1: 15 80% 50%;
+  --chart-2: 35 90% 50%;
+  --chart-3: 150 60% 35%;
+  --chart-4: 220 40% 20%;
+  --chart-5: 40 10% 70%;
+  
+  --sidebar: 40 20% 98%;
+  --sidebar-foreground: 220 40% 25%;
+  --sidebar-primary: 220 40% 20%;
+  --sidebar-primary-foreground: 40 20% 98%;
+  --sidebar-accent: 40 10% 90%;
+  --sidebar-accent-foreground: 220 40% 15%;
+  --sidebar-border: 40 10% 88%;
+  --sidebar-ring: 220 40% 20%;
 
   --font-sans: 'Inter', sans-serif;
   --font-serif: Georgia, serif;
-  --font-mono: Menlo, monospace;
-  --radius: .5rem;
+  --font-mono: 'Space Mono', monospace;
+  --radius: .3rem;
   --spacing: 0.25rem;
 }
 
-/* DARK MODE */
 .dark {
   --button-outline: rgba(255,255,255, .10);
   --badge-outline: rgba(255,255,255, .05);
@@ -100,38 +124,52 @@
   --elevate-1: rgba(255,255,255, .04);
   --elevate-2: rgba(255,255,255, .09);
 
-  --background: 240 10% 3.9%;
-  --foreground: 0 0% 98%;
-  --card: 240 10% 3.9%;
-  --card-foreground: 0 0% 98%;
-  --popover: 240 10% 3.9%;
-  --popover-foreground: 0 0% 98%;
-  --primary: 0 0% 98%;
-  --primary-foreground: 240 5.9% 10%;
-  --secondary: 240 3.7% 15.9%;
-  --secondary-foreground: 0 0% 98%;
-  --muted: 240 3.7% 15.9%;
-  --muted-foreground: 240 5% 64.9%;
-  --accent: 240 3.7% 15.9%;
-  --accent-foreground: 0 0% 98%;
-  --destructive: 0 62.8% 30.6%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 240 3.7% 15.9%;
-  --input: 240 3.7% 15.9%;
-  --ring: 240 4.9% 83.9%;
-  --chart-1: 220 70% 50%;
-  --chart-2: 160 60% 45%;
-  --chart-3: 30 80% 55%;
-  --chart-4: 280 65% 60%;
-  --chart-5: 340 75% 55%;
-  --sidebar: 240 5.9% 10%;
-  --sidebar-foreground: 240 4.8% 95.9%;
-  --sidebar-primary: 224.3 76.3% 48%;
-  --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 240 3.7% 15.9%;
-  --sidebar-accent-foreground: 240 4.8% 95.9%;
-  --sidebar-border: 240 3.7% 15.9%;
-  --sidebar-ring: 240 4.9% 83.9%;
+  --background: 220 40% 8%;
+  --foreground: 40 20% 96%;
+  --card: 220 30% 11%;
+  --card-foreground: 40 20% 96%;
+  --popover: 220 30% 11%;
+  --popover-foreground: 40 20% 96%;
+  
+  --primary: 40 20% 96%;
+  --primary-foreground: 220 40% 10%;
+  
+  --secondary: 220 30% 15%;
+  --secondary-foreground: 40 20% 96%;
+  
+  --muted: 220 30% 15%;
+  --muted-foreground: 220 15% 65%;
+  
+  --accent: 220 30% 15%;
+  --accent-foreground: 40 20% 96%;
+  
+  --destructive: 15 70% 50%;
+  --destructive-foreground: 0 0% 100%;
+
+  --warning: 35 80% 50%;
+  --warning-foreground: 0 0% 100%;
+
+  --success: 150 50% 40%;
+  --success-foreground: 0 0% 100%;
+
+  --border: 220 30% 15%;
+  --input: 220 30% 15%;
+  --ring: 40 20% 90%;
+  
+  --chart-1: 15 70% 50%;
+  --chart-2: 35 80% 50%;
+  --chart-3: 150 50% 40%;
+  --chart-4: 220 40% 60%;
+  --chart-5: 40 10% 40%;
+  
+  --sidebar: 220 40% 8%;
+  --sidebar-foreground: 40 20% 90%;
+  --sidebar-primary: 40 20% 96%;
+  --sidebar-primary-foreground: 220 40% 10%;
+  --sidebar-accent: 220 30% 15%;
+  --sidebar-accent-foreground: 40 20% 96%;
+  --sidebar-border: 220 30% 15%;
+  --sidebar-ring: 40 20% 90%;
 }
 
 @layer base {
@@ -144,12 +182,9 @@
 }
 
 @layer utilities {
-  /* Hide ugly search cancel button in Chrome */
   input[type="search"]::-webkit-search-cancel-button {
     @apply hidden;
   }
-
-  /* Placeholder styling for contentEditable div */
   [contenteditable][data-placeholder]:empty::before {
     content: attr(data-placeholder);
     color: hsl(var(--muted-foreground));
