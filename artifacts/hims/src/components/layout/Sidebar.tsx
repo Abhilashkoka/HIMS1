@@ -28,10 +28,20 @@ import {
   Landmark,
   ChevronsLeft,
   ChevronsRight,
+  ChevronDown,
+  ChevronRight,
   X,
 } from "lucide-react";
+import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
+
+type NavItem = {
+  name: string;
+  href: string;
+  icon: any;
+  children?: { name: string; href: string }[];
+};
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: "Org Admin",
@@ -116,12 +126,17 @@ const navigation = [
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
   { name: "Administration", href: "/admin", icon: Shield },
-  { name: "RBAC: Roles", href: "/admin/rbac/roles", icon: Shield },
-  { name: "RBAC: Permissions", href: "/admin/rbac/permissions", icon: Shield },
-  { name: "RBAC: Users", href: "/admin/rbac/users", icon: Shield },
-  { name: "RBAC: Audit", href: "/admin/rbac/audit", icon: Shield },
+  {
+    name: "RBAC", href: "/admin/rbac", icon: Shield,
+    children: [
+      { name: "Roles", href: "/admin/rbac/roles" },
+      { name: "Permissions", href: "/admin/rbac/permissions" },
+      { name: "Users", href: "/admin/rbac/users" },
+      { name: "Audit", href: "/admin/rbac/audit" },
+    ],
+  },
   { name: "Settings", href: "/settings", icon: Settings },
-];
+] as NavItem[];
 
 interface SidebarProps {
   collapsed: boolean;
@@ -133,6 +148,13 @@ interface SidebarProps {
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: SidebarProps) {
   const [location] = useLocation();
   const { user, logout, hasPermission } = useAuth();
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
+    // Auto-open the RBAC group when the user is currently inside it.
+    RBAC: location.startsWith("/admin/rbac"),
+  }));
+
+  const toggleGroup = (name: string) =>
+    setOpenGroups(prev => ({ ...prev, [name]: !prev[name] }));
 
   const isActive = (path: string) => {
     if (path === "/" && location !== "/") return false;
@@ -169,31 +191,94 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
 
       <div className="flex flex-1 flex-col overflow-y-auto py-3">
         <nav className={cn("flex-1 space-y-0.5", collapsed ? "px-2" : "px-3")}>
-          {visibleNav.map((item) => (
-            <Link
-              key={item.name}
-              href={item.href}
-              onClick={onMobileClose}
-              className={cn(
-                isActive(item.href)
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                  : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                "group flex items-center rounded-md text-sm font-medium transition-colors",
-                collapsed ? "justify-center px-2 py-2" : "px-2.5 py-1.5"
-              )}
-              title={collapsed ? item.name : undefined}
-            >
-              <item.icon
+          {visibleNav.map((item) => {
+            const hasChildren = !!item.children?.length;
+            const groupOpen = !!openGroups[item.name];
+            const groupActive = isActive(item.href);
+
+            if (hasChildren) {
+              return (
+                <div key={item.name}>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(item.name)}
+                    className={cn(
+                      groupActive
+                        ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                        : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                      "group w-full flex items-center rounded-md text-sm font-medium transition-colors",
+                      collapsed ? "justify-center px-2 py-2" : "px-2.5 py-1.5"
+                    )}
+                    title={collapsed ? item.name : undefined}
+                    data-testid={`nav-group-${item.name.toLowerCase()}`}
+                  >
+                    <item.icon
+                      className={cn(
+                        groupActive ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
+                        "h-4.5 w-4.5 flex-shrink-0",
+                        collapsed ? "" : "mr-2.5"
+                      )}
+                      aria-hidden="true"
+                    />
+                    {!collapsed && (
+                      <>
+                        <span className="truncate flex-1 text-left">{item.name}</span>
+                        {groupOpen
+                          ? <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                          : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
+                      </>
+                    )}
+                  </button>
+                  {!collapsed && groupOpen && (
+                    <div className="mt-0.5 ml-7 space-y-0.5 border-l border-sidebar-border/50 pl-2">
+                      {item.children!.map(child => (
+                        <Link
+                          key={child.href}
+                          href={child.href}
+                          onClick={onMobileClose}
+                          className={cn(
+                            isActive(child.href)
+                              ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                              : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                            "block rounded-md text-sm font-medium transition-colors px-2.5 py-1"
+                          )}
+                          data-testid={`nav-${item.name.toLowerCase()}-${child.name.toLowerCase()}`}
+                        >
+                          <span className="truncate">{child.name}</span>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <Link
+                key={item.name}
+                href={item.href}
+                onClick={onMobileClose}
                 className={cn(
-                  isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
-                  "h-4.5 w-4.5 flex-shrink-0",
-                  collapsed ? "" : "mr-2.5"
+                  isActive(item.href)
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                  "group flex items-center rounded-md text-sm font-medium transition-colors",
+                  collapsed ? "justify-center px-2 py-2" : "px-2.5 py-1.5"
                 )}
-                aria-hidden="true"
-              />
-              {!collapsed && <span className="truncate">{item.name}</span>}
-            </Link>
-          ))}
+                title={collapsed ? item.name : undefined}
+              >
+                <item.icon
+                  className={cn(
+                    isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
+                    "h-4.5 w-4.5 flex-shrink-0",
+                    collapsed ? "" : "mr-2.5"
+                  )}
+                  aria-hidden="true"
+                />
+                {!collapsed && <span className="truncate">{item.name}</span>}
+              </Link>
+            );
+          })}
         </nav>
       </div>
 
