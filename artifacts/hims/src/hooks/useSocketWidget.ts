@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { io, Socket } from "socket.io-client";
 
@@ -58,7 +59,7 @@ const useSocketWidget = (widgetKey: string | null, token: string | null) => {
 
     const fetchInitial = async () => {
       try {
-        const res = await fetch(`${API}/api/dashboards/data/widget`, {
+        const res = await authFetch(`${API}/api/dashboards/data/widget`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ widget_key: widgetKey, filters: {} }),

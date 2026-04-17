@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -51,7 +52,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
 
   const { data: users = [], isLoading } = useQuery<PortalUser[]>({
     queryKey: ["vendor-portal-users", vendorId],
-    queryFn: () => fetch(`${API}/inventory/vendors/${vendorId}/portal-users`, { headers: authHeaders() }).then((r) => {
+    queryFn: () => authFetch(`${API}/inventory/vendors/${vendorId}/portal-users`, { headers: authHeaders() }).then((r) => {
       if (!r.ok) return [];
       return r.json();
     }).then((d) => Array.isArray(d) ? d : []),
@@ -59,7 +60,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
 
   const inviteMutation = useMutation({
     mutationFn: (data: typeof inviteForm) =>
-      fetch(`${API}/inventory/vendors/${vendorId}/portal-users`, {
+      authFetch(`${API}/inventory/vendors/${vendorId}/portal-users`, {
         method: "POST",
         headers: authHeaders(true),
         body: JSON.stringify(data),
@@ -76,7 +77,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
 
   const deactivateMutation = useMutation({
     mutationFn: (userId: number) =>
-      fetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/deactivate`, {
+      authFetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/deactivate`, {
         method: "PATCH", headers: authHeaders(),
       }).then((r) => {
         if (!r.ok) throw new Error("Failed");
@@ -89,7 +90,7 @@ export default function PortalUsersPanel({ vendorId }: { vendorId: number }) {
 
   const reactivateMutation = useMutation({
     mutationFn: (userId: number) =>
-      fetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/reactivate`, {
+      authFetch(`${API}/inventory/vendors/${vendorId}/portal-users/${userId}/reactivate`, {
         method: "PATCH", headers: authHeaders(),
       }).then((r) => {
         if (!r.ok) throw new Error("Failed");

@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 const QUEUE_KEY = "hims-offline-queue";
 
 export interface QueuedRequest {
@@ -38,7 +39,7 @@ export async function syncQueue(token: string): Promise<{ synced: number; failed
   let failed = 0;
   for (const req of queue) {
     try {
-      const res = await fetch(req.url, {
+      const res = await authFetch(req.url, {
         method: req.method,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(req.body),

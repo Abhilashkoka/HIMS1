@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -44,7 +45,7 @@ export default function OPDInvestigations({ visitId, visitStatus, onUpdated }: P
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/investigations`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/investigations`, { headers: headers() });
       if (r.ok) setInvestigations(await r.json());
     } catch {}
   }, [visitId]);
@@ -56,7 +57,7 @@ export default function OPDInvestigations({ visitId, visitStatus, onUpdated }: P
     if (!valid.length) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/investigations`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/investigations`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ tests: valid }),
       });
@@ -83,7 +84,7 @@ export default function OPDInvestigations({ visitId, visitStatus, onUpdated }: P
       if (nextStatus === "completed" && editingId === inv.id) {
         body.result_text = editResult;
       }
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/investigations/${inv.id}`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/investigations/${inv.id}`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify(body),
       });
@@ -105,7 +106,7 @@ export default function OPDInvestigations({ visitId, visitStatus, onUpdated }: P
 
   const cancelInv = async (invId: number) => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/investigations/${invId}`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/investigations/${invId}`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ status: "cancelled" }),
       });
@@ -115,7 +116,7 @@ export default function OPDInvestigations({ visitId, visitStatus, onUpdated }: P
 
   const saveResult = async (inv: Investigation) => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/investigations/${inv.id}`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/investigations/${inv.id}`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ status: "completed", result_text: editResult }),
       });

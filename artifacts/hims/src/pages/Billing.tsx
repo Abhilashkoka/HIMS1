@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import React, { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -81,7 +82,7 @@ function authHeaders() {
 }
 
 async function apiFetch(path: string, opts?: RequestInit) {
-  const res = await fetch(`${API}${path}`, { ...opts, headers: { ...authHeaders(), ...opts?.headers } });
+  const res = await authFetch(`${API}${path}`, { ...opts, headers: { ...authHeaders(), ...opts?.headers } });
   if (res.status === 401) {
     localStorage.removeItem("hims_access_token");
     localStorage.removeItem("hims_refresh_token");
@@ -1897,7 +1898,7 @@ function BillCreation() {
     try {
       setAddingReferrer(true);
       setReferrerError("");
-      const res = await fetch(`${API}/referral/partners/quick-add`, {
+      const res = await authFetch(`${API}/referral/partners/quick-add`, {
         method: "POST",
         headers: { ...authHeaders() },
         body: JSON.stringify(newReferrer),

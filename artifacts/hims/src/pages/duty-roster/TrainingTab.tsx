@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -20,11 +21,11 @@ export default function TrainingTab() {
   async function loadAll() {
     try {
       const [dR, mR, rR, cR, iR] = await Promise.all([
-        fetch(`${API}/api/roster/training/dashboard`, { headers: headers() }),
-        fetch(`${API}/api/roster/training/master`, { headers: headers() }),
-        fetch(`${API}/api/roster/training/records`, { headers: headers() }),
-        fetch(`${API}/api/roster/training/compliance`, { headers: headers() }),
-        fetch(`${API}/api/roster/training/induction`, { headers: headers() })
+        authFetch(`${API}/api/roster/training/dashboard`, { headers: headers() }),
+        authFetch(`${API}/api/roster/training/master`, { headers: headers() }),
+        authFetch(`${API}/api/roster/training/records`, { headers: headers() }),
+        authFetch(`${API}/api/roster/training/compliance`, { headers: headers() }),
+        authFetch(`${API}/api/roster/training/induction`, { headers: headers() })
       ]);
       setDashboard(await dR.json());
       setMasterList(await mR.json());
@@ -41,7 +42,7 @@ export default function TrainingTab() {
         record: "/api/roster/training/records",
         induction: "/api/roster/training/induction"
       };
-      await fetch(`${API}${urls[formType]}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
+      await authFetch(`${API}${urls[formType]}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
       setShowForm(false);
       setForm({});
       loadAll();
@@ -49,12 +50,12 @@ export default function TrainingTab() {
   }
 
   async function refreshCompliance() {
-    await fetch(`${API}/api/roster/training/compliance/refresh`, { method: "POST", headers: headers() });
+    await authFetch(`${API}/api/roster/training/compliance/refresh`, { method: "POST", headers: headers() });
     loadAll();
   }
 
   async function updateInduction(id: number, updates: any) {
-    await fetch(`${API}/api/roster/training/induction/${id}`, {
+    await authFetch(`${API}/api/roster/training/induction/${id}`, {
       method: "PUT", headers: headers(), body: JSON.stringify(updates)
     });
     loadAll();

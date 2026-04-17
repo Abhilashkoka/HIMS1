@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +20,7 @@ import {
 const API = import.meta.env.VITE_API_URL || "/api";
 
 function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
 
 const BUDGET_HEADS = ["Pharmaceuticals", "Surgical Consumables", "Capital Assets", "Maintenance", "General Stores"];
@@ -133,7 +134,7 @@ function AllocationTab({ fy, branchId }: { fy: string; branchId: string }) {
 
   const saveMutation = useMutation({
     mutationFn: async (data: any) => {
-      const res = await fetch(`${API}/budget/allocations/bulk`, {
+      const res = await authFetch(`${API}/budget/allocations/bulk`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -345,7 +346,7 @@ function RevisionsTab({ fy, branchId }: { fy: string; branchId: string }) {
 
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
-      const res = await fetch(`${API}/budget/revision-requests`, {
+      const res = await authFetch(`${API}/budget/revision-requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -362,7 +363,7 @@ function RevisionsTab({ fy, branchId }: { fy: string; branchId: string }) {
 
   const approveMutation = useMutation({
     mutationFn: async ({ id, action }: { id: number; action: "approve" | "reject" }) => {
-      const res = await fetch(`${API}/budget/revision-requests/${id}/${action}`, {
+      const res = await authFetch(`${API}/budget/revision-requests/${id}/${action}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ approvedBy: user?.fullName || user?.username, remarks: action === "approve" ? "Approved" : "Rejected" }),

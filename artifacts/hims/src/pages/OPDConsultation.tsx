@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useRef, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -118,7 +119,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
     if (!transcript.trim()) return;
     setAsrLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/consultation`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           ...form, prescriptions, investigations_ordered: investigations,
@@ -127,7 +128,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
       });
       if (r.ok) setExisting(true);
 
-      const sr = await fetch(`${API}/api/opd/medasr/summarize`, {
+      const sr = await authFetch(`${API}/api/opd/medasr/summarize`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ transcript, patient_context: patientName }),
       });
@@ -218,7 +219,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
 
   const loadConsultation = async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/consultation`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         setExisting(true);
@@ -239,7 +240,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const handleSave = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/consultation`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           ...form,
@@ -265,7 +266,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const handleCompleteConsultation = async () => {
     await handleSave();
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/consultation/complete`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/consultation/complete`, {
         method: "PATCH", headers: headers(),
       });
       if (r.ok) {

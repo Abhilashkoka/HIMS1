@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 
@@ -14,7 +15,7 @@ function useFetch<T>(url: string, deps: any[] = []) {
     setError(null);
     const ctrl = new AbortController();
     try {
-      const r = await fetch(`${API}${url}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: ctrl.signal });
+      const r = await authFetch(`${API}${url}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: ctrl.signal });
       if (r.ok) setData(await r.json());
       else setError(`Request failed (${r.status})`);
     } catch (e: any) {
@@ -165,7 +166,7 @@ function ChartOfAccountsTab() {
   const [form, setForm] = useState({ account_code: "", account_name: "", account_type: "expense", account_subtype: "", level: 3, is_posting_account: true, parent_account_id: "" });
 
   const handleSave = async () => {
-    const resp = await fetch(`${API}/api/finance/accounts`, {
+    const resp = await authFetch(`${API}/api/finance/accounts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ ...form, parent_account_id: form.parent_account_id ? parseInt(form.parent_account_id) : null }),
@@ -253,7 +254,7 @@ function JournalEntriesTab() {
   const handleSave = async () => {
     const lines = form.lines.filter(l => l.account_id && (parseFloat(l.debit_amount || "0") > 0 || parseFloat(l.credit_amount || "0") > 0))
       .map(l => ({ account_id: parseInt(l.account_id), debit_amount: parseFloat(l.debit_amount || "0"), credit_amount: parseFloat(l.credit_amount || "0"), cost_centre: l.cost_centre || null }));
-    const resp = await fetch(`${API}/api/finance/journals`, {
+    const resp = await authFetch(`${API}/api/finance/journals`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ ...form, lines }),
@@ -263,7 +264,7 @@ function JournalEntriesTab() {
   };
 
   const postJournal = async (id: number) => {
-    await fetch(`${API}/api/finance/journals/${id}/post`, {
+    await authFetch(`${API}/api/finance/journals/${id}/post`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -559,7 +560,7 @@ function SuppliersTab() {
   const [form, setForm] = useState({ supplier_name: "", supplier_type: "other", gstin: "", pan: "", contact_person: "", email: "", phone: "", address: "", payment_terms_days: "30", tds_applicable: false, tds_section: "", tds_rate: "0" });
 
   const handleSave = async () => {
-    const resp = await fetch(`${API}/api/finance/suppliers`, {
+    const resp = await authFetch(`${API}/api/finance/suppliers`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ ...form, payment_terms_days: parseInt(form.payment_terms_days), tds_rate: parseFloat(form.tds_rate) }),
@@ -654,7 +655,7 @@ function PayrollTab() {
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const initRun = async () => {
-    const r = await fetch(`${API}/api/finance/payroll/run`, {
+    const r = await authFetch(`${API}/api/finance/payroll/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ payroll_month: month }),
@@ -663,7 +664,7 @@ function PayrollTab() {
   };
 
   const calcRun = async (id: number) => {
-    await fetch(`${API}/api/finance/payroll/run/${id}/calculate`, {
+    await authFetch(`${API}/api/finance/payroll/run/${id}/calculate`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -671,7 +672,7 @@ function PayrollTab() {
   };
 
   const approveRun = async (id: number) => {
-    await fetch(`${API}/api/finance/payroll/run/${id}/approve`, {
+    await authFetch(`${API}/api/finance/payroll/run/${id}/approve`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -785,7 +786,7 @@ function AssetsTab() {
   const { accessToken } = useAuth();
 
   const runDep = async () => {
-    const r = await fetch(`${API}/api/finance/assets/depreciation/run`, {
+    const r = await authFetch(`${API}/api/finance/assets/depreciation/run`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -861,7 +862,7 @@ function CorporateTab() {
   const [form, setForm] = useState({ company_name: "", gstin: "", pan: "", hr_contact_name: "", hr_contact_email: "", hr_contact_phone: "", credit_limit: "0", credit_days: "30", discount_percent: "0" });
 
   const handleSave = async () => {
-    const resp = await fetch(`${API}/api/finance/corporate`, {
+    const resp = await authFetch(`${API}/api/finance/corporate`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ ...form, credit_limit: parseFloat(form.credit_limit), credit_days: parseInt(form.credit_days), discount_percent: parseFloat(form.discount_percent) }),
@@ -922,7 +923,7 @@ function AiInsightsTab() {
   const loadForecast = useCallback(async () => {
     setForecastLoading(true);
     try {
-      const r = await fetch(`${API}/api/finance/ai/revenue-forecast`, {
+      const r = await authFetch(`${API}/api/finance/ai/revenue-forecast`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify({}),

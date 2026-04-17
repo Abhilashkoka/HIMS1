@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,22 +22,22 @@ const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
 const apiFetch = async (url: string) => {
-  const r = await fetch(`${API}${url}`, { headers: headers() });
+  const r = await authFetch(`${API}${url}`, { headers: headers() });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 };
 const apiPost = async (url: string, body: any) => {
-  const r = await fetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(body) });
+  const r = await authFetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(body) });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 };
 const apiPut = async (url: string, body: any) => {
-  const r = await fetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(body) });
+  const r = await authFetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(body) });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 };
 const apiDelete = async (url: string) => {
-  const r = await fetch(`${API}${url}`, { method: "DELETE", headers: headers() });
+  const r = await authFetch(`${API}${url}`, { method: "DELETE", headers: headers() });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 };

@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -15,9 +16,9 @@ import {
 const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
-async function apiFetch(url: string) { const r = await fetch(`${API}${url}`, { headers: headers() }); if (!r.ok) throw new Error("Failed"); return r.json(); }
-async function apiPost(url: string, data: Record<string, unknown>) { const r = await fetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) }); if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); } return r.json(); }
-async function apiPatch(url: string, data: Record<string, unknown>) { const r = await fetch(`${API}${url}`, { method: "PATCH", headers: headers(), body: JSON.stringify(data) }); if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); } return r.json(); }
+async function apiFetch(url: string) { const r = await authFetch(`${API}${url}`, { headers: headers() }); if (!r.ok) throw new Error("Failed"); return r.json(); }
+async function apiPost(url: string, data: Record<string, unknown>) { const r = await authFetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) }); if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); } return r.json(); }
+async function apiPatch(url: string, data: Record<string, unknown>) { const r = await authFetch(`${API}${url}`, { method: "PATCH", headers: headers(), body: JSON.stringify(data) }); if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); } return r.json(); }
 
 interface SchemeRecord { id: number; scheme_code: string; scheme_name: string; scheme_type: string; description: string; is_active: boolean; api_status: string; empanelment_id?: string; api_endpoint?: string; portal_url?: string; helpdesk_phone?: string; helpdesk_email?: string; nodal_officer?: string; package_list_url?: string; claim_portal_url?: string; config?: Record<string, unknown> }
 interface HbpPackage { id: number; package_code: string; package_name: string; specialty: string; package_amount: number; procedure_type: string }

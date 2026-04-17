@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -53,10 +54,10 @@ export default function OptimizerTab() {
   async function loadAll() {
     try {
       const [hRes, cRes, histRes, pRes] = await Promise.all([
-        fetch(`${API}/api/roster/optimizer/health`, { headers: headers() }),
-        fetch(`${API}/api/roster/optimizer/config`, { headers: headers() }),
-        fetch(`${API}/api/roster/optimizer/history`, { headers: headers() }),
-        fetch(`${API}/api/roster/periods`, { headers: headers() })
+        authFetch(`${API}/api/roster/optimizer/health`, { headers: headers() }),
+        authFetch(`${API}/api/roster/optimizer/config`, { headers: headers() }),
+        authFetch(`${API}/api/roster/optimizer/history`, { headers: headers() }),
+        authFetch(`${API}/api/roster/periods`, { headers: headers() })
       ]);
       setHealth(await hRes.json());
       const c = await cRes.json();
@@ -73,7 +74,7 @@ export default function OptimizerTab() {
     setRunning(true);
     setLastResult(null);
     try {
-      const res = await fetch(`${API}/api/roster/optimizer/solve`, {
+      const res = await authFetch(`${API}/api/roster/optimizer/solve`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           period_id: parseInt(selectedPeriod),
@@ -91,7 +92,7 @@ export default function OptimizerTab() {
 
   async function saveConfig() {
     try {
-      await fetch(`${API}/api/roster/optimizer/config`, {
+      await authFetch(`${API}/api/roster/optimizer/config`, {
         method: "PUT", headers: headers(),
         body: JSON.stringify(editConfig)
       });

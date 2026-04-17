@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,7 +44,7 @@ const API = "/api/patient-insurance";
 const token = () => localStorage.getItem("hims_access_token") || "";
 
 function api(path: string, opts?: RequestInit) {
-  return fetch(API + path, {
+  return authFetch(API + path, {
     ...opts,
     headers: {
       "Content-Type": "application/json",

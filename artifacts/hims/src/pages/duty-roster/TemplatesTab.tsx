@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -18,9 +19,9 @@ export default function TemplatesTab() {
   async function loadAll() {
     try {
       const [tR, cR, vR] = await Promise.all([
-        fetch(`${API}/api/roster/templates`, { headers: headers() }),
-        fetch(`${API}/api/roster/copy/history`, { headers: headers() }),
-        fetch(`${API}/api/roster/versions`, { headers: headers() })
+        authFetch(`${API}/api/roster/templates`, { headers: headers() }),
+        authFetch(`${API}/api/roster/copy/history`, { headers: headers() }),
+        authFetch(`${API}/api/roster/versions`, { headers: headers() })
       ]);
       setTemplates(await tR.json());
       setCopyHistory(await cR.json());
@@ -37,7 +38,7 @@ export default function TemplatesTab() {
         apply: { url: `/api/roster/templates/${form.template_id}/apply`, method: "POST" }
       };
       const { url, method } = urlMap[formType];
-      await fetch(`${API}${url}`, { method, headers: headers(), body: JSON.stringify(form) });
+      await authFetch(`${API}${url}`, { method, headers: headers(), body: JSON.stringify(form) });
       setShowForm(false);
       setForm({});
       loadAll();
@@ -46,13 +47,13 @@ export default function TemplatesTab() {
 
   async function restoreVersion(id: number) {
     if (!confirm("Restore this version? Current assignments in the date range will be replaced.")) return;
-    await fetch(`${API}/api/roster/versions/${id}/restore`, { method: "POST", headers: headers() });
+    await authFetch(`${API}/api/roster/versions/${id}/restore`, { method: "POST", headers: headers() });
     loadAll();
   }
 
   async function deleteTemplate(id: number) {
     if (!confirm("Delete this template?")) return;
-    await fetch(`${API}/api/roster/templates/${id}`, { method: "DELETE", headers: headers() });
+    await authFetch(`${API}/api/roster/templates/${id}`, { method: "DELETE", headers: headers() });
     loadAll();
   }
 

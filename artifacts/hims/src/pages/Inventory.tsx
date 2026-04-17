@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -38,10 +39,10 @@ const narcAuthHeaders = () => {
 };
 
 function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
 function useAuthFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetch(`${API}${url}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
 
 const COLORS = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#ea580c", "#4f46e5"];
@@ -529,12 +530,12 @@ function ItemsTab() {
   const subCategories = categories.filter((c: any) => c.parentId && (catFilter === "all" || c.parentId === parseInt(catFilter)));
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-items"] }); setShowAdd(false); },
   });
 
   const importMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/items/bulk-import`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/items/bulk-import`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: (data) => { setImportResult(data); qc.invalidateQueries({ queryKey: ["inv-items"] }); },
   });
 
@@ -828,7 +829,7 @@ function VendorsTab() {
   const { data: vendors = [] } = useFetch<any[]>(["inv-vendors"], "/inventory/vendors");
 
   const addMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/vendors`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/vendors`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-vendors"] }); setShowAdd(false); },
   });
 
@@ -965,17 +966,17 @@ function VendorDetail({ vendorId, onBack }: { vendorId: number; onBack: () => vo
   const [addContractForm, setAddContractForm] = useState<any>({ contractNumber: "", itemId: "", contractRate: "", gstRate: "18", minOrderQty: 1, maxOrderQty: "", validFrom: "", validTo: "", termsConditions: "" });
 
   const addItemMut = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/vendors/${vendorId}/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/vendors/${vendorId}/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-vendor-items", vendorId] }); qc.invalidateQueries({ queryKey: ["inv-vendor", vendorId] }); setShowAddItem(false); setAddItemForm({ itemId: "", vendorItemCode: "", isPreferred: false, remarks: "" }); },
   });
 
   const addContractMut = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-rate-contracts", vendorId] }); qc.invalidateQueries({ queryKey: ["inv-vendor", vendorId] }); setShowAddContract(false); },
   });
 
   const removeItemMut = useMutation({
-    mutationFn: (id: number) => fetch(`${API}/inventory/vendor-items/${id}`, { method: "DELETE" }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (id: number) => authFetch(`${API}/inventory/vendor-items/${id}`, { method: "DELETE" }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-vendor-items", vendorId] }); qc.invalidateQueries({ queryKey: ["inv-vendor", vendorId] }); },
   });
 
@@ -1261,7 +1262,7 @@ function ShortageAnalysisView({ user, onBack, onIndentsCreated }: { user: any; o
 
   const { data: analysis, isLoading } = useQuery<any>({
     queryKey: ["shortage-analysis", branchFilter],
-    queryFn: () => fetch(`${API}/inventory/shortage-analysis${branchFilter !== "all" ? `?branchId=${branchFilter}` : ""}`, {
+    queryFn: () => authFetch(`${API}/inventory/shortage-analysis${branchFilter !== "all" ? `?branchId=${branchFilter}` : ""}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` },
     }).then(r => r.json()),
   });
@@ -1313,7 +1314,7 @@ function ShortageAnalysisView({ user, onBack, onIndentsCreated }: { user: any; o
           })),
         })),
       };
-      const res = await fetch(`${API}/inventory/indents/auto-generate-bulk`, {
+      const res = await authFetch(`${API}/inventory/indents/auto-generate-bulk`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` },
         body: JSON.stringify(payload),
@@ -1589,12 +1590,12 @@ function IndentsTab() {
   const [budgetGateResult, setBudgetGateResult] = useState<any>(null);
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/indents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw r.json().then((e: any) => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/indents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw r.json().then((e: any) => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setForm({ departmentId: "", branchId: "", requestedBy: "", priority: "normal", remarks: "" }); setIndentItems([]); },
   });
 
   const approveMutation = useMutation({
-    mutationFn: (payload: any) => fetch(`${API}/inventory/indents/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (payload: any) => authFetch(`${API}/inventory/indents/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: (data) => {
       if (data.budgetGate === "blocked") {
         setBudgetGateResult(data);
@@ -1608,7 +1609,7 @@ function IndentsTab() {
   });
 
   const autoGenMutation = useMutation({
-    mutationFn: () => fetch(`${API}/inventory/indents/auto-generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestedBy: "System (Auto)", priority: "normal" }) }).then(r => r.json()),
+    mutationFn: () => authFetch(`${API}/inventory/indents/auto-generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestedBy: "System (Auto)", priority: "normal" }) }).then(r => r.json()),
     onSuccess: (data) => { qc.invalidateQueries({ queryKey: ["inv-indents"] }); if (!data.indentCreated) alert("No items below reorder level."); },
   });
 
@@ -2066,7 +2067,7 @@ function ConsolidateView({ indents, onBack }: { indents: any[]; onBack: () => vo
     if (selectedIds.length < 2) return;
     setLoading(true);
     try {
-      const res = await fetch(`${API}/inventory/indents/consolidate`, {
+      const res = await authFetch(`${API}/inventory/indents/consolidate`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ indentIds: selectedIds }),
       });
@@ -2176,22 +2177,22 @@ function PurchaseOrdersTab() {
   const [deliveryQtys, setDeliveryQtys] = useState<Record<number, number>>({});
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/purchase-orders`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/purchase-orders`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); setView("list"); resetForm(); },
   });
 
   const fromIndentMutation = useMutation({
-    mutationFn: (data: { indentId: number; payload: any }) => fetch(`${API}/inventory/purchase-orders/from-indent/${data.indentId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data.payload) }).then(r => { if (!r.ok) throw r.json(); return r.json(); }),
+    mutationFn: (data: { indentId: number; payload: any }) => authFetch(`${API}/inventory/purchase-orders/from-indent/${data.indentId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data.payload) }).then(r => { if (!r.ok) throw r.json(); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); },
   });
 
   const patchMutation = useMutation({
-    mutationFn: (payload: { id: number; data: any }) => fetch(`${API}/inventory/purchase-orders/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (payload: { id: number; data: any }) => authFetch(`${API}/inventory/purchase-orders/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); setDetailPo(null); setView("list"); },
   });
 
   const deliveryMutation = useMutation({
-    mutationFn: (payload: { id: number; items: any[] }) => fetch(`${API}/inventory/purchase-orders/${payload.id}/delivery`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: payload.items }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (payload: { id: number; items: any[] }) => authFetch(`${API}/inventory/purchase-orders/${payload.id}/delivery`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: payload.items }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); qc.invalidateQueries({ queryKey: ["inv-po-items", selectedId] }); },
   });
 
@@ -2207,7 +2208,7 @@ function PurchaseOrdersTab() {
     let gstRate = "18";
     let rateSource = "";
     try {
-      const r = await fetch(`${API}/inventory/rate-contracts/lookup/${item.id}`);
+      const r = await authFetch(`${API}/inventory/rate-contracts/lookup/${item.id}`);
       const rates = await r.json();
       const vendorRate = form.vendorId ? rates.find((rc: any) => String(rc.vendor_id) === form.vendorId) : rates[0];
       if (vendorRate) { unitRate = String(vendorRate.contract_rate); gstRate = String(vendorRate.gst_rate || "18"); rateSource = vendorRate.contract_number; }
@@ -2692,7 +2693,7 @@ function GrnTab() {
   const [itemSearch, setItemSearch] = useState("");
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/grn`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/grn`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["inv-grn"] });
       qc.invalidateQueries({ queryKey: ["inv-pos"] });
@@ -2703,7 +2704,7 @@ function GrnTab() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (payload: { id: number; approvedBy: string }) => fetch(`${API}/inventory/grn/${payload.id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: payload.approvedBy }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: (payload: { id: number; approvedBy: string }) => authFetch(`${API}/inventory/grn/${payload.id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: payload.approvedBy }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-grn"] }); qc.invalidateQueries({ queryKey: ["inv-stock"] }); qc.invalidateQueries({ queryKey: ["inv-ledger"] }); setDetailGrn(null); setView("list"); },
   });
 
@@ -2717,7 +2718,7 @@ function GrnTab() {
     if (!poId) { setPoData(null); setLineItems([]); return; }
     setLoadingPo(true);
     try {
-      const res = await fetch(`${API}/inventory/grn/from-po/${poId}`);
+      const res = await authFetch(`${API}/inventory/grn/from-po/${poId}`);
       const data = await res.json();
       setPoData(data);
       setForm(f => ({ ...f, vendorId: String(data.po.vendorId), branchId: data.po.branchId ? String(data.po.branchId) : "" }));
@@ -3202,14 +3203,14 @@ function StockLedgerTab() {
     setPatientSearch(q);
     if (q.length < 2) { setPatientResults([]); return; }
     try {
-      const r = await fetch(`${API}/inventory/patients/search?q=${encodeURIComponent(q)}`);
+      const r = await authFetch(`${API}/inventory/patients/search?q=${encodeURIComponent(q)}`);
       const data = await r.json();
       setPatientResults(data);
     } catch { setPatientResults([]); }
   };
 
   const issueMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
       qc.invalidateQueries({ queryKey: ["inv-ledger"] });
@@ -3234,7 +3235,7 @@ function StockLedgerTab() {
 
   const loadReturnableItems = async (issueId: string) => {
     try {
-      const r = await fetch(`${API}/inventory/issues/${issueId}/returnable`);
+      const r = await authFetch(`${API}/inventory/issues/${issueId}/returnable`);
       const data = await r.json();
       if (data.returnable) {
         setReturnItems(data.returnable.map((it: any) => ({
@@ -3250,7 +3251,7 @@ function StockLedgerTab() {
   };
 
   const returnMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/returns`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/returns`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
@@ -3265,7 +3266,7 @@ function StockLedgerTab() {
 
   const returnApproveMutation = useMutation({
     mutationFn: ({ id, approvedBy, receivedBy }: { id: number; approvedBy: string; receivedBy?: string }) =>
-      fetch(`${API}/inventory/returns/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, receivedBy }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/returns/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, receivedBy }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
@@ -3277,7 +3278,7 @@ function StockLedgerTab() {
 
   const returnRejectMutation = useMutation({
     mutationFn: ({ id, approvedBy, remarks }: { id: number; approvedBy: string; remarks?: string }) =>
-      fetch(`${API}/inventory/returns/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, remarks }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/returns/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy, remarks }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["inv-dept-returns"] });
       setReturnDetailView(data);
@@ -3316,7 +3317,7 @@ function StockLedgerTab() {
   const [adjDetailView, setAdjDetailView] = useState<any>(null);
 
   const adjustMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/stock/adjust`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/stock/adjust`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-adjustments"] });
       setView("adjust-list"); resetAdjustForm();
@@ -3326,7 +3327,7 @@ function StockLedgerTab() {
 
   const adjActionMutation = useMutation({
     mutationFn: ({ id, action, payload }: { id: number; action: string; payload: any }) =>
-      fetch(`${API}/inventory/adjustments/${id}/${action}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/adjustments/${id}/${action}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-adjustments"] });
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
@@ -4332,14 +4333,14 @@ function TransfersTab() {
   const [lineItems, setLineItems] = useState<{ itemId: number; itemName: string; qty: number; batchNo: string; expiryDate: string }[]>([]);
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/transfers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/transfers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-transfers"] }); setView("list"); resetForm(); },
     onError: (err: any) => alert(err.message),
   });
 
   const actionMutation = useMutation({
     mutationFn: ({ id, action, payload }: { id: number; action: string; payload: any }) =>
-      fetch(`${API}/inventory/transfers/${id}/${action}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/transfers/${id}/${action}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inv-transfers"] });
       qc.invalidateQueries({ queryKey: ["inv-stock"] });
@@ -4689,21 +4690,21 @@ function DisposalTab() {
   };
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => fetch(`${API}/inventory/disposals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+    mutationFn: (data: any) => authFetch(`${API}/inventory/disposals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-disposals"] }); qc.invalidateQueries({ queryKey: ["inv-stock"] }); setView("list"); resetForm(); },
     onError: (err: any) => alert(err.message),
   });
 
   const approveMutation = useMutation({
     mutationFn: ({ id, approvedBy }: { id: number; approvedBy: string }) =>
-      fetch(`${API}/inventory/disposals/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/disposals/${id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: (data) => { qc.invalidateQueries({ queryKey: ["inv-disposals"] }); qc.invalidateQueries({ queryKey: ["inv-stock"] }); qc.invalidateQueries({ queryKey: ["inv-ledger"] }); setDetailData(data); },
     onError: (err: any) => alert(err.message),
   });
 
   const rejectMutation = useMutation({
     mutationFn: ({ id, rejectedBy, rejectionReason }: { id: number; rejectedBy: string; rejectionReason?: string }) =>
-      fetch(`${API}/inventory/disposals/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectedBy, rejectionReason }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
+      authFetch(`${API}/inventory/disposals/${id}/reject`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rejectedBy, rejectionReason }) }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error); }); return r.json(); }),
     onSuccess: (data) => { qc.invalidateQueries({ queryKey: ["inv-disposals"] }); setDetailData(data); },
     onError: (err: any) => alert(err.message),
   });
@@ -4974,7 +4975,7 @@ function DisposalTab() {
           </tr></thead>
           <tbody>
             {disposals.map((d: any) => (
-              <tr key={d.id} className="border-b last:border-0 hover:bg-muted/20 cursor-pointer" onClick={() => { fetch(`${API}/inventory/disposals/${d.id}`).then(r => r.json()).then(data => { setDetailData(data); setView("detail"); }); }}>
+              <tr key={d.id} className="border-b last:border-0 hover:bg-muted/20 cursor-pointer" onClick={() => { authFetch(`${API}/inventory/disposals/${d.id}`).then(r => r.json()).then(data => { setDetailData(data); setView("detail"); }); }}>
                 <td className="p-3 font-mono text-xs font-medium">{d.disposalNumber}</td>
                 <td className="p-3 text-xs">{d.disposalDate}</td>
                 <td className="p-3">
@@ -5185,12 +5186,12 @@ function AssetsTab() {
   const { data: amcDue } = useFetch<any[]>(["amc-due"], "/inventory/asset-amc/renewal-due?days=60");
 
   const loadDetail = async (id: number) => {
-    const r = await fetch(`${API}/inventory/assets/${id}`);
+    const r = await authFetch(`${API}/inventory/assets/${id}`);
     if (r.ok) { const d = await r.json(); setDetail(d); setSelectedId(id); setView("detail"); setDetailTab("details"); }
   };
 
   const createAsset = async () => {
-    const r = await fetch(`${API}/inventory/assets`, {
+    const r = await authFetch(`${API}/inventory/assets`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...form, purchaseValue: parseFloat(form.purchaseValue) || 0,
@@ -5211,7 +5212,7 @@ function AssetsTab() {
 
   const createAmc = async () => {
     if (!selectedId) return;
-    const r = await fetch(`${API}/inventory/asset-amc`, {
+    const r = await authFetch(`${API}/inventory/asset-amc`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assetId: selectedId, ...amcForm, amcValue: parseFloat(amcForm.amcValue) || 0 }),
     });
@@ -5222,7 +5223,7 @@ function AssetsTab() {
 
   const createTicket = async () => {
     if (!selectedId) return;
-    const r = await fetch(`${API}/inventory/asset-maintenance`, {
+    const r = await authFetch(`${API}/inventory/asset-maintenance`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assetId: selectedId, ...ticketForm }),
     });
@@ -5239,7 +5240,7 @@ function AssetsTab() {
       body.resolutionNotes = notes || "";
       body.cost = parseFloat(cost || "0");
     }
-    const r = await fetch(`${API}/inventory/asset-maintenance/${ticketId}`, {
+    const r = await authFetch(`${API}/inventory/asset-maintenance/${ticketId}`, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     if (!r.ok) { alert("Error"); return; }
@@ -5249,7 +5250,7 @@ function AssetsTab() {
 
   const transferAsset = async () => {
     if (!selectedId) return;
-    const r = await fetch(`${API}/inventory/assets/${selectedId}/transfer`, {
+    const r = await authFetch(`${API}/inventory/assets/${selectedId}/transfer`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ toBranchId: transferForm.toBranchId ? parseInt(transferForm.toBranchId) : null, newLocation: transferForm.newLocation, transferredBy: "admin" }),
     });
@@ -5261,7 +5262,7 @@ function AssetsTab() {
   const condemnAsset = async (id: number) => {
     const reason = prompt("Condemnation reason:");
     if (!reason) return;
-    const r = await fetch(`${API}/inventory/assets/${id}/condemn`, {
+    const r = await authFetch(`${API}/inventory/assets/${id}/condemn`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason, condemnedBy: "admin" }),
     });
@@ -5271,7 +5272,7 @@ function AssetsTab() {
 
   const disposeAsset = async (id: number) => {
     if (!confirm("Dispose this asset? This will write off the remaining book value.")) return;
-    const r = await fetch(`${API}/inventory/assets/${id}/dispose`, {
+    const r = await authFetch(`${API}/inventory/assets/${id}/dispose`, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
     });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error"); return; }
@@ -5281,7 +5282,7 @@ function AssetsTab() {
   };
 
   const generateDepreciation = async (id: number) => {
-    const r = await fetch(`${API}/inventory/assets/${id}/depreciation/generate`, {
+    const r = await authFetch(`${API}/inventory/assets/${id}/depreciation/generate`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
     });
     if (!r.ok) { alert("Error"); return; }
@@ -5748,7 +5749,7 @@ function ForecastingTab() {
   const { data: autoIndents, refetch: refetchIndents } = useFetch<any[]>(["auto-indents"], "/inventory/auto-indents?status=all");
 
   const loadTrends = async (itemId: number) => {
-    const r = await fetch(`${API}/inventory/forecasting/trends/${itemId}`);
+    const r = await authFetch(`${API}/inventory/forecasting/trends/${itemId}`);
     if (r.ok) {
       const data = await r.json();
       setSelectedItem({ itemId, trends: data });
@@ -5756,7 +5757,7 @@ function ForecastingTab() {
   };
 
   const computeConsumption = async () => {
-    const r = await fetch(`${API}/inventory/consumption-history/compute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    const r = await authFetch(`${API}/inventory/consumption-history/compute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
     if (!r.ok) { alert("Error computing"); return; }
     const d = await r.json();
     alert(`Computed ${d.recordsComputed} records for ${d.period}`);
@@ -5767,7 +5768,7 @@ function ForecastingTab() {
   };
 
   const autoRevisePar = async () => {
-    const r = await fetch(`${API}/inventory/par-levels/auto-revise`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    const r = await authFetch(`${API}/inventory/par-levels/auto-revise`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
     if (!r.ok) { alert("Error"); return; }
     const d = await r.json();
     alert(`Revised PAR levels for ${d.itemsRevised} items`);
@@ -5781,7 +5782,7 @@ function ForecastingTab() {
     for (const [k, v] of Object.entries(seasonalForm)) {
       if (v && parseFloat(v) !== 1) seasonals[k] = parseFloat(v);
     }
-    const r = await fetch(`${API}/inventory/par-levels/${editingPar.item_id}`, {
+    const r = await authFetch(`${API}/inventory/par-levels/${editingPar.item_id}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         branchId: editingPar.branch_id || null,
@@ -5799,7 +5800,7 @@ function ForecastingTab() {
   };
 
   const generateIndents = async () => {
-    const r = await fetch(`${API}/inventory/auto-indents/generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    const r = await authFetch(`${API}/inventory/auto-indents/generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
     if (!r.ok) { alert("Error"); return; }
     const d = await r.json();
     alert(`Generated ${d.indentsCreated} indent(s) with ${d.totalItems} items`);
@@ -5808,7 +5809,7 @@ function ForecastingTab() {
   };
 
   const detectDeadStock = async () => {
-    const r = await fetch(`${API}/inventory/dead-stock/detect`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threshold: deadDays }) });
+    const r = await authFetch(`${API}/inventory/dead-stock/detect`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threshold: deadDays }) });
     if (!r.ok) { alert("Error"); return; }
     const d = await r.json();
     alert(`Flagged ${d.itemsFlagged} items with ${d.threshold}+ days no movement`);
@@ -5817,26 +5818,26 @@ function ForecastingTab() {
   };
 
   const submitIndent = async (id: number) => {
-    const r = await fetch(`${API}/inventory/auto-indents/${id}/submit`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submittedBy: "admin" }) });
+    const r = await authFetch(`${API}/inventory/auto-indents/${id}/submit`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submittedBy: "admin" }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error"); return; }
     refetchIndents();
   };
 
   const approveIndent = async (id: number) => {
-    const r = await fetch(`${API}/inventory/auto-indents/${id}/approve`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: "admin" }) });
+    const r = await authFetch(`${API}/inventory/auto-indents/${id}/approve`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: "admin" }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error"); return; }
     refetchIndents();
   };
 
   const deleteIndent = async (id: number) => {
     if (!confirm("Delete this draft indent?")) return;
-    const r = await fetch(`${API}/inventory/auto-indents/${id}`, { method: "DELETE" });
+    const r = await authFetch(`${API}/inventory/auto-indents/${id}`, { method: "DELETE" });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error"); return; }
     refetchIndents();
   };
 
   const resolveDeadStock = async (id: number) => {
-    const r = await fetch(`${API}/inventory/dead-stock/${id}/resolve`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resolvedBy: "admin" }) });
+    const r = await authFetch(`${API}/inventory/dead-stock/${id}/resolve`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resolvedBy: "admin" }) });
     if (!r.ok) { alert("Error"); return; }
     refetchDead();
     qc.invalidateQueries({ queryKey: ["forecast-stats"] });
@@ -6262,7 +6263,7 @@ function StockCountTab() {
 
   const loadDetail = async (id: number) => {
     try {
-      const r = await fetch(`${API}/inventory/stock-counts/${id}`);
+      const r = await authFetch(`${API}/inventory/stock-counts/${id}`);
       if (!r.ok) { alert("Failed to load"); return; }
       const d = await r.json();
       setDetail(d); setSelectedId(id);
@@ -6272,7 +6273,7 @@ function StockCountTab() {
   const createCount = async () => {
     if (!form.scheduledDate) { alert("Scheduled date required"); return; }
     try {
-      const r = await fetch(`${API}/inventory/stock-counts`, { method: "POST", headers: { "Content-Type": "application/json" },
+      const r = await authFetch(`${API}/inventory/stock-counts`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...form, branchId: form.branchId ? parseInt(form.branchId) : undefined, spotItemIds: form.countType === "spot" ? spotItemIds : undefined, createdBy: "admin" }) });
       const d = await r.json();
       if (d.success) { alert("Stock count scheduled"); qc.invalidateQueries({ queryKey: ["stock-counts"] }); setView("list"); setForm({ countType: "full", abcClass: "all", scheduledDate: "", title: "", remarks: "", branchId: "" }); setSpotItemIds([]); }
@@ -6281,7 +6282,7 @@ function StockCountTab() {
   };
 
   const startCount = async (id: number) => {
-    const r = await fetch(`${API}/inventory/stock-counts/${id}/start`, { method: "PUT" });
+    const r = await authFetch(`${API}/inventory/stock-counts/${id}/start`, { method: "PUT" });
     const d = await r.json();
     if (!d.success) { alert(d.error || "Error"); return; }
     qc.invalidateQueries({ queryKey: ["stock-counts"] }); loadDetail(id);
@@ -6289,7 +6290,7 @@ function StockCountTab() {
 
   const cancelCount = async (id: number) => {
     if (!confirm("Cancel this stock count?")) return;
-    const r = await fetch(`${API}/inventory/stock-counts/${id}/cancel`, { method: "PUT" });
+    const r = await authFetch(`${API}/inventory/stock-counts/${id}/cancel`, { method: "PUT" });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error cancelling"); return; }
     qc.invalidateQueries({ queryKey: ["stock-counts"] }); loadDetail(id);
   };
@@ -6297,7 +6298,7 @@ function StockCountTab() {
   const saveEntry = async (sheetId: number) => {
     const entry = countEntries[sheetId];
     if (!entry || entry.qty === "") return;
-    const r = await fetch(`${API}/inventory/stock-count-sheets/${sheetId}`, { method: "PUT", headers: { "Content-Type": "application/json" },
+    const r = await authFetch(`${API}/inventory/stock-count-sheets/${sheetId}`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ countedQty: parseFloat(entry.qty), countedBy: "admin", remarks: entry.remarks || undefined }) });
     const d = await r.json();
     if (d.success) loadDetail(selectedId!);
@@ -6308,14 +6309,14 @@ function StockCountTab() {
       sheetId: parseInt(id), countedQty: parseFloat(v.qty), countedBy: "admin", remarks: v.remarks || undefined
     }));
     if (entries.length === 0) return;
-    const r = await fetch(`${API}/inventory/stock-count-sheets/batch`, { method: "PUT", headers: { "Content-Type": "application/json" },
+    const r = await authFetch(`${API}/inventory/stock-count-sheets/batch`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ entries }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error saving batch"); return; }
     setCountEntries({}); loadDetail(selectedId!);
   };
 
   const submitCount = async (id: number) => {
-    const r = await fetch(`${API}/inventory/stock-counts/${id}/submit`, { method: "PUT", headers: { "Content-Type": "application/json" },
+    const r = await authFetch(`${API}/inventory/stock-counts/${id}/submit`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ submittedBy: "admin" }) });
     const d = await r.json();
     if (!d.success) { alert(d.error || "Error submitting"); return; }
@@ -6324,7 +6325,7 @@ function StockCountTab() {
 
   const approveCount = async (id: number, action: string) => {
     const remarks = action === "reject" ? prompt("Rejection reason:") || "" : "";
-    const r = await fetch(`${API}/inventory/stock-counts/${id}/approve`, { method: "PUT", headers: { "Content-Type": "application/json" },
+    const r = await authFetch(`${API}/inventory/stock-counts/${id}/approve`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approvedBy: "admin", action, remarks }) });
     const d = await r.json();
     if (d.success) {
@@ -6475,7 +6476,7 @@ function StockCountTab() {
     });
 
     const barcodeScan = async (code: string) => {
-      const r = await fetch(`${API}/inventory/stock-counts/barcode-lookup/${code}?scheduleId=${selectedId}`);
+      const r = await authFetch(`${API}/inventory/stock-counts/barcode-lookup/${code}?scheduleId=${selectedId}`);
       const d = await r.json();
       if (d.length > 0) {
         const el = document.getElementById(`count-input-${d[0].id}`);
@@ -6702,7 +6703,7 @@ function ProcurementTab() {
   const createContract = async () => {
     if (!rcForm.vendorId || !rcForm.validFrom || !rcForm.validTo || rcItems.length === 0) { alert("Fill all required fields and add items"); return; }
     try {
-      const r = await fetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...rcForm, vendorId: parseInt(rcForm.vendorId), items: rcItems }) });
+      const r = await authFetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...rcForm, vendorId: parseInt(rcForm.vendorId), items: rcItems }) });
       const d = await r.json();
       if (d.success) { alert(`Contract ${d.contractNumber} created`); qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] }); setView("contracts"); setRcForm({ vendorId: "", title: "", validFrom: "", validTo: "", termsConditions: "" }); setRcItems([]); }
       else alert(d.error);
@@ -6710,20 +6711,20 @@ function ProcurementTab() {
   };
 
   const activateContract = async (cn: string) => {
-    await fetch(`${API}/inventory/rate-contracts/${cn}/activate`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: "admin" }) });
+    await authFetch(`${API}/inventory/rate-contracts/${cn}/activate`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: "admin" }) });
     qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] });
   };
 
   const terminateContract = async (cn: string) => {
     if (!confirm("Terminate this contract?")) return;
-    await fetch(`${API}/inventory/rate-contracts/${cn}/terminate`, { method: "PUT" });
+    await authFetch(`${API}/inventory/rate-contracts/${cn}/terminate`, { method: "PUT" });
     qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] });
   };
 
   const createRfq = async () => {
     if (!rfqForm.title || rfqItems.length === 0 || rfqVendors.length === 0) { alert("Complete all steps"); return; }
     try {
-      const r = await fetch(`${API}/inventory/quotations`, { method: "POST", headers: { "Content-Type": "application/json" },
+      const r = await authFetch(`${API}/inventory/quotations`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...rfqForm, items: rfqItems, invitedVendors: rfqVendors, createdBy: "admin" }) });
       const d = await r.json();
       if (d.success) { alert(`RFQ ${d.rfqNumber} created`); qc.invalidateQueries({ queryKey: ["inv-quotations"] }); setView("rfq-list"); setRfqStep(1); setRfqForm({ title: "", submissionDeadline: "", remarks: "" }); setRfqItems([]); setRfqVendors([]); }
@@ -6733,7 +6734,7 @@ function ProcurementTab() {
 
   const loadRfqDetail = async (id: number) => {
     try {
-      const r = await fetch(`${API}/inventory/quotations/${id}`);
+      const r = await authFetch(`${API}/inventory/quotations/${id}`);
       if (!r.ok) { alert("Failed to load RFQ details"); return; }
       const d = await r.json();
       setRfqDetail(d); setSelectedRfq(d); setView("rfq-detail");
@@ -6741,28 +6742,28 @@ function ProcurementTab() {
   };
 
   const sendRfq = async (id: number) => {
-    await fetch(`${API}/inventory/quotations/${id}/send`, { method: "PUT" });
+    await authFetch(`${API}/inventory/quotations/${id}/send`, { method: "PUT" });
     loadRfqDetail(id); qc.invalidateQueries({ queryKey: ["inv-quotations"] });
   };
 
   const closeRfq = async (id: number) => {
-    await fetch(`${API}/inventory/quotations/${id}/close`, { method: "PUT" });
+    await authFetch(`${API}/inventory/quotations/${id}/close`, { method: "PUT" });
     loadRfqDetail(id); qc.invalidateQueries({ queryKey: ["inv-quotations"] });
   };
 
   const submitResponse = async (respId: number) => {
-    await fetch(`${API}/inventory/quotation-responses/${respId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: responseItems }) });
+    await authFetch(`${API}/inventory/quotation-responses/${respId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: responseItems }) });
     setResponseEditing(null); if (rfqDetail) loadRfqDetail(rfqDetail.id);
   };
 
   const generateCs = async (id: number) => {
-    const r = await fetch(`${API}/inventory/quotations/${id}/generate-cs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ generatedBy: "admin" }) });
+    const r = await authFetch(`${API}/inventory/quotations/${id}/generate-cs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ generatedBy: "admin" }) });
     const d = await r.json();
     if (d.success) loadRfqDetail(id); else alert(d.error || "Error generating CS");
   };
 
   const awardRfq = async (id: number, vendorId: number, convertTo: string) => {
-    const r = await fetch(`${API}/inventory/quotations/${id}/award`, { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await authFetch(`${API}/inventory/quotations/${id}/award`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ vendorId, approvedBy: "admin", convertTo, validFrom: new Date().toISOString().split("T")[0], validTo: new Date(Date.now() + 365 * 86400000).toISOString().split("T")[0] }) });
     const d = await r.json();
     if (d.success) { alert(`Awarded! Converted to ${d.convertedTo}: ${d.contractNumber || d.poNumber}`); loadRfqDetail(id); qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] }); qc.invalidateQueries({ queryKey: ["inv-quotations"] }); }
@@ -7298,12 +7299,12 @@ function ConsignmentTab() {
   const { data: stockBalance, refetch: refetchBalance } = useFetch<any[]>(["consignment-balance"], "/inventory/consignment/stock-balance");
 
   const loadDetail = async (id: number) => {
-    const r = await fetch(`${API}/inventory/consignment/agreements/${id}`);
+    const r = await authFetch(`${API}/inventory/consignment/agreements/${id}`);
     if (r.ok) { const d = await r.json(); setDetail(d); setSelectedId(id); setView("detail"); setDetailTab("items"); }
   };
 
   const createAgreement = async () => {
-    const r = await fetch(`${API}/inventory/consignment/agreements`, {
+    const r = await authFetch(`${API}/inventory/consignment/agreements`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         vendorId: parseInt(agrForm.vendorId),
@@ -7323,7 +7324,7 @@ function ConsignmentTab() {
 
   const addItemToAgreement = async () => {
     if (!selectedId || !itemForm.itemId) return;
-    const r = await fetch(`${API}/inventory/consignment/items`, {
+    const r = await authFetch(`${API}/inventory/consignment/items`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         agreementId: selectedId,
@@ -7337,7 +7338,7 @@ function ConsignmentTab() {
 
   const removeItem = async (ciId: number) => {
     if (!confirm("Remove this item from the agreement?")) return;
-    const r = await fetch(`${API}/inventory/consignment/items/${ciId}`, { method: "DELETE" });
+    const r = await authFetch(`${API}/inventory/consignment/items/${ciId}`, { method: "DELETE" });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "Error"); return; }
     if (selectedId) loadDetail(selectedId);
   };
@@ -7355,7 +7356,7 @@ function ConsignmentTab() {
     if (!selectedId) return;
     const validItems = receiptItems.filter(i => parseInt(i.qty) > 0);
     if (validItems.length === 0) { alert("Enter quantities for at least one item"); return; }
-    const r = await fetch(`${API}/inventory/consignment/receipts`, {
+    const r = await authFetch(`${API}/inventory/consignment/receipts`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         agreementId: selectedId,
@@ -7385,7 +7386,7 @@ function ConsignmentTab() {
     for (const item of validItems) {
       if (parseInt(item.qty) > item.available) { alert(`Cannot consume more than available (${item.available}) for ${item.itemName}`); return; }
     }
-    const r = await fetch(`${API}/inventory/consignment/consumption`, {
+    const r = await authFetch(`${API}/inventory/consignment/consumption`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         agreementId: selectedId,
@@ -7403,7 +7404,7 @@ function ConsignmentTab() {
 
   const generateInvoice = async () => {
     if (!selectedId || !invoiceForm.periodFrom || !invoiceForm.periodTo) { alert("Select period"); return; }
-    const r = await fetch(`${API}/inventory/consignment/invoices/generate`, {
+    const r = await authFetch(`${API}/inventory/consignment/invoices/generate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ agreementId: selectedId, periodFrom: invoiceForm.periodFrom, periodTo: invoiceForm.periodTo }),
     });
@@ -7415,7 +7416,7 @@ function ConsignmentTab() {
   };
 
   const updateInvoiceStatus = async (invId: number, status: string) => {
-    const r = await fetch(`${API}/inventory/consignment/invoices/${invId}`, {
+    const r = await authFetch(`${API}/inventory/consignment/invoices/${invId}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
@@ -7426,7 +7427,7 @@ function ConsignmentTab() {
 
   const closeAgreement = async (id: number) => {
     if (!confirm("Close this agreement? No more receipts or consumption will be allowed.")) return;
-    const r = await fetch(`${API}/inventory/consignment/agreements/${id}`, {
+    const r = await authFetch(`${API}/inventory/consignment/agreements/${id}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "closed" }),
     });
@@ -8021,7 +8022,7 @@ function DrugRegisterTab() {
   const { data: varianceAlerts, refetch: refetchAlerts } = useAuthFetch<any[]>(["variance-alerts"], "/inventory/narcotic-variance-alerts?status=open");
 
   const createLicense = async () => {
-    const r = await fetch(`${API}/inventory/drug-licenses`, {
+    const r = await authFetch(`${API}/inventory/drug-licenses`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(licenseForm),
     });
@@ -8033,7 +8034,7 @@ function DrugRegisterTab() {
 
   const addClassification = async () => {
     if (!classForm.itemId) return;
-    const r = await fetch(`${API}/inventory/schedule-classifications`, {
+    const r = await authFetch(`${API}/inventory/schedule-classifications`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ itemId: parseInt(classForm.itemId), scheduleType: classForm.scheduleType }),
     });
@@ -8044,12 +8045,12 @@ function DrugRegisterTab() {
 
   const removeClassification = async (itemId: number) => {
     if (!confirm("Remove schedule classification for this item?")) return;
-    await fetch(`${API}/inventory/schedule-classifications/${itemId}`, { method: "DELETE" });
+    await authFetch(`${API}/inventory/schedule-classifications/${itemId}`, { method: "DELETE" });
     refetchClass(); qc.invalidateQueries({ queryKey: ["drug-stats"] });
   };
 
   const createEntry = async () => {
-    const r = await fetch(`${API}/inventory/controlled-register`, {
+    const r = await authFetch(`${API}/inventory/controlled-register`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...entryForm,
@@ -8068,13 +8069,13 @@ function DrugRegisterTab() {
   const fetchCdsco = async () => {
     if (!cdscoItemId) { alert("Select an item"); return; }
     const params = `itemId=${cdscoItemId}${cdscoFrom ? `&dateFrom=${cdscoFrom}` : ""}${cdscoTo ? `&dateTo=${cdscoTo}` : ""}`;
-    const r = await fetch(`${API}/inventory/controlled-register/cdsco-report?${params}`);
+    const r = await authFetch(`${API}/inventory/controlled-register/cdsco-report?${params}`);
     if (!r.ok) { alert("Error"); return; }
     setCdscoData(await r.json());
   };
 
   const createNarcEntry = async () => {
-    const r = await fetch(`${API}/inventory/narcotic-register`, {
+    const r = await authFetch(`${API}/inventory/narcotic-register`, {
       method: "POST", headers: narcAuthHeaders(),
       body: JSON.stringify({
         ...narcEntryForm,
@@ -8092,7 +8093,7 @@ function DrugRegisterTab() {
   };
 
   const createDestructionEntry = async () => {
-    const r = await fetch(`${API}/inventory/narcotic-register`, {
+    const r = await authFetch(`${API}/inventory/narcotic-register`, {
       method: "POST", headers: narcAuthHeaders(),
       body: JSON.stringify({
         itemId: parseInt(narcDestructionForm.itemId),
@@ -8116,7 +8117,7 @@ function DrugRegisterTab() {
 
   const submitCorrection = async () => {
     if (!correctionForm.refId) { alert("Select an entry to correct"); return; }
-    const r = await fetch(`${API}/inventory/narcotic-register/${correctionForm.refId}/correction`, {
+    const r = await authFetch(`${API}/inventory/narcotic-register/${correctionForm.refId}/correction`, {
       method: "POST", headers: narcAuthHeaders(),
       body: JSON.stringify({
         correctionReason: correctionForm.correctionReason,
@@ -8134,7 +8135,7 @@ function DrugRegisterTab() {
   };
 
   const submitReconciliation = async () => {
-    const r = await fetch(`${API}/inventory/narcotic-reconciliation`, {
+    const r = await authFetch(`${API}/inventory/narcotic-reconciliation`, {
       method: "POST", headers: narcAuthHeaders(),
       body: JSON.stringify({
         itemId: parseInt(reconForm.itemId),
@@ -8162,7 +8163,7 @@ function DrugRegisterTab() {
   const acknowledgeAlert = async (id: number) => {
     const resolution = prompt("Enter resolution notes:");
     if (resolution === null) return;
-    const r = await fetch(`${API}/inventory/narcotic-variance-alerts/${id}/acknowledge`, {
+    const r = await authFetch(`${API}/inventory/narcotic-variance-alerts/${id}/acknowledge`, {
       method: "PUT", headers: narcAuthHeaders(),
       body: JSON.stringify({ resolution }),
     });
@@ -8172,7 +8173,7 @@ function DrugRegisterTab() {
   const printForm6 = async () => {
     if (!form6ItemId) { alert("Select an item"); return; }
     const params = `itemId=${form6ItemId}${form6From ? `&dateFrom=${form6From}` : ""}${form6To ? `&dateTo=${form6To}` : ""}&format=pdf`;
-    const r = await fetch(`${API}/inventory/narcotic-register/form6?${params}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } });
+    const r = await authFetch(`${API}/inventory/narcotic-register/form6?${params}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } });
     if (!r.ok) { alert("Error generating PDF"); return; }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
@@ -8184,7 +8185,7 @@ function DrugRegisterTab() {
   };
 
   const printForm1 = async () => {
-    const r = await fetch(`${API}/inventory/narcotic-register/form1?year=${form1Year}&format=pdf`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } });
+    const r = await authFetch(`${API}/inventory/narcotic-register/form1?year=${form1Year}&format=pdf`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } });
     if (!r.ok) { alert("Error generating PDF"); return; }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
@@ -9379,17 +9380,17 @@ function RecallTab() {
   const { data: items } = useFetch<any[]>(["inv-items-list"], "/inventory/items");
   const { data: recallDetail } = useQuery<any>({
     queryKey: ["recall-detail", selectedRecallId],
-    queryFn: () => fetch(`${API}/inventory/recalls/${selectedRecallId}`).then(r => r.json()),
+    queryFn: () => authFetch(`${API}/inventory/recalls/${selectedRecallId}`).then(r => r.json()),
     enabled: !!selectedRecallId,
   });
   const { data: patientImpact } = useQuery<any>({
     queryKey: ["recall-patient-impact", selectedRecallId],
-    queryFn: () => fetch(`${API}/inventory/recalls/${selectedRecallId}/patient-impact`).then(r => r.json()),
+    queryFn: () => authFetch(`${API}/inventory/recalls/${selectedRecallId}/patient-impact`).then(r => r.json()),
     enabled: !!selectedRecallId && view === "patientImpact",
   });
   const { data: historyData } = useQuery<any[]>({
     queryKey: ["recall-history", historyFrom, historyTo],
-    queryFn: () => fetch(`${API}/inventory/recalls/report/history?from=${historyFrom}&to=${historyTo}`).then(r => r.json()),
+    queryFn: () => authFetch(`${API}/inventory/recalls/report/history?from=${historyFrom}&to=${historyTo}`).then(r => r.json()),
     enabled: view === "history",
   });
 
@@ -9401,7 +9402,7 @@ function RecallTab() {
 
   const createRecall = async () => {
     if (!createForm.itemId || !createForm.batchNo || !createForm.reason) return;
-    const r = await fetch(`${API}/inventory/recalls`, {
+    const r = await authFetch(`${API}/inventory/recalls`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ itemId: parseInt(createForm.itemId), batchNo: createForm.batchNo, recallSource: createForm.recallSource, reason: createForm.reason, severity: createForm.severity, actionRequired: createForm.actionRequired }),
     });
@@ -9416,7 +9417,7 @@ function RecallTab() {
 
   const submitBranchAction = async () => {
     if (!actionDialog || !selectedRecallId) return;
-    const r = await fetch(`${API}/inventory/recalls/${selectedRecallId}/branch-action`, {
+    const r = await authFetch(`${API}/inventory/recalls/${selectedRecallId}/branch-action`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ branchId: actionDialog.branch_id, qtyQuarantined: parseFloat(actionDialog.qty_quarantined || "0"), qtyReturned: parseFloat(actionDialog.qty_returned || "0"), qtyDestroyed: parseFloat(actionDialog.qty_destroyed || "0"), notes: actionDialog.notes || "" }),
     });
@@ -9424,7 +9425,7 @@ function RecallTab() {
   };
 
   const verifyBranch = async (branchId: number) => {
-    const r = await fetch(`${API}/inventory/recalls/${selectedRecallId}/verify-branch`, {
+    const r = await authFetch(`${API}/inventory/recalls/${selectedRecallId}/verify-branch`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ branchId }),
     });
@@ -9432,7 +9433,7 @@ function RecallTab() {
   };
 
   const resolveRecall = async () => {
-    const r = await fetch(`${API}/inventory/recalls/${selectedRecallId}/resolve`, { method: "PUT", headers: { "Content-Type": "application/json" } });
+    const r = await authFetch(`${API}/inventory/recalls/${selectedRecallId}/resolve`, { method: "PUT", headers: { "Content-Type": "application/json" } });
     if (r.ok) { qc.invalidateQueries({ queryKey: ["recalls"] }); qc.invalidateQueries({ queryKey: ["recall-stats"] }); qc.invalidateQueries({ queryKey: ["recall-detail"] }); }
   };
 
@@ -9991,7 +9992,7 @@ function ColdChainTab() {
   };
 
   const createZone = async () => {
-    const r = await fetch(`${API}/inventory/cold-chain/zones`, {
+    const r = await authFetch(`${API}/inventory/cold-chain/zones`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...zoneForm,
@@ -10008,7 +10009,7 @@ function ColdChainTab() {
 
   const submitTempLog = async () => {
     if (!entryForm.zoneId || !entryForm.temperatureCelsius) return;
-    const r = await fetch(`${API}/inventory/cold-chain/temperature-logs`, {
+    const r = await authFetch(`${API}/inventory/cold-chain/temperature-logs`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         zoneId: parseInt(entryForm.zoneId),
@@ -10030,7 +10031,7 @@ function ColdChainTab() {
 
   const addMapping = async () => {
     if (!mappingForm.itemId) return;
-    const r = await fetch(`${API}/inventory/cold-chain/item-mappings`, {
+    const r = await authFetch(`${API}/inventory/cold-chain/item-mappings`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ itemId: parseInt(mappingForm.itemId), requiredZoneType: mappingForm.requiredZoneType, specialInstructions: mappingForm.specialInstructions || undefined }),
     });
@@ -10041,13 +10042,13 @@ function ColdChainTab() {
 
   const removeMapping = async (itemId: number) => {
     if (!confirm("Remove storage zone mapping for this item?")) return;
-    await fetch(`${API}/inventory/cold-chain/item-mappings/${itemId}`, { method: "DELETE" });
+    await authFetch(`${API}/inventory/cold-chain/item-mappings/${itemId}`, { method: "DELETE" });
     refetchMappings(); qc.invalidateQueries({ queryKey: ["cc-stats"] });
   };
 
   const resolveAlert = async () => {
     if (!resolveId || !resolveAction) return;
-    const r = await fetch(`${API}/inventory/cold-chain/alerts/${resolveId}/resolve`, {
+    const r = await authFetch(`${API}/inventory/cold-chain/alerts/${resolveId}/resolve`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ actionTaken: resolveAction }),
     });
@@ -10058,14 +10059,14 @@ function ColdChainTab() {
 
   const fetchCompliance = async () => {
     if (!complianceZoneId) { alert("Select a zone"); return; }
-    const r = await fetch(`${API}/inventory/cold-chain/compliance-log?zoneId=${complianceZoneId}&date=${complianceDate}`);
+    const r = await authFetch(`${API}/inventory/cold-chain/compliance-log?zoneId=${complianceZoneId}&date=${complianceDate}`);
     if (!r.ok) { alert("Error"); return; }
     setComplianceData(await r.json());
   };
 
   const fetchBreachImpact = async (zoneId: number) => {
     setImpactZoneId(zoneId);
-    const r = await fetch(`${API}/inventory/cold-chain/breach-impact/${zoneId}`);
+    const r = await authFetch(`${API}/inventory/cold-chain/breach-impact/${zoneId}`);
     if (!r.ok) { alert("Error"); return; }
     setImpactData(await r.json());
   };
@@ -10715,7 +10716,7 @@ function ReportsTab() {
     try {
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([k, v]) => { if (v && v !== "all") params.set(k, v); });
-      const resp = await fetch(`${API}/${gstApiPath(rpt)}?${params}`);
+      const resp = await authFetch(`${API}/${gstApiPath(rpt)}?${params}`);
       if (!resp.ok) throw new Error("Failed");
       setReportData(await resp.json());
       setReportError(null);
@@ -11604,19 +11605,19 @@ function NotificationPanel() {
   const { data: notifications = [] } = useFetch<any[]>(["inv-notifications"], "/inventory/notifications?limit=30");
 
   const markRead = async (id: number) => {
-    await fetch(`${API}/inventory/notifications/${id}/read`, { method: "PATCH" });
+    await authFetch(`${API}/inventory/notifications/${id}/read`, { method: "PATCH" });
     qc.invalidateQueries({ queryKey: ["inv-notifications"] });
     qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
   };
 
   const markAllRead = async () => {
-    await fetch(`${API}/inventory/notifications/mark-all-read`, { method: "PATCH" });
+    await authFetch(`${API}/inventory/notifications/mark-all-read`, { method: "PATCH" });
     qc.invalidateQueries({ queryKey: ["inv-notifications"] });
     qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
   };
 
   const generateAlerts = async () => {
-    await fetch(`${API}/inventory/expiry-tracking/generate-alerts`, { method: "POST" });
+    await authFetch(`${API}/inventory/expiry-tracking/generate-alerts`, { method: "POST" });
     qc.invalidateQueries({ queryKey: ["inv-notifications"] });
     qc.invalidateQueries({ queryKey: ["inv-notif-count"] });
   };

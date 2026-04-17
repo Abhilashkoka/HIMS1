@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -17,8 +18,8 @@ export default function EmergencyTab() {
   async function loadAll() {
     try {
       const [pR, aR] = await Promise.all([
-        fetch(`${API}/api/roster/emergency/plans`, { headers: headers() }),
-        fetch(`${API}/api/roster/emergency/activations`, { headers: headers() })
+        authFetch(`${API}/api/roster/emergency/plans`, { headers: headers() }),
+        authFetch(`${API}/api/roster/emergency/activations`, { headers: headers() })
       ]);
       setPlans(await pR.json());
       setActivations(await aR.json());
@@ -28,7 +29,7 @@ export default function EmergencyTab() {
   async function submit() {
     try {
       const url = formType === "plan" ? "/api/roster/emergency/plans" : "/api/roster/emergency/activate";
-      await fetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
+      await authFetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
       setShowForm(false);
       setForm({});
       loadAll();
@@ -38,14 +39,14 @@ export default function EmergencyTab() {
   async function deactivate(id: number) {
     const notes = prompt("Debrief notes:");
     if (notes === null) return;
-    await fetch(`${API}/api/roster/emergency/activations/${id}/deactivate`, {
+    await authFetch(`${API}/api/roster/emergency/activations/${id}/deactivate`, {
       method: "PUT", headers: headers(), body: JSON.stringify({ debrief_notes: notes })
     });
     loadAll();
   }
 
   async function respond(id: number) {
-    await fetch(`${API}/api/roster/emergency/activations/${id}/respond`, {
+    await authFetch(`${API}/api/roster/emergency/activations/${id}/respond`, {
       method: "PUT", headers: headers()
     });
     loadAll();

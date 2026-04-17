@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -18,17 +19,17 @@ const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
 
 async function mFetch(url: string) {
-  const res = await fetch(`${API}${url}`, { headers: headers() });
+  const res = await authFetch(`${API}${url}`, { headers: headers() });
   if (!res.ok) throw new Error("Failed");
   return res.json();
 }
 async function mPost(url: string, data: any) {
-  const res = await fetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) });
+  const res = await authFetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
   return res.json();
 }
 async function mPut(url: string, data: any) {
-  const res = await fetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(data) });
+  const res = await authFetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(data) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
   return res.json();
 }

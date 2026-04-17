@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -44,7 +45,7 @@ export default function OPDDashboard() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/dashboard`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/dashboard`, { headers: headers() });
       if (r.ok) setData(await r.json());
     } catch {}
     finally { setLoading(false); }

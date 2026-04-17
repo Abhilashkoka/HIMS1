@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { format } from "date-fns";
 import {
@@ -28,7 +29,7 @@ const API = "/api";
 function getToken() { return localStorage.getItem("hims_access_token") || ""; }
 function otHeaders() { return { Authorization: `Bearer ${getToken()}`, "Content-Type": "application/json" }; }
 async function otApiFetch(url: string, opts?: RequestInit) {
-  const r = await fetch(`${API}${url}`, { ...opts, headers: { ...otHeaders(), ...(opts?.headers || {}) } });
+  const r = await authFetch(`${API}${url}`, { ...opts, headers: { ...otHeaders(), ...(opts?.headers || {}) } });
   if (r.status === 401) { localStorage.removeItem("hims_access_token"); localStorage.removeItem("hims_refresh_token"); localStorage.removeItem("hims_user"); window.location.href = "/"; throw new Error("Session expired"); }
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Request failed"); }
   return r.json();

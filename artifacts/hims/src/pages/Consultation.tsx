@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { useRoute, useLocation } from "wouter";
 import {
@@ -208,7 +209,7 @@ export default function Consultation() {
     if (!queueId || !entry) return;
     setTransferring(true);
     try {
-      const res = await fetch(`/api/opd/queue/${queueId}/transfer-to-ipd`, {
+      const res = await authFetch(`/api/opd/queue/${queueId}/transfer-to-ipd`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

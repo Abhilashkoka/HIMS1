@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -36,7 +37,7 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/discharge-summary`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/discharge-summary`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         if (data) {
@@ -59,7 +60,7 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
   const saveSummary = async () => {
     setSaving(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/discharge-summary`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/discharge-summary`, {
         method: "POST", headers: headers(),
         body: JSON.stringify(form),
       });
@@ -79,7 +80,7 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
     setCompleting(true);
     setShowForceConfirm(false);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/complete`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/complete`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ force }),
       });

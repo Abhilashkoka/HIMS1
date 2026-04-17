@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import OPDVisits from "./OPDVisits";
 import OPDDashboard from "./OPDDashboard";
@@ -26,14 +27,14 @@ export default function OPDModule() {
 
   const loadPatients = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/patients/search?q=${encodeURIComponent(searchQuery)}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/patients/search?q=${encodeURIComponent(searchQuery)}`, { headers: headers() });
       if (r.ok) setPatients(await r.json());
     } catch {}
   }, [searchQuery]);
 
   const loadDuplicates = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/patients/duplicates/pending`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/patients/duplicates/pending`, { headers: headers() });
       if (r.ok) setDuplicates(await r.json());
     } catch {}
   }, []);
@@ -180,7 +181,7 @@ function PatientDirectory({ patients, searchQuery, onSearchChange, onSearch, loa
 function DuplicateReview({ duplicates, onResolve }: { duplicates: any[]; onResolve: () => void }) {
   async function resolve(id: number, status: string) {
     try {
-      await fetch(`${API}/api/opd/patients/duplicates/${id}/resolve`, {
+      await authFetch(`${API}/api/opd/patients/duplicates/${id}/resolve`, {
         method: "PUT",
         headers: headers(),
         body: JSON.stringify({ status })

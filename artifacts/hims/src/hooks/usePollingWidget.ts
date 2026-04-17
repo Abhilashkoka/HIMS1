@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { POLLING_INTERVALS } from "@/config/realtimeTierMap";
 import { useAuth } from "@/contexts/AuthContext";
@@ -32,7 +33,7 @@ const usePollingWidget = (widgetKey: string | null, filters: Record<string, any>
     if (!widgetKey || !accessToken || document.hidden) return;
 
     try {
-      const res = await fetch(`${API}/api/dashboards/data/widget`, {
+      const res = await authFetch(`${API}/api/dashboards/data/widget`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

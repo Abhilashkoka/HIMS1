@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +24,7 @@ const API = import.meta.env.VITE_API_URL || "/api";
 function useMobileFetch<T>(key: string[], url: string, enabled = true) {
   return useQuery<T>({
     queryKey: key,
-    queryFn: () => fetch(`${API}${url}`).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    queryFn: () => authFetch(`${API}${url}`).then((r) => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     enabled,
     staleTime: 5 * 60 * 1000,
   });
@@ -275,7 +276,7 @@ function QuickGrnScan() {
       setScannedCode("");
     } else {
       try {
-        const res = await fetch(`${API}/inventory/grn/quick-scan`, {
+        const res = await authFetch(`${API}/inventory/grn/quick-scan`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` },
           body: JSON.stringify(payload),
@@ -377,7 +378,7 @@ function StockIssue() {
 
   const fetchBatch = async (itemId: number) => {
     try {
-      const res = await fetch(`${API}/inventory/stock?itemId=${itemId}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` } });
+      const res = await authFetch(`${API}/inventory/stock?itemId=${itemId}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` } });
       if (res.ok) {
         const data = await res.json();
         const batches = Array.isArray(data) ? data : data.balances || [];
@@ -412,7 +413,7 @@ function StockIssue() {
       setSuccess("Saved offline");
     } else {
       try {
-        const res = await fetch(`${API}/inventory/issues`, {
+        const res = await authFetch(`${API}/inventory/issues`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` },
           body: JSON.stringify({ data: payload }),
@@ -601,7 +602,7 @@ function TemperatureLogEntry() {
       setSuccess("Saved offline");
     } else {
       try {
-        const res = await fetch(`${API}/inventory/cold-chain/temperature-logs`, {
+        const res = await authFetch(`${API}/inventory/cold-chain/temperature-logs`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` },
           body: JSON.stringify(payload),
@@ -688,7 +689,7 @@ function MyApprovals() {
       po: { status: action === "approve" ? "approved" : "rejected", remarks: `${action === "approve" ? "Approved" : "Rejected"} via mobile` },
     };
     try {
-      const res = await fetch(`${API}${urlMap[type]}`, {
+      const res = await authFetch(`${API}${urlMap[type]}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` },
         body: JSON.stringify(bodyMap[type]),
@@ -752,7 +753,7 @@ function StockLookup() {
   const { data: items } = useMobileFetch<any[]>(["m-items"], "/inventory/items");
   const { data: stockData } = useQuery<any>({
     queryKey: ["m-stock-lookup", selectedItemId],
-    queryFn: () => fetch(`${API}/inventory/stock?itemId=${selectedItemId}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` } }).then((r) => r.json()),
+    queryFn: () => authFetch(`${API}/inventory/stock?itemId=${selectedItemId}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token")}` } }).then((r) => r.json()),
     enabled: !!selectedItemId,
   });
   const { data: recallData } = useQuery<any>({

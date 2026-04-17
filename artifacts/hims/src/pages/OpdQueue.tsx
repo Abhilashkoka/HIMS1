@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import { useLocation } from "wouter";
 import {
@@ -89,7 +90,7 @@ export default function OpdQueue() {
     queryKey: ["opd-appt-payment-status"],
     queryFn: async () => {
       try {
-        const res = await fetch("/api/appointments", { headers: getAuthHeaders() });
+        const res = await authFetch("/api/appointments", { headers: getAuthHeaders() });
         if (!res.ok) return {};
         const rows = await res.json();
         const map: Record<number, string> = {};
@@ -98,7 +99,7 @@ export default function OpdQueue() {
             map[r.id] = r.paymentStatus;
           }
         }
-        const pendingRes = await fetch("/api/billing/appointment/pending", { headers: getAuthHeaders() });
+        const pendingRes = await authFetch("/api/billing/appointment/pending", { headers: getAuthHeaders() });
         if (pendingRes.ok) {
           const pending = await pendingRes.json();
           for (const p of pending) {

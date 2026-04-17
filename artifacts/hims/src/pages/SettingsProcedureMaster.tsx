@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -59,7 +60,7 @@ export default function SettingsProcedureMaster() {
 
   const loadDepartments = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/admin/procedure-master/departments`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/procedure-master/departments`, { headers: headers() });
       if (r.ok) setDepartments(await r.json());
     } catch {}
   }, []);
@@ -72,7 +73,7 @@ export default function SettingsProcedureMaster() {
       if (catFilter) params.set("category", catFilter);
       if (search) params.set("search", search);
       if (activeFilter) params.set("is_active", activeFilter);
-      const r = await fetch(`${API}/api/admin/procedure-master?${params}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/procedure-master?${params}`, { headers: headers() });
       if (r.ok) {
         const d = await r.json();
         setProcedures(d.data);
@@ -131,7 +132,7 @@ export default function SettingsProcedureMaster() {
       };
       const url = editingId ? `${API}/api/admin/procedure-master/${editingId}` : `${API}/api/admin/procedure-master`;
       const method = editingId ? "PATCH" : "POST";
-      const r = await fetch(url, { method, headers: headers(), body: JSON.stringify(body) });
+      const r = await authFetch(url, { method, headers: headers(), body: JSON.stringify(body) });
       if (r.ok) {
         showMsg("success", editingId ? "Procedure updated" : "Procedure created");
         setShowModal(false);
@@ -148,7 +149,7 @@ export default function SettingsProcedureMaster() {
 
   const toggleActive = async (p: Procedure) => {
     try {
-      await fetch(`${API}/api/admin/procedure-master/${p.id}`, {
+      await authFetch(`${API}/api/admin/procedure-master/${p.id}`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ is_active: !p.is_active }),
       });
@@ -159,7 +160,7 @@ export default function SettingsProcedureMaster() {
   const bulkToggle = async (active: boolean) => {
     if (!selectedIds.size) return;
     try {
-      await fetch(`${API}/api/admin/procedure-master/bulk-toggle`, {
+      await authFetch(`${API}/api/admin/procedure-master/bulk-toggle`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ ids: Array.from(selectedIds), is_active: active }),
       });

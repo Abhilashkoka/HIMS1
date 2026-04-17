@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -20,11 +21,11 @@ export default function FatigueTab() {
   async function loadAll() {
     try {
       const [dR, sR, iR, svR, bR] = await Promise.all([
-        fetch(`${API}/api/roster/fatigue/dashboard`, { headers: headers() }),
-        fetch(`${API}/api/roster/fatigue/scores`, { headers: headers() }),
-        fetch(`${API}/api/roster/fatigue/intensity`, { headers: headers() }),
-        fetch(`${API}/api/roster/wellbeing/surveys`, { headers: headers() }),
-        fetch(`${API}/api/roster/burnout/register`, { headers: headers() })
+        authFetch(`${API}/api/roster/fatigue/dashboard`, { headers: headers() }),
+        authFetch(`${API}/api/roster/fatigue/scores`, { headers: headers() }),
+        authFetch(`${API}/api/roster/fatigue/intensity`, { headers: headers() }),
+        authFetch(`${API}/api/roster/wellbeing/surveys`, { headers: headers() }),
+        authFetch(`${API}/api/roster/burnout/register`, { headers: headers() })
       ]);
       setDashboard(await dR.json());
       setScores(await sR.json());
@@ -37,7 +38,7 @@ export default function FatigueTab() {
   async function calculateFatigue() {
     setCalculating(true);
     try {
-      await fetch(`${API}/api/roster/fatigue/calculate`, {
+      await authFetch(`${API}/api/roster/fatigue/calculate`, {
         method: "POST", headers: headers(), body: JSON.stringify({})
       });
       loadAll();
@@ -47,7 +48,7 @@ export default function FatigueTab() {
 
   async function evaluateBurnout() {
     try {
-      await fetch(`${API}/api/roster/burnout/evaluate`, {
+      await authFetch(`${API}/api/roster/burnout/evaluate`, {
         method: "POST", headers: headers(), body: JSON.stringify({})
       });
       loadAll();
@@ -56,7 +57,7 @@ export default function FatigueTab() {
 
   async function addIntensity() {
     try {
-      await fetch(`${API}/api/roster/fatigue/intensity`, {
+      await authFetch(`${API}/api/roster/fatigue/intensity`, {
         method: "POST", headers: headers(), body: JSON.stringify(form)
       });
       setShowForm(false);
@@ -66,7 +67,7 @@ export default function FatigueTab() {
   }
 
   async function updateBurnoutCase(id: number, updates: any) {
-    await fetch(`${API}/api/roster/burnout/register/${id}`, {
+    await authFetch(`${API}/api/roster/burnout/register/${id}`, {
       method: "PUT", headers: headers(), body: JSON.stringify(updates)
     });
     loadAll();

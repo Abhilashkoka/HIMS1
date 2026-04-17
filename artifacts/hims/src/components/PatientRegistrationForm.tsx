@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -105,7 +106,7 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
   async function searchReturning() {
     if (!searchPhone.trim()) return;
     try {
-      const r = await fetch(`${API}/api/opd/patients/search?phone=${encodeURIComponent(searchPhone)}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/patients/search?phone=${encodeURIComponent(searchPhone)}`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         if (data.length > 0) {
@@ -132,7 +133,7 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
   async function checkDuplicates() {
     if (!form.phone) return;
     try {
-      const r = await fetch(`${API}/api/opd/patients/check-duplicate`, {
+      const r = await authFetch(`${API}/api/opd/patients/check-duplicate`, {
         method: "POST",
         headers: headers(),
         body: JSON.stringify({
@@ -175,7 +176,7 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
     setFieldErrors({});
     setSaving(true);
     try {
-      const r = await fetch(`${API}/api/opd/patients/register`, {
+      const r = await authFetch(`${API}/api/opd/patients/register`, {
         method: "POST",
         headers: headers(),
         body: JSON.stringify({ ...form, force_register: true })

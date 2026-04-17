@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -30,7 +31,7 @@ export default function OPDPharmacy({ visitId, visitStatus, onUpdated }: Props) 
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/prescriptions`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/prescriptions`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         setItems(data);
@@ -44,7 +45,7 @@ export default function OPDPharmacy({ visitId, visitStatus, onUpdated }: Props) 
   const syncFromConsultation = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/prescriptions/sync`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/prescriptions/sync`, {
         method: "POST", headers: headers(),
       });
       if (r.ok) {
@@ -62,7 +63,7 @@ export default function OPDPharmacy({ visitId, visitStatus, onUpdated }: Props) 
 
   const dispenseItem = async (item: PrescriptionItem) => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/prescriptions/${item.id}/dispense`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/prescriptions/${item.id}/dispense`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ quantity_dispensed: item.quantity_prescribed }),
       });
@@ -78,7 +79,7 @@ export default function OPDPharmacy({ visitId, visitStatus, onUpdated }: Props) 
   const dispenseAll = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/prescriptions/dispense-all`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/prescriptions/dispense-all`, {
         method: "POST", headers: headers(),
       });
       if (r.ok) {

@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import {
   Brain,
@@ -47,7 +48,7 @@ export default function AiInsightsPanel({ onOpenSettings }: { onOpenSettings?: (
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/inventory/ai/status`, { headers: authHeaders() });
+      const res = await authFetch(`${API}/inventory/ai/status`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         setStatus(data);
@@ -66,7 +67,7 @@ export default function AiInsightsPanel({ onOpenSettings }: { onOpenSettings?: (
     setNlLoading(true);
     setNlResult(null);
     try {
-      const res = await fetch(`${API}/inventory/ai/nl-query`, {
+      const res = await authFetch(`${API}/inventory/ai/nl-query`, {
         method: "POST",
         headers: authHeaders(true),
         body: JSON.stringify({ question: nlQuery }),
@@ -98,7 +99,7 @@ export default function AiInsightsPanel({ onOpenSettings }: { onOpenSettings?: (
     setNarrativeLoading(true);
     setNarrativeResult(null);
     try {
-      const res = await fetch(`${API}/inventory/ai/daily-narrative`, {
+      const res = await authFetch(`${API}/inventory/ai/daily-narrative`, {
         method: "POST",
         headers: authHeaders(true),
         body: JSON.stringify({ date: new Date().toLocaleDateString("en-IN") }),

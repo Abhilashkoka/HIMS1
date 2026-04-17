@@ -4,6 +4,13 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Layout } from "@/components/layout/Layout";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { setAuthTokenGetter } from "@workspace/api-client-react";
+
+setAuthTokenGetter(() =>
+  typeof window !== "undefined"
+    ? window.localStorage.getItem("hims_access_token")
+    : null,
+);
 
 import Login from "@/pages/Login";
 import NotFound from "@/pages/not-found";

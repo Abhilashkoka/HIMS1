@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -26,7 +27,7 @@ export default function OPDGrievance() {
     setLoading(true);
     try {
       const qs = statusFilter ? `?status=${statusFilter}` : "";
-      const r = await fetch(`${API}/api/opd/grievances${qs}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/grievances${qs}`, { headers: headers() });
       if (r.ok) setGrievances(await r.json());
     } catch {}
     setLoading(false);
@@ -34,7 +35,7 @@ export default function OPDGrievance() {
 
   const loadDashboard = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/satisfaction/dashboard`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/satisfaction/dashboard`, { headers: headers() });
       if (r.ok) setDashboard(await r.json());
     } catch {}
   }, []);
@@ -44,7 +45,7 @@ export default function OPDGrievance() {
 
   const submitGrievance = async () => {
     try {
-      const r = await fetch(`${API}/api/opd/grievance/submit`, {
+      const r = await authFetch(`${API}/api/opd/grievance/submit`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           patient_id: parseInt(gForm.patient_id),
@@ -74,7 +75,7 @@ export default function OPDGrievance() {
       for (const k of ["score_waiting_time","score_doctor_communication","score_staff_behaviour","score_cleanliness","score_overall"]) {
         if ((sForm as any)[k]) body[k] = parseInt((sForm as any)[k]);
       }
-      const r = await fetch(`${API}/api/opd/satisfaction/submit`, {
+      const r = await authFetch(`${API}/api/opd/satisfaction/submit`, {
         method: "POST", headers: headers(), body: JSON.stringify(body)
       });
       if (r.ok) {
@@ -89,7 +90,7 @@ export default function OPDGrievance() {
   const resolveGrievance = async () => {
     if (!resolveId) return;
     try {
-      await fetch(`${API}/api/opd/grievance/${resolveId}/resolve`, {
+      await authFetch(`${API}/api/opd/grievance/${resolveId}/resolve`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ resolution_notes: resolveNotes, patient_satisfied: true })
       });
@@ -100,7 +101,7 @@ export default function OPDGrievance() {
 
   const acknowledgeGrievance = async (id: number) => {
     try {
-      await fetch(`${API}/api/opd/grievance/${id}/acknowledge`, { method: "PATCH", headers: headers() });
+      await authFetch(`${API}/api/opd/grievance/${id}/acknowledge`, { method: "PATCH", headers: headers() });
       loadGrievances();
     } catch {}
   };

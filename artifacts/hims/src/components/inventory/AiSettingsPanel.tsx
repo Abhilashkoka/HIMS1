@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import {
   Brain,
@@ -103,14 +104,14 @@ export default function AiSettingsPanel() {
 
   const fetchOrgSettings = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/inventory/ai/settings?scope=org&scopeId=1`, { headers: authHeaders() });
+      const res = await authFetch(`${API}/inventory/ai/settings?scope=org&scopeId=1`, { headers: authHeaders() });
       if (res.ok) setOrgSettings(await res.json());
     } catch {}
   }, []);
 
   const fetchBranches = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/inventory/ai/settings/all-branches`, { headers: authHeaders() });
+      const res = await authFetch(`${API}/inventory/ai/settings/all-branches`, { headers: authHeaders() });
       if (res.ok) setBranches(await res.json());
     } catch {}
   }, []);
@@ -122,7 +123,7 @@ export default function AiSettingsPanel() {
   const saveSettings = async (scope: "org" | "branch", scopeId: number, updates: Record<string, any>) => {
     setSaving(true);
     try {
-      const res = await fetch(`${API}/inventory/ai/settings`, {
+      const res = await authFetch(`${API}/inventory/ai/settings`, {
         method: "PUT",
         headers: authHeaders(true),
         body: JSON.stringify({ scope, scopeId, ...updates }),

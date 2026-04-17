@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import RGL from "react-grid-layout";
 const GridLayout: any = RGL;
@@ -9,7 +10,7 @@ import { useAuth } from "@/contexts/AuthContext";
 const API = import.meta.env.VITE_API_URL || "";
 
 async function apiFetch(url: string, token: string, opts?: any) {
-  const r = await fetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...opts?.headers } });
+  const r = await authFetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...opts?.headers } });
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || `Request failed (${r.status})`); }
   return r.json();
 }

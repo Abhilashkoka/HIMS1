@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -56,7 +57,7 @@ export default function OPDProcedures() {
     setLoading(true);
     try {
       const qs = statusFilter ? `?status=${statusFilter}` : "";
-      const r = await fetch(`${API}/api/opd/procedures${qs}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/procedures${qs}`, { headers: headers() });
       if (r.ok) setProcedures(await r.json());
     } catch {}
     setLoading(false);
@@ -64,7 +65,7 @@ export default function OPDProcedures() {
 
   const loadRooms = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/procedure-rooms`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/procedure-rooms`, { headers: headers() });
       if (r.ok) setRooms(await r.json());
     } catch {}
   }, []);
@@ -84,7 +85,7 @@ export default function OPDProcedures() {
   const searchMaster = async (q: string) => {
     if (q.length < 2) { setSearchResults([]); setShowDropdown(false); return; }
     try {
-      const r = await fetch(`${API}/api/admin/procedure-master/search?q=${encodeURIComponent(q)}&limit=15`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/procedure-master/search?q=${encodeURIComponent(q)}&limit=15`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         setSearchResults(data);
@@ -118,7 +119,7 @@ export default function OPDProcedures() {
   const runSafetyCheck = async () => {
     if (!form.patient_id || !form.procedure_name) return;
     try {
-      const r = await fetch(`${API}/api/opd/procedures/safety-check`, {
+      const r = await authFetch(`${API}/api/opd/procedures/safety-check`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           patient_id: parseInt(form.patient_id),
@@ -141,7 +142,7 @@ export default function OPDProcedures() {
       if (form.assisted_by) body.assisted_by = parseInt(form.assisted_by);
       body.estimated_cost = parseFloat(form.estimated_cost) || 0;
 
-      const r = await fetch(`${API}/api/opd/procedures`, {
+      const r = await authFetch(`${API}/api/opd/procedures`, {
         method: "POST", headers: headers(), body: JSON.stringify(body)
       });
       if (r.ok) {
@@ -161,7 +162,7 @@ export default function OPDProcedures() {
 
   const updateStatus = async (id: number, status: string, extra: any = {}) => {
     try {
-      const r = await fetch(`${API}/api/opd/procedures/${id}/status`, {
+      const r = await authFetch(`${API}/api/opd/procedures/${id}/status`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ status, ...extra })
       });
@@ -179,7 +180,7 @@ export default function OPDProcedures() {
 
   const generateNote = async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/opd/procedures/generate-note`, {
+      const r = await authFetch(`${API}/api/opd/procedures/generate-note`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ procedure_id: id })
       });

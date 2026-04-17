@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useRef, memo } from "react";
 import RGL from "react-grid-layout";
 const GridLayout: any = RGL;
@@ -12,7 +13,7 @@ import PersonaliseMode from "./personalisation/PersonaliseMode";
 const API = import.meta.env.VITE_API_URL || "";
 
 function apiFetch(url: string, token: string, opts?: RequestInit) {
-  return fetch(`${API}${url}`, {
+  return authFetch(`${API}${url}`, {
     ...opts,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(opts?.headers || {}) },
   }).then((r) => r.json());

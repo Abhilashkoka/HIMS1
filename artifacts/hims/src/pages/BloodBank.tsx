@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,7 @@ function getToken() {
 }
 
 async function apiFetch(url: string, options: any = {}) {
-  const res = await fetch(API_BASE + url, {
+  const res = await authFetch(API_BASE + url, {
     ...options,
     headers: {
       "Content-Type": "application/json",

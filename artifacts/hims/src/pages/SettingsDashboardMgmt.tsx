@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import RGL from "react-grid-layout";
@@ -25,7 +26,7 @@ function useFetch<T>(url: string, deps: any[] = []) {
     setLoading(true);
     setError(null);
     try {
-      const r = await fetch(`${API}${url}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal });
+      const r = await authFetch(`${API}${url}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal });
       if (!r.ok) { setError(`Failed (${r.status})`); setLoading(false); return; }
       setData(await r.json());
     } catch (e: any) { if (e?.name !== "AbortError") setError(e?.message || "Request failed"); }
@@ -36,7 +37,7 @@ function useFetch<T>(url: string, deps: any[] = []) {
 }
 
 async function apiFetch(url: string, token: string, opts?: any) {
-  const r = await fetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...opts?.headers } });
+  const r = await authFetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...opts?.headers } });
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || `Request failed (${r.status})`); }
   return r.json();
 }

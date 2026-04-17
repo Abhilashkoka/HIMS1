@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -83,31 +84,31 @@ const PHARMACY_READ_ROLES: Record<PharmacyRbacModule, string[]> = {
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
 
 async function apiFetch(url: string) {
-  const res = await fetch(`${API}${url}`, { headers: headers() });
+  const res = await authFetch(`${API}${url}`, { headers: headers() });
   if (!res.ok) throw new Error("Failed to fetch");
   return res.json();
 }
 
 async function apiPost(url: string, data: any) {
-  const res = await fetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) });
+  const res = await authFetch(`${API}${url}`, { method: "POST", headers: headers(), body: JSON.stringify(data) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
   return res.json();
 }
 
 async function apiPatch(url: string, data: any) {
-  const res = await fetch(`${API}${url}`, { method: "PATCH", headers: headers(), body: JSON.stringify(data) });
+  const res = await authFetch(`${API}${url}`, { method: "PATCH", headers: headers(), body: JSON.stringify(data) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
   return res.json();
 }
 
 async function apiPut(url: string, data: any) {
-  const res = await fetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(data) });
+  const res = await authFetch(`${API}${url}`, { method: "PUT", headers: headers(), body: JSON.stringify(data) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
   return res.json();
 }
 
 async function apiDelete(url: string) {
-  const res = await fetch(`${API}${url}`, { method: "DELETE", headers: headers() });
+  const res = await authFetch(`${API}${url}`, { method: "DELETE", headers: headers() });
   if (!res.ok) throw new Error("Failed");
   return res.json();
 }

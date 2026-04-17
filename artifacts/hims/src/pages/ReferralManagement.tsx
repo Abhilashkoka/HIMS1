@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -15,7 +16,7 @@ async function tryRefreshToken(): Promise<boolean> {
     if (!rt) return false;
     try {
       const apiBase = import.meta.env.VITE_API_URL || "/api";
-      const r = await fetch(`${apiBase}/auth/refresh`, {
+      const r = await authFetch(`${apiBase}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken: rt }),
@@ -34,11 +35,11 @@ async function tryRefreshToken(): Promise<boolean> {
 async function apiFetch(url: string, opts?: RequestInit) {
   const t = token();
   if (!t) throw new Error("Not authenticated");
-  const r = await fetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
+  const r = await authFetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
   if (r.status === 401) {
     const refreshed = await tryRefreshToken();
     if (refreshed) {
-      const retry = await fetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
+      const retry = await authFetch(url, { ...opts, headers: { ...authHeaders(), ...(opts?.headers || {}) } });
       if (retry.status === 401) throw new Error("Unauthorized");
       return retry;
     }

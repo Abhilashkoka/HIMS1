@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import OPDNurseAssessment from "./OPDNurseAssessment";
 import OPDConsultation from "./OPDConsultation";
@@ -150,35 +151,35 @@ export default function OPDVisits() {
       let url = `${API}/api/opd/visits?date=${filterDate}`;
       if (filterStatus) url += `&visit_status=${filterStatus}`;
       if (filterDoctor) url += `&doctor_id=${filterDoctor}`;
-      const r = await fetch(url, { headers: headers() });
+      const r = await authFetch(url, { headers: headers() });
       if (r.ok) setVisits(await r.json());
     } catch {} finally { setLoading(false); }
   }, [filterDate, filterStatus, filterDoctor]);
 
   const loadStats = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/stats?date=${filterDate}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/stats?date=${filterDate}`, { headers: headers() });
       if (r.ok) setStats(await r.json());
     } catch {}
   }, [filterDate]);
 
   const loadCheckinList = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/checkin-ready?date=${filterDate}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/checkin-ready?date=${filterDate}`, { headers: headers() });
       if (r.ok) setCheckinList(await r.json());
     } catch {}
   }, [filterDate]);
 
   const loadBillingQueue = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits?date=${filterDate}&visit_status=registered_unpaid`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits?date=${filterDate}&visit_status=registered_unpaid`, { headers: headers() });
       if (r.ok) setBillingQueueVisits(await r.json());
     } catch {}
   }, [filterDate]);
 
   const loadVisitDetail = useCallback(async (id: number) => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${id}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${id}`, { headers: headers() });
       if (r.ok) {
         setSelectedVisit(await r.json());
         setSubTab("detail");
@@ -199,7 +200,7 @@ export default function OPDVisits() {
   const handleCheckin = async (item: CheckinItem) => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/register`, {
+      const r = await authFetch(`${API}/api/opd/visits/register`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           appointment_id: item.appointment_id, patient_id: item.patient_id,
@@ -223,7 +224,7 @@ export default function OPDVisits() {
   const handleStatusChange = async (status: string) => {
     if (!selectedVisit) return;
     try {
-      const r = await fetch(`${API}/api/opd/visits/${selectedVisit.id}/status`, {
+      const r = await authFetch(`${API}/api/opd/visits/${selectedVisit.id}/status`, {
         method: "PATCH", headers: headers(),
         body: JSON.stringify({ status }),
       });
@@ -243,7 +244,7 @@ export default function OPDVisits() {
   const handleAddBillingItem = async () => {
     if (!selectedVisit || !itemForm.item_name || !itemForm.unit_price) return;
     try {
-      const r = await fetch(`${API}/api/opd/visits/${selectedVisit.id}/billing-items`, {
+      const r = await authFetch(`${API}/api/opd/visits/${selectedVisit.id}/billing-items`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           item_type: itemForm.item_type, item_name: itemForm.item_name,
@@ -265,7 +266,7 @@ export default function OPDVisits() {
   const handleRemoveBillingItem = async (itemId: number) => {
     if (!selectedVisit) return;
     try {
-      const r = await fetch(`${API}/api/opd/visits/${selectedVisit.id}/billing-items/${itemId}`, {
+      const r = await authFetch(`${API}/api/opd/visits/${selectedVisit.id}/billing-items/${itemId}`, {
         method: "DELETE", headers: headers(),
       });
       if (r.ok) {

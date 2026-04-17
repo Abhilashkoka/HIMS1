@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -55,7 +56,7 @@ interface TopupPayload { patientId: number; admissionId: number; amount: string;
 
 function apiFetch(path: string, opts?: RequestInit) {
   const token = localStorage.getItem("hims_access_token") || "";
-  return fetch(`${API}${path}`, {
+  return authFetch(`${API}${path}`, {
     ...opts,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...opts?.headers },
   }).then(async (r) => {

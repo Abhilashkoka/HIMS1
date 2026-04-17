@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import {
   useListAppointments,
@@ -148,7 +149,7 @@ export default function Appointments() {
           queryClient.invalidateQueries({ queryKey: getListAppointmentsQueryKey() });
           try {
             const token = localStorage.getItem("hims_access_token") || "";
-            const billRes = await fetch("/api/billing/appointment/create-bill", {
+            const billRes = await authFetch("/api/billing/appointment/create-bill", {
               method: "POST",
               headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
               body: JSON.stringify({

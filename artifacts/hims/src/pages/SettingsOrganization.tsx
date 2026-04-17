@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -33,7 +34,7 @@ export default function SettingsOrganization() {
 
   const loadContinents = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/admin/geo/continents`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/geo/continents`, { headers: headers() });
       if (r.ok) setContinents(await r.json());
     } catch {}
   }, []);
@@ -41,7 +42,7 @@ export default function SettingsOrganization() {
   const loadCountries = useCallback(async (continentId?: number) => {
     try {
       const q = continentId ? `?continentId=${continentId}` : "";
-      const r = await fetch(`${API}/api/admin/geo/countries${q}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/geo/countries${q}`, { headers: headers() });
       if (r.ok) setCountries(await r.json());
     } catch {}
   }, []);
@@ -49,7 +50,7 @@ export default function SettingsOrganization() {
   const loadStates = useCallback(async (countryId?: number) => {
     try {
       const q = countryId ? `?countryId=${countryId}` : "";
-      const r = await fetch(`${API}/api/admin/geo/states${q}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/geo/states${q}`, { headers: headers() });
       if (r.ok) setStates(await r.json());
     } catch {}
   }, []);
@@ -57,14 +58,14 @@ export default function SettingsOrganization() {
   const loadCities = useCallback(async (stateId?: number) => {
     try {
       const q = stateId ? `?stateId=${stateId}` : "";
-      const r = await fetch(`${API}/api/admin/geo/cities${q}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/geo/cities${q}`, { headers: headers() });
       if (r.ok) setCities(await r.json());
     } catch {}
   }, []);
 
   const loadBranches = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/admin/branches`, { headers: headers() });
+      const r = await authFetch(`${API}/api/admin/branches`, { headers: headers() });
       if (r.ok) setBranches(await r.json());
     } catch {}
   }, []);
@@ -139,10 +140,10 @@ export default function SettingsOrganization() {
       }
 
       if (editId) {
-        const r = await fetch(`${url}/${editId}`, { method: "PATCH", headers: headers(), body: JSON.stringify(payload) });
+        const r = await authFetch(`${url}/${editId}`, { method: "PATCH", headers: headers(), body: JSON.stringify(payload) });
         if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || "Update failed"); return; }
       } else {
-        const r = await fetch(url, { method: "POST", headers: headers(), body: JSON.stringify(payload) });
+        const r = await authFetch(url, { method: "POST", headers: headers(), body: JSON.stringify(payload) });
         if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || "Create failed"); return; }
       }
       setShowForm(false);

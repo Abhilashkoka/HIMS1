@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -32,7 +33,7 @@ export default function OPDCDSS() {
       if (vitalsForm.temperature) vitals.temperature = parseFloat(vitalsForm.temperature);
       if (vitalsForm.spo2) vitals.spo2 = parseFloat(vitalsForm.spo2);
 
-      const r = await fetch(`${API}/api/opd/cdss/analyse-vitals`, {
+      const r = await authFetch(`${API}/api/opd/cdss/analyse-vitals`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ visit_id: parseInt(visitId), patient_id: parseInt(patientId), vitals })
       });
@@ -45,7 +46,7 @@ export default function OPDCDSS() {
     if (!visitId || !diagnosis) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/cdss/analyse-diagnosis`, {
+      const r = await authFetch(`${API}/api/opd/cdss/analyse-diagnosis`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           visit_id: parseInt(visitId), patient_id: patientId ? parseInt(patientId) : null,
@@ -60,14 +61,14 @@ export default function OPDCDSS() {
   const loadRiskScores = useCallback(async () => {
     if (!visitId) return;
     try {
-      const r = await fetch(`${API}/api/opd/cdss/risk-scores/${visitId}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/cdss/risk-scores/${visitId}`, { headers: headers() });
       if (r.ok) setRiskScores(await r.json());
     } catch {}
   }, [visitId]);
 
   const loadProtocols = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/cdss/protocols`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/cdss/protocols`, { headers: headers() });
       if (r.ok) setProtocols(await r.json());
     } catch {}
   }, []);

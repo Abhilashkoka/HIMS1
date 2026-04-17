@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 const API = "/api";
 const getToken = () => localStorage.getItem("hims_access_token") || "";
 const apiFetch = async (url: string, opts?: any) => {
-  const r = await fetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}`, ...opts?.headers } });
+  const r = await authFetch(`${API}${url}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}`, ...opts?.headers } });
   if (opts?.raw) return r;
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
@@ -112,7 +113,7 @@ function ReviewFeed() {
   };
 
   const exportCSV = async () => {
-    const r = await fetch(`${API}/roster/payroll-feed/export?period_from=${periodFrom}&period_to=${periodTo}`, { headers: { Authorization: `Bearer ${getToken()}` } });
+    const r = await authFetch(`${API}/roster/payroll-feed/export?period_from=${periodFrom}&period_to=${periodTo}`, { headers: { Authorization: `Bearer ${getToken()}` } });
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

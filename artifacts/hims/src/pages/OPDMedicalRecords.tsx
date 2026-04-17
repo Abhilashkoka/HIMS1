@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -25,7 +26,7 @@ export default function OPDMedicalRecords() {
     if (!visitId) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/soap-notes/generate/${visitId}`, {
+      const r = await authFetch(`${API}/api/opd/soap-notes/generate/${visitId}`, {
         method: "POST", headers: headers()
       });
       if (r.ok) {
@@ -45,7 +46,7 @@ export default function OPDMedicalRecords() {
   const loadSoap = async () => {
     if (!visitId) return;
     try {
-      const r = await fetch(`${API}/api/opd/soap-notes/${visitId}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/soap-notes/${visitId}`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         if (data) {
@@ -65,7 +66,7 @@ export default function OPDMedicalRecords() {
     if (!visitId) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/soap-notes/approve/${visitId}`, {
+      const r = await authFetch(`${API}/api/opd/soap-notes/approve/${visitId}`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           final_subjective: editSoap.subjective,
@@ -85,14 +86,14 @@ export default function OPDMedicalRecords() {
   const loadMlc = async () => {
     if (!visitId) return;
     try {
-      const r = await fetch(`${API}/api/opd/mlc/${visitId}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/mlc/${visitId}`, { headers: headers() });
       if (r.ok) setMlcRecord(await r.json());
     } catch {}
   };
 
   const loadMlcList = async () => {
     try {
-      const r = await fetch(`${API}/api/opd/mlc`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/mlc`, { headers: headers() });
       if (r.ok) setMlcList(await r.json());
     } catch {}
   };
@@ -101,7 +102,7 @@ export default function OPDMedicalRecords() {
     if (!visitId) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/mlc/create/${visitId}`, {
+      const r = await authFetch(`${API}/api/opd/mlc/create/${visitId}`, {
         method: "POST", headers: headers(),
         body: JSON.stringify(mlcForm)
       });
@@ -117,7 +118,7 @@ export default function OPDMedicalRecords() {
 
   const signMlc = async (id: number) => {
     try {
-      await fetch(`${API}/api/opd/mlc/${id}/sign`, { method: "PATCH", headers: headers() });
+      await authFetch(`${API}/api/opd/mlc/${id}/sign`, { method: "PATCH", headers: headers() });
       loadMlc();
       loadMlcList();
     } catch {}

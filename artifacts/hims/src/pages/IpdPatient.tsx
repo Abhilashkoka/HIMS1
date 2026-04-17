@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 import { useRoute, useLocation } from "wouter";
 import { format } from "date-fns";
@@ -188,7 +189,7 @@ export default function IpdPatient() {
   const { data: reconStatus } = useQuery({
     queryKey: ["recon-status", admissionId],
     queryFn: async () => {
-      const r = await fetch(`${API}/pharmacy/med-reconciliation/admission-status/${admissionId}`, {
+      const r = await authFetch(`${API}/pharmacy/med-reconciliation/admission-status/${admissionId}`, {
         headers: { Authorization: `Bearer ${reconToken()}` },
       });
       if (!r.ok) return null;

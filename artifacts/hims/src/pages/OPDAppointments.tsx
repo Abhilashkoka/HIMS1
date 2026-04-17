@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import PatientRegistrationForm from "../components/PatientRegistrationForm";
 
@@ -9,7 +10,7 @@ async function refreshToken(): Promise<boolean> {
   const rt = localStorage.getItem("hims_refresh_token");
   if (!rt) return false;
   try {
-    const res = await fetch(`${API}/api/auth/refresh`, {
+    const res = await authFetch(`${API}/api/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refreshToken: rt }),
@@ -22,17 +23,6 @@ async function refreshToken(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function authFetch(url: string, opts?: RequestInit): Promise<Response> {
-  let r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
-  if (r.status === 401) {
-    const refreshed = await refreshToken();
-    if (refreshed) {
-      r = await fetch(url, { ...opts, headers: { ...headers(), ...(opts?.headers || {}) } });
-    }
-  }
-  return r;
 }
 
 type SubTab = "today" | "book" | "schedules" | "leaves";
@@ -145,7 +135,7 @@ export default function OPDAppointments() {
 
   const loadDepartments = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/departments`, { headers: headers() });
+      const r = await authFetch(`${API}/api/departments`, { headers: headers() });
       if (r.ok) setDepartments(await r.json());
     } catch {}
   }, []);

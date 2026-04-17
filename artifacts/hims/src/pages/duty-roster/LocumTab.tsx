@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -21,12 +22,12 @@ export default function LocumTab() {
   async function loadAll() {
     try {
       const [sR, aR, ptR, rR, osR, cR] = await Promise.all([
-        fetch(`${API}/api/roster/locum/staff`, { headers: headers() }),
-        fetch(`${API}/api/roster/locum/agencies`, { headers: headers() }),
-        fetch(`${API}/api/roster/locum/pool-types`, { headers: headers() }),
-        fetch(`${API}/api/roster/locum/requests`, { headers: headers() }),
-        fetch(`${API}/api/roster/locum/open-shifts`, { headers: headers() }),
-        fetch(`${API}/api/roster/locum/cost-summary`, { headers: headers() })
+        authFetch(`${API}/api/roster/locum/staff`, { headers: headers() }),
+        authFetch(`${API}/api/roster/locum/agencies`, { headers: headers() }),
+        authFetch(`${API}/api/roster/locum/pool-types`, { headers: headers() }),
+        authFetch(`${API}/api/roster/locum/requests`, { headers: headers() }),
+        authFetch(`${API}/api/roster/locum/open-shifts`, { headers: headers() }),
+        authFetch(`${API}/api/roster/locum/cost-summary`, { headers: headers() })
       ]);
       setLocumStaff(await sR.json());
       setAgencies(await aR.json());
@@ -45,7 +46,7 @@ export default function LocumTab() {
         "request": "/api/roster/locum/requests",
         "pool-type": "/api/roster/locum/pool-types"
       };
-      await fetch(`${API}${urlMap[formType]}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
+      await authFetch(`${API}${urlMap[formType]}`, { method: "POST", headers: headers(), body: JSON.stringify(form) });
       setShowForm(false);
       setForm({});
       loadAll();
@@ -53,17 +54,17 @@ export default function LocumTab() {
   }
 
   async function verifyLocum(id: number) {
-    await fetch(`${API}/api/roster/locum/staff/${id}/verify`, { method: "PUT", headers: headers() });
+    await authFetch(`${API}/api/roster/locum/staff/${id}/verify`, { method: "PUT", headers: headers() });
     loadAll();
   }
 
   async function completeInduction(id: number) {
-    await fetch(`${API}/api/roster/locum/staff/${id}/induction`, { method: "PUT", headers: headers() });
+    await authFetch(`${API}/api/roster/locum/staff/${id}/induction`, { method: "PUT", headers: headers() });
     loadAll();
   }
 
   async function assignLocum(requestId: number, locumId: number) {
-    await fetch(`${API}/api/roster/locum/requests/${requestId}/assign`, {
+    await authFetch(`${API}/api/roster/locum/requests/${requestId}/assign`, {
       method: "PUT", headers: headers(), body: JSON.stringify({ locum_id: locumId })
     });
     loadAll();
@@ -72,7 +73,7 @@ export default function LocumTab() {
   async function escalateRequest(requestId: number) {
     const agencyId = agencies[0]?.id;
     if (!agencyId) return;
-    await fetch(`${API}/api/roster/locum/requests/${requestId}/escalate`, {
+    await authFetch(`${API}/api/roster/locum/requests/${requestId}/escalate`, {
       method: "PUT", headers: headers(), body: JSON.stringify({ agency_id: agencyId })
     });
     loadAll();

@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useRef } from "react";
 import { Sparkles, Send, Loader } from "lucide-react";
 import WidgetWrapper from "./WidgetWrapper";
@@ -30,7 +31,7 @@ export default function NlQueryBox(props: any) {
     setAiError(null);
     setResult(null);
     try {
-      const r = await fetch(`${API}/api/dashboards/ai/nl-query`, {
+      const r = await authFetch(`${API}/api/dashboards/ai/nl-query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: text }),

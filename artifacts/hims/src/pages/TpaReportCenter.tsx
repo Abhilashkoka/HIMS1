@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,7 +20,7 @@ const API = import.meta.env.VITE_API_URL || "/api";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token()}` });
 async function apiFetch(url: string) {
-  const r = await fetch(`${API}${url}`, { headers: headers() });
+  const r = await authFetch(`${API}${url}`, { headers: headers() });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }

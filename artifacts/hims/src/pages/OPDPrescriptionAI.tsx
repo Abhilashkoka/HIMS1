@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -30,7 +31,7 @@ export default function OPDPrescriptionAI() {
     if (!patientId || medications.filter(m => m.drug_name).length === 0) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/prescriptions/ai-check`, {
+      const r = await authFetch(`${API}/api/opd/prescriptions/ai-check`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           patient_id: parseInt(patientId),
@@ -46,7 +47,7 @@ export default function OPDPrescriptionAI() {
 
   const loadTemplates = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/prescription-templates`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/prescription-templates`, { headers: headers() });
       if (r.ok) setTemplates(await r.json());
     } catch {}
   }, []);
@@ -55,7 +56,7 @@ export default function OPDPrescriptionAI() {
     try {
       const meds = tplForm.medications ? JSON.parse(tplForm.medications) : medications.filter(m => m.drug_name);
       const tags = tplForm.condition_tags ? tplForm.condition_tags.split(",").map(t => t.trim()) : [];
-      const r = await fetch(`${API}/api/opd/prescription-templates`, {
+      const r = await authFetch(`${API}/api/opd/prescription-templates`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           template_name: tplForm.template_name,
@@ -73,7 +74,7 @@ export default function OPDPrescriptionAI() {
 
   const useTemplate = async (tpl: any) => {
     try {
-      await fetch(`${API}/api/opd/prescription-templates/${tpl.id}/use`, { method: "PATCH", headers: headers() });
+      await authFetch(`${API}/api/opd/prescription-templates/${tpl.id}/use`, { method: "PATCH", headers: headers() });
       setMedications(tpl.medications || []);
       setTab("check");
       loadTemplates();
@@ -82,7 +83,7 @@ export default function OPDPrescriptionAI() {
 
   const loadStewardship = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/antibiotic-stewardship/report`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/antibiotic-stewardship/report`, { headers: headers() });
       if (r.ok) setStewardshipReport(await r.json());
     } catch {}
   }, []);

@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -69,7 +70,7 @@ const useSseWidget = (
 
     const fetchViaRest = async () => {
       try {
-        const res = await fetch(`${API}/api/dashboards/data/widget`, {
+        const res = await authFetch(`${API}/api/dashboards/data/widget`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

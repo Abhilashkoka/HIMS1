@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -50,7 +51,7 @@ export default function OPDNurseAssessment({ visitId, visitStatus, onAssessmentS
 
   const loadAssessment = async () => {
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/nurse-assessment`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/nurse-assessment`, { headers: headers() });
       if (r.ok) {
         const data = await r.json();
         setExisting(true);
@@ -79,7 +80,7 @@ export default function OPDNurseAssessment({ visitId, visitStatus, onAssessmentS
   const handleSave = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/visits/${visitId}/nurse-assessment`, {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/nurse-assessment`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           ...form,

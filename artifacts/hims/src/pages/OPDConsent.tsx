@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
@@ -34,7 +35,7 @@ export default function OPDConsent() {
 
   const loadTemplates = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/consent/templates`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/consent/templates`, { headers: headers() });
       if (r.ok) setTemplates(await r.json());
     } catch {}
   }, []);
@@ -43,7 +44,7 @@ export default function OPDConsent() {
     if (!visitId) return;
     setLoading(true);
     try {
-      const r = await fetch(`${API}/api/opd/consent/visit/${visitId}`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/consent/visit/${visitId}`, { headers: headers() });
       if (r.ok) setConsents(await r.json());
     } catch {}
     setLoading(false);
@@ -51,7 +52,7 @@ export default function OPDConsent() {
 
   const loadCompliance = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/api/opd/consent/compliance/report`, { headers: headers() });
+      const r = await authFetch(`${API}/api/opd/consent/compliance/report`, { headers: headers() });
       if (r.ok) setCompliance(await r.json());
     } catch {}
   }, []);
@@ -63,7 +64,7 @@ export default function OPDConsent() {
     if (!selectedTemplate || !patientId || !visitId) return;
     setGenerating(true);
     try {
-      const r = await fetch(`${API}/api/opd/consent/generate`, {
+      const r = await authFetch(`${API}/api/opd/consent/generate`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({ template_id: selectedTemplate, patient_id: parseInt(patientId), visit_id: parseInt(visitId), preferred_language: language })
       });
@@ -81,7 +82,7 @@ export default function OPDConsent() {
     if (!personalizedContent || !signatureText) return;
     setSigning(true);
     try {
-      const r = await fetch(`${API}/api/opd/consent/sign`, {
+      const r = await authFetch(`${API}/api/opd/consent/sign`, {
         method: "POST", headers: headers(),
         body: JSON.stringify({
           template_id: selectedTemplate,

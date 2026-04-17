@@ -1,3 +1,4 @@
+import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 
@@ -107,7 +108,7 @@ export default function WidgetBuilder() {
 
   useEffect(() => {
     if (!accessToken) return;
-    fetch(`${API}/api/dashboards/custom-widgets/schema`, { headers: { Authorization: `Bearer ${accessToken}` } })
+    authFetch(`${API}/api/dashboards/custom-widgets/schema`, { headers: { Authorization: `Bearer ${accessToken}` } })
       .then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); })
       .then(data => { if (data?.tables && data?.categories) setSchema(data); })
       .catch(() => {});
@@ -117,7 +118,7 @@ export default function WidgetBuilder() {
   const loadSavedWidgets = useCallback(async () => {
     if (!accessToken) return;
     try {
-      const r = await fetch(`${API}/api/dashboards/custom-widgets`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      const r = await authFetch(`${API}/api/dashboards/custom-widgets`, { headers: { Authorization: `Bearer ${accessToken}` } });
       if (r.ok) {
         const data = await r.json();
         if (Array.isArray(data)) setSavedWidgets(data);
@@ -139,7 +140,7 @@ export default function WidgetBuilder() {
     setPreviewError(null);
     setPreviewData(null);
     try {
-      const r = await fetch(`${API}/api/dashboards/custom-widgets/preview`, {
+      const r = await authFetch(`${API}/api/dashboards/custom-widgets/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify(def),
@@ -158,7 +159,7 @@ export default function WidgetBuilder() {
       const url = editingId
         ? `${API}/api/dashboards/custom-widgets/${editingId}`
         : `${API}/api/dashboards/custom-widgets`;
-      const r = await fetch(url, {
+      const r = await authFetch(url, {
         method: editingId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify(def),
@@ -175,7 +176,7 @@ export default function WidgetBuilder() {
   const handleDelete = async (id: number) => {
     if (!accessToken || !confirm("Delete this custom widget? It will be removed from the library.")) return;
     try {
-      await fetch(`${API}/api/dashboards/custom-widgets/${id}`, {
+      await authFetch(`${API}/api/dashboards/custom-widgets/${id}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${accessToken}` },
       });
