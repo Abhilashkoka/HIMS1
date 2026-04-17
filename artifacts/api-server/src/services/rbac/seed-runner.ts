@@ -174,8 +174,13 @@ export async function bootstrapRbac() {
     await ensureRbacTables();
     const summary = await runRbacSeed(1);
     console.log("[RBAC] Seed complete:", summary);
+    return summary;
   } catch (e) {
+    // Log AND rethrow so downstream chains (e.g. autoRegisterRbac) don't run
+    // against a half-bootstrapped DB.  The caller in index.ts has its own
+    // .catch() so the process won't crash.
     console.error("[RBAC] Bootstrap failed:", e);
+    throw e;
   }
 }
 

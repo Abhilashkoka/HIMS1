@@ -1,0 +1,819 @@
+════════════════════════════════════════════════════════════════
+HMIS — RBAC AUTO-INTEGRATION SYSTEM
+Future-Proof: Auto-Register + Self-Audit Every Module
+Replit | Node.js + React + Sequelize + PostgreSQL
+════════════════════════════════════════════════════════════════
+
+This prompt does THREE things:
+
+  PART A: Create /src/templates/NEW_MODULE_GUIDE.md
+          Master instruction file every future
+          Replit session reads before building
+          any new HMIS module.
+
+  PART B: Build RBAC Auto-Registration System
+          Code that auto-detects new route manifests
+          and registers them into rbac_modules,
+          rbac_screens, rbac_tabs on server startup.
+          Zero manual seeding needed.
+
+  PART C: Create /.replit-agent-instructions.md
+          Standing rules file with full self-audit
+          checklist. Replit reads this at the START
+          of every session and runs the audit at
+          the END of every module build.
+
+EXISTING SYSTEM (already built — do not rebuild):
+  ✅ rbac_modules, rbac_screens, rbac_tabs,
+     rbac_actions, roles, permissions tables
+  ✅ /src/middleware/requirePermission.js
+  ✅ /src/services/rbac/permissionEngine.js
+  ✅ /client/src/hooks/usePermission.js
+  ✅ /client/src/components/ProtectedRoute.jsx
+  ✅ Seed data for all 14 existing modules
+
+════════════════════════════════════════════════════════════════
+## PART A: MASTER MODULE GUIDE FILE
+════════════════════════════════════════════════════════════════
+
+Create this file exactly as written:
+
+File: /src/templates/NEW_MODULE_GUIDE.md
+
+---
+
+# HMIS New Module Build Guide
+# READ THIS ENTIRE FILE BEFORE BUILDING ANYTHING
+
+## RULE 1 — Manifest File is ALWAYS First
+
+The very first file you create for any new
+module must be its RBAC manifest at:
+/src/rbac/manifests/[module_key].manifest.js
+
+This defines every screen and tab.
+Nothing else is built until this exists.
+
+Example — Blood Bank module:
+
+```javascript
+// /src/rbac/manifests/blood_bank.manifest.js
+
+module.exports = {
+  module_key:    'blood_bank',
+  module_name:   'Blood Bank',
+  icon:          '🩸',
+  display_order: 15,
+  screens: [
+    {
+      screen_key:  'bb_inventory',
+      screen_name: 'Blood Inventory',
+      route_path:  '/blood-bank/inventory',
+      display_order: 1,
+      tabs: [
+        { tab_key:'bb_stock_view',
+          tab_name:'Stock View',        display_order:1 },
+        { tab_key:'bb_add_stock',
+          tab_name:'Add Blood Units',   display_order:2 },
+        { tab_key:'bb_expiry',
+          tab_name:'Expiry Management', display_order:3 },
+      ]
+    },
+    {
+      screen_key:  'bb_requests',
+      screen_name: 'Blood Requests',
+      route_path:  '/blood-bank/requests',
+      display_order: 2,
+      tabs: [
+        { tab_key:'bb_pending_requests',
+          tab_name:'Pending Requests',  display_order:1 },
+        { tab_key:'bb_approve_request',
+          tab_name:'Approve Request',   display_order:2 },
+        { tab_key:'bb_issue_blood',
+          tab_name:'Issue Blood',       display_order:3 },
+      ]
+    }
+  ]
+};
+```
+
+## RULE 2 — Every Route Uses requirePermission()
+
+NEVER write legacy role checks.
+ALWAYS use requirePermission() on every route.
+
+BANNED (never write these):
+  req.user.role !== 'admin'
+  req.user.is_admin
+  requireRole('admin')
+  checkRole([...])
+  allowedRoles([...])
+  isAdmin(req, res, next)
+  if (role === ...)
+  if (role !== ...)
+
+CORRECT pattern for every route:
+
+```javascript
+const requirePermission =
+  require('../../middleware/requirePermission');
+
+router.post('/blood-bank/requests/:id/approve',
+  authenticateToken,             // auth first
+  requirePermission(             // rbac second
+    'blood_bank',                // module_key
+    'bb_requests',               // screen_key
+    'bb_approve_request',        // tab_key
+    'approve'                    // action_key
+  ),
+  controller.approveRequest      // controller last
+);
+```
+
+Action key reference:
+  GET              → 'view'
+  POST (new)       → 'create'
+  POST (approve)   → 'approve'
+  POST (reject)    → 'reject'
+  POST (cancel)    → 'void'
+  POST (pay)       → 'disburse'
+  POST (assign)    → 'assign'
+  POST (export)    → 'export'
+  PUT / PATCH      → 'edit'
+  DELETE           → 'delete'
+
+## RULE 3 — Every Page Uses ProtectedRoute
+
+Every new React page in the router config:
+
+```jsx
+<ProtectedRoute
+  module="blood_bank"
+  screen="bb_requests"
+  action="view"
+>
+  <BloodBankRequests />
+</ProtectedRoute>
+```
+
+## RULE 4 — Every Action Button Uses can()
+
+```jsx
+const { can } = usePermission();
+
+{can('blood_bank', 'bb_requests',
+     'bb_approve_request', 'approve') && (
+  <button>Approve Request</button>
+)}
+```
+
+## RULE 5 — Add to navConfig.js
+
+In /client/src/config/navConfig.js
+add your module entry below the
+"ADD NEW MODULES BELOW THIS LINE" comment:
+
+```javascript
+{ key:'blood_bank', label:'Blood Bank',
+  icon:'🩸', path:'/blood-bank',
+  display_order:15 }
+```
+
+## RULE 6 — Manifest Auto-Registers on Startup
+
+After creating the manifest file, the RBAC
+auto-registration system detects it on next
+server startup and registers all screens/tabs
+into the database automatically.
+No manual DB seeding needed ever.
+
+## Module Build Order (always follow this):
+
+  Step 1:  Create manifest file
+  Step 2:  Build DB models
+  Step 3:  Build backend routes
+           (with requirePermission on every route)
+  Step 4:  Build controllers + services
+  Step 5:  Build React pages + components
+           (with ProtectedRoute on every page)
+  Step 6:  Add can() to every action button
+  Step 7:  Add to navConfig.js
+  Step 8:  Run self-audit (see agent instructions)
+  Step 9:  Restart server to auto-register manifest
+
+---
+
+════════════════════════════════════════════════════════════════
+## PART B: RBAC AUTO-REGISTRATION SYSTEM
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────
+B.1 Manifest Auto-Loader
+─────────────────────────────────────────────
+
+File: /src/rbac/autoRegister.js
+
+```javascript
+// ══════════════════════════════════════════
+// RBAC AUTO-REGISTRATION
+// Runs on every server startup.
+// Scans /src/rbac/manifests/ and syncs
+// all manifest files into DB tables:
+//   rbac_modules, rbac_screens, rbac_tabs
+//
+// SAFE: Uses upsert — never duplicates.
+// Only adds new, never deletes existing.
+// ══════════════════════════════════════════
+
+const fs   = require('fs');
+const path = require('path');
+const {
+  RbacModule, RbacScreen, RbacTab
+} = require('../models');
+
+const MANIFEST_DIR = path.join(
+  __dirname, 'manifests'
+);
+
+const autoRegisterRbac = async () => {
+  console.log(
+    '[RBAC] Auto-registration starting...'
+  );
+
+  if (!fs.existsSync(MANIFEST_DIR)) {
+    fs.mkdirSync(MANIFEST_DIR, { recursive:true });
+    console.log('[RBAC] Created manifests/ dir');
+    return;
+  }
+
+  const files = fs.readdirSync(MANIFEST_DIR)
+    .filter(f => f.endsWith('.manifest.js'));
+
+  if (files.length === 0) {
+    console.log('[RBAC] No manifest files found');
+    return;
+  }
+
+  let newModules = 0;
+  let newScreens = 0;
+  let newTabs    = 0;
+
+  for (const file of files) {
+    const manifestPath = path.join(
+      MANIFEST_DIR, file
+    );
+    let manifest;
+
+    try {
+      delete require.cache[
+        require.resolve(manifestPath)
+      ];
+      manifest = require(manifestPath);
+    } catch (e) {
+      console.error(
+        `[RBAC] Failed to load ${file}:`,
+        e.message
+      );
+      continue;
+    }
+
+    if (!manifest.module_key
+        || !manifest.module_name) {
+      console.warn(
+        `[RBAC] Invalid manifest: ${file}`
+        + ` — missing module_key or module_name`
+      );
+      continue;
+    }
+
+    // Upsert module
+    const [mod, modCreated] =
+      await RbacModule.upsert({
+        module_key:    manifest.module_key,
+        module_name:   manifest.module_name,
+        icon:          manifest.icon || '📋',
+        description:   manifest.description || null,
+        display_order: manifest.display_order || 99,
+        is_active:     true
+      }, {
+        returning:      true,
+        conflictFields: ['module_key']
+      });
+
+    if (modCreated) {
+      newModules++;
+      console.log(
+        `[RBAC] ✅ Module registered:`
+        + ` ${manifest.module_name}`
+      );
+    }
+
+    // Upsert screens
+    for (const scrDef of
+         (manifest.screens || [])) {
+      const [scr, scrCreated] =
+        await RbacScreen.upsert({
+          module_id:     mod.id,
+          screen_key:    scrDef.screen_key,
+          screen_name:   scrDef.screen_name,
+          route_path:    scrDef.route_path || null,
+          description:   scrDef.description || null,
+          display_order: scrDef.display_order || 99,
+          is_active:     true
+        }, {
+          returning:      true,
+          conflictFields: ['module_id','screen_key']
+        });
+
+      if (scrCreated) {
+        newScreens++;
+        console.log(
+          `[RBAC]   ↳ Screen: ${scrDef.screen_name}`
+        );
+      }
+
+      // Upsert tabs
+      for (const tabDef of
+           (scrDef.tabs || [])) {
+        const [, tabCreated] =
+          await RbacTab.upsert({
+            screen_id:     scr.id,
+            tab_key:       tabDef.tab_key,
+            tab_name:      tabDef.tab_name,
+            description:   tabDef.description || null,
+            display_order: tabDef.display_order || 99,
+            is_active:     true
+          }, {
+            returning:      true,
+            conflictFields: ['screen_id','tab_key']
+          });
+
+        if (tabCreated) newTabs++;
+      }
+    }
+  }
+
+  console.log(
+    `[RBAC] Complete — New:`
+    + ` ${newModules} modules,`
+    + ` ${newScreens} screens,`
+    + ` ${newTabs} tabs.`
+  );
+};
+
+// Hot-reload watcher for dev mode
+const watchManifests = () => {
+  if (process.env.NODE_ENV !== 'development')
+    return;
+
+  fs.watch(MANIFEST_DIR, async (event, filename) => {
+    if (!filename?.endsWith('.manifest.js'))
+      return;
+    console.log(
+      `[RBAC] Changed: ${filename} — re-registering`
+    );
+    await autoRegisterRbac();
+  });
+
+  console.log(
+    '[RBAC] Watching manifests/ for changes'
+  );
+};
+
+module.exports = { autoRegisterRbac,
+                   watchManifests };
+```
+
+─────────────────────────────────────────────
+B.2 Wire into Server Startup
+─────────────────────────────────────────────
+
+File: /src/app.js (or server.js or index.js)
+Find the existing startup file and ADD:
+
+```javascript
+const { autoRegisterRbac,
+        watchManifests } =
+  require('./rbac/autoRegister');
+
+const startServer = async () => {
+  try {
+    // Existing DB connection
+    await sequelize.authenticate();
+    await sequelize.sync({ alter: false });
+
+    // NEW — RBAC auto-registration
+    await autoRegisterRbac();
+
+    // NEW — Watch manifests in dev
+    watchManifests();
+
+    // Existing server start
+    app.listen(PORT, () => {
+      console.log(`Server on port ${PORT}`);
+    });
+
+  } catch (err) {
+    console.error('Startup failed:', err);
+    process.exit(1);
+  }
+};
+
+startServer();
+```
+
+─────────────────────────────────────────────
+B.3 Convert All 14 Existing Modules to Manifests
+─────────────────────────────────────────────
+
+Create manifest files for all existing modules
+using screen/tab data from the RBAC seed already
+in the database:
+
+  /src/rbac/manifests/opd.manifest.js
+  /src/rbac/manifests/ipd.manifest.js
+  /src/rbac/manifests/pharmacy.manifest.js
+  /src/rbac/manifests/inventory.manifest.js
+  /src/rbac/manifests/lab.manifest.js
+  /src/rbac/manifests/radiology.manifest.js
+  /src/rbac/manifests/finance.manifest.js
+  /src/rbac/manifests/hr.manifest.js
+  /src/rbac/manifests/billing.manifest.js
+  /src/rbac/manifests/referral.manifest.js
+  /src/rbac/manifests/procedures.manifest.js
+  /src/rbac/manifests/ambulance.manifest.js
+  /src/rbac/manifests/dashboard.manifest.js
+  /src/rbac/manifests/admin.manifest.js
+
+Each file follows the exact manifest structure
+shown in Part A Rule 1 above.
+
+─────────────────────────────────────────────
+B.4 Central Nav Config
+─────────────────────────────────────────────
+
+File: /client/src/config/navConfig.js
+
+```javascript
+// ══════════════════════════════════════════
+// CENTRAL NAVIGATION CONFIG
+// Sidebar reads this + checks permissions.
+// Add new modules below the marked line.
+// ══════════════════════════════════════════
+
+const NAV_CONFIG = [
+  { key:'dashboard',  label:'Dashboard',
+    icon:'📊', path:'/dashboard',     display_order:1  },
+  { key:'opd',        label:'OPD',
+    icon:'🏥', path:'/opd',           display_order:2  },
+  { key:'ipd',        label:'IPD',
+    icon:'🛏', path:'/ipd',           display_order:3  },
+  { key:'pharmacy',   label:'Pharmacy',
+    icon:'💊', path:'/pharmacy',      display_order:4  },
+  { key:'inventory',  label:'Inventory',
+    icon:'📦', path:'/inventory',     display_order:5  },
+  { key:'lab',        label:'Laboratory',
+    icon:'🧪', path:'/lab',           display_order:6  },
+  { key:'radiology',  label:'Radiology',
+    icon:'🔬', path:'/radiology',     display_order:7  },
+  { key:'billing',    label:'Billing',
+    icon:'🧾', path:'/billing',       display_order:8  },
+  { key:'finance',    label:'Finance',
+    icon:'💰', path:'/finance',       display_order:9  },
+  { key:'hr',         label:'HR & Staff',
+    icon:'👥', path:'/hr',            display_order:10 },
+  { key:'referral',   label:'Referral',
+    icon:'🔄', path:'/referral',      display_order:11 },
+  { key:'procedures', label:'Procedures',
+    icon:'⚕️', path:'/procedures',   display_order:12 },
+  { key:'ambulance',  label:'Ambulance',
+    icon:'🚑', path:'/ambulance',     display_order:13 },
+  { key:'admin',      label:'Admin',
+    icon:'⚙️', path:'/admin',        display_order:14 },
+
+  // ── ADD NEW MODULES BELOW THIS LINE ──────
+  // { key:'blood_bank', label:'Blood Bank',
+  //   icon:'🩸', path:'/blood-bank',
+  //   display_order:15 },
+];
+
+export default NAV_CONFIG;
+```
+
+════════════════════════════════════════════════════════════════
+## PART C: REPLIT AGENT INSTRUCTIONS FILE
+## (Standing Rules + Full Self-Audit Checklist)
+════════════════════════════════════════════════════════════════
+
+Create this file at the project root:
+
+File: /.replit-agent-instructions.md
+
+---
+
+# HMIS Replit Agent — Standing Instructions
+# ═══════════════════════════════════════════
+# READ THIS ENTIRE FILE AT THE START OF
+# EVERY SESSION BEFORE DOING ANYTHING ELSE.
+# ═══════════════════════════════════════════
+
+## SECTION 1 — CRITICAL RULES (NEVER VIOLATE)
+
+### Rule 1: RBAC is mandatory for every module
+Every new module, screen, tab, and route MUST
+follow the RBAC pattern. Full guide at:
+/src/templates/NEW_MODULE_GUIDE.md
+Read it before building any module.
+
+### Rule 2: NEVER use legacy role checking
+BANNED patterns — never write these:
+  req.user.role !== 'admin'
+  req.user.role === 'admin'
+  req.user.is_admin
+  requireRole('admin')
+  checkRole([...])
+  allowedRoles([...])
+  isAdmin(req, res, next)
+  if (role === ...)
+  if (role !== ...)
+
+ALWAYS use instead:
+  requirePermission(module, screen, tab, action)
+
+### Rule 3: Manifest file is always first
+Before writing any route or component,
+create /src/rbac/manifests/[module_key].manifest.js
+No exceptions.
+
+### Rule 4: Every page needs ProtectedRoute
+  <ProtectedRoute module="x" screen="y" action="view">
+    <YourPage />
+  </ProtectedRoute>
+
+### Rule 5: Every action button needs can()
+  const { can } = usePermission();
+  {can(module, screen, tab, action) && <Button/>}
+
+### Rule 6: Manifest auto-registers on startup
+Creating the manifest file is enough.
+Server auto-registers it on next restart.
+Never manually insert into rbac_modules table.
+
+---
+
+## SECTION 2 — TECH STACK
+
+  Backend:   Node.js, Express, Sequelize,
+             PostgreSQL, Redis, Socket.IO
+  Frontend:  React, TailwindCSS, Lucide Icons
+  AI Models: Gemma 4 (local via Ollama),
+             MedGemma 27B (Vertex AI),
+             Gemini 2.5 (Google AI API)
+
+---
+
+## SECTION 3 — KEY FILE LOCATIONS
+
+  RBAC middleware:    /src/middleware/requirePermission.js
+  Permission engine:  /src/services/rbac/permissionEngine.js
+  Auto-register:      /src/rbac/autoRegister.js
+  Manifests dir:      /src/rbac/manifests/
+  React hook:         /client/src/hooks/usePermission.js
+  Protected route:    /client/src/components/ProtectedRoute.jsx
+  Nav config:         /client/src/config/navConfig.js
+  Module guide:       /src/templates/NEW_MODULE_GUIDE.md
+
+---
+
+## SECTION 4 — MODULE BUILD ORDER
+
+Always follow this sequence for every module:
+
+  1. Create manifest file in /src/rbac/manifests/
+  2. Build DB models
+  3. Build backend routes
+     (requirePermission on EVERY route)
+  4. Build controllers + services
+  5. Build React pages + components
+     (ProtectedRoute on EVERY page)
+  6. Add can() to every action button
+  7. Add module to navConfig.js
+  8. RUN SELF-AUDIT (Section 5 below)
+  9. Restart server to auto-register manifest
+
+---
+
+## SECTION 5 — SELF-AUDIT CHECKLIST
+## RUN THIS AFTER EVERY MODULE BUILD
+## BEFORE REPORTING "COMPLETE"
+
+Do not mark any module as done until ALL
+6 audit steps below pass with zero issues.
+
+─────────────────────────────────────────────
+AUDIT STEP 1 — Scan for banned patterns
+─────────────────────────────────────────────
+
+Scan every route file created in this session
+for these banned strings:
+
+  req.user.role
+  req.user.is_admin
+  requireRole(
+  checkRole(
+  allowedRoles(
+  isAdmin(
+  if (role ===
+  if (role !==
+
+Action if found:
+  → STOP
+  → Replace with correct requirePermission() call
+  → Use action key table in Step 2
+  → Re-scan until zero matches
+
+─────────────────────────────────────────────
+AUDIT STEP 2 — Verify every route has middleware
+─────────────────────────────────────────────
+
+For every router.get / router.post /
+router.put / router.patch / router.delete
+in new route files, confirm ALL three are present
+in this exact order:
+
+  ✅ 1. authenticateToken   (auth)
+  ✅ 2. requirePermission() (rbac)
+  ✅ 3. controller function (handler)
+
+Action key to use per HTTP method:
+  GET              → 'view'
+  POST (new)       → 'create'
+  POST (approve)   → 'approve'
+  POST (reject)    → 'reject'
+  POST (cancel)    → 'void'
+  POST (pay)       → 'disburse'
+  POST (assign)    → 'assign'
+  POST (export)    → 'export'
+  PUT / PATCH      → 'edit'
+  DELETE           → 'delete'
+
+If any route is missing requirePermission():
+  → Add it before continuing
+
+─────────────────────────────────────────────
+AUDIT STEP 3 — Verify import in every route file
+─────────────────────────────────────────────
+
+Every new route file must contain:
+
+  const requirePermission =
+    require('../../middleware/requirePermission');
+
+Adjust path depth as needed:
+  /src/routes/          → '../../middleware/...'
+  /src/routes/admin/    → '../../../middleware/...'
+
+If import missing → add it.
+
+─────────────────────────────────────────────
+AUDIT STEP 4 — Verify manifest file exists
+─────────────────────────────────────────────
+
+Confirm this file was created:
+  /src/rbac/manifests/[module_key].manifest.js
+
+Confirm it contains:
+  ✅ module_key
+  ✅ module_name
+  ✅ All screens built in this session
+  ✅ All tabs for each screen
+
+If manifest is missing or incomplete → fix now.
+
+─────────────────────────────────────────────
+AUDIT STEP 5 — Verify frontend protection
+─────────────────────────────────────────────
+
+For every new React page component:
+
+  ✅ Wrapped in <ProtectedRoute> in router config
+  ✅ Every Create button:
+       {can(m,s,t,'create') && <button>Create</button>}
+  ✅ Every Edit button:
+       {can(m,s,t,'edit') && <button>Edit</button>}
+  ✅ Every Delete button:
+       {can(m,s,t,'delete') && <button>Delete</button>}
+  ✅ Every Approve button:
+       {can(m,s,t,'approve') && <button>Approve</button>}
+  ✅ Every Export button:
+       {can(m,s,t,'export') && <button>Export</button>}
+  ✅ Module entry added to navConfig.js
+
+If any are missing → add them before marking done.
+
+─────────────────────────────────────────────
+AUDIT STEP 6 — Final grep confirmation
+─────────────────────────────────────────────
+
+Run these grep commands on all files
+created or modified in this session:
+
+  grep -r "req.user.role" ./src/routes/
+  grep -r "is_admin" ./src/routes/
+  grep -r "requireRole" ./src/routes/
+  grep -r "checkRole" ./src/routes/
+
+Expected result: ZERO matches in new files.
+
+If any matches found:
+  → Fix them
+  → Re-run grep
+  → Only proceed when all return zero
+
+─────────────────────────────────────────────
+AUDIT COMPLETE — Report Format
+─────────────────────────────────────────────
+
+After all 6 steps pass, report:
+
+  ✅ AUDIT PASSED — [Module Name] is RBAC-compliant
+  📋 Routes protected:   [count]
+  🛡  requirePermission: [count] applied
+  📄 Manifest file:      [filename]
+  🔒 ProtectedRoutes:    [count] pages wrapped
+  🎛  can() checks:       [count] buttons protected
+  🔍 Grep result:        Zero legacy patterns found
+
+Only after this report is generated should
+the module be marked as complete.
+
+---
+
+## SECTION 6 — APPLYING RBAC TO NEW MODULE ROUTES
+## (After Module is Built in Same Session)
+
+If a new module was built in this session and
+routes already exist but were NOT protected
+with requirePermission() yet, apply this fix:
+
+  1. List all route files for the new module
+  2. For each route file:
+     a. Add requirePermission import at top
+     b. For every route definition:
+        - Remove any legacy role check if present
+        - Add requirePermission() after auth,
+          before controller
+        - Map module_key and screen_key from
+          the manifest file you created
+        - Map tab_key from the closest matching
+          tab in the manifest
+        - Map action from HTTP method table above
+  3. Run Audit Steps 1–6 above
+  4. Report audit results
+
+---
+
+## SECTION 7 — HOW TO START A NEW MODULE SESSION
+
+When starting a new Replit session to build
+a new module, use this prompt prefix:
+
+  "Read /.replit-agent-instructions.md and
+   /src/templates/NEW_MODULE_GUIDE.md before
+   starting. Then build the [MODULE NAME] module
+   following all rules in those files. Run the
+   full self-audit before marking complete."
+
+This ensures every session starts RBAC-aware
+and ends with a verified, compliant module.
+
+---
+
+# END OF AGENT INSTRUCTIONS FILE
+
+════════════════════════════════════════════════════════════════
+## EXECUTION ORDER FOR THIS PROMPT
+════════════════════════════════════════════════════════════════
+
+Execute in this exact order:
+
+  1. Create /src/rbac/autoRegister.js
+  2. Create /src/rbac/manifests/ directory
+  3. Create all 14 existing module manifest files
+  4. Wire autoRegisterRbac() into server startup
+  5. Create /client/src/config/navConfig.js
+  6. Create /src/templates/NEW_MODULE_GUIDE.md
+  7. Create /.replit-agent-instructions.md
+  8. Restart server — confirm auto-registration
+     runs and logs all 14 modules with zero errors
+  9. Verify in DB:
+     SELECT COUNT(*) FROM rbac_modules;
+     → Should return 14
+     SELECT COUNT(*) FROM rbac_screens;
+     → Should return total screens seeded
+     SELECT COUNT(*) FROM rbac_tabs;
+     → Should return total tabs seeded
+
+════════════════════════════════════════════════════════════════
+END OF PROMPT
+════════════════════════════════════════════════════════════════
