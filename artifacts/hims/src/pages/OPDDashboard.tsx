@@ -1,29 +1,18 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
+import {
+  getAssignment,
+  subscribeAssignments,
+  type DashboardData,
+  type TemplateId,
+} from "@/lib/dashboard-templates";
+import LiveOpsConsole from "./opd/templates/LiveOpsConsole";
+import TriageActionCenter from "./opd/templates/TriageActionCenter";
+import PatientFlowPipeline from "./opd/templates/PatientFlowPipeline";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
-
-interface DashboardData {
-  today: {
-    total_visits: number;
-    status_breakdown: Record<string, number>;
-    total_collected: number;
-    paying_visits: number;
-    pending_investigations: number;
-    pending_prescriptions: number;
-  };
-  wait_times: {
-    avg_registration_to_nurse_min: number;
-    avg_nurse_to_consultation_min: number;
-  };
-  doctor_utilization: {
-    doctor_id: number; doctor_name: string;
-    total_visits: string; completed: string; in_progress: string;
-  }[];
-  week_trend: { date: string; visits: string; revenue: string }[];
-}
 
 const STATUS_LABELS: Record<string, string> = {
   registered_unpaid: "Awaiting Payment", registered_paid: "Paid",
@@ -42,6 +31,7 @@ const STATUS_COLORS: Record<string, string> = {
 export default function OPDDashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [templateId, setTemplateId] = useState<TemplateId | null>(() => getAssignment("opd"));
 
   const load = useCallback(async () => {
     try {
@@ -53,9 +43,22 @@ export default function OPDDashboard() {
 
   useEffect(() => { load(); const iv = setInterval(load, 30000); return () => clearInterval(iv); }, [load]);
 
+  useEffect(() => {
+    const unsub = subscribeAssignments(() => setTemplateId(getAssignment("opd")));
+    return unsub;
+  }, []);
+
   if (loading) return <div className="text-sm text-gray-400 py-8 text-center">Loading dashboard...</div>;
   if (!data) return <div className="text-sm text-red-500 py-8 text-center">Failed to load dashboard data</div>;
 
+  if (templateId === "live-ops-console") return <LiveOpsConsole data={data} />;
+  if (templateId === "triage-action-center") return <TriageActionCenter data={data} />;
+  if (templateId === "patient-flow-pipeline") return <PatientFlowPipeline data={data} />;
+
+  return <DefaultDashboard data={data} />;
+}
+
+function DefaultDashboard({ data }: { data: DashboardData }) {
   const totalVisits = data.today.total_visits;
   const statusEntries = Object.entries(data.today.status_breakdown).filter(([, v]) => v > 0);
   const maxTrend = Math.max(...data.week_trend.map(d => parseInt(d.visits) || 1), 1);

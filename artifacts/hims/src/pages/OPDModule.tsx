@@ -11,12 +11,13 @@ const OPDGrievance = lazy(() => import("./OPDGrievance"));
 const OPDProcedures = lazy(() => import("./OPDProcedures"));
 const OPDMedicalRecords = lazy(() => import("./OPDMedicalRecords"));
 const OPDPrescriptionAI = lazy(() => import("./OPDPrescriptionAI"));
+const DashboardTemplates = lazy(() => import("./opd/DashboardTemplates"));
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "dashboard" | "queue" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
+type MainTab = "dashboard" | "templates" | "queue" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
 
 export default function OPDModule() {
   const [mainTab, setMainTab] = useState<MainTab>("dashboard");
@@ -46,6 +47,7 @@ export default function OPDModule() {
 
   const tabs: { id: MainTab; label: string; group?: string }[] = [
     { id: "dashboard", label: "Dashboard" },
+    { id: "templates", label: "Dashboard Templates" },
     { id: "queue", label: "Queue" },
     { id: "registration", label: "Registration" },
     { id: "visits", label: "Visits" },
@@ -120,6 +122,7 @@ export default function OPDModule() {
           {mainTab === "procedures" && <OPDProcedures />}
           {mainTab === "records" && <OPDMedicalRecords />}
           {mainTab === "prescriptions" && <OPDPrescriptionAI />}
+          {mainTab === "templates" && <DashboardTemplates />}
         </Suspense>
       </div>
     </div>
