@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -16,6 +16,27 @@ interface Role { id: number; roleKey: string; roleName: string; color: string; }
 
 type PermKey = string; // `${moduleId}|${screenId||0}|${tabId||0}|${actionId}`
 const k = (m: number, s: number | null, t: number | null, a: number) => `${m}|${s || 0}|${t || 0}|${a}`;
+
+// Tri-state checkbox: native HTML supports `indeterminate` but only via JS property.
+function CheckboxTri({ checked, indeterminate, onChange, title, testId }: {
+  checked: boolean; indeterminate: boolean;
+  onChange: (v: boolean) => void; title?: string; testId?: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (ref.current) ref.current.indeterminate = indeterminate && !checked; },
+    [indeterminate, checked]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={checked}
+      onChange={(e) => onChange(e.target.checked)}
+      title={title}
+      data-testid={testId}
+      className="w-4 h-4 cursor-pointer"
+    />
+  );
+}
 
 export default function RbacPermissions() {
   const { toast } = useToast();
@@ -44,8 +65,14 @@ export default function RbacPermissions() {
       try {
         const r = await rbacFetch<{ permissions: Permission[] }>(`/admin/rbac/roles/${selectedRole}/permissions`);
         const m = new Map<PermKey, boolean>();
-        r.permissions.forEach(p => m.set(k(p.moduleId, p.screenId, p.tabId, p.actionId), p.isAllowed));
-        setPerms(m); setDirty(false);
+        const expandSet = new Set<string>();
+        r.permissions.forEach(p => {
+          if (p.isAllowed) m.set(k(p.moduleId, p.screenId, p.tabId, p.actionId), true);
+          // Auto-expand parents so the user actually sees screen/tab-scoped perms.
+          if (p.screenId) expandSet.add(`m${p.moduleId}`);
+          if (p.tabId) expandSet.add(`s${p.screenId}`);
+        });
+        setPerms(m); setExpanded(expandSet); setDirty(false);
       } catch (e: any) { toast({ title: "Load perms failed", description: e.message, variant: "destructive" }); }
     })();
   }, [selectedRole]);
@@ -91,6 +118,25 @@ export default function RbacPermissions() {
 
   const role = useMemo(() => roles.find(r => String(r.id) === selectedRole), [roles, selectedRole]);
 
+  // Rollup: does any descendant of (mId, sId, tId) have action aId granted?
+  // - For a module row (sId=null, tId=null): check any (mId, screen, *, aId) or (mId, screen, tab, aId)
+  // - For a screen row (sId set, tId=null): check any (mId, sId, tab, aId)
+  // - For a tab row: no rollup (leaf).
+  const hasDescendantPerm = (mId: number, sId: number | null, tId: number | null, aId: number): boolean => {
+    if (tId !== null) return false; // leaf
+    const mod = modules.find(m => m.id === mId); if (!mod) return false;
+    if (sId === null) {
+      for (const s of mod.screens) {
+        if (perms.get(k(mId, s.id, null, aId))) return true;
+        for (const t of s.tabs) if (perms.get(k(mId, s.id, t.id, aId))) return true;
+      }
+      return false;
+    }
+    const scr = mod.screens.find(s => s.id === sId); if (!scr) return false;
+    for (const t of scr.tabs) if (perms.get(k(mId, sId, t.id, aId))) return true;
+    return false;
+  };
+
   const renderActionCells = (mId: number, sId: number | null, tId: number | null) => {
     const allOn = actions.every(a => perms.get(k(mId, sId, tId, a.id)));
     return (
@@ -98,12 +144,15 @@ export default function RbacPermissions() {
         {actions.map(a => {
           const key = k(mId, sId, tId, a.id);
           const v = !!perms.get(key);
+          const desc = !v && hasDescendantPerm(mId, sId, tId, a.id);
           return (
             <td key={a.id} className="text-center p-1">
-              <input
-                type="checkbox" checked={v} onChange={e => setPerm(mId, sId, tId, a.id, e.target.checked)}
-                className="w-4 h-4 cursor-pointer"
-                data-testid={`perm-${mId}-${sId || 0}-${tId || 0}-${a.actionKey}`}
+              <CheckboxTri
+                checked={v}
+                indeterminate={desc}
+                title={desc ? "Granted via a child screen/tab — expand to see" : undefined}
+                onChange={(checked) => setPerm(mId, sId, tId, a.id, checked)}
+                testId={`perm-${mId}-${sId || 0}-${tId || 0}-${a.actionKey}`}
               />
             </td>
           );
