@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -18,7 +19,7 @@ function getUserBranchId(req: Request): number {
   return u?.branchId || 1;
 }
 
-router.post("/opd/procedures", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/procedures", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, procedure_name, procedure_code, procedure_category,
             room_id, performed_by, assisted_by, consent_id,
@@ -68,7 +69,7 @@ router.post("/opd/procedures", requireAuth, requirePermission("opd"), async (req
   }
 });
 
-router.get("/opd/procedures/visit/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/procedures/visit/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`
       SELECT op.*, u1.full_name as performed_by_name, u2.full_name as assisted_by_name,
@@ -85,7 +86,7 @@ router.get("/opd/procedures/visit/:visitId", requireAuth, requirePermission("opd
   }
 });
 
-router.get("/opd/procedures", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/procedures", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "op", 1);
     const { status } = req.query;
@@ -108,7 +109,7 @@ router.get("/opd/procedures", requireAuth, requirePermission("opd"), async (req:
   }
 });
 
-router.post("/opd/procedures/safety-check", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/procedures/safety-check", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, procedure_name, anaesthetic_planned, visit_id } = req.body;
     const patient = await pool.query(
@@ -182,7 +183,7 @@ router.post("/opd/procedures/safety-check", requireAuth, requirePermission("opd"
   }
 });
 
-router.patch("/opd/procedures/:id/status", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/procedures/:id/status", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { status, complications, patient_response, post_vitals, end_time,
             ai_safety_cleared, ai_safety_override_reason, ai_safety_flags,
@@ -230,7 +231,7 @@ router.patch("/opd/procedures/:id/status", requireAuth, requirePermission("opd")
   }
 });
 
-router.post("/opd/procedures/generate-note", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/procedures/generate-note", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { procedure_id } = req.body;
     const proc = await pool.query("SELECT * FROM opd_procedures WHERE id = $1", [procedure_id]);
@@ -281,7 +282,7 @@ router.post("/opd/procedures/generate-note", requireAuth, requirePermission("opd
   }
 });
 
-router.get("/opd/procedure-rooms", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/procedure-rooms", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "", 1);
     const { rows } = await pool.query(
@@ -294,7 +295,7 @@ router.get("/opd/procedure-rooms", requireAuth, requirePermission("opd"), async 
   }
 });
 
-router.patch("/opd/procedure-rooms/:id/status", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/procedure-rooms/:id/status", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { current_status } = req.body;
     const updates: string[] = ["current_status = $2"];

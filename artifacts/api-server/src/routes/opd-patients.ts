@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -38,7 +39,7 @@ async function generateUHID(branchId: number): Promise<string> {
   return `HH/${year}/${branchCode}/${seq}`;
 }
 
-router.get("/opd/patients/search", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/patients/search", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { q, phone, uhid, aadhaar, abha } = req.query as Record<string, string>;
     const bf = branchFilter(req, "p", 1);
@@ -86,7 +87,7 @@ router.get("/opd/patients/search", requireAuth, requirePermission("opd"), async 
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/patients/check-duplicate", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/patients/check-duplicate", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { phone, first_name, last_name, date_of_birth, aadhaar_number } = req.body;
     const duplicates: any[] = [];
@@ -130,7 +131,7 @@ router.post("/opd/patients/check-duplicate", requireAuth, requirePermission("opd
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/patients/register", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const {
       first_name, last_name, date_of_birth, gender, phone, email, alternate_phone,
@@ -239,7 +240,7 @@ router.post("/opd/patients/register", requireAuth, requirePermission("opd"), asy
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/patients/duplicates/pending", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/patients/duplicates/pending", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "p1", 1);
     const r = await pool.query(
@@ -257,7 +258,7 @@ router.get("/opd/patients/duplicates/pending", requireAuth, requirePermission("o
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/patients/stats/overview", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/patients/stats/overview", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "p", 1);
     const total = await pool.query(
@@ -271,7 +272,7 @@ router.get("/opd/patients/stats/overview", requireAuth, requirePermission("opd")
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/patients/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/patients/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const bf = branchFilter(req, "p", 2);
@@ -289,7 +290,7 @@ router.get("/opd/patients/:id", requireAuth, requirePermission("opd"), async (re
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/patients/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/patients/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const u = (req as any).user;
@@ -351,7 +352,7 @@ router.patch("/opd/patients/:id", requireAuth, requirePermission("opd"), async (
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.put("/opd/patients/duplicates/:id/resolve", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.put("/opd/patients/duplicates/:id/resolve", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status } = req.body;

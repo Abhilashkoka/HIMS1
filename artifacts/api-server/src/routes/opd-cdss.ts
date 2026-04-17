@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -60,7 +61,7 @@ function calculateQSOFA(vitals: any) {
   return { total, level: total >= 2 ? "sepsis_risk" : "low" };
 }
 
-router.post("/opd/cdss/analyse-vitals", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/cdss/analyse-vitals", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, vitals } = req.body;
     const newsScore = calculateNEWS(vitals);
@@ -93,7 +94,7 @@ router.post("/opd/cdss/analyse-vitals", requireAuth, requirePermission("opd"), a
   }
 });
 
-router.post("/opd/cdss/analyse-diagnosis", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/cdss/analyse-diagnosis", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, diagnosis, patient_context, clinical_context } = req.body;
     const userId = (req as any).user?.id;
@@ -173,7 +174,7 @@ router.post("/opd/cdss/analyse-diagnosis", requireAuth, requirePermission("opd")
   }
 });
 
-router.get("/opd/cdss/risk-scores/:visitId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/cdss/risk-scores/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "SELECT * FROM risk_scores WHERE visit_id = $1 ORDER BY calculated_at DESC",
@@ -185,7 +186,7 @@ router.get("/opd/cdss/risk-scores/:visitId", requireAuth, requirePermission("opd
   }
 });
 
-router.get("/opd/cdss/protocols", requireAuth, requirePermission("opd"), async (_req: Request, res: Response) => {
+router.get("/opd/cdss/protocols", requireAuth, requireRbac("opd",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "SELECT id, protocol_code, protocol_name, specialty, trigger_keywords, is_active FROM clinical_protocols WHERE is_active = true ORDER BY protocol_name"
@@ -196,7 +197,7 @@ router.get("/opd/cdss/protocols", requireAuth, requirePermission("opd"), async (
   }
 });
 
-router.post("/opd/cdss/protocol-adherence", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/cdss/protocol-adherence", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, protocol_id, steps_total, steps_completed, steps_missing,
             missing_step_ids, override_reasons, ai_diagnosis_suggestions, ai_suggestions_accepted } = req.body;

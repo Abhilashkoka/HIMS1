@@ -2,12 +2,13 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
-router.use("/ar", requireAuth, readOnly, requirePermission("tpa_reconciliation"), requireWriteRole("tpa_reconciliation"));
+router.use("/ar", requireAuth);
 
-router.get("/ar/dashboard", async (_req: Request, res: Response) => {
+router.get("/ar/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [outstanding, thisMonth, aging, topTpas] = await Promise.all([
       db.execute(sql`
@@ -66,7 +67,7 @@ router.get("/ar/dashboard", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/ledger", async (req: Request, res: Response) => {
+router.get("/ar/ledger", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, from_date, to_date } = req.query;
     let conditions = sql`1=1`;
@@ -86,7 +87,7 @@ router.get("/ar/ledger", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/ar/ledger", async (req: Request, res: Response) => {
+router.post("/ar/ledger", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpaId, transactionType, amount, transactionDate, referenceNumber, narration, claimId, settlementId } = req.body;
     if (!tpaId || !transactionType || !amount) {
@@ -113,7 +114,7 @@ router.post("/ar/ledger", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/aging", async (req: Request, res: Response) => {
+router.get("/ar/aging", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT t.id as tpa_id, t.tpa_name,
@@ -138,7 +139,7 @@ router.get("/ar/aging", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/ar/aging/snapshot", async (_req: Request, res: Response) => {
+router.post("/ar/aging/snapshot", requireRbac("billing","billing_tpa",null,"create"), async (_req: Request, res: Response) => {
   try {
     const aging = await db.execute(sql`
       SELECT t.id as tpa_id,
@@ -169,7 +170,7 @@ router.post("/ar/aging/snapshot", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/reconciliation", async (req: Request, res: Response) => {
+router.get("/ar/reconciliation", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, year } = req.query;
     let conditions = sql`1=1`;
@@ -187,7 +188,7 @@ router.get("/ar/reconciliation", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/ar/reconciliation", async (req: Request, res: Response) => {
+router.post("/ar/reconciliation", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpaId, month, year } = req.body;
     if (!tpaId || !month || !year) {
@@ -237,7 +238,7 @@ router.post("/ar/reconciliation", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/ar/reconciliation/:id", async (req: Request, res: Response) => {
+router.put("/ar/reconciliation/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { discrepancyAmount, discrepancyNotes, status } = req.body;
@@ -260,7 +261,7 @@ router.put("/ar/reconciliation/:id", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/tds-tracker", async (req: Request, res: Response) => {
+router.get("/ar/tds-tracker", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { year } = req.query;
     const fy = Number(year || new Date().getFullYear());
@@ -282,7 +283,7 @@ router.get("/ar/tds-tracker", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/corporate-outstanding", async (_req: Request, res: Response) => {
+router.get("/ar/corporate-outstanding", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT ca.id, ca.company_name, ca.credit_limit,
@@ -298,7 +299,7 @@ router.get("/ar/corporate-outstanding", async (_req: Request, res: Response) => 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/ar/lookup-options", async (_req: Request, res: Response) => {
+router.get("/ar/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const tpas = await db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`);
     res.json({ tpas: tpas.rows });

@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { runFraudDetectionEngine, logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -30,9 +31,9 @@ const router = Router();
   }
 })();
 
-router.use("/fraud-audit", requireAuth, readOnly, requirePermission("tpa_fraud"), requireWriteRole("tpa_fraud"));
+router.use("/fraud-audit", requireAuth);
 
-router.get("/fraud-audit/alerts/dashboard", async (_req: Request, res: Response) => {
+router.get("/fraud-audit/alerts/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [summary, byType, bySeverity, recent] = await Promise.all([
       db.execute(sql`
@@ -74,7 +75,7 @@ router.get("/fraud-audit/alerts/dashboard", async (_req: Request, res: Response)
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/alerts", async (req: Request, res: Response) => {
+router.get("/fraud-audit/alerts", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, alert_type, severity, patient_id, date_from, date_to } = req.query;
     const conds: any[] = [];
@@ -104,7 +105,7 @@ router.get("/fraud-audit/alerts", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/alerts/:id", async (req: Request, res: Response) => {
+router.get("/fraud-audit/alerts/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT fa.*, p.first_name || ' ' || p.last_name as patient_name, p.mrn,
@@ -124,7 +125,7 @@ router.get("/fraud-audit/alerts/:id", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/fraud-audit/alerts/manual", async (req: Request, res: Response) => {
+router.post("/fraud-audit/alerts/manual", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.description || !b.alert_type) {
@@ -148,7 +149,7 @@ router.post("/fraud-audit/alerts/manual", async (req: Request, res: Response) =>
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/fraud-audit/alerts/:id/assign", requireRole("org_admin", "branch_admin", "branch_manager", "compliance_officer"), async (req: Request, res: Response) => {
+router.patch("/fraud-audit/alerts/:id/assign", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { assigned_to } = req.body;
     const oldAlert = await db.execute(sql`SELECT status, assigned_to FROM fraud_alerts WHERE id = ${Number(req.params.id)}`);
@@ -164,7 +165,7 @@ router.patch("/fraud-audit/alerts/:id/assign", requireRole("org_admin", "branch_
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/fraud-audit/alerts/:id/notes", async (req: Request, res: Response) => {
+router.patch("/fraud-audit/alerts/:id/notes", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { investigation_notes } = req.body;
     const result = await db.execute(sql`
@@ -177,7 +178,7 @@ router.patch("/fraud-audit/alerts/:id/notes", async (req: Request, res: Response
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/fraud-audit/alerts/:id/resolve", requireRole("org_admin", "branch_admin", "branch_manager", "compliance_officer"), async (req: Request, res: Response) => {
+router.patch("/fraud-audit/alerts/:id/resolve", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { resolution, resolution_notes } = req.body;
     if (!resolution) return res.status(400).json({ error: "resolution is required" });
@@ -198,7 +199,7 @@ router.patch("/fraud-audit/alerts/:id/resolve", requireRole("org_admin", "branch
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/fraud-audit/detect/:billId", async (req: Request, res: Response) => {
+router.post("/fraud-audit/detect/:billId", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const billId = Number(req.params.billId);
     const bill = await db.execute(sql`SELECT id FROM insurance_bills WHERE id = ${billId}`);
@@ -209,7 +210,7 @@ router.post("/fraud-audit/detect/:billId", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/audit-trail", async (req: Request, res: Response) => {
+router.get("/fraud-audit/audit-trail", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { entity_type, action, user_id, date_from, date_to, entity_id } = req.query;
     const conds: any[] = [];
@@ -235,7 +236,7 @@ router.get("/fraud-audit/audit-trail", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/audit-trail/export", requireRole("org_admin", "branch_admin", "compliance_officer"), async (req: Request, res: Response) => {
+router.get("/fraud-audit/audit-trail/export", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { entity_type, action, user_id, date_from, date_to, format } = req.query;
     const conds: any[] = [];
@@ -279,7 +280,7 @@ router.get("/fraud-audit/audit-trail/export", requireRole("org_admin", "branch_a
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/amendments", async (req: Request, res: Response) => {
+router.get("/fraud-audit/amendments", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, bill_id } = req.query;
     const conds: any[] = [];
@@ -307,7 +308,7 @@ router.get("/fraud-audit/amendments", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/fraud-audit/amendments", async (req: Request, res: Response) => {
+router.post("/fraud-audit/amendments", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.reason) {
@@ -394,7 +395,7 @@ router.patch("/fraud-audit/amendments/:id/reject", requireAuth, async (req: Requ
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/users", async (_req: Request, res: Response) => {
+router.get("/fraud-audit/users", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT id, full_name, role FROM auth_users WHERE is_active = true ORDER BY full_name
@@ -403,7 +404,7 @@ router.get("/fraud-audit/users", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/fraud-audit/bills-lookup", async (_req: Request, res: Response) => {
+router.get("/fraud-audit/bills-lookup", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT ib.id, ib.bill_number, ib.status, ib.total_billed_amount,

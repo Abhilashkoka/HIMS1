@@ -2,13 +2,14 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
-router.use("/tpa", requireAuth, readOnly, requirePermission("tpa_master"), requireWriteRole("tpa_master"));
+router.use("/tpa", requireAuth);
 
 // ── Dashboard ──
-router.get("/tpa/dashboard", async (_req: Request, res: Response) => {
+router.get("/tpa/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [tpas, cards, schemes, corps, expiring] = await Promise.all([
       db.execute(sql`SELECT count(*) as total, count(*) FILTER (WHERE status='active') as active FROM tpa_master`),
@@ -28,14 +29,14 @@ router.get("/tpa/dashboard", async (_req: Request, res: Response) => {
 });
 
 // ── Insurance Companies ──
-router.get("/tpa/insurance-companies", async (_req: Request, res: Response) => {
+router.get("/tpa/insurance-companies", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM insurance_companies ORDER BY company_name`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/insurance-companies", async (req: Request, res: Response) => {
+router.post("/tpa/insurance-companies", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { company_name, company_type, gstin, pan, registered_address } = req.body;
     if (!company_name) return res.status(400).json({ error: "company_name required" });
@@ -47,7 +48,7 @@ router.post("/tpa/insurance-companies", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/insurance-companies/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/insurance-companies/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     if (f.company_name !== undefined) s.push(sql`company_name = ${f.company_name}`);
@@ -64,7 +65,7 @@ router.patch("/tpa/insurance-companies/:id", async (req: Request, res: Response)
 });
 
 // ── TPA Master ──
-router.get("/tpa/master", async (req: Request, res: Response) => {
+router.get("/tpa/master", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search } = req.query;
     const parts = [sql`SELECT t.*, ic.company_name as insurer_name FROM tpa_master t LEFT JOIN insurance_companies ic ON t.insurance_company_id = ic.id`];
@@ -78,7 +79,7 @@ router.get("/tpa/master", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/master", async (req: Request, res: Response) => {
+router.post("/tpa/master", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.tpa_name) return res.status(400).json({ error: "tpa_name required" });
@@ -99,7 +100,7 @@ router.post("/tpa/master", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/master/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/master/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     const fields = ['tpa_name','tpa_type','insurance_company_id','empanelment_number','empanelment_date','valid_upto',
@@ -116,14 +117,14 @@ router.patch("/tpa/master/:id", async (req: Request, res: Response) => {
 });
 
 // ── TPA Contacts ──
-router.get("/tpa/contacts/:tpaId", async (req: Request, res: Response) => {
+router.get("/tpa/contacts/:tpaId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM tpa_contacts WHERE tpa_id = ${Number(req.params.tpaId)} ORDER BY is_primary DESC, contact_name`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/contacts", async (req: Request, res: Response) => {
+router.post("/tpa/contacts", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, contact_name, designation, department, phone, email, is_primary } = req.body;
     if (!tpa_id || !contact_name) return res.status(400).json({ error: "tpa_id and contact_name required" });
@@ -135,7 +136,7 @@ router.post("/tpa/contacts", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/tpa/contacts/:id", async (req: Request, res: Response) => {
+router.delete("/tpa/contacts/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM tpa_contacts WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Deleted" });
@@ -143,7 +144,7 @@ router.delete("/tpa/contacts/:id", async (req: Request, res: Response) => {
 });
 
 // ── Rate Cards ──
-router.get("/tpa/rate-cards", async (req: Request, res: Response) => {
+router.get("/tpa/rate-cards", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id } = req.query;
     const parts = [sql`SELECT rc.*, t.tpa_name FROM tariff_rate_cards rc LEFT JOIN tpa_master t ON rc.tpa_id = t.id`];
@@ -154,7 +155,7 @@ router.get("/tpa/rate-cards", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/rate-cards", async (req: Request, res: Response) => {
+router.post("/tpa/rate-cards", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, card_name, effective_from, effective_to, room_type, daily_rate, approved_by } = req.body;
     if (!tpa_id || !card_name) return res.status(400).json({ error: "tpa_id and card_name required" });
@@ -166,7 +167,7 @@ router.post("/tpa/rate-cards", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/rate-cards/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/rate-cards/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     if (f.card_name !== undefined) s.push(sql`card_name = ${f.card_name}`);
@@ -184,7 +185,7 @@ router.patch("/tpa/rate-cards/:id", async (req: Request, res: Response) => {
 });
 
 // ── Procedure Rates ──
-router.get("/tpa/procedure-rates", async (req: Request, res: Response) => {
+router.get("/tpa/procedure-rates", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { rate_card_id, tpa_id, search } = req.query;
     const parts = [sql`SELECT * FROM tariff_procedure_rates`];
@@ -199,7 +200,7 @@ router.get("/tpa/procedure-rates", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/procedure-rates", async (req: Request, res: Response) => {
+router.post("/tpa/procedure-rates", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.rate_card_id || !b.procedure_name) return res.status(400).json({ error: "rate_card_id and procedure_name required" });
@@ -214,7 +215,7 @@ router.post("/tpa/procedure-rates", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/procedure-rates/bulk", async (req: Request, res: Response) => {
+router.post("/tpa/procedure-rates/bulk", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { rate_card_id, tpa_id, procedures } = req.body;
     if (!rate_card_id || !procedures?.length) return res.status(400).json({ error: "rate_card_id and procedures array required" });
@@ -232,7 +233,7 @@ router.post("/tpa/procedure-rates/bulk", async (req: Request, res: Response) => 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/tpa/procedure-rates/:id", async (req: Request, res: Response) => {
+router.delete("/tpa/procedure-rates/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM tariff_procedure_rates WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Deleted" });
@@ -240,7 +241,7 @@ router.delete("/tpa/procedure-rates/:id", async (req: Request, res: Response) =>
 });
 
 // ── Exclusion Rules ──
-router.get("/tpa/exclusions", async (req: Request, res: Response) => {
+router.get("/tpa/exclusions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id } = req.query;
     const parts = [sql`SELECT * FROM tpa_exclusion_rules`];
@@ -254,7 +255,7 @@ router.get("/tpa/exclusions", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/exclusions", async (req: Request, res: Response) => {
+router.post("/tpa/exclusions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id, exclusion_type, item_name, item_code, exclusion_reason, is_absolute } = req.body;
     if (!tpa_id || !item_name) return res.status(400).json({ error: "tpa_id and item_name required" });
@@ -266,7 +267,7 @@ router.post("/tpa/exclusions", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/exclusions/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/exclusions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body;
     const s: any[] = [];
@@ -279,7 +280,7 @@ router.patch("/tpa/exclusions/:id", async (req: Request, res: Response) => {
 });
 
 // ── Sub-limit Rules ──
-router.get("/tpa/sublimits", async (req: Request, res: Response) => {
+router.get("/tpa/sublimits", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id } = req.query;
     const parts = [sql`SELECT * FROM tpa_sublimit_rules`];
@@ -293,7 +294,7 @@ router.get("/tpa/sublimits", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/sublimits", async (req: Request, res: Response) => {
+router.post("/tpa/sublimits", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id, benefit_type, limit_type, limit_value, applies_to, notes } = req.body;
     if (!tpa_id || !benefit_type) return res.status(400).json({ error: "tpa_id and benefit_type required" });
@@ -305,7 +306,7 @@ router.post("/tpa/sublimits", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/tpa/sublimits/:id", async (req: Request, res: Response) => {
+router.delete("/tpa/sublimits/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM tpa_sublimit_rules WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Deleted" });
@@ -313,7 +314,7 @@ router.delete("/tpa/sublimits/:id", async (req: Request, res: Response) => {
 });
 
 // ── Copay Rules ──
-router.get("/tpa/copay-rules", async (req: Request, res: Response) => {
+router.get("/tpa/copay-rules", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id } = req.query;
     const parts = [sql`SELECT * FROM copay_rules`];
@@ -327,7 +328,7 @@ router.get("/tpa/copay-rules", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/copay-rules", async (req: Request, res: Response) => {
+router.post("/tpa/copay-rules", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { tpa_id, rate_card_id, copay_type, copay_percent, copay_amount, applies_to, condition_details } = req.body;
     if (!tpa_id) return res.status(400).json({ error: "tpa_id required" });
@@ -339,7 +340,7 @@ router.post("/tpa/copay-rules", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete("/tpa/copay-rules/:id", async (req: Request, res: Response) => {
+router.delete("/tpa/copay-rules/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM copay_rules WHERE id = ${Number(req.params.id)}`);
     res.json({ message: "Deleted" });
@@ -347,14 +348,14 @@ router.delete("/tpa/copay-rules/:id", async (req: Request, res: Response) => {
 });
 
 // ── Government Schemes ──
-router.get("/tpa/government-schemes", async (_req: Request, res: Response) => {
+router.get("/tpa/government-schemes", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM government_schemes ORDER BY scheme_name`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/government-schemes", async (req: Request, res: Response) => {
+router.post("/tpa/government-schemes", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.scheme_name) return res.status(400).json({ error: "scheme_name required" });
@@ -369,7 +370,7 @@ router.post("/tpa/government-schemes", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/government-schemes/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/government-schemes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     const fields = ['scheme_name','scheme_type','state','scheme_code','portal_url','api_endpoint',
@@ -383,7 +384,7 @@ router.patch("/tpa/government-schemes/:id", async (req: Request, res: Response) 
 });
 
 // ── Corporate Accounts ──
-router.get("/tpa/corporate-accounts", async (req: Request, res: Response) => {
+router.get("/tpa/corporate-accounts", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { search } = req.query;
     const parts = [sql`SELECT ca.*, (SELECT count(*) FROM corporate_employees ce WHERE ce.corporate_account_id = ca.id AND ce.is_active = true) as active_employees FROM corporate_accounts ca`];
@@ -394,7 +395,7 @@ router.get("/tpa/corporate-accounts", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/corporate-accounts", async (req: Request, res: Response) => {
+router.post("/tpa/corporate-accounts", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.company_name) return res.status(400).json({ error: "company_name required" });
@@ -409,7 +410,7 @@ router.post("/tpa/corporate-accounts", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/corporate-accounts/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/corporate-accounts/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     const fields = ['company_name','industry','hr_contact_name','hr_phone','hr_email',
@@ -424,14 +425,14 @@ router.patch("/tpa/corporate-accounts/:id", async (req: Request, res: Response) 
 });
 
 // ── Corporate Employees ──
-router.get("/tpa/corporate-employees/:accountId", async (req: Request, res: Response) => {
+router.get("/tpa/corporate-employees/:accountId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM corporate_employees WHERE corporate_account_id = ${Number(req.params.accountId)} ORDER BY employee_name`);
     res.json(result.rows);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/tpa/corporate-employees", async (req: Request, res: Response) => {
+router.post("/tpa/corporate-employees", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.corporate_account_id || !b.employee_name) return res.status(400).json({ error: "corporate_account_id and employee_name required" });
@@ -446,7 +447,7 @@ router.post("/tpa/corporate-employees", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.patch("/tpa/corporate-employees/:id", async (req: Request, res: Response) => {
+router.patch("/tpa/corporate-employees/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params; const f = req.body; const s: any[] = [];
     if (f.is_active !== undefined) s.push(sql`is_active = ${f.is_active}`);
@@ -460,7 +461,7 @@ router.patch("/tpa/corporate-employees/:id", async (req: Request, res: Response)
 });
 
 // ── Rate Comparison ──
-router.get("/tpa/rate-comparison", async (req: Request, res: Response) => {
+router.get("/tpa/rate-comparison", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { procedure_name } = req.query;
     if (!procedure_name) return res.status(400).json({ error: "procedure_name required" });

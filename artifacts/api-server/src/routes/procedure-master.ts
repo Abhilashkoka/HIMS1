@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -327,7 +328,7 @@ router.get("/admin/procedure-master/:id", requireAuth, async (req: Request, res:
   }
 });
 
-router.post("/admin/procedure-master", requireAuth, requirePermission("admin"), async (req: Request, res: Response) => {
+router.post("/admin/procedure-master", requireAuth, requireRbac("admin",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { department, procedure_name, procedure_code, icd10_code, category, sub_category,
             default_cost, duration_minutes, anaesthesia_type, requires_consent, requires_admission,
@@ -347,7 +348,7 @@ router.post("/admin/procedure-master", requireAuth, requirePermission("admin"), 
   }
 });
 
-router.patch("/admin/procedure-master/:id", requireAuth, requirePermission("admin"), async (req: Request, res: Response) => {
+router.patch("/admin/procedure-master/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const fields = ["department", "procedure_name", "procedure_code", "icd10_code", "category", "sub_category",
                     "default_cost", "duration_minutes", "anaesthesia_type", "requires_consent", "requires_admission",
@@ -371,7 +372,7 @@ router.patch("/admin/procedure-master/:id", requireAuth, requirePermission("admi
   }
 });
 
-router.delete("/admin/procedure-master/:id", requireAuth, requirePermission("admin"), async (req: Request, res: Response) => {
+router.delete("/admin/procedure-master/:id", requireAuth, requireRbac("admin",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(`UPDATE procedure_master SET is_active = false, updated_at = NOW() WHERE id = $1 RETURNING *`, [req.params.id]);
     if (!rows.length) { res.status(404).json({ error: "Not found" }); return; }
@@ -381,7 +382,7 @@ router.delete("/admin/procedure-master/:id", requireAuth, requirePermission("adm
   }
 });
 
-router.post("/admin/procedure-master/bulk-toggle", requireAuth, requirePermission("admin"), async (req: Request, res: Response) => {
+router.post("/admin/procedure-master/bulk-toggle", requireAuth, requireRbac("admin",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { ids, is_active } = req.body;
     if (!ids || !Array.isArray(ids) || !ids.length) { res.status(400).json({ error: "ids array required" }); return; }

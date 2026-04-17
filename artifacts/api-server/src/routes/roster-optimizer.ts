@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 
 const router = Router();
@@ -14,7 +15,7 @@ function branchWhere(req: Request, alias = "") {
 
 const OPTIMIZER_URL = process.env.OPTIMIZER_URL || "http://localhost:8001";
 
-router.get("/roster/optimizer/health", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/optimizer/health", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const resp = await fetch(`${OPTIMIZER_URL}/optimizer/health`);
     const data = await resp.json();
@@ -24,14 +25,14 @@ router.get("/roster/optimizer/health", requireAuth, requirePermission("duty_rost
   }
 });
 
-router.get("/roster/optimizer/config", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query("SELECT * FROM optimization_engine_config WHERE org_id = 1 AND is_active = TRUE LIMIT 1");
     res.json(result.rows[0] || null);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/optimizer/config", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { solver_override, ortools_time_limit_seconds, ortools_num_workers, ortools_solution_strategy,
       pulp_solver, pulp_time_limit_seconds, pulp_mip_gap,
@@ -64,7 +65,7 @@ router.put("/roster/optimizer/config", requireAuth, requireWriteRole("duty_roste
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/optimizer/solve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { period_id, department_ids, branch_ids, solver_override } = req.body;
@@ -291,7 +292,7 @@ router.post("/roster/optimizer/solve", requireAuth, requireWriteRole("duty_roste
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/optimizer/compare", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/optimizer/compare", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const resp = await fetch(`${OPTIMIZER_URL}/optimizer/compare`, {
       method: "POST",
@@ -303,7 +304,7 @@ router.post("/roster/optimizer/compare", requireAuth, requirePermission("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/optimizer/history", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/optimizer/history", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const bw = branchWhere(req, "orh");
     const paramIdx = bw.params.length + 1;
@@ -317,7 +318,7 @@ router.get("/roster/optimizer/history", requireAuth, requirePermission("duty_ros
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/optimizer/run/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/optimizer/run/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query("SELECT * FROM optimization_run_history WHERE id = $1", [req.params.id]);
     if (!result.rows[0]) return res.status(404).json({ error: "Run not found" });

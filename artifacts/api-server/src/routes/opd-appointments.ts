@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -55,7 +56,7 @@ async function getNextTokenNumber(doctorId: number, appointmentDate: string): Pr
   return r.rows[0].next_token;
 }
 
-router.get("/opd/doctors/list", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/doctors/list", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, branch_id } = req.query;
     let conditions = ["d.is_available = true"];
@@ -82,7 +83,7 @@ router.get("/opd/doctors/list", requireAuth, requirePermission("opd"), async (re
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/doctors/schedules", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/doctors/schedules", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { doctor_id, branch_id: qBranch, day_of_week } = req.query;
     const bf = branchFilter(req, "s", 1);
@@ -116,7 +117,7 @@ router.get("/opd/doctors/schedules", requireAuth, requirePermission("opd"), asyn
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/doctors/schedules", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/doctors/schedules", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { doctor_id, branch_id, department_id, day_of_week, slot_start, slot_end,
             slot_duration_min, max_patients_per_slot, consultation_room, consultation_fees,
@@ -156,7 +157,7 @@ router.post("/opd/doctors/schedules", requireAuth, requirePermission("opd"), asy
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/doctors/schedules/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/doctors/schedules/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const bId = getUserBranchId(req);
@@ -193,7 +194,7 @@ router.patch("/opd/doctors/schedules/:id", requireAuth, requirePermission("opd")
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.delete("/opd/doctors/schedules/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.delete("/opd/doctors/schedules/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const bId = getUserBranchId(req);
     if (!isAdmin(req)) {
@@ -211,7 +212,7 @@ router.delete("/opd/doctors/schedules/:id", requireAuth, requirePermission("opd"
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/doctors/:doctorId/availability", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/doctors/:doctorId/availability", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { doctorId } = req.params;
     const { date } = req.query as { date: string };
@@ -325,7 +326,7 @@ router.get("/opd/doctors/:doctorId/availability", requireAuth, requirePermission
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/doctors/leaves", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/doctors/leaves", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { doctor_id, from_date, to_date, status: qs } = req.query as Record<string, string>;
     const bf = branchFilter(req, "l", 1);
@@ -358,7 +359,7 @@ router.get("/opd/doctors/leaves", requireAuth, requirePermission("opd"), async (
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/doctors/leaves", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/doctors/leaves", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { doctor_id, branch_id, block_date, block_start, block_end,
             block_type, reason, is_full_day } = req.body;
@@ -388,7 +389,7 @@ router.post("/opd/doctors/leaves", requireAuth, requirePermission("opd"), async 
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.delete("/opd/doctors/leaves/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.delete("/opd/doctors/leaves/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const bId = getUserBranchId(req);
     if (!isAdmin(req)) {
@@ -406,7 +407,7 @@ router.delete("/opd/doctors/leaves/:id", requireAuth, requirePermission("opd"), 
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/appointments/book", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, doctor_id, branch_id, department_id,
             appointment_date, slot_start, slot_end,
@@ -551,7 +552,7 @@ router.post("/opd/appointments/book", requireAuth, requirePermission("opd"), asy
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/appointments", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/appointments", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, doctor_id, status: qs, patient_id, from_date, to_date } = req.query as Record<string, string>;
     const bf = branchFilter(req, "a", 1);
@@ -592,7 +593,7 @@ router.get("/opd/appointments", requireAuth, requirePermission("opd"), async (re
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/appointments/stats", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/appointments/stats", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { date } = req.query as { date?: string };
     const targetDate = date || "CURRENT_DATE";
@@ -618,7 +619,7 @@ router.get("/opd/appointments/stats", requireAuth, requirePermission("opd"), asy
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/appointments/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/appointments/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const bf = branchFilter(req, "a", 2);
@@ -641,7 +642,7 @@ router.get("/opd/appointments/:id", requireAuth, requirePermission("opd"), async
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/appointments/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/appointments/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, cancel_reason, notes, priority } = req.body;
@@ -706,7 +707,7 @@ router.patch("/opd/appointments/:id", requireAuth, requirePermission("opd"), asy
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/appointments/:id/reschedule", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { appointment_date, slot_start, slot_end, doctor_id: newDoctorId } = req.body;

@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import {
   db,
   healthCheckupBillsTable,
@@ -17,7 +18,7 @@ import {
 
 const router: IRouter = Router();
 
-router.use("/billing/health-checkup", requireAuth, requirePermission("billing"));
+router.use("/billing/health-checkup", requireAuth);
 
 async function generateBillNumber(branchId?: number): Promise<string> {
   const seqResult = await db.execute(sql`SELECT nextval('patient_bill_seq') as seq`);
@@ -27,7 +28,7 @@ async function generateBillNumber(branchId?: number): Promise<string> {
   return `HC/${year}/${branch}/${seq}`;
 }
 
-router.get("/billing/health-checkup", async (req, res): Promise<void> => {
+router.get("/billing/health-checkup", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
     const status = req.query.status as string | undefined;
@@ -78,7 +79,7 @@ router.get("/billing/health-checkup", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/health-checkup/:id", async (req, res): Promise<void> => {
+router.get("/billing/health-checkup/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -109,7 +110,7 @@ router.get("/billing/health-checkup/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/health-checkup", async (req, res): Promise<void> => {
+router.post("/billing/health-checkup", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, packageId, validForDays } = req.body;
 
@@ -233,7 +234,7 @@ router.post("/billing/health-checkup", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/health-checkup/unlock-all/:id", async (req, res): Promise<void> => {
+router.post("/billing/health-checkup/unlock-all/:id", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
 
@@ -318,7 +319,7 @@ router.post("/billing/health-checkup/unlock-all/:id", async (req, res): Promise<
   }
 });
 
-router.patch("/billing/health-checkup/:id/service-status", async (req, res): Promise<void> => {
+router.patch("/billing/health-checkup/:id/service-status", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { serviceIndex, status } = req.body;
@@ -374,7 +375,7 @@ router.patch("/billing/health-checkup/:id/service-status", async (req, res): Pro
   }
 });
 
-router.post("/billing/health-checkup/:id/complete-by-order", async (req, res): Promise<void> => {
+router.post("/billing/health-checkup/:id/complete-by-order", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { linkedOrderId, department } = req.body;
@@ -438,7 +439,7 @@ router.post("/billing/health-checkup/:id/complete-by-order", async (req, res): P
   }
 });
 
-router.get("/billing/health-checkup/reports/pending", async (_req, res): Promise<void> => {
+router.get("/billing/health-checkup/reports/pending", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT hcb.*,
@@ -459,7 +460,7 @@ router.get("/billing/health-checkup/reports/pending", async (_req, res): Promise
   }
 });
 
-router.post("/billing/health-checkup/:id/generate-report", async (req, res): Promise<void> => {
+router.post("/billing/health-checkup/:id/generate-report", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
 

@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -13,7 +14,7 @@ function branchWhere(req: any, alias?: string): { clause: string; params: any[] 
   return { clause: ` AND ${col} = `, params: [req.user.branchId] };
 }
 
-router.get("/roster/payroll-feed", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/payroll-feed", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to, status } = req.query;
     let query = `SELECT pf.*, u.full_name AS staff_name FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE 1=1`;
@@ -36,7 +37,7 @@ router.get("/roster/payroll-feed", requireAuth, requireWriteRole("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/payroll-feed/generate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/payroll-feed/generate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.body;
     if (!period_from || !period_to) { res.status(400).json({ error: "period_from and period_to required" }); return; }
@@ -149,7 +150,7 @@ router.post("/roster/payroll-feed/generate", requireAuth, requireWriteRole("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/payroll-feed/:id/finalize", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/payroll-feed/:id/finalize", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     await pool.query(`UPDATE payroll_attendance_feed SET status = 'finalized' WHERE id = $1`, [req.params.id]);
     const updated = await pool.query(`SELECT * FROM payroll_attendance_feed WHERE id = $1`, [req.params.id]);
@@ -157,7 +158,7 @@ router.put("/roster/payroll-feed/:id/finalize", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/payroll-feed/finalize-all", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/payroll-feed/finalize-all", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.body;
     await pool.query(`UPDATE payroll_attendance_feed SET status = 'finalized' WHERE period_from = $1 AND period_to = $2 AND status = 'draft'`, [period_from, period_to]);
@@ -166,7 +167,7 @@ router.post("/roster/payroll-feed/finalize-all", requireAuth, requireWriteRole("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/payroll-feed/send", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/payroll-feed/send", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.body;
     const refNum = `PAY-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${Date.now().toString(36).toUpperCase()}`;
@@ -179,7 +180,7 @@ router.post("/roster/payroll-feed/send", requireAuth, requireWriteRole("duty_ros
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/payroll-feed/summary", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/payroll-feed/summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }
@@ -207,7 +208,7 @@ router.get("/roster/payroll-feed/summary", requireAuth, requireWriteRole("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/payroll-feed/export", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/payroll-feed/export", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }

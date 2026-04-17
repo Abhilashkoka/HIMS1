@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -11,9 +12,9 @@ function handleError(res: Response, e: any, context: string = "operation") {
   res.status(500).json({ error: `Pre-auth ${context} failed` });
 }
 
-router.use("/preauth", requireAuth, readOnly, requirePermission("tpa_preauth"), requireWriteRole("tpa_preauth"));
+router.use("/preauth", requireAuth);
 
-router.post("/preauth/ensure-tables", async (_req: Request, res: Response) => {
+router.post("/preauth/ensure-tables", requireRbac("billing","billing_tpa",null,"create"), async (_req: Request, res: Response) => {
   try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS preauth_requests (
@@ -119,7 +120,7 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
   cancelled: [],
 };
 
-router.get("/preauth/dashboard", async (_req: Request, res: Response) => {
+router.get("/preauth/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT
@@ -139,7 +140,7 @@ router.get("/preauth/dashboard", async (_req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/requests", async (req: Request, res: Response) => {
+router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search, patient_id } = req.query;
     const parts = [sql`
@@ -170,7 +171,7 @@ router.get("/preauth/requests", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/requests/:id", async (req: Request, res: Response) => {
+router.get("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT pr.*, p.first_name || ' ' || p.last_name as patient_name,
@@ -198,7 +199,7 @@ router.get("/preauth/requests/:id", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/requests", async (req: Request, res: Response) => {
+router.post("/preauth/requests", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.patient_id) return res.status(400).json({ error: "patient_id required" });
@@ -240,7 +241,7 @@ router.post("/preauth/requests", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.patch("/preauth/requests/:id", async (req: Request, res: Response) => {
+router.patch("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -281,7 +282,7 @@ router.patch("/preauth/requests/:id", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/requests/:id/status", async (req: Request, res: Response) => {
+router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, user, notes } = req.body;
@@ -324,14 +325,14 @@ router.post("/preauth/requests/:id/status", async (req: Request, res: Response) 
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/approvals/:preauthId", async (req: Request, res: Response) => {
+router.get("/preauth/approvals/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM preauth_approvals WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/approvals", async (req: Request, res: Response) => {
+router.post("/preauth/approvals", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.preauth_id || !b.approved_amount) return res.status(400).json({ error: "preauth_id and approved_amount required" });
@@ -358,7 +359,7 @@ router.post("/preauth/approvals", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/all-open-queries", async (_req: Request, res: Response) => {
+router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT pq.*, pr.preauth_number, p.first_name || ' ' || p.last_name as patient_name
@@ -372,14 +373,14 @@ router.get("/preauth/all-open-queries", async (_req: Request, res: Response) => 
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/queries/:preauthId", async (req: Request, res: Response) => {
+router.get("/preauth/queries/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM preauth_queries WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY query_date DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/queries", async (req: Request, res: Response) => {
+router.post("/preauth/queries", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.preauth_id || !b.query_text) return res.status(400).json({ error: "preauth_id and query_text required" });
@@ -397,7 +398,7 @@ router.post("/preauth/queries", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.patch("/preauth/queries/:id/respond", async (req: Request, res: Response) => {
+router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { response_text, responded_by, attachments } = req.body;
@@ -426,14 +427,14 @@ router.patch("/preauth/queries/:id/respond", async (req: Request, res: Response)
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/documents/:preauthId", async (req: Request, res: Response) => {
+router.get("/preauth/documents/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM preauth_documents WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/documents", async (req: Request, res: Response) => {
+router.post("/preauth/documents", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.preauth_id || !b.document_name) return res.status(400).json({ error: "preauth_id and document_name required" });
@@ -460,7 +461,7 @@ router.post("/preauth/documents", async (req: Request, res: Response) => {
   } catch (e: any) { handleError(res, e); }
 });
 
-router.patch("/preauth/documents/:id/mark-submitted", async (req: Request, res: Response) => {
+router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       UPDATE preauth_documents SET is_submitted_to_tpa = true, submitted_at = NOW()
@@ -474,7 +475,7 @@ router.patch("/preauth/documents/:id/mark-submitted", async (req: Request, res: 
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/requests/:id/submit-email", async (req: Request, res: Response) => {
+router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const preauth = await db.execute(sql`
@@ -505,7 +506,7 @@ router.post("/preauth/requests/:id/submit-email", async (req: Request, res: Resp
   } catch (e: any) { handleError(res, e); }
 });
 
-router.post("/preauth/requests/:id/submit-portal", async (req: Request, res: Response) => {
+router.post("/preauth/requests/:id/submit-portal", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const preauth = await db.execute(sql`
@@ -528,7 +529,7 @@ router.post("/preauth/requests/:id/submit-portal", async (req: Request, res: Res
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/admissions-lookup", async (req: Request, res: Response) => {
+router.get("/preauth/admissions-lookup", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { search } = req.query;
     const parts = [sql`

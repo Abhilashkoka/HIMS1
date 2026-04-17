@@ -1,17 +1,18 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 
 const router = Router();
 
-router.get("/roster/training/master", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM mandatory_training_master WHERE org_id = 1 ORDER BY training_name");
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/training/master", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { training_name, training_code, training_category, applicable_roles,
       applicable_departments, frequency_months, validity_months, is_mandatory, passing_score } = req.body;
@@ -26,7 +27,7 @@ router.post("/roster/training/master", requireAuth, requireWriteRole("duty_roste
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/training/master/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/training/master/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { training_name, training_category, frequency_months, validity_months, is_active, passing_score } = req.body;
     const r = await pool.query(
@@ -39,7 +40,7 @@ router.put("/roster/training/master/:id", requireAuth, requireWriteRole("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/training/records", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staff_id, training_id } = req.query;
     let q = `SELECT tr.*, au.username, mt.training_name FROM training_records tr
@@ -55,7 +56,7 @@ router.get("/roster/training/records", requireAuth, requirePermission("duty_rost
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/training/records", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { staff_id, training_id, training_date, completion_date, score, passed,
       certificate_url, valid_until, trainer_name, training_mode, hours_completed, status } = req.body;
@@ -70,7 +71,7 @@ router.post("/roster/training/records", requireAuth, requireWriteRole("duty_rost
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/training/records/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/training/records/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { completion_date, score, passed, status, valid_until } = req.body;
     const r = await pool.query(
@@ -82,7 +83,7 @@ router.put("/roster/training/records/:id", requireAuth, requireWriteRole("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/training/compliance", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/training/compliance", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staff_id } = req.query;
     let q = `SELECT stc.*, au.username, mt.training_name FROM staff_training_compliance stc
@@ -97,7 +98,7 @@ router.get("/roster/training/compliance", requireAuth, requirePermission("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/training/compliance/refresh", requireAuth, requireWriteRole("duty_roster"), async (_req: Request, res: Response) => {
+router.post("/roster/training/compliance/refresh", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (_req: Request, res: Response) => {
   try {
     const staff = await pool.query(
       "SELECT DISTINCT staff_id FROM staff_roster_profile WHERE org_id = 1 AND is_active = TRUE");
@@ -142,7 +143,7 @@ router.post("/roster/training/compliance/refresh", requireAuth, requireWriteRole
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/training/induction", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status } = req.query;
     let q = `SELECT njic.*, au.username, d.name AS department_name
@@ -158,7 +159,7 @@ router.get("/roster/training/induction", requireAuth, requirePermission("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/training/induction", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { staff_id, branch_id, department_id, join_date, buddy_assigned, buddy_name, supernumerary_shifts } = req.body;
     const r = await pool.query(
@@ -170,7 +171,7 @@ router.post("/roster/training/induction", requireAuth, requireWriteRole("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/training/induction/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/training/induction/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const fields = req.body;
@@ -219,7 +220,7 @@ router.put("/roster/training/induction/:id", requireAuth, requireWriteRole("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/training/dashboard", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/training/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const complianceRate = await pool.query(
       `SELECT COUNT(*) FILTER (WHERE is_compliant = TRUE) AS compliant,

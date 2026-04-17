@@ -1,17 +1,18 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 
 const router = Router();
 
-router.get("/roster/emergency/plans", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM emergency_staffing_plans WHERE org_id = 1 ORDER BY plan_name");
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/emergency/plans", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { plan_name, plan_code, branch_id, scenario_type, activation_criteria,
@@ -31,7 +32,7 @@ router.post("/roster/emergency/plans", requireAuth, requireWriteRole("duty_roste
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/emergency/plans/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/emergency/plans/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { plan_name, scenario_type, activation_criteria, departments_affected,
       min_staff_override, callback_priority_rules, is_active } = req.body;
@@ -51,7 +52,7 @@ router.put("/roster/emergency/plans/:id", requireAuth, requireWriteRole("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/emergency/activations", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/emergency/activations", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query(
       `SELECT ma.*, esp.plan_name FROM mci_activations ma
@@ -61,7 +62,7 @@ router.get("/roster/emergency/activations", requireAuth, requirePermission("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/emergency/activate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/emergency/activate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { plan_id, branch_id, incident_description, severity_level } = req.body;
@@ -88,7 +89,7 @@ router.post("/roster/emergency/activate", requireAuth, requireWriteRole("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/emergency/activations/:id/respond", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/emergency/activations/:id/respond", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const act = await pool.query("SELECT * FROM mci_activations WHERE id = $1", [req.params.id]);
@@ -109,7 +110,7 @@ router.put("/roster/emergency/activations/:id/respond", requireAuth, requirePerm
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/emergency/activations/:id/deactivate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/emergency/activations/:id/deactivate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { debrief_notes } = req.body;

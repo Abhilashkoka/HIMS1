@@ -2,12 +2,13 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
-router.use("/patient-insurance", requireAuth, readOnly, requirePermission("tpa_registration"), requireWriteRole("tpa_registration"));
+router.use("/patient-insurance", requireAuth);
 
-router.get("/patient-insurance/profiles/:patientId", async (req: Request, res: Response) => {
+router.get("/patient-insurance/profiles/:patientId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { patientId } = req.params;
     const result = await db.execute(sql`
@@ -26,7 +27,7 @@ router.get("/patient-insurance/profiles/:patientId", async (req: Request, res: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/patient-insurance/profiles", async (req: Request, res: Response) => {
+router.post("/patient-insurance/profiles", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`
@@ -57,7 +58,7 @@ router.post("/patient-insurance/profiles", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/patient-insurance/profiles/:id", async (req: Request, res: Response) => {
+router.put("/patient-insurance/profiles/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const b = req.body;
@@ -90,7 +91,7 @@ router.put("/patient-insurance/profiles/:id", async (req: Request, res: Response
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/eligibility/:profileId", async (req: Request, res: Response) => {
+router.get("/patient-insurance/eligibility/:profileId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { profileId } = req.params;
     const result = await db.execute(sql`
@@ -102,7 +103,7 @@ router.get("/patient-insurance/eligibility/:profileId", async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/patient-insurance/eligibility", async (req: Request, res: Response) => {
+router.post("/patient-insurance/eligibility", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`
@@ -127,7 +128,7 @@ router.post("/patient-insurance/eligibility", async (req: Request, res: Response
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/admission-links/:admissionId", async (req: Request, res: Response) => {
+router.get("/patient-insurance/admission-links/:admissionId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { admissionId } = req.params;
     const result = await db.execute(sql`
@@ -148,7 +149,7 @@ router.get("/patient-insurance/admission-links/:admissionId", async (req: Reques
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/patient-insurance/admission-links", async (req: Request, res: Response) => {
+router.post("/patient-insurance/admission-links", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`
@@ -168,7 +169,7 @@ router.post("/patient-insurance/admission-links", async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/verify-policy/:tpaId", async (req: Request, res: Response) => {
+router.get("/patient-insurance/verify-policy/:tpaId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpaId } = req.params;
     const { policy_number } = req.query;
@@ -202,7 +203,7 @@ router.get("/patient-insurance/verify-policy/:tpaId", async (req: Request, res: 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/patient-insurance/pmjay/verify-beneficiary", async (req: Request, res: Response) => {
+router.post("/patient-insurance/pmjay/verify-beneficiary", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { beneficiaryId, patientName } = req.body;
     if (!beneficiaryId) return res.status(400).json({ error: "beneficiaryId is required" });
@@ -224,7 +225,7 @@ router.post("/patient-insurance/pmjay/verify-beneficiary", async (req: Request, 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/summary", async (req: Request, res: Response) => {
+router.get("/patient-insurance/summary", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const [total, active, byType, recentChecks] = await Promise.all([
       db.execute(sql`SELECT count(*) as total FROM patient_insurance_profiles`),
@@ -246,7 +247,7 @@ router.get("/patient-insurance/summary", async (req: Request, res: Response) => 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/lookup-options", async (req: Request, res: Response) => {
+router.get("/patient-insurance/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const [tpas, insurers, schemes, corporates, rateCards] = await Promise.all([
       db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`),
@@ -265,7 +266,7 @@ router.get("/patient-insurance/lookup-options", async (req: Request, res: Respon
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/patient-insurance/patient-search", async (req: Request, res: Response) => {
+router.get("/patient-insurance/patient-search", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { q } = req.query;
     if (!q || String(q).length < 2) return res.json([]);

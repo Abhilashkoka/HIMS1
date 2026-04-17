@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -13,7 +14,7 @@ function branchWhere(req: any, alias?: string): { clause: string; params: any[] 
   return { clause: ` AND ${col} = `, params: [req.user.branchId] };
 }
 
-router.get("/roster/analytics/dashboard", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
     const bw = branchWhere(req);
@@ -60,7 +61,7 @@ router.get("/roster/analytics/dashboard", requireAuth, requirePermission("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/ot-trend", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/ot-trend", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { months } = req.query;
     const numMonths = parseInt(months as string) || 6;
@@ -88,7 +89,7 @@ router.get("/roster/analytics/ot-trend", requireAuth, requirePermission("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/absenteeism", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/absenteeism", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date, threshold } = req.query;
     const y = new Date().getFullYear();
@@ -135,7 +136,7 @@ router.get("/roster/analytics/absenteeism", requireAuth, requirePermission("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/night-shift-fairness", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/night-shift-fairness", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const threeMonthsAgo = new Date();
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
@@ -168,7 +169,7 @@ router.get("/roster/analytics/night-shift-fairness", requireAuth, requirePermiss
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/staffing-adequacy", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/staffing-adequacy", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date } = req.query;
     const startDate = from_date || new Date().toISOString().split('T')[0];
@@ -204,7 +205,7 @@ router.get("/roster/analytics/staffing-adequacy", requireAuth, requirePermission
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/roster-summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/roster-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, department_id } = req.query;
     if (!period_id) { res.status(400).json({ error: "period_id required" }); return; }
@@ -249,7 +250,7 @@ router.get("/roster/analytics/roster-summary", requireAuth, requirePermission("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/individual-roster/:staffId", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/individual-roster/:staffId", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staffId } = req.params;
     const { month, year } = req.query;
@@ -281,7 +282,7 @@ router.get("/roster/analytics/individual-roster/:staffId", requireAuth, requireP
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/oncall-performance", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/oncall-performance", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date } = req.query;
     const startDate = from_date || new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
@@ -317,7 +318,7 @@ router.get("/roster/analytics/oncall-performance", requireAuth, requirePermissio
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/preference-fulfillment", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/preference-fulfillment", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id } = req.query;
     if (!period_id) { res.status(400).json({ error: "period_id required" }); return; }
@@ -353,7 +354,7 @@ router.get("/roster/analytics/preference-fulfillment", requireAuth, requirePermi
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/analytics/payroll-summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/analytics/payroll-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }

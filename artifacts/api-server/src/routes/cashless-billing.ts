@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail, runFraudDetectionEngine } from "../lib/audit-logger";
 
 const router = Router();
@@ -19,9 +20,9 @@ async function assertBillNotFinalized(billId: number): Promise<void> {
   }
 }
 
-router.use("/cashless-billing", requireAuth, readOnly, requirePermission("tpa_billing"), requireWriteRole("tpa_billing"));
+router.use("/cashless-billing", requireAuth);
 
-router.get("/cashless-billing/bills", async (req: Request, res: Response) => {
+router.get("/cashless-billing/bills", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { admission_id, patient_id, status } = req.query;
     const parts = [sql`
@@ -44,7 +45,7 @@ router.get("/cashless-billing/bills", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.get("/cashless-billing/bills/:id", async (req: Request, res: Response) => {
+router.get("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT ib.*,
@@ -61,7 +62,7 @@ router.get("/cashless-billing/bills/:id", async (req: Request, res: Response) =>
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/bills", async (req: Request, res: Response) => {
+router.post("/cashless-billing/bills", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.admission_id || !b.patient_id) return res.status(400).json({ error: "admission_id and patient_id required" });
@@ -83,7 +84,7 @@ router.post("/cashless-billing/bills", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.patch("/cashless-billing/bills/:id/status", async (req: Request, res: Response) => {
+router.patch("/cashless-billing/bills/:id/status", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
@@ -131,7 +132,7 @@ router.patch("/cashless-billing/bills/:id/status", async (req: Request, res: Res
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.patch("/cashless-billing/bills/:id", async (req: Request, res: Response) => {
+router.patch("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -200,7 +201,7 @@ router.patch("/cashless-billing/bills/:id", async (req: Request, res: Response) 
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.get("/cashless-billing/items/:billId", async (req: Request, res: Response) => {
+router.get("/cashless-billing/items/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT * FROM insurance_bill_items WHERE bill_id = ${Number(req.params.billId)} ORDER BY charge_date DESC, id DESC
@@ -209,7 +210,7 @@ router.get("/cashless-billing/items/:billId", async (req: Request, res: Response
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/items", async (req: Request, res: Response) => {
+router.post("/cashless-billing/items", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.item_name) return res.status(400).json({ error: "bill_id and item_name required" });
@@ -240,7 +241,7 @@ router.post("/cashless-billing/items", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.patch("/cashless-billing/items/:id", async (req: Request, res: Response) => {
+router.patch("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -269,7 +270,7 @@ router.patch("/cashless-billing/items/:id", async (req: Request, res: Response) 
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.delete("/cashless-billing/items/:id", async (req: Request, res: Response) => {
+router.delete("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     const item = await db.execute(sql`SELECT * FROM insurance_bill_items WHERE id = ${Number(req.params.id)}`);
     const deleted = item.rows[0] as any;
@@ -283,7 +284,7 @@ router.delete("/cashless-billing/items/:id", async (req: Request, res: Response)
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/auto-classify", async (req: Request, res: Response) => {
+router.post("/cashless-billing/auto-classify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
@@ -419,7 +420,7 @@ router.post("/cashless-billing/auto-classify", async (req: Request, res: Respons
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/charge-post", async (req: Request, res: Response) => {
+router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { admission_id, patient_id, charge_source, items } = req.body;
     if (!admission_id || !patient_id || !items?.length) {
@@ -483,7 +484,7 @@ router.post("/cashless-billing/charge-post", async (req: Request, res: Response)
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.get("/cashless-billing/packages/:billId", async (req: Request, res: Response) => {
+router.get("/cashless-billing/packages/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT pbg.*, 
@@ -494,7 +495,7 @@ router.get("/cashless-billing/packages/:billId", async (req: Request, res: Respo
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/packages", async (req: Request, res: Response) => {
+router.post("/cashless-billing/packages", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.package_name) return res.status(400).json({ error: "bill_id and package_name required" });
@@ -514,7 +515,7 @@ router.post("/cashless-billing/packages", async (req: Request, res: Response) =>
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, res: Response) => {
+router.post("/cashless-billing/packages/:id/assign-items", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { item_ids } = req.body;
@@ -543,7 +544,7 @@ router.post("/cashless-billing/packages/:id/assign-items", async (req: Request, 
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.get("/cashless-billing/non-payables/:billId", async (req: Request, res: Response) => {
+router.get("/cashless-billing/non-payables/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT * FROM bill_non_payables WHERE bill_id = ${Number(req.params.billId)} ORDER BY created_at DESC
@@ -552,7 +553,7 @@ router.get("/cashless-billing/non-payables/:billId", async (req: Request, res: R
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/non-payables", async (req: Request, res: Response) => {
+router.post("/cashless-billing/non-payables", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.bill_id || !b.item_name || !b.reason) return res.status(400).json({ error: "bill_id, item_name, reason required" });
@@ -570,7 +571,7 @@ router.post("/cashless-billing/non-payables", async (req: Request, res: Response
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.patch("/cashless-billing/non-payables/:id/dispute", async (req: Request, res: Response) => {
+router.patch("/cashless-billing/non-payables/:id/dispute", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { is_disputed, dispute_notes } = req.body;
     const npCheck = await db.execute(sql`SELECT bill_id FROM bill_non_payables WHERE id = ${Number(req.params.id)}`);
@@ -587,7 +588,7 @@ router.patch("/cashless-billing/non-payables/:id/dispute", async (req: Request, 
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/room-rent-check", async (req: Request, res: Response) => {
+router.post("/cashless-billing/room-rent-check", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
@@ -651,7 +652,7 @@ router.post("/cashless-billing/room-rent-check", async (req: Request, res: Respo
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/cghs-check", async (req: Request, res: Response) => {
+router.post("/cashless-billing/cghs-check", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -712,7 +713,7 @@ router.post("/cashless-billing/cghs-check", async (req: Request, res: Response) 
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/pmjay-check", async (req: Request, res: Response) => {
+router.post("/cashless-billing/pmjay-check", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -762,7 +763,7 @@ router.post("/cashless-billing/pmjay-check", async (req: Request, res: Response)
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/generate-interim", async (req: Request, res: Response) => {
+router.post("/cashless-billing/generate-interim", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -780,7 +781,7 @@ router.post("/cashless-billing/generate-interim", async (req: Request, res: Resp
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/generate-final", async (req: Request, res: Response) => {
+router.post("/cashless-billing/generate-final", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -804,7 +805,7 @@ router.post("/cashless-billing/generate-final", async (req: Request, res: Respon
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.post("/cashless-billing/revise", async (req: Request, res: Response) => {
+router.post("/cashless-billing/revise", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { bill_id, revision_notes } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
@@ -863,7 +864,7 @@ router.post("/cashless-billing/revise", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
-router.get("/cashless-billing/summary/:admissionId", async (req: Request, res: Response) => {
+router.get("/cashless-billing/summary/:admissionId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { admissionId } = req.params;
     const bills = await db.execute(sql`

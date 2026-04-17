@@ -1,11 +1,12 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
-router.use("/billing/engine", requireAuth, requirePermission("billing"));
+router.use("/billing/engine", requireAuth);
 
 (async () => {
   try {
@@ -39,7 +40,7 @@ async function generateReceiptNumber(branchId?: number): Promise<string> {
 }
 
 
-router.get("/billing/engine/bills", async (req, res): Promise<void> => {
+router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const status = req.query.status as string | undefined;
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
@@ -86,7 +87,7 @@ router.get("/billing/engine/bills", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/bills/:id", async (req, res): Promise<void> => {
+router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -106,7 +107,7 @@ router.get("/billing/engine/bills/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/referral-context", async (req, res): Promise<void> => {
+router.get("/billing/engine/referral-context", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const { visitId, appointmentId, patientId } = req.query as Record<string, string>;
     if (!visitId && !appointmentId && !patientId) {
@@ -148,7 +149,7 @@ router.get("/billing/engine/referral-context", async (req, res): Promise<void> =
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/billing/engine/bills", async (req, res): Promise<void> => {
+router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, doctorId, billType, patientCategory, items, visitId, admissionId,
             insuranceProfileId, tpaId, isDraft, concessionAmount, concessionReason, referralPartnerId } = req.body;
@@ -299,7 +300,7 @@ router.post("/billing/engine/bills", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/engine/bills/:id", async (req, res): Promise<void> => {
+router.put("/billing/engine/bills/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { items, patientCategory, isDraft, concessionAmount, concessionReason } = req.body;
@@ -362,7 +363,7 @@ router.put("/billing/engine/bills/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/engine/bills/:id/cancel", async (req, res): Promise<void> => {
+router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -390,7 +391,7 @@ router.post("/billing/engine/bills/:id/cancel", async (req, res): Promise<void> 
 });
 
 
-router.post("/billing/engine/bills/:id/concession", async (req, res): Promise<void> => {
+router.post("/billing/engine/bills/:id/concession", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { amount, reason } = req.body;
@@ -442,7 +443,7 @@ router.post("/billing/engine/bills/:id/concession", async (req, res): Promise<vo
   }
 });
 
-router.post("/billing/engine/bills/:id/approve-concession", async (req, res): Promise<void> => {
+router.post("/billing/engine/bills/:id/approve-concession", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -477,7 +478,7 @@ router.post("/billing/engine/bills/:id/approve-concession", async (req, res): Pr
   }
 });
 
-router.post("/billing/engine/bills/:id/waive", async (req, res): Promise<void> => {
+router.post("/billing/engine/bills/:id/waive", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -502,7 +503,7 @@ router.post("/billing/engine/bills/:id/waive", async (req, res): Promise<void> =
 });
 
 
-router.post("/billing/engine/payments", async (req, res): Promise<void> => {
+router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { billId, payments } = req.body;
     if (!billId || !payments || !Array.isArray(payments) || payments.length === 0) {
@@ -679,7 +680,7 @@ router.post("/billing/engine/payments", async (req, res): Promise<void> => {
 });
 
 
-router.get("/billing/engine/receipts", async (req, res): Promise<void> => {
+router.get("/billing/engine/receipts", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const billId = req.query.billId ? parseInt(req.query.billId as string) : undefined;
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
@@ -709,7 +710,7 @@ router.get("/billing/engine/receipts", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/receipts/:id", async (req, res): Promise<void> => {
+router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -741,7 +742,7 @@ router.get("/billing/engine/receipts/:id", async (req, res): Promise<void> => {
 });
 
 
-router.post("/billing/engine/receipts/:id/cancel", async (req, res): Promise<void> => {
+router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -802,7 +803,7 @@ router.post("/billing/engine/receipts/:id/cancel", async (req, res): Promise<voi
 });
 
 
-router.get("/billing/engine/gate/check/:serviceType/:serviceId", async (req, res): Promise<void> => {
+router.get("/billing/engine/gate/check/:serviceType/:serviceId", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const { serviceType, serviceId } = req.params;
 
@@ -881,7 +882,7 @@ router.get("/billing/engine/gate/check/:serviceType/:serviceId", async (req, res
   }
 });
 
-router.get("/billing/engine/gate/log", async (req, res): Promise<void> => {
+router.get("/billing/engine/gate/log", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT pgl.*,
@@ -900,7 +901,7 @@ router.get("/billing/engine/gate/log", async (req, res): Promise<void> => {
 });
 
 
-router.get("/billing/engine/stats", async (_req, res): Promise<void> => {
+router.get("/billing/engine/stats", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT
@@ -921,7 +922,7 @@ router.get("/billing/engine/stats", async (_req, res): Promise<void> => {
 });
 
 
-router.get("/billing/engine/services/search", async (req, res): Promise<void> => {
+router.get("/billing/engine/services/search", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const q = req.query.q as string || "";
     const patientCategory = req.query.patientCategory as string || "general";
@@ -963,7 +964,7 @@ router.get("/billing/engine/services/search", async (req, res): Promise<void> =>
 router.use("/billing/appointment", requireAuth);
 router.use("/opd/appointment", requireAuth);
 
-router.post("/billing/appointment/create-bill", async (req, res): Promise<void> => {
+router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { appointmentId, patientId, doctorId, visitType, patientCategory } = req.body;
     if (!appointmentId || !patientId || !doctorId) {
@@ -1141,7 +1142,7 @@ router.post("/billing/appointment/create-bill", async (req, res): Promise<void> 
   }
 });
 
-router.get("/billing/appointment/pending", async (_req, res): Promise<void> => {
+router.get("/billing/appointment/pending", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT ab.*, pb.bill_number, pb.net_amount, pb.amount_paid, pb.balance_due,
@@ -1171,7 +1172,7 @@ router.get("/billing/appointment/pending", async (_req, res): Promise<void> => {
   }
 });
 
-router.post("/opd/appointment/payment-confirm", async (req, res): Promise<void> => {
+router.post("/opd/appointment/payment-confirm", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { appointmentId, receiptNumber, paidAmount } = req.body;
     if (!appointmentId) { res.status(400).json({ error: "appointmentId required" }); return; }
@@ -1215,7 +1216,7 @@ router.post("/opd/appointment/payment-confirm", async (req, res): Promise<void> 
   }
 });
 
-router.get("/billing/appointment/check-review", async (req, res): Promise<void> => {
+router.get("/billing/appointment/check-review", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const patientId = parseInt(req.query.patientId as string);
     const doctorId = parseInt(req.query.doctorId as string);
@@ -1258,7 +1259,7 @@ router.get("/billing/appointment/check-review", async (req, res): Promise<void> 
   }
 });
 
-router.post("/billing/appointment/cancel-refund", async (req, res): Promise<void> => {
+router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { appointmentId, reason } = req.body;
     if (!appointmentId) { res.status(400).json({ error: "appointmentId required" }); return; }
@@ -1353,7 +1354,7 @@ router.post("/billing/appointment/cancel-refund", async (req, res): Promise<void
   }
 });
 
-router.get("/billing/appointment/overdue", async (_req, res): Promise<void> => {
+router.get("/billing/appointment/overdue", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT a.id as appointment_id, a.appointment_date, a.payment_status,
@@ -1383,7 +1384,7 @@ router.get("/billing/appointment/overdue", async (_req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/appointment/gate/:appointmentId", async (req, res): Promise<void> => {
+router.get("/billing/appointment/gate/:appointmentId", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const appointmentId = parseInt(req.params.appointmentId);
 
@@ -2266,7 +2267,7 @@ router.get("/billing/ot/surgeon-dashboard/:surgeonId", requireAuth, async (req: 
   }
 });
 
-router.get("/billing/engine/counters", async (req, res): Promise<void> => {
+router.get("/billing/engine/counters", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const branchId = req.user?.branchId || null;
     const result = await db.execute(sql`
@@ -2290,7 +2291,7 @@ async function generateRefundNumber(branchId?: number): Promise<string> {
   return `REF/${year}/${branch}/${seq}`;
 }
 
-router.post("/billing/engine/concession-requests", async (req, res): Promise<void> => {
+router.post("/billing/engine/concession-requests", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { billId, concessionType, lineItemIndex, requestedAmount, requestedPercent, justification } = req.body;
     if (!billId || !requestedAmount || !justification) {
@@ -2363,7 +2364,7 @@ router.post("/billing/engine/concession-requests", async (req, res): Promise<voi
   }
 });
 
-router.get("/billing/engine/concession-requests", async (req, res): Promise<void> => {
+router.get("/billing/engine/concession-requests", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const status = req.query.status as string || "all";
     let statusFilter = sql`1=1`;
@@ -2392,7 +2393,7 @@ router.get("/billing/engine/concession-requests", async (req, res): Promise<void
   }
 });
 
-router.post("/billing/engine/counters", async (req, res): Promise<void> => {
+router.post("/billing/engine/counters", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -2420,7 +2421,7 @@ router.post("/billing/engine/counters", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/engine/concession-requests/:id/approve", async (req, res): Promise<void> => {
+router.post("/billing/engine/concession-requests/:id/approve", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { comment } = req.body;
@@ -2466,7 +2467,7 @@ router.post("/billing/engine/concession-requests/:id/approve", async (req, res):
   }
 });
 
-router.post("/billing/engine/concession-requests/:id/reject", async (req, res): Promise<void> => {
+router.post("/billing/engine/concession-requests/:id/reject", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -2496,7 +2497,7 @@ router.post("/billing/engine/concession-requests/:id/reject", async (req, res): 
   }
 });
 
-router.post("/billing/engine/refund-requests", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { billId, patientId, refundReason, refundAmount, description } = req.body;
     if (!patientId || !refundReason || !refundAmount) {
@@ -2524,7 +2525,7 @@ router.post("/billing/engine/refund-requests", async (req, res): Promise<void> =
   }
 });
 
-router.put("/billing/engine/counters/:id", async (req, res): Promise<void> => {
+router.put("/billing/engine/counters/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -2549,7 +2550,7 @@ router.put("/billing/engine/counters/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/refund-requests", async (req, res): Promise<void> => {
+router.get("/billing/engine/refund-requests", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const status = req.query.status as string || "all";
     let statusFilter = sql`1=1`;
@@ -2587,7 +2588,7 @@ router.get("/billing/engine/refund-requests", async (req, res): Promise<void> =>
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/approve", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/approve", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -2614,7 +2615,7 @@ router.post("/billing/engine/refund-requests/:id/approve", async (req, res): Pro
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/reject", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/reject", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -2644,7 +2645,7 @@ router.post("/billing/engine/refund-requests/:id/reject", async (req, res): Prom
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/process", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/process", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { refundMode, bankAccountName, bankAccountNumber, bankIfsc, utrNumber, chequeNumber } = req.body;
@@ -2691,7 +2692,7 @@ router.post("/billing/engine/refund-requests/:id/process", async (req, res): Pro
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/collect", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/collect", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { patientAcknowledgement } = req.body;
@@ -2721,7 +2722,7 @@ router.post("/billing/engine/refund-requests/:id/collect", async (req, res): Pro
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/cancel", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -2751,7 +2752,7 @@ router.post("/billing/engine/refund-requests/:id/cancel", async (req, res): Prom
   }
 });
 
-router.post("/billing/engine/counters/:id/toggle", async (req, res): Promise<void> => {
+router.post("/billing/engine/counters/:id/toggle", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -2771,7 +2772,7 @@ router.post("/billing/engine/counters/:id/toggle", async (req, res): Promise<voi
   }
 });
 
-router.post("/billing/engine/shifts/open", async (req, res): Promise<void> => {
+router.post("/billing/engine/shifts/open", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { counterId, openingCash, openingDenominations } = req.body;
     if (!counterId) { res.status(400).json({ error: "counterId is required" }); return; }
@@ -2809,7 +2810,7 @@ router.post("/billing/engine/shifts/open", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/shifts/current", async (req, res): Promise<void> => {
+router.get("/billing/engine/shifts/current", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT cs.*, bc.counter_name, bc.counter_type, u.full_name as cashier_name
@@ -2826,7 +2827,7 @@ router.get("/billing/engine/shifts/current", async (req, res): Promise<void> => 
   }
 });
 
-router.get("/billing/engine/shifts/:id", async (req, res): Promise<void> => {
+router.get("/billing/engine/shifts/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -2855,7 +2856,7 @@ router.get("/billing/engine/shifts/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/shifts", async (req, res): Promise<void> => {
+router.get("/billing/engine/shifts", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const status = req.query.status as string | undefined;
     const counterId = req.query.counterId ? parseInt(req.query.counterId as string) : undefined;
@@ -2886,7 +2887,7 @@ router.get("/billing/engine/shifts", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/engine/refund-requests/unclaimed", async (_req, res): Promise<void> => {
+router.get("/billing/engine/refund-requests/unclaimed", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT rr.*,
@@ -2907,7 +2908,7 @@ router.get("/billing/engine/refund-requests/unclaimed", async (_req, res): Promi
   }
 });
 
-router.post("/billing/engine/shifts/:id/close", async (req, res): Promise<void> => {
+router.post("/billing/engine/shifts/:id/close", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { closingDenominations, closingNotes } = req.body;
@@ -2960,7 +2961,7 @@ router.post("/billing/engine/shifts/:id/close", async (req, res): Promise<void> 
   }
 });
 
-router.post("/billing/engine/shifts/:id/reconcile", async (req, res): Promise<void> => {
+router.post("/billing/engine/shifts/:id/reconcile", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { supervisorNotes } = req.body;
@@ -2994,7 +2995,7 @@ router.post("/billing/engine/shifts/:id/reconcile", async (req, res): Promise<vo
   }
 });
 
-router.post("/billing/engine/refund-requests/:id/write-off", async (req, res): Promise<void> => {
+router.post("/billing/engine/refund-requests/:id/write-off", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -3021,7 +3022,7 @@ router.post("/billing/engine/refund-requests/:id/write-off", async (req, res): P
   }
 });
 
-router.post("/billing/engine/payment-exceptions", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { patientId, billId, exceptionType, reason, amount, deadline } = req.body;
     if (!patientId || !exceptionType || !reason || !deadline) {
@@ -3052,7 +3053,7 @@ router.post("/billing/engine/payment-exceptions", async (req, res): Promise<void
   }
 });
 
-router.get("/billing/engine/counter-dashboard", async (req, res): Promise<void> => {
+router.get("/billing/engine/counter-dashboard", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const today = new Date().toISOString().split("T")[0];
     const branchId = req.user?.branchId || null;
@@ -3106,7 +3107,7 @@ router.get("/billing/engine/counter-dashboard", async (req, res): Promise<void> 
   }
 });
 
-router.get("/billing/engine/payment-exceptions", async (req, res): Promise<void> => {
+router.get("/billing/engine/payment-exceptions", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const status = req.query.status as string || "all";
     let statusFilter = sql`1=1`;
@@ -3141,7 +3142,7 @@ router.get("/billing/engine/payment-exceptions", async (req, res): Promise<void>
   }
 });
 
-router.post("/billing/engine/payment-exceptions/:id/receive", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions/:id/receive", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { paymentReceiptId } = req.body;
@@ -3170,7 +3171,7 @@ router.post("/billing/engine/payment-exceptions/:id/receive", async (req, res): 
   }
 });
 
-router.post("/billing/engine/payment-exceptions/:id/extend", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions/:id/extend", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { newDeadline, reason } = req.body;
@@ -3203,7 +3204,7 @@ router.post("/billing/engine/payment-exceptions/:id/extend", async (req, res): P
   }
 });
 
-router.post("/billing/engine/payment-exceptions/:id/expire", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions/:id/expire", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
 
@@ -3228,7 +3229,7 @@ router.post("/billing/engine/payment-exceptions/:id/expire", async (req, res): P
   }
 });
 
-router.post("/billing/engine/payment-exceptions/:id/write-off", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions/:id/write-off", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { reason } = req.body;
@@ -3259,7 +3260,7 @@ router.post("/billing/engine/payment-exceptions/:id/write-off", async (req, res)
   }
 });
 
-router.post("/billing/engine/payment-exceptions/:id/escalate", async (req, res): Promise<void> => {
+router.post("/billing/engine/payment-exceptions/:id/escalate", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
 

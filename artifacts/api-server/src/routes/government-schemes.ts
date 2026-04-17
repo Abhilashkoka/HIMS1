@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql, SQL } from "drizzle-orm";
 import { requireAuth, requireRole, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { seedGovernmentSchemes } from "../seed/government-schemes-seed";
 import { seedTpaModule, ensurePreauthTables } from "../seed/tpa-seed";
 import { ensureFleetTables, seedFleetModule } from "../seed/fleet-seed";
@@ -15,9 +16,9 @@ function handleError(res: Response, e: unknown, context: string = "operation") {
   res.status(500).json({ error: `Government scheme ${context} failed` });
 }
 
-router.use("/government-schemes", requireAuth, readOnly, requirePermission("tpa_master"), requireWriteRole("tpa_master"));
+router.use("/government-schemes", requireAuth);
 
-router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async (_req: Request, res: Response) => {
+router.post("/government-schemes/ensure-tables", requireRbac("billing","billing_tpa",null,"create"), async (_req: Request, res: Response) => {
   try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS government_schemes (
@@ -204,7 +205,7 @@ router.post("/government-schemes/ensure-tables", requireRole("org_admin"), async
   } catch (e: unknown) { handleError(res, e, "table setup"); }
 });
 
-router.get("/government-schemes/dashboard", async (_req: Request, res: Response) => {
+router.get("/government-schemes/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const pmjay = await db.execute(sql`
       SELECT
@@ -261,14 +262,14 @@ router.get("/government-schemes/dashboard", async (_req: Request, res: Response)
   } catch (e: unknown) { handleError(res, e, "dashboard"); }
 });
 
-router.get("/government-schemes/schemes", async (_req: Request, res: Response) => {
+router.get("/government-schemes/schemes", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM government_schemes ORDER BY scheme_name`);
     res.json(result.rows);
   } catch (e: unknown) { handleError(res, e, "list schemes"); }
 });
 
-router.post("/government-schemes/schemes", async (req: Request, res: Response) => {
+router.post("/government-schemes/schemes", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.scheme_code || !b.scheme_name || !b.scheme_type) {
@@ -290,7 +291,7 @@ router.post("/government-schemes/schemes", async (req: Request, res: Response) =
   } catch (e: unknown) { handleError(res, e, "create scheme"); }
 });
 
-router.patch("/government-schemes/schemes/:id", async (req: Request, res: Response) => {
+router.patch("/government-schemes/schemes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -310,7 +311,7 @@ router.patch("/government-schemes/schemes/:id", async (req: Request, res: Respon
   } catch (e: unknown) { handleError(res, e, "update scheme"); }
 });
 
-router.delete("/government-schemes/schemes/:id", async (req: Request, res: Response) => {
+router.delete("/government-schemes/schemes/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`DELETE FROM government_schemes WHERE id = ${Number(id)} RETURNING id, scheme_name`);
@@ -319,7 +320,7 @@ router.delete("/government-schemes/schemes/:id", async (req: Request, res: Respo
   } catch (e: unknown) { handleError(res, e, "delete scheme"); }
 });
 
-router.post("/government-schemes/pmjay/verify", async (req: Request, res: Response) => {
+router.post("/government-schemes/pmjay/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { pmjay_id, patient_id } = req.body;
     if (!pmjay_id || !patient_id) return res.status(400).json({ error: "pmjay_id and patient_id required" });
@@ -337,7 +338,7 @@ router.post("/government-schemes/pmjay/verify", async (req: Request, res: Respon
   } catch (e: unknown) { handleError(res, e, "PMJAY verify"); }
 });
 
-router.get("/government-schemes/pmjay/hbp-packages", async (req: Request, res: Response) => {
+router.get("/government-schemes/pmjay/hbp-packages", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { search, specialty } = req.query;
     const parts = [sql`SELECT * FROM pmjay_hbp_packages WHERE 1=1`];
@@ -349,7 +350,7 @@ router.get("/government-schemes/pmjay/hbp-packages", async (req: Request, res: R
   } catch (e: unknown) { handleError(res, e, "HBP search"); }
 });
 
-router.post("/government-schemes/pmjay/pre-auth", async (req: Request, res: Response) => {
+router.post("/government-schemes/pmjay/pre-auth", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.patient_id || !b.pmjay_id) return res.status(400).json({ error: "patient_id and pmjay_id required" });
@@ -370,7 +371,7 @@ router.post("/government-schemes/pmjay/pre-auth", async (req: Request, res: Resp
   } catch (e: unknown) { handleError(res, e, "PMJAY pre-auth"); }
 });
 
-router.get("/government-schemes/pmjay/transactions", async (req: Request, res: Response) => {
+router.get("/government-schemes/pmjay/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search, patient_id } = req.query;
     const parts = [sql`
@@ -389,7 +390,7 @@ router.get("/government-schemes/pmjay/transactions", async (req: Request, res: R
   } catch (e: unknown) { handleError(res, e, "PMJAY list"); }
 });
 
-router.patch("/government-schemes/pmjay/transactions/:id", async (req: Request, res: Response) => {
+router.patch("/government-schemes/pmjay/transactions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -411,7 +412,7 @@ router.patch("/government-schemes/pmjay/transactions/:id", async (req: Request, 
   } catch (e: unknown) { handleError(res, e, "PMJAY update"); }
 });
 
-router.post("/government-schemes/pmjay/claim-status-sync", async (req: Request, res: Response) => {
+router.post("/government-schemes/pmjay/claim-status-sync", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { transaction_id } = req.body;
     if (!transaction_id) return res.status(400).json({ error: "transaction_id required" });
@@ -428,7 +429,7 @@ router.post("/government-schemes/pmjay/claim-status-sync", async (req: Request, 
   } catch (e: unknown) { handleError(res, e, "PMJAY claim sync"); }
 });
 
-router.post("/government-schemes/cghs/validate", async (req: Request, res: Response) => {
+router.post("/government-schemes/cghs/validate", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { cghs_card_number, patient_id } = req.body;
     if (!cghs_card_number || !patient_id) return res.status(400).json({ error: "cghs_card_number and patient_id required" });
@@ -444,7 +445,7 @@ router.post("/government-schemes/cghs/validate", async (req: Request, res: Respo
   } catch (e: unknown) { handleError(res, e, "CGHS validate"); }
 });
 
-router.post("/government-schemes/cghs/ward-entitlement", async (req: Request, res: Response) => {
+router.post("/government-schemes/cghs/ward-entitlement", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { pay_level } = req.body;
     if (!pay_level) return res.status(400).json({ error: "pay_level required" });
@@ -463,7 +464,7 @@ router.post("/government-schemes/cghs/ward-entitlement", async (req: Request, re
   } catch (e: unknown) { handleError(res, e, "CGHS entitlement"); }
 });
 
-router.post("/government-schemes/cghs/transactions", async (req: Request, res: Response) => {
+router.post("/government-schemes/cghs/transactions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.patient_id || !b.cghs_card_number) return res.status(400).json({ error: "patient_id and cghs_card_number required" });
@@ -487,7 +488,7 @@ router.post("/government-schemes/cghs/transactions", async (req: Request, res: R
   } catch (e: unknown) { handleError(res, e, "CGHS create"); }
 });
 
-router.get("/government-schemes/cghs/transactions", async (req: Request, res: Response) => {
+router.get("/government-schemes/cghs/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search } = req.query;
     const parts = [sql`
@@ -504,7 +505,7 @@ router.get("/government-schemes/cghs/transactions", async (req: Request, res: Re
   } catch (e: unknown) { handleError(res, e, "CGHS list"); }
 });
 
-router.patch("/government-schemes/cghs/transactions/:id", async (req: Request, res: Response) => {
+router.patch("/government-schemes/cghs/transactions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -522,7 +523,7 @@ router.patch("/government-schemes/cghs/transactions/:id", async (req: Request, r
   } catch (e: unknown) { handleError(res, e, "CGHS update"); }
 });
 
-router.post("/government-schemes/echs/verify", async (req: Request, res: Response) => {
+router.post("/government-schemes/echs/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { echs_card_number, patient_id } = req.body;
     if (!echs_card_number || !patient_id) return res.status(400).json({ error: "echs_card_number and patient_id required" });
@@ -538,7 +539,7 @@ router.post("/government-schemes/echs/verify", async (req: Request, res: Respons
   } catch (e: unknown) { handleError(res, e, "ECHS verify"); }
 });
 
-router.post("/government-schemes/echs/transactions", async (req: Request, res: Response) => {
+router.post("/government-schemes/echs/transactions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.patient_id || !b.echs_card_number) return res.status(400).json({ error: "patient_id and echs_card_number required" });
@@ -564,7 +565,7 @@ router.post("/government-schemes/echs/transactions", async (req: Request, res: R
   } catch (e: unknown) { handleError(res, e, "ECHS create"); }
 });
 
-router.get("/government-schemes/echs/transactions", async (req: Request, res: Response) => {
+router.get("/government-schemes/echs/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search } = req.query;
     const parts = [sql`
@@ -581,7 +582,7 @@ router.get("/government-schemes/echs/transactions", async (req: Request, res: Re
   } catch (e: unknown) { handleError(res, e, "ECHS list"); }
 });
 
-router.patch("/government-schemes/echs/transactions/:id", async (req: Request, res: Response) => {
+router.patch("/government-schemes/echs/transactions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -600,7 +601,7 @@ router.patch("/government-schemes/echs/transactions/:id", async (req: Request, r
   } catch (e: unknown) { handleError(res, e, "ECHS update"); }
 });
 
-router.post("/government-schemes/state/verify", async (req: Request, res: Response) => {
+router.post("/government-schemes/state/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { beneficiary_id, patient_id, scheme_id } = req.body;
     if (!beneficiary_id || !patient_id) return res.status(400).json({ error: "beneficiary_id and patient_id required" });
@@ -624,7 +625,7 @@ router.post("/government-schemes/state/verify", async (req: Request, res: Respon
   } catch (e: unknown) { handleError(res, e, "state scheme verify"); }
 });
 
-router.get("/government-schemes/state/packages", async (req: Request, res: Response) => {
+router.get("/government-schemes/state/packages", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { scheme_id, search } = req.query;
 
@@ -657,7 +658,7 @@ router.get("/government-schemes/state/packages", async (req: Request, res: Respo
   } catch (e: unknown) { handleError(res, e, "state packages"); }
 });
 
-router.post("/government-schemes/state/transactions", async (req: Request, res: Response) => {
+router.post("/government-schemes/state/transactions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.patient_id || !b.scheme_id || !b.beneficiary_id) {
@@ -681,7 +682,7 @@ router.post("/government-schemes/state/transactions", async (req: Request, res: 
   } catch (e: unknown) { handleError(res, e, "state scheme create"); }
 });
 
-router.get("/government-schemes/state/transactions", async (req: Request, res: Response) => {
+router.get("/government-schemes/state/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search, scheme_id } = req.query;
     const parts = [sql`
@@ -699,7 +700,7 @@ router.get("/government-schemes/state/transactions", async (req: Request, res: R
   } catch (e: unknown) { handleError(res, e, "state scheme list"); }
 });
 
-router.patch("/government-schemes/state/transactions/:id", async (req: Request, res: Response) => {
+router.patch("/government-schemes/state/transactions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const f = req.body;
@@ -719,7 +720,7 @@ router.patch("/government-schemes/state/transactions/:id", async (req: Request, 
   } catch (e: unknown) { handleError(res, e, "state scheme update"); }
 });
 
-router.post("/government-schemes/esi/verify", async (req: Request, res: Response) => {
+router.post("/government-schemes/esi/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { esi_number, patient_id } = req.body;
     if (!esi_number || !patient_id) return res.status(400).json({ error: "esi_number and patient_id required" });
@@ -738,7 +739,7 @@ router.post("/government-schemes/esi/verify", async (req: Request, res: Response
   } catch (e: unknown) { handleError(res, e, "ESI verify"); }
 });
 
-router.post("/government-schemes/esi/referral", async (req: Request, res: Response) => {
+router.post("/government-schemes/esi/referral", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { esi_number, patient_id, referring_dispensary, referred_hospital, diagnosis, treatment_required } = req.body;
     if (!esi_number || !patient_id) return res.status(400).json({ error: "esi_number and patient_id required" });
@@ -760,7 +761,7 @@ router.post("/government-schemes/esi/referral", async (req: Request, res: Respon
   } catch (e: unknown) { handleError(res, e, "ESI referral"); }
 });
 
-router.post("/government-schemes/esi/claim", async (req: Request, res: Response) => {
+router.post("/government-schemes/esi/claim", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { esi_number, patient_id, referral_number, treatment_details, claim_amount } = req.body;
     if (!esi_number || !patient_id) return res.status(400).json({ error: "esi_number and patient_id required" });
@@ -781,7 +782,7 @@ router.post("/government-schemes/esi/claim", async (req: Request, res: Response)
   } catch (e: unknown) { handleError(res, e, "ESI claim"); }
 });
 
-router.get("/government-schemes/claim-tracker", async (req: Request, res: Response) => {
+router.get("/government-schemes/claim-tracker", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { scheme_type } = req.query;
     const showAll = !scheme_type || scheme_type === "all";

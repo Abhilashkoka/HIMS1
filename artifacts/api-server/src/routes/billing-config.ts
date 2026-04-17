@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, isNull, or, gte, lte } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import {
   db,
   serviceCategoriesTable,
@@ -16,11 +17,11 @@ import {
 
 const router: IRouter = Router();
 
-router.use("/billing/config", requireAuth, requirePermission("billing"));
+router.use("/billing/config", requireAuth);
 router.use("/billing/gate", requireAuth);
 
 
-router.get("/billing/gate/check/:serviceType/:serviceId", async (req, res): Promise<void> => {
+router.get("/billing/gate/check/:serviceType/:serviceId", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const { serviceType, serviceId } = req.params;
     const sid = parseInt(serviceId);
@@ -98,7 +99,7 @@ router.get("/billing/gate/check/:serviceType/:serviceId", async (req, res): Prom
   }
 });
 
-router.post("/billing/gate/override", async (req, res): Promise<void> => {
+router.post("/billing/gate/override", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     if (!req.user) {
       res.status(401).json({ error: "Authentication required" });
@@ -129,7 +130,7 @@ router.post("/billing/gate/override", async (req, res): Promise<void> => {
 });
 
 
-router.get("/billing/config/categories", async (_req, res): Promise<void> => {
+router.get("/billing/config/categories", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const categories = await db.select().from(serviceCategoriesTable)
       .orderBy(serviceCategoriesTable.name);
@@ -139,7 +140,7 @@ router.get("/billing/config/categories", async (_req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/config/categories", async (req, res): Promise<void> => {
+router.post("/billing/config/categories", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { name, department } = req.body;
     const [cat] = await db.insert(serviceCategoriesTable).values({ name, department }).returning();
@@ -149,7 +150,7 @@ router.post("/billing/config/categories", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/config/categories/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/categories/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { name, department, isActive } = req.body;
@@ -168,7 +169,7 @@ router.put("/billing/config/categories/:id", async (req, res): Promise<void> => 
 });
 
 
-router.get("/billing/config/rates", async (req, res): Promise<void> => {
+router.get("/billing/config/rates", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const dept = req.query.department as string | undefined;
     const serviceType = req.query.serviceType as string | undefined;
@@ -207,7 +208,7 @@ router.get("/billing/config/rates", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/config/rates", async (req, res): Promise<void> => {
+router.post("/billing/config/rates", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { serviceName, serviceCategoryId, department, serviceType, baseRate,
             isGstApplicable, gstRate, gstHsnCode, effectiveFrom, effectiveTo, branchId } = req.body;
@@ -239,7 +240,7 @@ router.post("/billing/config/rates", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/config/rates/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { serviceName, serviceCategoryId, department, serviceType, baseRate,
@@ -276,7 +277,7 @@ router.put("/billing/config/rates/:id", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/config/rates/:id/history", async (req, res): Promise<void> => {
+router.get("/billing/config/rates/:id/history", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const result = await db.execute(sql`
@@ -293,7 +294,7 @@ router.get("/billing/config/rates/:id/history", async (req, res): Promise<void> 
 });
 
 
-router.get("/billing/config/patient-category-rates", async (req, res): Promise<void> => {
+router.get("/billing/config/patient-category-rates", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const serviceRateId = req.query.serviceRateId ? parseInt(req.query.serviceRateId as string) : undefined;
 
@@ -310,7 +311,7 @@ router.get("/billing/config/patient-category-rates", async (req, res): Promise<v
   }
 });
 
-router.post("/billing/config/patient-category-rates", async (req, res): Promise<void> => {
+router.post("/billing/config/patient-category-rates", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { serviceRateId, patientCategory, rate, discountPercent } = req.body;
     const [pcr] = await db.insert(patientCategoryRatesTable).values({
@@ -325,7 +326,7 @@ router.post("/billing/config/patient-category-rates", async (req, res): Promise<
   }
 });
 
-router.put("/billing/config/patient-category-rates/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/patient-category-rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { rate, discountPercent } = req.body;
@@ -342,7 +343,7 @@ router.put("/billing/config/patient-category-rates/:id", async (req, res): Promi
   }
 });
 
-router.post("/billing/config/patient-category-rates/bulk", async (req, res): Promise<void> => {
+router.post("/billing/config/patient-category-rates/bulk", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { rates } = req.body;
     if (!Array.isArray(rates) || rates.length === 0) {
@@ -375,7 +376,7 @@ router.post("/billing/config/patient-category-rates/bulk", async (req, res): Pro
 });
 
 
-router.get("/billing/config/doctor-rates", async (req, res): Promise<void> => {
+router.get("/billing/config/doctor-rates", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const doctorId = req.query.doctorId ? parseInt(req.query.doctorId as string) : undefined;
 
@@ -392,7 +393,7 @@ router.get("/billing/config/doctor-rates", async (req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/config/doctor-rates", async (req, res): Promise<void> => {
+router.post("/billing/config/doctor-rates", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { doctorId, visitType, patientCategory, rate, validFrom, validTo } = req.body;
     const [dcr] = await db.insert(doctorConsultationRatesTable).values({
@@ -409,7 +410,7 @@ router.post("/billing/config/doctor-rates", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/config/doctor-rates/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/doctor-rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { visitType, patientCategory, rate, validFrom, validTo, isActive } = req.body;
@@ -430,7 +431,7 @@ router.put("/billing/config/doctor-rates/:id", async (req, res): Promise<void> =
   }
 });
 
-router.delete("/billing/config/doctor-rates/:id", async (req, res): Promise<void> => {
+router.delete("/billing/config/doctor-rates/:id", requireRbac("billing",null,null,"void"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     await db.delete(doctorConsultationRatesTable).where(eq(doctorConsultationRatesTable.id, id));
@@ -441,7 +442,7 @@ router.delete("/billing/config/doctor-rates/:id", async (req, res): Promise<void
 });
 
 
-router.get("/billing/config/advance-rules", async (_req, res): Promise<void> => {
+router.get("/billing/config/advance-rules", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const rules = await db.select().from(advanceDepositRulesTable)
       .orderBy(advanceDepositRulesTable.admissionType);
@@ -451,7 +452,7 @@ router.get("/billing/config/advance-rules", async (_req, res): Promise<void> => 
   }
 });
 
-router.post("/billing/config/advance-rules", async (req, res): Promise<void> => {
+router.post("/billing/config/advance-rules", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { admissionType, depositType, fixedAmount, percentage, minimumDeposit, topUpTriggerPercent } = req.body;
     const [rule] = await db.insert(advanceDepositRulesTable).values({
@@ -468,7 +469,7 @@ router.post("/billing/config/advance-rules", async (req, res): Promise<void> => 
   }
 });
 
-router.put("/billing/config/advance-rules/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/advance-rules/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { admissionType, depositType, fixedAmount, percentage, minimumDeposit, topUpTriggerPercent, isActive } = req.body;
@@ -491,7 +492,7 @@ router.put("/billing/config/advance-rules/:id", async (req, res): Promise<void> 
 });
 
 
-router.get("/billing/config/surgery-rules", async (_req, res): Promise<void> => {
+router.get("/billing/config/surgery-rules", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const rules = await db.select().from(surgeryAdvanceRulesTable)
       .orderBy(surgeryAdvanceRulesTable.procedureName);
@@ -501,7 +502,7 @@ router.get("/billing/config/surgery-rules", async (_req, res): Promise<void> => 
   }
 });
 
-router.post("/billing/config/surgery-rules", async (req, res): Promise<void> => {
+router.post("/billing/config/surgery-rules", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { procedureName, icd10Code, cptCode, advancePercent, minimumAdvance, cancellationPolicy } = req.body;
     const [rule] = await db.insert(surgeryAdvanceRulesTable).values({
@@ -518,7 +519,7 @@ router.post("/billing/config/surgery-rules", async (req, res): Promise<void> => 
   }
 });
 
-router.put("/billing/config/surgery-rules/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/surgery-rules/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { procedureName, icd10Code, cptCode, advancePercent, minimumAdvance, cancellationPolicy, isActive } = req.body;
@@ -541,7 +542,7 @@ router.put("/billing/config/surgery-rules/:id", async (req, res): Promise<void> 
 });
 
 
-router.get("/billing/config/packages", async (_req, res): Promise<void> => {
+router.get("/billing/config/packages", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const packages = await db.select().from(healthCheckupPackagesTable)
       .orderBy(healthCheckupPackagesTable.packageName);
@@ -551,7 +552,7 @@ router.get("/billing/config/packages", async (_req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/config/packages", async (req, res): Promise<void> => {
+router.post("/billing/config/packages", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { packageName, description, includedServices, packageRate, validForDays, branchId } = req.body;
 
@@ -574,7 +575,7 @@ router.post("/billing/config/packages", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/config/packages/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/packages/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { packageName, description, includedServices, packageRate, validForDays, isActive } = req.body;
@@ -596,7 +597,7 @@ router.put("/billing/config/packages/:id", async (req, res): Promise<void> => {
 });
 
 
-router.get("/billing/config/tax", async (_req, res): Promise<void> => {
+router.get("/billing/config/tax", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const configs = await db.select().from(taxConfigurationTable)
       .orderBy(taxConfigurationTable.serviceCategory);
@@ -606,7 +607,7 @@ router.get("/billing/config/tax", async (_req, res): Promise<void> => {
   }
 });
 
-router.post("/billing/config/tax", async (req, res): Promise<void> => {
+router.post("/billing/config/tax", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { serviceCategory, isExempt, gstRate, hsnSacCode, effectiveFrom } = req.body;
     const [config] = await db.insert(taxConfigurationTable).values({
@@ -622,7 +623,7 @@ router.post("/billing/config/tax", async (req, res): Promise<void> => {
   }
 });
 
-router.put("/billing/config/tax/:id", async (req, res): Promise<void> => {
+router.put("/billing/config/tax/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { serviceCategory, isExempt, gstRate, hsnSacCode, effectiveFrom } = req.body;
@@ -643,7 +644,7 @@ router.put("/billing/config/tax/:id", async (req, res): Promise<void> => {
 });
 
 
-router.get("/billing/config/stats", async (_req, res): Promise<void> => {
+router.get("/billing/config/stats", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     const result = await db.execute(sql`
       SELECT
@@ -663,7 +664,7 @@ router.get("/billing/config/stats", async (_req, res): Promise<void> => {
   }
 });
 
-router.get("/billing/config/departments", async (_req, res): Promise<void> => {
+router.get("/billing/config/departments", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
   try {
     res.json([
       { value: "OPD", label: "OPD" },

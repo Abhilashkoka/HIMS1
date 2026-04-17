@@ -2,10 +2,11 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router: IRouter = Router();
 
-router.use("/financial-reports", requireAuth, requirePermission("billing"));
+router.use("/financial-reports", requireAuth);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function sanitizeDate(v: string | undefined): string | null {
@@ -104,7 +105,7 @@ async function computeNextDueDates() {
 
 setInterval(() => computeNextDueDates(), 60 * 60 * 1000);
 
-router.get("/financial-reports/daily-collection", async (req, res): Promise<void> => {
+router.get("/financial-reports/daily-collection", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conditions = [
@@ -170,7 +171,7 @@ router.get("/financial-reports/daily-collection", async (req, res): Promise<void
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/daily-cash-register", async (req, res): Promise<void> => {
+router.get("/financial-reports/daily-cash-register", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const collectionConds = [
@@ -217,7 +218,7 @@ router.get("/financial-reports/daily-cash-register", async (req, res): Promise<v
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/ipd-advance-register", async (req, res): Promise<void> => {
+router.get("/financial-reports/ipd-advance-register", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [sql`d.created_at::date = ${f.dateFrom}::date`];
@@ -241,7 +242,7 @@ router.get("/financial-reports/ipd-advance-register", async (req, res): Promise<
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/discharge-settlement", async (req, res): Promise<void> => {
+router.get("/financial-reports/discharge-settlement", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [
@@ -276,7 +277,7 @@ router.get("/financial-reports/discharge-settlement", async (req, res): Promise<
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/pending-payments", async (req, res): Promise<void> => {
+router.get("/financial-reports/pending-payments", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const baseConds: string[] = [];
@@ -319,7 +320,7 @@ router.get("/financial-reports/pending-payments", async (req, res): Promise<void
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/active-deposit-status", async (req, res): Promise<void> => {
+router.get("/financial-reports/active-deposit-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [sql`a.status = 'admitted'`];
@@ -359,7 +360,7 @@ router.get("/financial-reports/active-deposit-status", async (req, res): Promise
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/advance-deposit-ledger/:admissionId", async (req, res): Promise<void> => {
+router.get("/financial-reports/advance-deposit-ledger/:admissionId", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = parseInt(req.params.admissionId);
 
@@ -387,7 +388,7 @@ router.get("/financial-reports/advance-deposit-ledger/:admissionId", async (req,
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/running-bill-summary", async (req, res): Promise<void> => {
+router.get("/financial-reports/running-bill-summary", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [sql`a.status = 'admitted'`, sql`rb.id IS NOT NULL`];
@@ -434,7 +435,7 @@ router.get("/financial-reports/running-bill-summary", async (req, res): Promise<
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/discharge-pending", async (req, res): Promise<void> => {
+router.get("/financial-reports/discharge-pending", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [sql`a.status = 'admitted'`];
@@ -471,7 +472,7 @@ router.get("/financial-reports/discharge-pending", async (req, res): Promise<voi
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/appointment-payment-status", async (req, res): Promise<void> => {
+router.get("/financial-reports/appointment-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const baseConds = [
@@ -516,7 +517,7 @@ router.get("/financial-reports/appointment-payment-status", async (req, res): Pr
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/opd-revenue", async (req, res): Promise<void> => {
+router.get("/financial-reports/opd-revenue", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [
@@ -557,7 +558,7 @@ router.get("/financial-reports/opd-revenue", async (req, res): Promise<void> => 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/lab-order-payment-status", async (req, res): Promise<void> => {
+router.get("/financial-reports/lab-order-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const emptyResponse = { dateFrom: f.dateFrom, dateTo: f.dateTo, summary: { prescribed: 0, paid: 0, sample_collected: 0, reported: 0 }, orders: [] };
@@ -607,7 +608,7 @@ router.get("/financial-reports/lab-order-payment-status", async (req, res): Prom
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/radiology-order-payment-status", async (req, res): Promise<void> => {
+router.get("/financial-reports/radiology-order-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const emptyResponse = { dateFrom: f.dateFrom, dateTo: f.dateTo, summary: { prescribed: 0, paid: 0, performed: 0, reported: 0 }, orders: [] };
@@ -664,7 +665,7 @@ router.get("/financial-reports/radiology-order-payment-status", async (req, res)
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/revenue-by-department", async (req, res): Promise<void> => {
+router.get("/financial-reports/revenue-by-department", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [sql`pb.is_cancelled = false`, ...billDateConds(f)];
@@ -686,7 +687,7 @@ router.get("/financial-reports/revenue-by-department", async (req, res): Promise
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/revenue-by-payment-mode", async (req, res): Promise<void> => {
+router.get("/financial-reports/revenue-by-payment-mode", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [
@@ -708,7 +709,7 @@ router.get("/financial-reports/revenue-by-payment-mode", async (req, res): Promi
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/monthly-revenue-trend", async (req, res): Promise<void> => {
+router.get("/financial-reports/monthly-revenue-trend", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const months = Math.min(Math.max(parseInt(req.query.months as string) || 12, 1), 60);
     const f = parseFilters(req.query);
@@ -735,7 +736,7 @@ router.get("/financial-reports/monthly-revenue-trend", async (req, res): Promise
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/concession-waiver", async (req, res): Promise<void> => {
+router.get("/financial-reports/concession-waiver", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [
@@ -766,7 +767,7 @@ router.get("/financial-reports/concession-waiver", async (req, res): Promise<voi
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/refund-report", async (req, res): Promise<void> => {
+router.get("/financial-reports/refund-report", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [
@@ -799,7 +800,7 @@ router.get("/financial-reports/refund-report", async (req, res): Promise<void> =
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/outstanding-dues", async (req, res): Promise<void> => {
+router.get("/financial-reports/outstanding-dues", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query);
     const conds = [
@@ -829,7 +830,7 @@ router.get("/financial-reports/outstanding-dues", async (req, res): Promise<void
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/gst-collection", async (req, res): Promise<void> => {
+router.get("/financial-reports/gst-collection", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const f = parseFilters(req.query, 30);
     const conds = [
@@ -856,7 +857,7 @@ router.get("/financial-reports/gst-collection", async (req, res): Promise<void> 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/dashboard-kpis", async (req, res): Promise<void> => {
+router.get("/financial-reports/dashboard-kpis", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const today = new Date().toISOString().split("T")[0];
     const monthStart = `${today.slice(0, 7)}-01`;
@@ -942,7 +943,7 @@ router.get("/financial-reports/dashboard-kpis", async (req, res): Promise<void> 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/schedules", async (req, res): Promise<void> => {
+router.get("/financial-reports/schedules", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const orgId = (req as any).user?.orgId || 1;
     const result = await db.execute(sql`SELECT * FROM report_schedules WHERE org_id = ${orgId} ORDER BY created_at DESC`);
@@ -950,7 +951,7 @@ router.get("/financial-reports/schedules", async (req, res): Promise<void> => {
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/financial-reports/schedules/due", async (req, res): Promise<void> => {
+router.get("/financial-reports/schedules/due", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const orgId = (req as any).user?.orgId || 1;
     const result = await db.execute(sql`
@@ -962,7 +963,7 @@ router.get("/financial-reports/schedules/due", async (req, res): Promise<void> =
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/financial-reports/schedules", async (req, res): Promise<void> => {
+router.post("/financial-reports/schedules", requireRbac("finance",null,null,"create"), async (req, res): Promise<void> => {
   try {
     const { reportType, reportName, frequency, recipientEmails, filters } = req.body;
     if (!reportType || !reportName || !recipientEmails || recipientEmails.length === 0) {
@@ -988,7 +989,7 @@ router.post("/financial-reports/schedules", async (req, res): Promise<void> => {
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/financial-reports/schedules/:id", async (req, res): Promise<void> => {
+router.put("/financial-reports/schedules/:id", requireRbac("finance",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const { frequency, recipientEmails, isActive, filters } = req.body;
@@ -1007,7 +1008,7 @@ router.put("/financial-reports/schedules/:id", async (req, res): Promise<void> =
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.delete("/financial-reports/schedules/:id", async (req, res): Promise<void> => {
+router.delete("/financial-reports/schedules/:id", requireRbac("finance",null,null,"void"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
     const orgId = (req as any).user?.orgId || 1;

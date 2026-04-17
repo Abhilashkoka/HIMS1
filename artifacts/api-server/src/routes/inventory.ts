@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -7583,7 +7584,7 @@ function narcBranchScope(req: Request, tableAlias = "nr") {
   return sql`AND ${sql.raw(tableAlias)}.branch_id = ${Number(bid)}`;
 }
 
-router.get("/inventory/narcotic-register", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-register", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const { itemId, batchNo, dateFrom, dateTo } = req.query;
     const ic = itemId ? sql`AND nr.item_id = ${itemId}` : sql``;
@@ -7604,7 +7605,7 @@ router.get("/inventory/narcotic-register", requireAuth, requireRole("pharmacist"
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-register/items", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (_req, res) => {
+router.get("/inventory/narcotic-register/items", requireAuth, requireRbac("inventory",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT DISTINCT i.id, i.name, i.item_code, sc.schedule_type
@@ -7617,7 +7618,7 @@ router.get("/inventory/narcotic-register/items", requireAuth, requireRole("pharm
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-register/stats", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-register/stats", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const bs = narcBranchScope(req, "nr");
     const bsR = narcBranchScope(req, "nsr");
@@ -7636,7 +7637,7 @@ router.get("/inventory/narcotic-register/stats", requireAuth, requireRole("pharm
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/narcotic-register", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.post("/inventory/narcotic-register", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       itemId: z.number(),
@@ -7751,7 +7752,7 @@ router.post("/inventory/narcotic-register", requireAuth, requireRole("pharmacist
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   try {
     const refId = parseInt(req.params.id);
     if (isNaN(refId)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -7826,7 +7827,7 @@ router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireR
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-reconciliation", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-reconciliation", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const { itemId, dateFrom, dateTo } = req.query;
     const ic = itemId ? sql`AND nsr.item_id = ${itemId}` : sql``;
@@ -7844,7 +7845,7 @@ router.get("/inventory/narcotic-reconciliation", requireAuth, requireRole("pharm
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/narcotic-reconciliation", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.post("/inventory/narcotic-reconciliation", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   try {
     const body = z.object({
       itemId: z.number(),
@@ -7918,7 +7919,7 @@ router.post("/inventory/narcotic-reconciliation", requireAuth, requireRole("phar
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-variance-alerts", requireAuth, requireRole("pharmacist", "branch_admin", "branch_manager", "compliance_officer", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-variance-alerts", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const { status } = req.query;
     const sc = status && status !== "all" ? sql`AND nva.status = ${status}` : sql``;
@@ -7936,7 +7937,7 @@ router.get("/inventory/narcotic-variance-alerts", requireAuth, requireRole("phar
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/inventory/narcotic-variance-alerts/:id/acknowledge", requireAuth, requireRole("branch_admin", "branch_manager", "compliance_officer", "org_admin", "pharmacist"), async (req, res) => {
+router.put("/inventory/narcotic-variance-alerts/:id/acknowledge", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -7963,7 +7964,7 @@ router.put("/inventory/narcotic-variance-alerts/:id/acknowledge", requireAuth, r
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-register/form6", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-register/form6", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const { itemId, dateFrom, dateTo, format } = req.query;
     if (!itemId) { res.status(400).json({ error: "itemId required" }); return; }
@@ -8063,7 +8064,7 @@ router.get("/inventory/narcotic-register/form6", requireAuth, requireRole("pharm
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/narcotic-register/form1", requireAuth, requireRole("pharmacist", "branch_admin", "store_keeper"), async (req, res) => {
+router.get("/inventory/narcotic-register/form1", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const { year, format: fmt } = req.query;
     const y = parseInt(year as string) || new Date().getFullYear();
@@ -8171,7 +8172,7 @@ router.get("/inventory/narcotic-register/form1", requireAuth, requireRole("pharm
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/seed-canteen", requireAuth, requireRole("org_admin"), async (_req, res) => {
+router.post("/inventory/seed-canteen", requireAuth, requireRbac("inventory",null,null,"create"), async (_req, res) => {
   try {
     await seedCanteenInventory();
     res.json({ message: "Canteen inventory seed data loaded successfully" });
@@ -8179,7 +8180,7 @@ router.post("/inventory/seed-canteen", requireAuth, requireRole("org_admin"), as
 });
 
 // ─── QR Template CRUD (Hospital Side) ───
-router.get("/inventory/qr-templates", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (_req, res) => {
+router.get("/inventory/qr-templates", requireAuth, requireRbac("inventory",null,null,"view"), async (_req, res) => {
   try {
     const orgId = 1;
     const rows = await db.select().from(invQrTemplatesTable)
@@ -8189,7 +8190,7 @@ router.get("/inventory/qr-templates", requireAuth, requireRole("store_keeper", "
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/qr-templates/:id", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (req, res) => {
+router.get("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
@@ -8200,7 +8201,7 @@ router.get("/inventory/qr-templates/:id", requireAuth, requireRole("store_keeper
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/inventory/qr-templates", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.post("/inventory/qr-templates", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   const body = z.object({
     templateName: z.string().min(1),
     productCategory: z.string().default("medicine"),
@@ -8238,7 +8239,7 @@ router.post("/inventory/qr-templates", requireAuth, requireRole("store_keeper", 
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/inventory/qr-templates/:id", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.patch("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const orgId = 1;
@@ -8271,7 +8272,7 @@ router.patch("/inventory/qr-templates/:id", requireAuth, requireRole("store_keep
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const orgId = 1;
@@ -8293,7 +8294,7 @@ router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRole("
 });
 
 // ─── Vendor Portal User Management (Hospital Side) ───
-router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   const body = z.object({
     vendorId: z.number(),
     email: z.string().email(),
@@ -8328,7 +8329,7 @@ router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRole("s
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/vendor-portal-users", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.get("/inventory/vendor-portal-users", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
     const orgId = 1;
     const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
@@ -8363,7 +8364,7 @@ router.get("/inventory/vendors/:vendorId/portal-users", requireAuth, async (req,
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin"), async (req, res) => {
+router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
@@ -8401,7 +8402,7 @@ router.patch("/inventory/vendors/:vendorId/portal-users/:userId/reactivate", req
 });
 
 // ─── GRN QR Scan Endpoint ───
-router.post("/inventory/grn/qr-scan", requireAuth, requireRole("store_keeper", "branch_admin", "org_admin", "pharmacist"), async (req, res) => {
+router.post("/inventory/grn/qr-scan", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   const body = z.object({
     qrData: z.string(),
     grnId: z.number().optional(),

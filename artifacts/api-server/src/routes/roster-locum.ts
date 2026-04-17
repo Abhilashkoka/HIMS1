@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 
 const router = Router();
@@ -11,14 +12,14 @@ function branchFilter(req: Request, alias = "", paramOffset = 1): { clause: stri
   return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
 }
 
-router.get("/roster/locum/pool-types", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM locum_pool_types WHERE org_id = 1 ORDER BY pool_name");
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/locum/pool-types", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent } = req.body;
     const r = await pool.query(
@@ -28,14 +29,14 @@ router.post("/roster/locum/pool-types", requireAuth, requireWriteRole("duty_rost
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/locum/agencies", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM locum_agencies WHERE org_id = 1 ORDER BY agency_name");
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/locum/agencies", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { agency_name, contact_person, phone, email, address, city, empanelment_date,
       specialities_supplied, sla_response_hours, standard_markup_percent, payment_terms_days } = req.body;
@@ -47,7 +48,7 @@ router.post("/roster/locum/agencies", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/agencies/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/agencies/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { agency_name, contact_person, phone, email, address, city, sla_response_hours,
       standard_markup_percent, payment_terms_days, is_active } = req.body;
@@ -62,7 +63,7 @@ router.put("/roster/locum/agencies/:id", requireAuth, requireWriteRole("duty_ros
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/locum/staff", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query(
       `SELECT ls.*, lpt.pool_name, la.agency_name FROM locum_staff ls
@@ -73,7 +74,7 @@ router.get("/roster/locum/staff", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/locum/staff", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const b = req.body;
@@ -103,7 +104,7 @@ router.post("/roster/locum/staff", requireAuth, requireWriteRole("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/staff/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/staff/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const r = await pool.query(
@@ -121,7 +122,7 @@ router.put("/roster/locum/staff/:id", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/staff/:id/verify", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/staff/:id/verify", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const r = await pool.query(
@@ -132,7 +133,7 @@ router.put("/roster/locum/staff/:id/verify", requireAuth, requireWriteRole("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/staff/:id/induction", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/staff/:id/induction", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const r = await pool.query(
@@ -143,7 +144,7 @@ router.put("/roster/locum/staff/:id/induction", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/staff/:id/competency", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/staff/:id/competency", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { competency_score } = req.body;
@@ -155,7 +156,7 @@ router.put("/roster/locum/staff/:id/competency", requireAuth, requireWriteRole("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/locum/requests", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "lr");
     const r = await pool.query(
@@ -169,7 +170,7 @@ router.get("/roster/locum/requests", requireAuth, requirePermission("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/locum/requests", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const b = req.body;
@@ -206,7 +207,7 @@ router.post("/roster/locum/requests", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/requests/:id/assign", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/requests/:id/assign", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { locum_id, shift_rate } = req.body;
@@ -236,7 +237,7 @@ router.put("/roster/locum/requests/:id/assign", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/requests/:id/escalate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const reqRow = await pool.query("SELECT * FROM locum_requests WHERE id = $1", [req.params.id]);
     if (!reqRow.rows[0]) return res.status(404).json({ error: "Request not found" });
@@ -267,7 +268,7 @@ router.put("/roster/locum/requests/:id/escalate", requireAuth, requireWriteRole(
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/locum/requests/:id/cancel", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const r = await pool.query(
       `UPDATE locum_requests SET status = 'cancelled', unfilled_reason = $2 WHERE id = $1 RETURNING *`,
@@ -276,7 +277,7 @@ router.put("/roster/locum/requests/:id/cancel", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/locum/open-shifts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/locum/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "osb");
     const r = await pool.query(
@@ -289,7 +290,7 @@ router.get("/roster/locum/open-shifts", requireAuth, requirePermission("duty_ros
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/locum/ratings", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/locum/ratings", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { locum_id, roster_assignment_id, rating, punctuality, clinical_competency, team_communication, comments, would_rebook } = req.body;
@@ -311,7 +312,7 @@ router.post("/roster/locum/ratings", requireAuth, requireWriteRole("duty_roster"
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/locum/cost-summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/locum/cost-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date } = req.query;
     const bf = branchFilter(req, "lr");

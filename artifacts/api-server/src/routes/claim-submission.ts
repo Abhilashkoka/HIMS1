@@ -2,13 +2,14 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
 
-router.use("/claims", requireAuth, readOnly, requirePermission("tpa_claims"), requireWriteRole("tpa_claims"));
+router.use("/claims", requireAuth);
 
-router.get("/claims/dashboard", async (_req: Request, res: Response) => {
+router.get("/claims/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [total, byStatus, aging, recentQueries] = await Promise.all([
       db.execute(sql`
@@ -47,7 +48,7 @@ router.get("/claims/dashboard", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/queries-open", async (_req: Request, res: Response) => {
+router.get("/claims/queries-open", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`
       SELECT cq.*, cs.claim_number, p.first_name || ' ' || p.last_name as patient_name
@@ -61,7 +62,7 @@ router.get("/claims/queries-open", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/list", async (req: Request, res: Response) => {
+router.get("/claims/list", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, tpa_id, search } = req.query;
     let where = sql`WHERE 1=1`;
@@ -83,7 +84,7 @@ router.get("/claims/list", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/lookup-options", async (_req: Request, res: Response) => {
+router.get("/claims/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [tpas, admissions] = await Promise.all([
       db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`),
@@ -97,7 +98,7 @@ router.get("/claims/lookup-options", async (_req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/:id", async (req: Request, res: Response) => {
+router.get("/claims/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await db.execute(sql`
@@ -117,7 +118,7 @@ router.get("/claims/:id", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims", async (req: Request, res: Response) => {
+router.post("/claims", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const seq = await db.execute(sql`SELECT nextval('claim_number_seq') as n`);
@@ -145,7 +146,7 @@ router.post("/claims", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/claims/:id/status", async (req: Request, res: Response) => {
+router.put("/claims/:id/status", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, tpaClaimReference, submissionDate, submissionMode } = req.body;
@@ -166,7 +167,7 @@ router.put("/claims/:id/status", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/:claimId/checklist", async (req: Request, res: Response) => {
+router.get("/claims/:claimId/checklist", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const result = await db.execute(sql`
@@ -178,7 +179,7 @@ router.get("/claims/:claimId/checklist", async (req: Request, res: Response) => 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims/:claimId/checklist/generate", async (req: Request, res: Response) => {
+router.post("/claims/:claimId/checklist/generate", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const docTypes = [
@@ -203,7 +204,7 @@ router.post("/claims/:claimId/checklist/generate", async (req: Request, res: Res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/claims/checklist/:id", async (req: Request, res: Response) => {
+router.put("/claims/checklist/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const b = req.body;
@@ -230,7 +231,7 @@ router.put("/claims/checklist/:id", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/:claimId/queries", async (req: Request, res: Response) => {
+router.get("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const result = await db.execute(sql`
@@ -241,7 +242,7 @@ router.get("/claims/:claimId/queries", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims/:claimId/queries", async (req: Request, res: Response) => {
+router.post("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const b = req.body;
@@ -264,7 +265,7 @@ router.post("/claims/:claimId/queries", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/claims/queries/:id/respond", async (req: Request, res: Response) => {
+router.put("/claims/queries/:id/respond", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { responseText, responseDocuments } = req.body;
@@ -284,7 +285,7 @@ router.put("/claims/queries/:id/respond", async (req: Request, res: Response) =>
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/:claimId/settlements", async (req: Request, res: Response) => {
+router.get("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const result = await db.execute(sql`
@@ -295,7 +296,7 @@ router.get("/claims/:claimId/settlements", async (req: Request, res: Response) =
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims/:claimId/settlements", async (req: Request, res: Response) => {
+router.post("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const b = req.body;
@@ -333,7 +334,7 @@ router.post("/claims/:claimId/settlements", async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/:claimId/disputes", async (req: Request, res: Response) => {
+router.get("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const result = await db.execute(sql`
@@ -344,7 +345,7 @@ router.get("/claims/:claimId/disputes", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims/:claimId/disputes", async (req: Request, res: Response) => {
+router.post("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
     const b = req.body;
@@ -368,7 +369,7 @@ router.post("/claims/:claimId/disputes", async (req: Request, res: Response) => 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
+router.put("/claims/disputes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const b = req.body;
@@ -391,7 +392,7 @@ router.put("/claims/disputes/:id", async (req: Request, res: Response) => {
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.post("/claims/documents", async (req: Request, res: Response) => {
+router.post("/claims/documents", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`

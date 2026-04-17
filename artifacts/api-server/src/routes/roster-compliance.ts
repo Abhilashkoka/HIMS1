@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -13,7 +14,7 @@ function branchWhere(req: any, alias?: string): { clause: string; params: any[] 
   return { clause: ` AND ${col} = `, params: [req.user.branchId] };
 }
 
-router.get("/roster/compliance/violations", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/compliance/violations", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, severity, violation_type, department_id, from_date, to_date } = req.query;
     let query = `SELECT cv.*, u.full_name AS staff_name, ru.full_name AS resolved_by_name
@@ -36,7 +37,7 @@ router.get("/roster/compliance/violations", requireAuth, requirePermission("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/compliance/violations/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/compliance/violations/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { action, resolution_notes } = req.body;
     const validActions = ['resolved', 'acknowledged', 'escalated'];
@@ -57,7 +58,7 @@ router.put("/roster/compliance/violations/:id", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/compliance/run-checks", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/compliance/run-checks", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date, department_id } = req.body;
     const branchId = req.user?.branchId || 1;
@@ -177,7 +178,7 @@ router.post("/roster/compliance/run-checks", requireAuth, requireWriteRole("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/compliance/report", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/compliance/report", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { month, year } = req.query;
     const y = year || new Date().getFullYear();

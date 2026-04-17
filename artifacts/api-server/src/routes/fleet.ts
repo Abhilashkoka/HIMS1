@@ -2,11 +2,12 @@ import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { ensureFleetTables, seedFleetModule } from "../seed/fleet-seed";
 
 const router = Router();
 
-router.post("/fleet/ensure-tables", requireAuth, requireWriteRole("fleet_admin"), async (_req: Request, res: Response) => {
+router.post("/fleet/ensure-tables", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (_req: Request, res: Response) => {
   try {
     await ensureFleetTables();
     await seedFleetModule();
@@ -27,7 +28,7 @@ router.get("/fleet/config", requireAuth, async (req: Request, res: Response) => 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/config", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.post("/fleet/config", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const existing = await db.execute(sql`SELECT id FROM fleet_config WHERE branch_id=${b.branch_id ?? 1} LIMIT 1`);
@@ -68,7 +69,7 @@ router.get("/fleet/vehicles/:id", requireAuth, async (req: Request, res: Respons
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/vehicles", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.post("/fleet/vehicles", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_vehicles WHERE branch_id=${b.branch_id ?? 1}`);
@@ -79,7 +80,7 @@ router.post("/fleet/vehicles", requireAuth, requireWriteRole("fleet_admin"), asy
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/vehicles/:id", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.put("/fleet/vehicles/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_vehicles SET registration_number=COALESCE(${b.registration_number ?? null}, registration_number), vehicle_name=COALESCE(${b.vehicle_name ?? null}, vehicle_name), fleet_type=COALESCE(${b.fleet_type ?? null}, fleet_type), vehicle_type=COALESCE(${b.vehicle_type ?? null}, vehicle_type), make=COALESCE(${b.make ?? null}, make), model=COALESCE(${b.model ?? null}, model), year=COALESCE(${b.year ?? null}, year), color=COALESCE(${b.color ?? null}, color), fuel_type=COALESCE(${b.fuel_type ?? null}, fuel_type), seating_capacity=COALESCE(${b.seating_capacity ?? null}, seating_capacity), stretcher_capacity=${b.stretcher_capacity ?? null}, shared_across_branches=COALESCE(${b.shared_across_branches ?? null}, shared_across_branches), status=COALESCE(${b.status ?? null}, status), grounded_reason=${b.grounded_reason ?? null}, current_odometer_km=COALESCE(${b.current_odometer_km ?? null}, current_odometer_km), insurance_policy_number=COALESCE(${b.insurance_policy_number ?? null}, insurance_policy_number), insurance_valid_upto=COALESCE(${b.insurance_valid_upto ?? null}, insurance_valid_upto), fitness_valid_upto=COALESCE(${b.fitness_valid_upto ?? null}, fitness_valid_upto), puc_valid_upto=COALESCE(${b.puc_valid_upto ?? null}, puc_valid_upto), permit_valid_upto=COALESCE(${b.permit_valid_upto ?? null}, permit_valid_upto), ais125_compliant=COALESCE(${b.ais125_compliant ?? null}, ais125_compliant) WHERE id=${req.params.id}`);
@@ -104,7 +105,7 @@ router.get("/fleet/drivers", requireAuth, async (req: Request, res: Response) =>
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/drivers", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.post("/fleet/drivers", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_drivers WHERE branch_id=${b.branch_id ?? 1}`);
@@ -115,7 +116,7 @@ router.post("/fleet/drivers", requireAuth, requireWriteRole("fleet_admin"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/drivers/:id", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.put("/fleet/drivers/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_drivers SET first_name=COALESCE(${b.first_name ?? null}, first_name), last_name=COALESCE(${b.last_name ?? null}, last_name), phone=COALESCE(${b.phone ?? null}, phone), license_number=COALESCE(${b.license_number ?? null}, license_number), license_type=COALESCE(${b.license_type ?? null}, license_type), license_valid_upto=COALESCE(${b.license_valid_upto ?? null}, license_valid_upto), blood_group=COALESCE(${b.blood_group ?? null}, blood_group), emt_certified=COALESCE(${b.emt_certified ?? null}, emt_certified), status=COALESCE(${b.status ?? null}, status), inactive_reason=${b.inactive_reason ?? null}, can_cross_branch=COALESCE(${b.can_cross_branch ?? null}, can_cross_branch), medical_fitness_valid_upto=COALESCE(${b.medical_fitness_valid_upto ?? null}, medical_fitness_valid_upto) WHERE id=${req.params.id}`);
@@ -140,7 +141,7 @@ router.get("/fleet/crew", requireAuth, async (req: Request, res: Response) => {
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/crew", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.post("/fleet/crew", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_crew_members (org_id, branch_id, user_id, first_name, last_name, crew_type, qualification, emt_level, certification_number, certification_valid_upto, assigned_branch_id, can_cross_branch, phone, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.user_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.crew_type}, ${b.qualification ?? null}, ${b.emt_level ?? null}, ${b.certification_number ?? null}, ${b.certification_valid_upto ?? null}, ${b.assigned_branch_id ?? 1}, ${b.can_cross_branch ?? false}, ${b.phone ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -148,7 +149,7 @@ router.post("/fleet/crew", requireAuth, requireWriteRole("fleet_admin"), async (
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/crew/:id", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.put("/fleet/crew/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_crew_members SET first_name=COALESCE(${b.first_name ?? null}, first_name), last_name=COALESCE(${b.last_name ?? null}, last_name), crew_type=COALESCE(${b.crew_type ?? null}, crew_type), qualification=COALESCE(${b.qualification ?? null}, qualification), emt_level=COALESCE(${b.emt_level ?? null}, emt_level), status=COALESCE(${b.status ?? null}, status), phone=COALESCE(${b.phone ?? null}, phone), can_cross_branch=COALESCE(${b.can_cross_branch ?? null}, can_cross_branch) WHERE id=${req.params.id}`);
@@ -166,7 +167,7 @@ router.get("/fleet/vehicles/:vehicleId/equipment-checks", requireAuth, async (re
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/vehicles/:vehicleId/equipment-checks", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/vehicles/:vehicleId/equipment-checks", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_vehicle_equipment_checks (vehicle_id, check_type, items, overall_status, defects_noted, action_taken, checked_by) VALUES (${req.params.vehicleId}, ${b.check_type ?? "daily"}, ${JSON.stringify(b.items ?? [])}, ${b.overall_status ?? "ready"}, ${b.defects_noted ?? null}, ${b.action_taken ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -183,7 +184,7 @@ router.get("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, async (req: Reque
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_drug_kit_inventory (vehicle_id, drug_name, generic_name, schedule, quantity_current, quantity_minimum, unit, expiry_date, batch_number, restocked_by, last_restocked_date) VALUES (${req.params.vehicleId}, ${b.drug_name}, ${b.generic_name ?? null}, ${b.schedule ?? "OTC"}, ${b.quantity_current ?? 0}, ${b.quantity_minimum ?? 1}, ${b.unit ?? "units"}, ${b.expiry_date ?? null}, ${b.batch_number ?? null}, ${req.user?.userId ?? null}, CURRENT_DATE) RETURNING *`);
@@ -191,7 +192,7 @@ router.post("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, requireWriteRole
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/drug-kit/:id", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.put("/fleet/drug-kit/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_drug_kit_inventory SET quantity_current=COALESCE(${b.quantity_current ?? null}, quantity_current), expiry_date=COALESCE(${b.expiry_date ?? null}, expiry_date), batch_number=COALESCE(${b.batch_number ?? null}, batch_number), last_restocked_date=CURRENT_DATE, restocked_by=${req.user?.userId ?? null} WHERE id=${req.params.id}`);
@@ -236,7 +237,7 @@ router.get("/fleet/emergency-calls/:id", requireAuth, async (req: Request, res: 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/emergency-calls", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/emergency-calls", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -265,7 +266,7 @@ router.post("/fleet/emergency-calls", requireAuth, requireWriteRole("fleet_dispa
 
 // ==================== STAGE 2: DISPATCH ====================
 
-router.post("/fleet/emergency-calls/:id/dispatch", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/emergency-calls/:id/dispatch", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const callId = req.params.id;
@@ -309,7 +310,7 @@ router.post("/fleet/emergency-calls/:id/dispatch", requireAuth, requireWriteRole
 
 // ==================== STAGE 2: STATUS UPDATE ====================
 
-router.put("/fleet/emergency-calls/:id/status", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/emergency-calls/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const callId = req.params.id;
@@ -366,7 +367,7 @@ router.put("/fleet/emergency-calls/:id/status", requireAuth, requireWriteRole("f
 
 // ==================== STAGE 2: PRE-HOSPITAL VITALS ====================
 
-router.post("/fleet/emergency-calls/:callId/vitals", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/emergency-calls/:callId/vitals", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const callId = req.params.callId;
@@ -381,7 +382,7 @@ router.post("/fleet/emergency-calls/:callId/vitals", requireAuth, requireWriteRo
 
 // ==================== STAGE 2: PRE-HOSPITAL INTERVENTIONS ====================
 
-router.post("/fleet/emergency-calls/:callId/interventions", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/emergency-calls/:callId/interventions", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_pre_hospital_interventions (call_id, intervention_type, details, performed_by, response) VALUES (${req.params.callId}, ${b.intervention_type}, ${b.details ?? null}, ${req.user?.userId ?? null}, ${b.response ?? "not_applicable"}) RETURNING *`);
@@ -443,7 +444,7 @@ router.get("/fleet/transfers/:id", requireAuth, async (req: Request, res: Respon
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/transfers", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/transfers", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -490,7 +491,7 @@ router.post("/fleet/transfers", requireAuth, requireWriteRole("fleet_dispatch"),
 
 // ==================== STAGE 3: CHECKLIST UPDATE ====================
 
-router.put("/fleet/transfer-checklist/:itemId", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.put("/fleet/transfer-checklist/:itemId", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const itemCheck = await db.execute(sql`SELECT * FROM fleet_transfer_checklist_items WHERE id=${req.params.itemId}`);
@@ -511,7 +512,7 @@ router.put("/fleet/transfer-checklist/:itemId", requireAuth, requireWriteRole("f
 
 // ==================== STAGE 3: TRANSFER STATUS UPDATE ====================
 
-router.put("/fleet/transfers/:id/status", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/transfers/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const id = req.params.id;
@@ -553,7 +554,7 @@ router.put("/fleet/transfers/:id/status", requireAuth, requireWriteRole("fleet_d
 
 // ==================== STAGE 3: ASSIGN VEHICLE TO TRANSFER ====================
 
-router.post("/fleet/transfers/:id/assign", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/transfers/:id/assign", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const id = req.params.id;
@@ -601,7 +602,7 @@ router.get("/fleet/transport-bookings/:id", requireAuth, async (req: Request, re
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/transport-bookings", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/transport-bookings", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -619,7 +620,7 @@ router.post("/fleet/transport-bookings", requireAuth, requireWriteRole("fleet_di
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/transport-bookings/:id/status", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/transport-bookings/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const validStatuses = ["booked", "confirmed", "driver_assigned", "en_route_pickup", "arrived_pickup", "patient_boarded", "en_route_destination", "arrived_destination", "completed", "cancelled", "no_show"];
@@ -629,7 +630,7 @@ router.put("/fleet/transport-bookings/:id/status", requireAuth, requireWriteRole
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/transport/calculate-rate", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/transport/calculate-rate", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const rate = await db.execute(sql`SELECT * FROM fleet_rate_master WHERE service_type=${b.service_type ?? "patient_transport_oneway"} AND (vehicle_type=${b.vehicle_type ?? null} OR vehicle_type IS NULL) AND patient_category=${b.patient_category ?? "general"} AND is_active=true ORDER BY vehicle_type DESC NULLS LAST LIMIT 1`);
@@ -664,7 +665,7 @@ router.get("/fleet/mortuary-transport", requireAuth, async (req: Request, res: R
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/mortuary-transport", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/mortuary-transport", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -677,7 +678,7 @@ router.post("/fleet/mortuary-transport", requireAuth, requireWriteRole("fleet_di
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/mortuary-transport/:id/clearance", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/mortuary-transport/:id/clearance", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const id = req.params.id;
@@ -705,7 +706,7 @@ router.put("/fleet/mortuary-transport/:id/clearance", requireAuth, requireWriteR
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/mortuary-transport/:id/dispatch", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/mortuary-transport/:id/dispatch", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const id = req.params.id;
@@ -719,7 +720,7 @@ router.put("/fleet/mortuary-transport/:id/dispatch", requireAuth, requireWriteRo
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/mortuary-transport/:id/status", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/mortuary-transport/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const validStatuses = ["requested", "documentation_pending", "in_transit", "delivered", "completed"];
@@ -750,7 +751,7 @@ router.get("/fleet/admin-bookings", requireAuth, async (req: Request, res: Respo
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/admin-bookings", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/admin-bookings", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -768,7 +769,7 @@ router.post("/fleet/admin-bookings", requireAuth, requireWriteRole("fleet"), asy
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/admin-bookings/:id/approve", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.put("/fleet/admin-bookings/:id/approve", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (b.approved) {
@@ -780,7 +781,7 @@ router.put("/fleet/admin-bookings/:id/approve", requireAuth, requireWriteRole("f
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/admin-bookings/:id/assign", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.put("/fleet/admin-bookings/:id/assign", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_admin_bookings SET vehicle_id=${b.vehicle_id ?? null}, driver_id=${b.driver_id ?? null}, assigned_by=${req.user?.userId ?? null}, assigned_at=NOW(), status='driver_assigned' WHERE id=${req.params.id}`);
@@ -788,7 +789,7 @@ router.put("/fleet/admin-bookings/:id/assign", requireAuth, requireWriteRole("fl
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/admin-bookings/:id/complete", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.put("/fleet/admin-bookings/:id/complete", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const actualKm = b.trip_end_odometer && b.trip_start_odometer ? b.trip_end_odometer - b.trip_start_odometer : null;
@@ -807,7 +808,7 @@ router.get("/fleet/staff-routes", requireAuth, async (req: Request, res: Respons
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/staff-routes", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.post("/fleet/staff-routes", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_staff_transport_routes WHERE branch_id=${b.branch_id ?? 1}`);
@@ -832,7 +833,7 @@ router.get("/fleet/staff-trips", requireAuth, async (req: Request, res: Response
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/staff-trips", requireAuth, requireWriteRole("fleet_dispatch"), async (req: Request, res: Response) => {
+router.post("/fleet/staff-trips", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_staff_transport_trips (route_id, trip_date, shift_type, vehicle_id, driver_id, total_staff_expected, created_by) VALUES (${b.route_id}, ${b.trip_date}, ${b.shift_type ?? "morning"}, ${b.vehicle_id ?? null}, ${b.driver_id ?? null}, ${b.total_staff_expected ?? 0}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -858,7 +859,7 @@ router.get("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/fuel-logs", requireAuth, requireWriteRole("fleet_fuel"), async (req: Request, res: Response) => {
+router.post("/fleet/fuel-logs", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const lastFill = await db.execute(sql`SELECT odometer_at_fill FROM fleet_fuel_logs WHERE vehicle_id=${b.vehicle_id} ORDER BY log_date DESC, log_time DESC LIMIT 1`);
@@ -894,7 +895,7 @@ router.post("/fleet/fuel-logs", requireAuth, requireWriteRole("fleet_fuel"), asy
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/fuel-logs/:id/review", requireAuth, requireWriteRole("fleet_admin"), async (req: Request, res: Response) => {
+router.put("/fleet/fuel-logs/:id/review", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_fuel_logs SET anomaly_reviewed=true, anomaly_notes=${b.notes ?? null}, reviewed_by=${req.user?.userId ?? null} WHERE id=${req.params.id}`);
@@ -926,7 +927,7 @@ router.get("/fleet/maintenance", requireAuth, async (req: Request, res: Response
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/maintenance", requireAuth, requireWriteRole("fleet_maintenance"), async (req: Request, res: Response) => {
+router.post("/fleet/maintenance", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_maintenance_records (org_id, branch_id, vehicle_id, record_type, scheduled_date, scheduled_km, actual_date, vendor_garage_name, vendor_address, work_description, parts_replaced, labour_cost, total_cost, invoice_number, odometer_at_service, next_service_km, next_service_date, vehicle_down_from, vehicle_available_from, downtime_days, recorded_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.vehicle_id}, ${b.record_type ?? "preventive"}, ${b.scheduled_date ?? null}, ${b.scheduled_km ?? null}, ${b.actual_date ?? null}, ${b.vendor_garage_name ?? null}, ${b.vendor_address ?? null}, ${b.work_description ?? null}, ${b.parts_replaced ? JSON.stringify(b.parts_replaced) : null}, ${b.labour_cost ?? 0}, ${b.total_cost ?? 0}, ${b.invoice_number ?? null}, ${b.odometer_at_service ?? null}, ${b.next_service_km ?? null}, ${b.next_service_date ?? null}, ${b.vehicle_down_from ?? null}, ${b.vehicle_available_from ?? null}, ${b.downtime_days ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -952,7 +953,7 @@ router.get("/fleet/breakdowns", requireAuth, async (req: Request, res: Response)
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/breakdowns", requireAuth, requireWriteRole("fleet_maintenance"), async (req: Request, res: Response) => {
+router.post("/fleet/breakdowns", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_breakdown_reports (org_id, vehicle_id, call_id, trip_id, breakdown_location, breakdown_lat, breakdown_lng, reported_by, breakdown_type, description) VALUES (${b.org_id ?? 1}, ${b.vehicle_id}, ${b.call_id ?? null}, ${b.trip_id ?? null}, ${b.breakdown_location ?? null}, ${b.breakdown_lat ?? null}, ${b.breakdown_lng ?? null}, ${req.user?.userId ?? null}, ${b.breakdown_type ?? "other"}, ${b.description ?? null}) RETURNING *`);
@@ -961,7 +962,7 @@ router.post("/fleet/breakdowns", requireAuth, requireWriteRole("fleet_maintenanc
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/breakdowns/:id/resolve", requireAuth, requireWriteRole("fleet_maintenance"), async (req: Request, res: Response) => {
+router.put("/fleet/breakdowns/:id/resolve", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_breakdown_reports SET status='resolved', resolution=${b.resolution ?? null}, resolved_at=NOW(), maintenance_record_id=${b.maintenance_record_id ?? null}, relief_vehicle_dispatched=${b.relief_vehicle_dispatched ?? false}, relief_vehicle_id=${b.relief_vehicle_id ?? null} WHERE id=${req.params.id}`);
@@ -989,7 +990,7 @@ router.get("/fleet/rate-master", requireAuth, async (req: Request, res: Response
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/rate-master", requireAuth, requireWriteRole("fleet_billing"), async (req: Request, res: Response) => {
+router.post("/fleet/rate-master", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_rate_master (org_id, branch_id, service_type, vehicle_type, patient_category, billing_model, base_charge, per_km_rate, minimum_km, free_km, after_hours_surcharge_percent, after_hours_from, after_hours_to, is_gst_applicable, gst_rate) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.service_type}, ${b.vehicle_type ?? null}, ${b.patient_category ?? "general"}, ${b.billing_model ?? "flat_rate"}, ${b.base_charge ?? 0}, ${b.per_km_rate ?? null}, ${b.minimum_km ?? null}, ${b.free_km ?? null}, ${b.after_hours_surcharge_percent ?? 0}, ${b.after_hours_from ?? "22:00"}, ${b.after_hours_to ?? "06:00"}, ${b.is_gst_applicable ?? true}, ${b.gst_rate ?? 18}) RETURNING *`);
@@ -997,7 +998,7 @@ router.post("/fleet/rate-master", requireAuth, requireWriteRole("fleet_billing")
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/fleet/rate-master/:id", requireAuth, requireWriteRole("fleet_billing"), async (req: Request, res: Response) => {
+router.put("/fleet/rate-master/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE fleet_rate_master SET service_type=COALESCE(${b.service_type ?? null}, service_type), vehicle_type=COALESCE(${b.vehicle_type ?? null}, vehicle_type), patient_category=COALESCE(${b.patient_category ?? null}, patient_category), billing_model=COALESCE(${b.billing_model ?? null}, billing_model), base_charge=COALESCE(${b.base_charge ?? null}, base_charge), per_km_rate=${b.per_km_rate ?? null}, minimum_km=${b.minimum_km ?? null}, free_km=${b.free_km ?? null}, after_hours_surcharge_percent=COALESCE(${b.after_hours_surcharge_percent ?? null}, after_hours_surcharge_percent), is_gst_applicable=COALESCE(${b.is_gst_applicable ?? null}, is_gst_applicable), gst_rate=COALESCE(${b.gst_rate ?? null}, gst_rate), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
@@ -1020,7 +1021,7 @@ router.get("/fleet/invoices", requireAuth, async (req: Request, res: Response) =
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/fleet/invoices", requireAuth, requireWriteRole("fleet_billing"), async (req: Request, res: Response) => {
+router.post("/fleet/invoices", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const yr = new Date().getFullYear();
@@ -1075,7 +1076,7 @@ router.get("/fleet/analytics/fuel", requireAuth, async (req: Request, res: Respo
 
 // ==================== STAGE 10: GPS ====================
 
-router.post("/fleet/gps/update", requireAuth, requireWriteRole("fleet"), async (req: Request, res: Response) => {
+router.post("/fleet/gps/update", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`INSERT INTO fleet_vehicle_location_log (vehicle_id, lat, lng, speed, heading, trip_id) VALUES (${b.vehicle_id}, ${b.lat}, ${b.lng}, ${b.speed ?? null}, ${b.heading ?? null}, ${b.trip_id ?? null})`);

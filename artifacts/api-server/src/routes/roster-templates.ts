@@ -1,10 +1,11 @@
 import { Router, type Request, type Response } from "express";
-import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 
 const router = Router();
 
-router.get("/roster/templates", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id } = req.query;
     let q = "SELECT * FROM roster_templates WHERE org_id = 1";
@@ -16,7 +17,7 @@ router.get("/roster/templates", requireAuth, requirePermission("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/templates", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { template_name, template_code, department_id, branch_id, template_type, rotation_weeks, template_data, is_default } = req.body;
@@ -31,7 +32,7 @@ router.post("/roster/templates", requireAuth, requireWriteRole("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/templates/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/templates/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { template_name, template_data, is_default, is_active, rotation_weeks } = req.body;
     const r = await pool.query(
@@ -46,14 +47,14 @@ router.put("/roster/templates/:id", requireAuth, requireWriteRole("duty_roster")
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.delete("/roster/templates/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.delete("/roster/templates/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
     await pool.query("DELETE FROM roster_templates WHERE id = $1", [req.params.id]);
     res.json({ success: true });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/templates/:id/apply", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/templates/:id/apply", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { target_start_date, department_id, branch_id } = req.body;
@@ -84,7 +85,7 @@ router.post("/roster/templates/:id/apply", requireAuth, requireWriteRole("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/copy", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { source_start_date, source_end_date, target_start_date, department_id, branch_id,
@@ -139,14 +140,14 @@ router.post("/roster/copy", requireAuth, requireWriteRole("duty_roster"), async 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/copy/history", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/copy/history", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM roster_copy_jobs WHERE org_id = 1 ORDER BY created_at DESC LIMIT 50");
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/versions", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { version_label, department_id, branch_id, roster_start_date, roster_end_date } = req.body;
@@ -169,7 +170,7 @@ router.post("/roster/versions", requireAuth, requireWriteRole("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/versions", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.get("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query(
       `SELECT id, org_id, branch_id, version_label, department_id, roster_start_date,
@@ -179,7 +180,7 @@ router.get("/roster/versions", requireAuth, requirePermission("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/versions/:id/restore", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/versions/:id/restore", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const ver = await pool.query("SELECT * FROM roster_versions WHERE id = $1", [req.params.id]);

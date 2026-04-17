@@ -1,5 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -72,7 +73,7 @@ async function recalcVisitBilling(client: any, visitId: number): Promise<void> {
   );
 }
 
-router.post("/opd/visits/register", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/register", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { appointment_id, patient_id, doctor_id, department_id, visit_type, chief_complaint, notes } = req.body;
     const branchId = getUserBranchId(req, req.body.branch_id);
@@ -166,7 +167,7 @@ router.post("/opd/visits/register", requireAuth, requirePermission("opd"), async
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, doctor_id, visit_status, patient_id, from_date, to_date } = req.query as Record<string, string>;
     const bf = branchFilter(req, "v", 1);
@@ -199,7 +200,7 @@ router.get("/opd/visits", requireAuth, requirePermission("opd"), async (req: Req
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/stats", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/stats", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const date = (req.query.date as string) || new Date().toISOString().slice(0, 10);
     const bf = branchFilter(req, "v", 2);
@@ -222,7 +223,7 @@ router.get("/opd/visits/stats", requireAuth, requirePermission("opd"), async (re
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/checkin-ready", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/checkin-ready", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const date = (req.query.date as string) || new Date().toISOString().slice(0, 10);
     const bf = branchFilter(req, "a", 2);
@@ -242,7 +243,7 @@ router.get("/opd/visits/checkin-ready", requireAuth, requirePermission("opd"), a
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -276,7 +277,7 @@ router.get("/opd/visits/:id", requireAuth, requirePermission("opd"), async (req:
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/visits/:id/status", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/visits/:id/status", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id);
     const { status } = req.body;
@@ -337,7 +338,7 @@ router.patch("/opd/visits/:id/status", requireAuth, requirePermission("opd"), as
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/billing-items", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const { item_type, item_name, item_code, quantity, unit_price, discount_pct, discount_amt, tax_pct } = req.body;
@@ -391,7 +392,7 @@ router.post("/opd/visits/:id/billing-items", requireAuth, requirePermission("opd
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/:id/billing-items", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "", 2);
@@ -404,7 +405,7 @@ router.get("/opd/visits/:id/billing-items", requireAuth, requirePermission("opd"
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.delete("/opd/visits/:id/billing-items/:itemId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.delete("/opd/visits/:id/billing-items/:itemId", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const itemId = parseInt(req.params.itemId);
@@ -433,7 +434,7 @@ router.delete("/opd/visits/:id/billing-items/:itemId", requireAuth, requirePermi
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/payments", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/payments", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const { payment_mode, amount, reference_number, notes } = req.body;
@@ -489,7 +490,7 @@ router.post("/opd/visits/:id/payments", requireAuth, requirePermission("opd"), a
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/:id/billing-summary", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/billing-summary", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "", 2);
@@ -516,7 +517,7 @@ router.get("/opd/visits/:id/billing-summary", requireAuth, requirePermission("op
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const userId = (req as any).user?.id;
@@ -584,7 +585,7 @@ router.post("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "", 2);
@@ -596,7 +597,7 @@ router.get("/opd/visits/:id/nurse-assessment", requireAuth, requirePermission("o
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/consultation", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const userId = (req as any).user?.id;
@@ -660,7 +661,7 @@ router.post("/opd/visits/:id/consultation", requireAuth, requirePermission("opd"
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.get("/opd/visits/:id/consultation", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "", 2);
@@ -672,7 +673,7 @@ router.get("/opd/visits/:id/consultation", requireAuth, requirePermission("opd")
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/visits/:id/consultation/complete", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/visits/:id/consultation/complete", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "", 2);
@@ -698,7 +699,7 @@ router.patch("/opd/visits/:id/consultation/complete", requireAuth, requirePermis
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/medasr/summarize", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/medasr/summarize", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { transcript, patient_context } = req.body;
     if (!transcript) { res.status(400).json({ error: "transcript is required" }); return; }
@@ -718,7 +719,7 @@ router.post("/opd/medasr/summarize", requireAuth, requirePermission("opd"), asyn
 
 // ── Stage 7: Investigation Tracking ──
 
-router.get("/opd/visits/:id/investigations", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -729,7 +730,7 @@ router.get("/opd/visits/:id/investigations", requireAuth, requirePermission("opd
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/investigations", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -770,7 +771,7 @@ router.post("/opd/visits/:id/investigations", requireAuth, requirePermission("op
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const invId = parseInt(req.params.invId);
@@ -815,7 +816,7 @@ router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requirePermis
 
 // ── Stage 8: Pharmacy / Prescription Dispensing ──
 
-router.get("/opd/visits/:id/prescriptions", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/prescriptions", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -826,7 +827,7 @@ router.get("/opd/visits/:id/prescriptions", requireAuth, requirePermission("opd"
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -854,7 +855,7 @@ router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requirePermission
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const rxId = parseInt(req.params.rxId);
@@ -886,7 +887,7 @@ router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requir
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -911,7 +912,7 @@ router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requirePe
 
 // ── Stage 9: Visit Completion / Discharge Summary ──
 
-router.get("/opd/visits/:id/discharge-summary", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -923,7 +924,7 @@ router.get("/opd/visits/:id/discharge-summary", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/discharge-summary", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -950,7 +951,7 @@ router.post("/opd/visits/:id/discharge-summary", requireAuth, requirePermission(
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
-router.post("/opd/visits/:id/complete", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/visits/:id/complete", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);
     const bf = branchFilter(req, "v", 2);
@@ -979,7 +980,7 @@ router.post("/opd/visits/:id/complete", requireAuth, requirePermission("opd"), a
 
 // ── Stage 10: OPD Dashboard ──
 
-router.get("/opd/dashboard", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/dashboard", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "v", 2);
     const bfNoDate = branchFilter(req, "v", 1);

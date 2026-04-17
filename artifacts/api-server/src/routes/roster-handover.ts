@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -13,7 +14,7 @@ function branchWhere(req: any, alias?: string): { clause: string; params: any[] 
   return { clause: ` AND ${col} = `, params: [req.user.branchId] };
 }
 
-router.get("/roster/handovers", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/handovers", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, department_id, status, ward_id } = req.query;
     let query = `SELECT sh.*, ou.full_name AS outgoing_nurse_name, iu.full_name AS incoming_nurse_name,
@@ -37,7 +38,7 @@ router.get("/roster/handovers", requireAuth, requirePermission("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/handovers/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/handovers/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query(
       `SELECT sh.*, ou.full_name AS outgoing_nurse_name, iu.full_name AS incoming_nurse_name FROM shift_handovers sh LEFT JOIN auth_users ou ON sh.outgoing_nurse_id = ou.id LEFT JOIN auth_users iu ON sh.incoming_nurse_id = iu.id WHERE sh.id = $1`,
@@ -48,7 +49,7 @@ router.get("/roster/handovers/:id", requireAuth, requirePermission("duty_roster"
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/handovers", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/handovers", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const nurseId = req.user?.userId;
@@ -63,7 +64,7 @@ router.post("/roster/handovers", requireAuth, requirePermission("duty_roster"), 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/handovers/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/handovers/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const existing = await pool.query(`SELECT * FROM shift_handovers WHERE id = $1`, [req.params.id]);
@@ -79,7 +80,7 @@ router.put("/roster/handovers/:id", requireAuth, requirePermission("duty_roster"
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/handovers/:id/submit", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/handovers/:id/submit", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { signature } = req.body;
     const nurseId = req.user?.userId;
@@ -97,7 +98,7 @@ router.put("/roster/handovers/:id/submit", requireAuth, requirePermission("duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/handovers/:id/acknowledge", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/handovers/:id/acknowledge", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { signature, patient_notes } = req.body;
     const nurseId = req.user?.userId;
@@ -130,7 +131,7 @@ router.put("/roster/handovers/:id/acknowledge", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/handovers/:id/override", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/handovers/:id/override", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { override_reason } = req.body;
     if (!override_reason) { res.status(400).json({ error: "Override reason required" }); return; }
@@ -143,7 +144,7 @@ router.put("/roster/handovers/:id/override", requireAuth, requireWriteRole("duty
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/handovers/dashboard/summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/handovers/dashboard/summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
     const total = await pool.query(`SELECT COUNT(*) AS cnt FROM shift_handovers WHERE handover_date = $1`, [today]);
@@ -166,7 +167,7 @@ router.get("/roster/handovers/dashboard/summary", requireAuth, requirePermission
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/handovers/ews-calculate", requireAuth, requirePermission("duty_roster"), async (_req: Request, res: Response) => {
+router.post("/roster/handovers/ews-calculate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (_req: Request, res: Response) => {
   try {
     const { bp_systolic, pulse, rr, spo2, temperature, consciousness } = _req.body;
     let score = 0;

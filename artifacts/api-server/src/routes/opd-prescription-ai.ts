@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -12,7 +13,7 @@ function branchFilter(req: Request, alias = "", paramOffset = 1) {
   return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
 }
 
-router.post("/opd/prescriptions/ai-check", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/prescriptions/ai-check", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, medications, diagnosis, visit_id } = req.body;
     const patient = await pool.query(
@@ -86,7 +87,7 @@ router.post("/opd/prescriptions/ai-check", requireAuth, requirePermission("opd")
   }
 });
 
-router.get("/opd/prescription-templates", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/prescription-templates", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { doctor_id, condition } = req.query;
     let where = "is_active = true";
@@ -117,7 +118,7 @@ router.get("/opd/prescription-templates", requireAuth, requirePermission("opd"),
   }
 });
 
-router.post("/opd/prescription-templates", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/prescription-templates", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { template_name, condition_tags, medications, doctor_id, shared_to_department, is_ai_learned } = req.body;
     const { rows } = await pool.query(`
@@ -134,7 +135,7 @@ router.post("/opd/prescription-templates", requireAuth, requirePermission("opd")
   }
 });
 
-router.patch("/opd/prescription-templates/:id/use", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/prescription-templates/:id/use", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "UPDATE prescription_templates SET usage_count = usage_count + 1 WHERE id = $1 RETURNING *",
@@ -146,7 +147,7 @@ router.patch("/opd/prescription-templates/:id/use", requireAuth, requirePermissi
   }
 });
 
-router.delete("/opd/prescription-templates/:id", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.delete("/opd/prescription-templates/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
     await pool.query("UPDATE prescription_templates SET is_active = false WHERE id = $1", [req.params.id]);
     res.json({ success: true });
@@ -155,7 +156,7 @@ router.delete("/opd/prescription-templates/:id", requireAuth, requirePermission(
   }
 });
 
-router.post("/opd/antibiotic-stewardship/log", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/antibiotic-stewardship/log", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { prescription_item_id, visit_id, patient_id, antibiotic_name, diagnosis,
             ai_appropriate, ai_reasoning, ai_alternative_suggested,
@@ -178,7 +179,7 @@ router.post("/opd/antibiotic-stewardship/log", requireAuth, requirePermission("o
   }
 });
 
-router.get("/opd/antibiotic-stewardship/report", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/antibiotic-stewardship/report", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { rows: summary } = await pool.query(`
       SELECT COUNT(*) as total,

@@ -1,13 +1,14 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
 // ==================== ROSTER CONFIG ====================
 
-router.get("/roster/config", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const branchId = req.user?.branchId || 1;
     const result = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
@@ -15,7 +16,7 @@ router.get("/roster/config", requireAuth, requirePermission("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/config", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const branchId = req.user?.branchId || 1;
@@ -32,7 +33,7 @@ router.post("/roster/config", requireAuth, requireWriteRole("duty_roster"), asyn
 
 // ==================== SHIFT MASTER ====================
 
-router.get("/roster/shifts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { shift_type, is_active } = req.query;
     let q = `SELECT * FROM shift_master WHERE 1=1`;
@@ -46,7 +47,7 @@ router.get("/roster/shifts", requireAuth, requirePermission("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/shifts/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM shift_master WHERE id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
@@ -54,7 +55,7 @@ router.get("/roster/shifts/:id", requireAuth, requirePermission("duty_roster"), 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/shifts", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
@@ -62,7 +63,7 @@ router.post("/roster/shifts", requireAuth, requireWriteRole("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/shifts/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE shift_master SET shift_code=COALESCE(${b.shift_code ?? null}, shift_code), shift_name=COALESCE(${b.shift_name ?? null}, shift_name), shift_type=COALESCE(${b.shift_type ?? null}, shift_type), start_time=COALESCE(${b.start_time ?? null}, start_time), end_time=COALESCE(${b.end_time ?? null}, end_time), duration_hours=COALESCE(${b.duration_hours ?? null}, duration_hours), crosses_midnight=COALESCE(${b.crosses_midnight ?? null}, crosses_midnight), is_night_shift=COALESCE(${b.is_night_shift ?? null}, is_night_shift), is_working_shift=COALESCE(${b.is_working_shift ?? null}, is_working_shift), is_leave_type=COALESCE(${b.is_leave_type ?? null}, is_leave_type), is_oncall=COALESCE(${b.is_oncall ?? null}, is_oncall), night_allowance_amount=COALESCE(${b.night_allowance_amount ?? null}, night_allowance_amount), weekend_allowance_amount=COALESCE(${b.weekend_allowance_amount ?? null}, weekend_allowance_amount), holiday_allowance_amount=COALESCE(${b.holiday_allowance_amount ?? null}, holiday_allowance_amount), oncall_standing_allowance=COALESCE(${b.oncall_standing_allowance ?? null}, oncall_standing_allowance), extra_duty_rate_per_hour=COALESCE(${b.extra_duty_rate_per_hour ?? null}, extra_duty_rate_per_hour), overtime_multiplier=COALESCE(${b.overtime_multiplier ?? null}, overtime_multiplier), color_code=COALESCE(${b.color_code ?? null}, color_code), display_order=COALESCE(${b.display_order ?? null}, display_order), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
@@ -73,7 +74,7 @@ router.put("/roster/shifts/:id", requireAuth, requireWriteRole("duty_roster"), a
 
 // ==================== DEPARTMENT SHIFT CONFIG ====================
 
-router.get("/roster/dept-config", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, branch_id } = req.query;
     let q = `SELECT dsc.*, sm.shift_code, sm.shift_name, sm.shift_type, sm.color_code FROM department_shift_config dsc LEFT JOIN shift_master sm ON sm.id = dsc.shift_id WHERE dsc.is_active = true`;
@@ -87,7 +88,7 @@ router.get("/roster/dept-config", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/dept-config", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
@@ -95,7 +96,7 @@ router.post("/roster/dept-config", requireAuth, requireWriteRole("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/dept-config/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/dept-config/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE department_shift_config SET department_id=COALESCE(${b.department_id ?? null}, department_id), shift_id=COALESCE(${b.shift_id ?? null}, shift_id), minimum_staff=COALESCE(${b.minimum_staff ?? null}, minimum_staff), optimal_staff=COALESCE(${b.optimal_staff ?? null}, optimal_staff), maximum_staff=COALESCE(${b.maximum_staff ?? null}, maximum_staff), skill_mix_requirements=COALESCE(${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : null}, skill_mix_requirements), applies_to_days=COALESCE(${b.applies_to_days ? JSON.stringify(b.applies_to_days) : null}, applies_to_days), applies_to_weekends=COALESCE(${b.applies_to_weekends ?? null}, applies_to_weekends), applies_to_holidays=COALESCE(${b.applies_to_holidays ?? null}, applies_to_holidays), never_leave_unstaffed=COALESCE(${b.never_leave_unstaffed ?? null}, never_leave_unstaffed), require_senior_per_shift=COALESCE(${b.require_senior_per_shift ?? null}, require_senior_per_shift), senior_grade_minimum=COALESCE(${b.senior_grade_minimum ?? null}, senior_grade_minimum), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
@@ -106,14 +107,14 @@ router.put("/roster/dept-config/:id", requireAuth, requireWriteRole("duty_roster
 
 // ==================== CERTIFICATION MASTER ====================
 
-router.get("/roster/certifications", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM certification_master WHERE is_active = true ORDER BY cert_code`);
     res.json({ certifications: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/certifications", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO certification_master (org_id, cert_code, cert_name, issuing_body, validity_years, department_ids, mandatory_for_roles) VALUES (${b.org_id ?? 1}, ${b.cert_code}, ${b.cert_name}, ${b.issuing_body ?? null}, ${b.validity_years ?? null}, ${b.department_ids ? JSON.stringify(b.department_ids) : '[]'}, ${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : '[]'}) RETURNING *`);
@@ -121,7 +122,7 @@ router.post("/roster/certifications", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/certifications/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/certifications/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE certification_master SET cert_code=COALESCE(${b.cert_code ?? null}, cert_code), cert_name=COALESCE(${b.cert_name ?? null}, cert_name), issuing_body=COALESCE(${b.issuing_body ?? null}, issuing_body), validity_years=COALESCE(${b.validity_years ?? null}, validity_years), department_ids=COALESCE(${b.department_ids ? JSON.stringify(b.department_ids) : null}, department_ids), mandatory_for_roles=COALESCE(${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : null}, mandatory_for_roles), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
@@ -132,7 +133,7 @@ router.put("/roster/certifications/:id", requireAuth, requireWriteRole("duty_ros
 
 // ==================== STAFF CERTIFICATIONS ====================
 
-router.get("/roster/staff-certifications", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staff_id, cert_id, status } = req.query;
     let q = `SELECT sc.*, cm.cert_code, cm.cert_name, cm.issuing_body, cm.validity_years, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id WHERE 1=1`;
@@ -147,7 +148,7 @@ router.get("/roster/staff-certifications", requireAuth, requirePermission("duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/staff-certifications/expiring", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/staff-certifications/expiring", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const days = req.query.days || 60;
     const result = await db.execute(sql`SELECT sc.*, cm.cert_code, cm.cert_name, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + CAST(${days} || ' days' AS INTERVAL) ORDER BY sc.expiry_date ASC`);
@@ -155,7 +156,7 @@ router.get("/roster/staff-certifications/expiring", requireAuth, requirePermissi
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/staff-certifications", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO staff_certifications (staff_id, cert_id, certificate_number, issued_date, expiry_date, document_url, verified_by, verified_at, status) VALUES (${b.staff_id}, ${b.cert_id}, ${b.certificate_number ?? null}, ${b.issued_date ?? null}, ${b.expiry_date ?? null}, ${b.document_url ?? null}, ${b.verified_by ?? null}, ${b.verified_at ?? null}, ${b.status ?? 'active'}) RETURNING *`);
@@ -163,7 +164,7 @@ router.post("/roster/staff-certifications", requireAuth, requireWriteRole("duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/staff-certifications/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/staff-certifications/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE staff_certifications SET certificate_number=COALESCE(${b.certificate_number ?? null}, certificate_number), issued_date=COALESCE(${b.issued_date ?? null}, issued_date), expiry_date=COALESCE(${b.expiry_date ?? null}, expiry_date), document_url=COALESCE(${b.document_url ?? null}, document_url), verified_by=COALESCE(${b.verified_by ?? null}, verified_by), verified_at=COALESCE(${b.verified_at ?? null}, verified_at), status=COALESCE(${b.status ?? null}, status) WHERE id=${req.params.id}`);
@@ -174,7 +175,7 @@ router.put("/roster/staff-certifications/:id", requireAuth, requireWriteRole("du
 
 // ==================== HOLIDAY CALENDAR ====================
 
-router.get("/roster/holidays", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { year, branch_id, holiday_type } = req.query;
     let q = `SELECT * FROM holiday_calendar WHERE 1=1`;
@@ -189,7 +190,7 @@ router.get("/roster/holidays", requireAuth, requirePermission("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/holidays", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -197,7 +198,7 @@ router.post("/roster/holidays", requireAuth, requireWriteRole("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/holidays/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE holiday_calendar SET holiday_date=COALESCE(${b.holiday_date ?? null}, holiday_date), holiday_name=COALESCE(${b.holiday_name ?? null}, holiday_name), holiday_type=COALESCE(${b.holiday_type ?? null}, holiday_type), is_mandatory_off=COALESCE(${b.is_mandatory_off ?? null}, is_mandatory_off), applicable_departments=COALESCE(${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, applicable_departments) WHERE id=${req.params.id}`);
@@ -206,7 +207,7 @@ router.put("/roster/holidays/:id", requireAuth, requireWriteRole("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.delete("/roster/holidays/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.delete("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM holiday_calendar WHERE id=${req.params.id}`);
     res.json({ message: "Holiday deleted" });
@@ -215,7 +216,7 @@ router.delete("/roster/holidays/:id", requireAuth, requireWriteRole("duty_roster
 
 // ==================== STAFF ROSTER PROFILES ====================
 
-router.get("/roster/staff-profiles", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, role_type, employment_type, is_active, branch_id } = req.query;
     let q = `SELECT srp.*, u.username AS staff_name, u.email AS staff_email FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE 1=1`;
@@ -232,7 +233,7 @@ router.get("/roster/staff-profiles", requireAuth, requirePermission("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/staff-profiles/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT srp.*, u.username AS staff_name, u.email AS staff_email FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Profile not found" }); return; }
@@ -241,7 +242,7 @@ router.get("/roster/staff-profiles/:id", requireAuth, requirePermission("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/staff-profiles", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
@@ -249,7 +250,7 @@ router.post("/roster/staff-profiles", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/staff-profiles/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE staff_roster_profile SET department_id=COALESCE(${b.department_id ?? null}, department_id), designation=COALESCE(${b.designation ?? null}, designation), grade=COALESCE(${b.grade ?? null}, grade), role_type=COALESCE(${b.role_type ?? null}, role_type), employment_type=COALESCE(${b.employment_type ?? null}, employment_type), eligible_shift_types=COALESCE(${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : null}, eligible_shift_types), max_shifts_per_week=COALESCE(${b.max_shifts_per_week ?? null}, max_shifts_per_week), max_hours_per_week=COALESCE(${b.max_hours_per_week ?? null}, max_hours_per_week), max_night_shifts_per_month=COALESCE(${b.max_night_shifts_per_month ?? null}, max_night_shifts_per_month), max_ot_hours_per_month=COALESCE(${b.max_ot_hours_per_month ?? null}, max_ot_hours_per_month), is_pregnant=COALESCE(${b.is_pregnant ?? null}, is_pregnant), expected_delivery_date=COALESCE(${b.expected_delivery_date ?? null}, expected_delivery_date), pregnancy_declared_at=COALESCE(${b.pregnancy_declared_at ?? null}, pregnancy_declared_at), light_duty_from=COALESCE(${b.light_duty_from ?? null}, light_duty_from), night_shift_restricted=COALESCE(${b.night_shift_restricted ?? null}, night_shift_restricted), night_shift_restriction_reason=COALESCE(${b.night_shift_restriction_reason ?? null}, night_shift_restriction_reason), can_be_cross_assigned=COALESCE(${b.can_be_cross_assigned ?? null}, can_be_cross_assigned), preferred_shift_type=COALESCE(${b.preferred_shift_type ?? null}, preferred_shift_type), preferred_off_days=COALESCE(${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}, preferred_off_days), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
@@ -260,7 +261,7 @@ router.put("/roster/staff-profiles/:id", requireAuth, requireWriteRole("duty_ros
 
 // ==================== DASHBOARD ====================
 
-router.get("/roster/dashboard", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const branchId = req.query.branch_id || 1;
     const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master GROUP BY shift_type`);
@@ -280,14 +281,14 @@ router.get("/roster/dashboard", requireAuth, requirePermission("duty_roster"), a
 
 // ==================== LOOKUP ENDPOINTS (for roster forms) ====================
 
-router.get("/roster/users", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/users", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT id, username, full_name, email, role FROM auth_users WHERE is_active = true ORDER BY full_name, username`);
     res.json({ users: result.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/departments", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/departments", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT id, name, description FROM departments WHERE is_active = true ORDER BY name`);
     res.json({ departments: result.rows });
@@ -296,7 +297,7 @@ router.get("/roster/departments", requireAuth, requirePermission("duty_roster"),
 
 // ==================== STAGE 2: ROSTER PERIODS ====================
 
-router.get("/roster/periods", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, status } = req.query;
     let q = `SELECT rp.*, d.name AS department_name FROM roster_periods rp LEFT JOIN departments d ON d.id = rp.department_id WHERE 1=1`;
@@ -310,7 +311,7 @@ router.get("/roster/periods", requireAuth, requirePermission("duty_roster"), asy
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/periods/:id", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/periods/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT rp.*, d.name AS department_name FROM roster_periods rp LEFT JOIN departments d ON d.id = rp.department_id WHERE rp.id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
@@ -318,7 +319,7 @@ router.get("/roster/periods/:id", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/periods", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const branchId = req.user?.branchId || 1;
@@ -328,7 +329,7 @@ router.post("/roster/periods", requireAuth, requireWriteRole("duty_roster"), asy
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/periods/:id/status", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/periods/:id/status", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { status, comments } = req.body;
     const id = req.params.id;
@@ -351,7 +352,7 @@ router.put("/roster/periods/:id/status", requireAuth, requireWriteRole("duty_ros
 
 // ==================== ROSTER ASSIGNMENTS ====================
 
-router.get("/roster/assignments", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, staff_id, date_from, date_to } = req.query;
     let q = `SELECT ra.*, sm.shift_code, sm.shift_name, sm.shift_type, sm.color_code, sm.start_time AS shift_start, sm.end_time AS shift_end, sm.duration_hours, sm.is_night_shift, sm.is_leave_type, sm.is_oncall AS shift_is_oncall, u.username AS staff_name, u.full_name AS staff_full_name FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id LEFT JOIN auth_users u ON u.id = ra.staff_id WHERE 1=1`;
@@ -367,7 +368,7 @@ router.get("/roster/assignments", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/assignments", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const period = await db.execute(sql`SELECT * FROM roster_periods WHERE id=${b.period_id}`);
@@ -378,7 +379,7 @@ router.post("/roster/assignments", requireAuth, requireWriteRole("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/assignments/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE roster_assignments SET shift_id=COALESCE(${b.shift_id ?? null}, shift_id), assignment_type=COALESCE(${b.assignment_type ?? null}, assignment_type), is_on_call=COALESCE(${b.is_on_call ?? null}, is_on_call), oncall_priority=COALESCE(${b.oncall_priority ?? null}, oncall_priority), conflict_override=COALESCE(${b.conflict_override ?? null}, conflict_override), conflict_override_reason=COALESCE(${b.conflict_override_reason ?? null}, conflict_override_reason), updated_at=NOW() WHERE id=${req.params.id}`);
@@ -387,7 +388,7 @@ router.put("/roster/assignments/:id", requireAuth, requireWriteRole("duty_roster
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.delete("/roster/assignments/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.delete("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM roster_assignments WHERE id=${req.params.id}`);
     res.json({ message: "Assignment deleted" });
@@ -396,7 +397,7 @@ router.delete("/roster/assignments/:id", requireAuth, requireWriteRole("duty_ros
 
 // ==================== ROSTER CONFLICTS ====================
 
-router.get("/roster/conflicts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/conflicts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, severity, status: conflictStatus } = req.query;
     let q = `SELECT rc.*, sm.shift_code, sm.shift_name, u.username AS staff_name FROM roster_conflicts rc LEFT JOIN shift_master sm ON sm.id = rc.shift_id LEFT JOIN auth_users u ON u.id = rc.staff_id WHERE 1=1`;
@@ -411,7 +412,7 @@ router.get("/roster/conflicts", requireAuth, requirePermission("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/conflicts/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/conflicts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE roster_conflicts SET status=${b.status}, resolved_by=${b.status === 'resolved' ? req.user?.userId ?? null : null}, resolved_at=${b.status === 'resolved' ? new Date() : null}, resolution_notes=${b.resolution_notes ?? null}, override_reason=${b.override_reason ?? null} WHERE id=${req.params.id}`);
@@ -421,7 +422,7 @@ router.put("/roster/conflicts/:id", requireAuth, requireWriteRole("duty_roster")
 
 // ==================== STAFF PREFERENCES ====================
 
-router.get("/roster/preferences", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, staff_id } = req.query;
     let q = `SELECT sp.*, u.username AS staff_name FROM staff_preferences sp LEFT JOIN auth_users u ON u.id = sp.staff_id WHERE 1=1`;
@@ -435,7 +436,7 @@ router.get("/roster/preferences", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/preferences", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const staffId = b.staff_id || req.user?.userId;
@@ -452,7 +453,7 @@ router.post("/roster/preferences", requireAuth, requirePermission("duty_roster")
 
 // ==================== AUTO-ROSTER GENERATION ====================
 
-router.post("/roster/generate/:periodId", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/generate/:periodId", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const startTime = Date.now();
     const periodId = parseInt(req.params.periodId);
@@ -600,7 +601,7 @@ router.post("/roster/generate/:periodId", requireAuth, requireWriteRole("duty_ro
 
 // ==================== STAGE 3: ON-CALL ROSTERS ====================
 
-router.get("/roster/oncall", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, date_from, date_to } = req.query;
     let q = `SELECT oc.*, d.name AS department_name, u1.username AS first_oncall_name, u2.username AS second_oncall_name, u3.username AS third_oncall_name FROM oncall_rosters oc LEFT JOIN departments d ON d.id = oc.department_id LEFT JOIN auth_users u1 ON u1.id = oc.first_oncall_staff_id LEFT JOIN auth_users u2 ON u2.id = oc.second_oncall_staff_id LEFT JOIN auth_users u3 ON u3.id = oc.third_oncall_staff_id WHERE 1=1`;
@@ -615,7 +616,7 @@ router.get("/roster/oncall", requireAuth, requirePermission("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/oncall", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -623,7 +624,7 @@ router.post("/roster/oncall", requireAuth, requireWriteRole("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/oncall/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     await db.execute(sql`UPDATE oncall_rosters SET first_oncall_staff_id=COALESCE(${b.first_oncall_staff_id ?? null}, first_oncall_staff_id), second_oncall_staff_id=COALESCE(${b.second_oncall_staff_id ?? null}, second_oncall_staff_id), third_oncall_staff_id=COALESCE(${b.third_oncall_staff_id ?? null}, third_oncall_staff_id), oncall_start_time=COALESCE(${b.oncall_start_time ?? null}, oncall_start_time), oncall_end_time=COALESCE(${b.oncall_end_time ?? null}, oncall_end_time), role_required=COALESCE(${b.role_required ?? null}, role_required), first_oncall_allowance=COALESCE(${b.first_oncall_allowance ?? null}, first_oncall_allowance), callout_allowance=COALESCE(${b.callout_allowance ?? null}, callout_allowance) WHERE id=${req.params.id}`);
@@ -632,14 +633,14 @@ router.put("/roster/oncall/:id", requireAuth, requireWriteRole("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.delete("/roster/oncall/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.delete("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
     await db.execute(sql`DELETE FROM oncall_rosters WHERE id=${req.params.id}`);
     res.json({ message: "On-call roster deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/oncall/auto-generate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/oncall/auto-generate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { department_id, date_from, date_to, role_required } = req.body;
     if (!department_id || !date_from || !date_to) { res.status(400).json({ error: "department_id, date_from, date_to required" }); return; }
@@ -669,7 +670,7 @@ router.post("/roster/oncall/auto-generate", requireAuth, requireWriteRole("duty_
 
 // ==================== ON-CALL CALLOUTS ====================
 
-router.get("/roster/callouts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, status: calloutStatus, date_from, date_to } = req.query;
     let q = `SELECT cc.*, oc.department_id AS dept_id, d.name AS department_name, u1.username AS called_by_name, u2.username AS attended_by_name, oc.first_oncall_staff_id, oc.second_oncall_staff_id, oc.third_oncall_staff_id, u3.username AS first_oncall_name, u4.username AS second_oncall_name FROM oncall_callouts cc LEFT JOIN oncall_rosters oc ON oc.id = cc.oncall_roster_id LEFT JOIN departments d ON d.id = cc.department_id LEFT JOIN auth_users u1 ON u1.id = cc.called_by LEFT JOIN auth_users u2 ON u2.id = cc.finally_attended_by LEFT JOIN auth_users u3 ON u3.id = oc.first_oncall_staff_id LEFT JOIN auth_users u4 ON u4.id = oc.second_oncall_staff_id WHERE 1=1`;
@@ -685,7 +686,7 @@ router.get("/roster/callouts", requireAuth, requirePermission("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/callouts", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
@@ -693,7 +694,7 @@ router.post("/roster/callouts", requireAuth, requireWriteRole("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/callouts/:id/acknowledge", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/callouts/:id/acknowledge", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const callout = await db.execute(sql`SELECT cc.*, oc.first_oncall_staff_id, oc.second_oncall_staff_id, oc.third_oncall_staff_id FROM oncall_callouts cc LEFT JOIN oncall_rosters oc ON oc.id = cc.oncall_roster_id WHERE cc.id=${req.params.id}`);
     if (!callout.rows.length) { res.status(404).json({ error: "Callout not found" }); return; }
@@ -714,7 +715,7 @@ router.put("/roster/callouts/:id/acknowledge", requireAuth, requirePermission("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/callouts/:id/arrive", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/callouts/:id/arrive", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const callout = await db.execute(sql`SELECT * FROM oncall_callouts WHERE id=${req.params.id}`);
     if (!callout.rows.length) { res.status(404).json({ error: "Callout not found" }); return; }
@@ -726,7 +727,7 @@ router.put("/roster/callouts/:id/arrive", requireAuth, requireWriteRole("duty_ro
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/callouts/:id/complete", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/callouts/:id/complete", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const callout = await db.execute(sql`SELECT cc.*, oc.callout_allowance FROM oncall_callouts cc LEFT JOIN oncall_rosters oc ON oc.id = cc.oncall_roster_id WHERE cc.id=${req.params.id}`);
@@ -741,7 +742,7 @@ router.put("/roster/callouts/:id/complete", requireAuth, requireWriteRole("duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/callouts/:id/escalate", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/callouts/:id/escalate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { level } = req.body;
     if (level === 2) {
@@ -754,7 +755,7 @@ router.put("/roster/callouts/:id/escalate", requireAuth, requireWriteRole("duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/oncall-report", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/oncall-report", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, month, year } = req.query;
     const y = year || new Date().getFullYear();
@@ -774,7 +775,7 @@ router.get("/roster/oncall-report", requireAuth, requirePermission("duty_roster"
 
 // ==================== ON-CALL TODAY (quick lookup) ====================
 
-router.get("/roster/oncall/today", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/oncall/today", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id } = req.query;
     const today = new Date().toISOString().slice(0, 10);
@@ -791,7 +792,7 @@ router.get("/roster/oncall/today", requireAuth, requirePermission("duty_roster")
 // ==================== STAGE 4: STAFF SELF-SERVICE ====================
 
 // --- My Roster (staff view) ---
-router.get("/roster/my-roster", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/my-roster", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const staffId = req.user?.userId;
     const { month, year } = req.query;
@@ -816,7 +817,7 @@ router.get("/roster/my-roster", requireAuth, requirePermission("duty_roster"), a
 });
 
 // --- Shift Swap Requests ---
-router.get("/roster/swaps", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, my } = req.query;
     const userId = req.user?.userId;
@@ -831,7 +832,7 @@ router.get("/roster/swaps", requireAuth, requirePermission("duty_roster"), async
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/swaps/pending-approvals", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/swaps/pending-approvals", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query(
       `SELECT ss.*, u1.username AS requester_name, u1.full_name AS requester_full_name, u2.username AS target_name, u2.full_name AS target_full_name, sm1.shift_code AS requester_shift_code, sm2.shift_code AS target_shift_code FROM shift_swap_requests ss LEFT JOIN auth_users u1 ON u1.id = ss.requester_id LEFT JOIN auth_users u2 ON u2.id = ss.target_staff_id LEFT JOIN shift_master sm1 ON sm1.id = ss.requester_shift_id LEFT JOIN shift_master sm2 ON sm2.id = ss.target_shift_id WHERE ss.status = 'pending_approval' ORDER BY ss.created_at`);
@@ -839,7 +840,7 @@ router.get("/roster/swaps/pending-approvals", requireAuth, requireWriteRole("dut
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/swaps", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const requesterId = req.user?.userId;
@@ -879,7 +880,7 @@ router.post("/roster/swaps", requireAuth, requirePermission("duty_roster"), asyn
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/swaps/:id/respond", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/swaps/:id/respond", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { response, decline_reason } = req.body;
     const id = req.params.id;
@@ -909,7 +910,7 @@ router.put("/roster/swaps/:id/respond", requireAuth, requirePermission("duty_ros
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/swaps/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/swaps/:id/approve", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { action, notes, rejected_reason } = req.body;
     const id = req.params.id;
@@ -933,7 +934,7 @@ router.put("/roster/swaps/:id/approve", requireAuth, requireWriteRole("duty_rost
 });
 
 // --- Extra Duty / OT Requests ---
-router.get("/roster/extra-duty", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, my } = req.query;
     const userId = req.user?.userId;
@@ -948,7 +949,7 @@ router.get("/roster/extra-duty", requireAuth, requirePermission("duty_roster"), 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/open-shifts", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { department_id, date_from, date_to } = req.query;
     const today = new Date().toISOString().slice(0, 10);
@@ -980,7 +981,7 @@ router.get("/roster/open-shifts", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/extra-duty", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const staffId = req.user?.userId;
@@ -1008,7 +1009,7 @@ router.post("/roster/extra-duty", requireAuth, requirePermission("duty_roster"),
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/extra-duty/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/extra-duty/:id/approve", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { action, rejection_reason } = req.body;
     const id = req.params.id;
@@ -1030,7 +1031,7 @@ router.put("/roster/extra-duty/:id/approve", requireAuth, requireWriteRole("duty
 });
 
 // --- Comp-Off Requests ---
-router.get("/roster/comp-off", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, my } = req.query;
     const userId = req.user?.userId;
@@ -1045,7 +1046,7 @@ router.get("/roster/comp-off", requireAuth, requirePermission("duty_roster"), as
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/comp-off", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     const staffId = req.user?.userId;
@@ -1061,7 +1062,7 @@ router.post("/roster/comp-off", requireAuth, requirePermission("duty_roster"), a
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/comp-off/:id/approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/comp-off/:id/approve", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { action, rejection_reason } = req.body;
     const id = req.params.id;
@@ -1097,7 +1098,7 @@ router.put("/roster/comp-off/:id/approve", requireAuth, requireWriteRole("duty_r
 });
 
 // --- Pending Approvals (manager dashboard) ---
-router.get("/roster/pending-approvals", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/pending-approvals", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const swaps = await pool.query(`SELECT COUNT(*) AS cnt FROM shift_swap_requests WHERE status = 'pending_approval'`);
     const extraDuty = await pool.query(`SELECT COUNT(*) AS cnt FROM extra_duty_requests WHERE status = 'pending'`);

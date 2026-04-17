@@ -1,0 +1,1073 @@
+════════════════════════════════════════════════════════════════
+HMIS — APPLY RBAC MIDDLEWARE TO ALL EXISTING ROUTES
+Replace Legacy req.user.role Gating with requirePermission()
+Phased Execution | Replit | Node.js + Express
+════════════════════════════════════════════════════════════════
+
+CONTEXT:
+  The RBAC system has already been built in a
+  previous session. The following now exist:
+    ✅ rbac_modules, rbac_screens, rbac_tabs,
+       rbac_actions, roles, permissions tables
+    ✅ /src/middleware/requirePermission.js
+    ✅ /src/services/rbac/permissionEngine.js
+    ✅ Seed data for all modules/screens/tabs
+
+  THIS TASK:
+  Find every route file in /src/routes/
+  that has ANY of these legacy gating patterns:
+
+    PATTERN 1: if (req.user.role !== 'admin')
+    PATTERN 2: if (req.user.role !== 'super_admin')
+    PATTERN 3: if (!req.user.is_admin)
+    PATTERN 4: if (req.user.role === 'doctor' || ...)
+    PATTERN 5: requireRole('admin')
+    PATTERN 6: checkRole([...])
+    PATTERN 7: isAdmin middleware
+    PATTERN 8: req.user.role === 'staff'
+    PATTERN 9: allowedRoles([...])
+
+  REPLACE every occurrence with the correct
+  requirePermission() call mapped to the
+  right module + screen + tab + action
+  using the mapping tables defined below.
+
+  DO NOT touch:
+    - auth middleware (JWT verification)
+    - req.user population logic
+    - Password / login routes
+    - Any non-route files
+
+  DO NOT break existing functionality.
+  Add requirePermission() AFTER the auth
+  middleware and BEFORE the controller.
+
+════════════════════════════════════════════════════════════════
+## STEP 1: SCAN AND LIST
+════════════════════════════════════════════════════════════════
+
+Before making any changes:
+  1. Scan ALL files in /src/routes/ recursively
+  2. List every route that has legacy role gating
+  3. Print them as:
+     FILE | METHOD | PATH | CURRENT GUARD
+  4. Count total routes found
+  5. Confirm before proceeding to Step 2
+
+════════════════════════════════════════════════════════════════
+## STEP 2: ROUTE → PERMISSION MAPPING TABLE
+════════════════════════════════════════════════════════════════
+
+Use this exact mapping when replacing guards.
+Format: requirePermission(module, screen, tab, action)
+
+─────────────────────────────────────────────
+FINANCE ROUTES  (highest priority)
+─────────────────────────────────────────────
+
+POST   /finance/journal-entries
+  → requirePermission('finance','fin_accounts',
+      'journal_entries','create')
+
+PUT    /finance/journal-entries/:id
+  → requirePermission('finance','fin_accounts',
+      'journal_entries','edit')
+
+POST   /finance/journal-entries/:id/approve
+  → requirePermission('finance','fin_accounts',
+      'journal_entries','approve')
+
+GET    /finance/reports/pl
+GET    /finance/reports/balance-sheet
+GET    /finance/reports/cash-flow
+  → requirePermission('finance','fin_reports',
+      'pl_statement','view')
+
+GET    /finance/reports/export
+POST   /finance/reports/export
+  → requirePermission('finance','fin_reports',
+      'pl_statement','export')
+
+POST   /finance/payables/payment-vouchers
+  → requirePermission('finance','fin_payables',
+      'payment_vouchers','create')
+
+POST   /finance/payables/payment-vouchers/:id/approve
+  → requirePermission('finance','fin_payables',
+      'payment_approval','approve')
+
+POST   /finance/payables/disburse
+  → requirePermission('finance','fin_payables',
+      'payment_approval','disburse')
+
+POST   /finance/payroll/process
+  → requirePermission('finance','fin_payroll',
+      'payroll_process','create')
+
+POST   /finance/payroll/:id/approve
+  → requirePermission('finance','fin_payroll',
+      'payroll_approve','approve')
+
+POST   /finance/payroll/disburse
+  → requirePermission('finance','fin_payroll',
+      'salary_disburse','disburse')
+
+GET    /finance/payroll/payslips
+  → requirePermission('finance','fin_payroll',
+      'payslips','view')
+
+GET    /finance/reports/gst
+POST   /finance/reports/gst/file
+  → requirePermission('finance','fin_reports',
+      'gst_reports','export')
+
+─────────────────────────────────────────────
+BILLING ROUTES
+─────────────────────────────────────────────
+
+POST   /billing/bills
+  → requirePermission('billing','billing_counter',
+      'create_bill','create')
+
+PUT    /billing/bills/:id
+  → requirePermission('billing','billing_counter',
+      'bill_amendment','edit')
+
+POST   /billing/bills/:id/collect-payment
+  → requirePermission('billing','billing_counter',
+      'collect_payment','create')
+
+POST   /billing/bills/:id/cancel
+DELETE /billing/bills/:id
+  → requirePermission('billing','billing_counter',
+      'bill_cancellation','void')
+
+POST   /billing/refunds
+  → requirePermission('billing','billing_counter',
+      'bill_cancellation','disburse')
+
+GET    /billing/packages
+POST   /billing/packages
+  → requirePermission('billing','billing_packages',
+      'package_master','view')
+
+POST   /billing/packages/create
+  → requirePermission('billing','billing_packages',
+      'package_master','create')
+
+PUT    /billing/packages/:id
+  → requirePermission('billing','billing_packages',
+      'package_master','edit')
+
+DELETE /billing/packages/:id
+  → requirePermission('billing','billing_packages',
+      'package_master','delete')
+
+POST   /billing/rates/revise
+  → requirePermission('billing','billing_packages',
+      'rate_revision','edit')
+
+POST   /billing/tpa/pre-auth
+  → requirePermission('billing','billing_tpa',
+      'pre_auth','create')
+
+POST   /billing/tpa/claims
+  → requirePermission('billing','billing_tpa',
+      'claim_submission','create')
+
+POST   /billing/tpa/settlements
+  → requirePermission('billing','billing_tpa',
+      'settlement_tab','approve')
+
+─────────────────────────────────────────────
+INVENTORY ROUTES
+─────────────────────────────────────────────
+
+GET    /inventory/items
+  → requirePermission('inventory','inv_item_master',
+      'item_list','view')
+
+POST   /inventory/items
+  → requirePermission('inventory','inv_item_master',
+      'add_item','create')
+
+PUT    /inventory/items/:id
+  → requirePermission('inventory','inv_item_master',
+      'add_item','edit')
+
+DELETE /inventory/items/:id
+  → requirePermission('inventory','inv_item_master',
+      'item_list','delete')
+
+POST   /inventory/items/import
+  → requirePermission('inventory','inv_item_master',
+      'item_import','import')
+
+GET    /inventory/purchase-indent
+POST   /inventory/purchase-indent
+  → requirePermission('inventory',
+      'inv_purchase_indent','indent_list','view')
+
+POST   /inventory/purchase-indent/create
+  → requirePermission('inventory',
+      'inv_purchase_indent','create_indent','create')
+
+POST   /inventory/purchase-indent/:id/approve
+  → requirePermission('inventory',
+      'inv_purchase_indent','indent_approval','approve')
+
+POST   /inventory/purchase-indent/:id/reject
+  → requirePermission('inventory',
+      'inv_purchase_indent','indent_approval','reject')
+
+GET    /inventory/purchase-orders
+  → requirePermission('inventory',
+      'inv_purchase_orders','po_list','view')
+
+POST   /inventory/purchase-orders
+  → requirePermission('inventory',
+      'inv_purchase_orders','create_po','create')
+
+PUT    /inventory/purchase-orders/:id
+  → requirePermission('inventory',
+      'inv_purchase_orders','create_po','edit')
+
+POST   /inventory/purchase-orders/:id/approve
+  → requirePermission('inventory',
+      'inv_purchase_orders','po_approval','approve')
+
+POST   /inventory/purchase-orders/:id/reject
+  → requirePermission('inventory',
+      'inv_purchase_orders','po_approval','reject')
+
+POST   /inventory/purchase-orders/:id/amend
+  → requirePermission('inventory',
+      'inv_purchase_orders','po_amendment','edit')
+
+POST   /inventory/purchase-orders/:id/void
+  → requirePermission('inventory',
+      'inv_purchase_orders','po_list','void')
+
+GET    /inventory/grn
+  → requirePermission('inventory','inv_grn',
+      'grn_pending','view')
+
+POST   /inventory/grn
+  → requirePermission('inventory','inv_grn',
+      'grn_qr_scan','create')
+
+POST   /inventory/grn/:id/quality-check
+  → requirePermission('inventory','inv_grn',
+      'grn_quality_check','edit')
+
+POST   /inventory/grn/:id/approve
+  → requirePermission('inventory','inv_grn',
+      'grn_approve','approve')
+
+POST   /inventory/grn/:id/reject
+  → requirePermission('inventory','inv_grn',
+      'grn_approve','reject')
+
+GET    /inventory/stock-issue
+POST   /inventory/stock-issue
+  → requirePermission('inventory',
+      'inv_stock_issue','issue_stock','create')
+
+POST   /inventory/stock-issue/return
+  → requirePermission('inventory',
+      'inv_stock_issue','return_stock','create')
+
+GET    /inventory/vendors
+  → requirePermission('inventory',
+      'inv_vendor_portal','vendor_list','view')
+
+POST   /inventory/vendors
+  → requirePermission('inventory',
+      'inv_vendor_portal','add_vendor','create')
+
+PUT    /inventory/vendors/:id
+  → requirePermission('inventory',
+      'inv_vendor_portal','add_vendor','edit')
+
+DELETE /inventory/vendors/:id
+  → requirePermission('inventory',
+      'inv_vendor_portal','vendor_list','delete')
+
+GET    /inventory/ai/*
+  → requirePermission('inventory',
+      'inv_ai_insights','nl_query','view')
+
+─────────────────────────────────────────────
+PHARMACY ROUTES
+─────────────────────────────────────────────
+
+POST   /pharmacy/dispense
+  → requirePermission('pharmacy',
+      'pharmacy_dispensing','dispense_counter','create')
+
+POST   /pharmacy/dispense/return
+  → requirePermission('pharmacy',
+      'pharmacy_dispensing','return_medicines','create')
+
+POST   /pharmacy/stock/adjust
+  → requirePermission('pharmacy','pharmacy_stock',
+      'stock_adjustment','edit')
+
+POST   /pharmacy/billing/otc
+  → requirePermission('pharmacy','pharmacy_billing',
+      'otc_billing','create')
+
+POST   /pharmacy/billing/return
+  → requirePermission('pharmacy','pharmacy_billing',
+      'pharmacy_returns','void')
+
+POST   /pharmacy/drugs
+PUT    /pharmacy/drugs/:id
+  → requirePermission('pharmacy',
+      'pharmacy_drug_master','add_drug','create')
+
+DELETE /pharmacy/drugs/:id
+  → requirePermission('pharmacy',
+      'pharmacy_drug_master','drug_list','delete')
+
+─────────────────────────────────────────────
+OPD ROUTES
+─────────────────────────────────────────────
+
+GET    /opd/appointments
+  → requirePermission('opd','opd_appointments',
+      'todays_appointments','view')
+
+POST   /opd/appointments
+  → requirePermission('opd','opd_appointments',
+      'book_appointment','create')
+
+PUT    /opd/appointments/:id
+  → requirePermission('opd','opd_appointments',
+      'book_appointment','edit')
+
+DELETE /opd/appointments/:id
+POST   /opd/appointments/:id/cancel
+  → requirePermission('opd','opd_appointments',
+      'cancelled_appointments','void')
+
+POST   /opd/patients
+  → requirePermission('opd','opd_patients',
+      'new_patient','create')
+
+PUT    /opd/patients/:id
+  → requirePermission('opd','opd_patients',
+      'new_patient','edit')
+
+POST   /opd/consultation/:id/prescription
+  → requirePermission('opd','opd_consultation',
+      'prescription_tab','create')
+
+POST   /opd/consultation/:id/lab-orders
+  → requirePermission('opd','opd_consultation',
+      'lab_orders_tab','create')
+
+POST   /opd/consultation/:id/radiology-orders
+  → requirePermission('opd','opd_consultation',
+      'radiology_orders_tab','create')
+
+POST   /opd/consultation/:id/referral
+  → requirePermission('opd','opd_consultation',
+      'referral_tab','create')
+
+GET    /opd/reports/*
+  → requirePermission('opd','opd_reports',
+      'daily_opd_report','view')
+
+POST   /opd/reports/export
+  → requirePermission('opd','opd_reports',
+      'revenue_report','export')
+
+─────────────────────────────────────────────
+IPD ROUTES
+─────────────────────────────────────────────
+
+POST   /ipd/admissions
+  → requirePermission('ipd','ipd_admission',
+      'new_admission','create')
+
+POST   /ipd/admissions/:id/bed-allocate
+  → requirePermission('ipd','ipd_admission',
+      'bed_allocation','edit')
+
+POST   /ipd/admissions/:id/transfer
+  → requirePermission('ipd','ipd_admission',
+      'transfer_tab','edit')
+
+POST   /ipd/admissions/:id/advance
+  → requirePermission('ipd','ipd_admission',
+      'advance_deposit','create')
+
+PUT    /ipd/patient-chart/:id/vitals
+  → requirePermission('ipd','ipd_patient_chart',
+      'chart_vitals','edit')
+
+PUT    /ipd/patient-chart/:id/mews
+  → requirePermission('ipd','ipd_patient_chart',
+      'chart_mews','edit')
+
+POST   /ipd/patient-chart/:id/notes
+  → requirePermission('ipd','ipd_patient_chart',
+      'chart_notes','create')
+
+POST   /ipd/patient-chart/:id/nursing-notes
+  → requirePermission('ipd','ipd_patient_chart',
+      'chart_nursing','create')
+
+PUT    /ipd/patient-chart/:id/medications
+  → requirePermission('ipd','ipd_patient_chart',
+      'chart_medications','edit')
+
+POST   /ipd/discharge/:id/plan
+  → requirePermission('ipd','ipd_discharge',
+      'discharge_planning','create')
+
+POST   /ipd/discharge/:id/summary
+  → requirePermission('ipd','ipd_discharge',
+      'discharge_summary','create')
+
+POST   /ipd/discharge/:id/approve
+  → requirePermission('ipd','ipd_discharge',
+      'discharge_approve','approve')
+
+POST   /ipd/ot/schedule
+  → requirePermission('ipd','ipd_ot',
+      'ot_schedule','create')
+
+PUT    /ipd/beds/:id
+POST   /ipd/beds
+  → requirePermission('ipd','ipd_bed_management',
+      'bed_master','edit')
+
+─────────────────────────────────────────────
+LAB ROUTES
+─────────────────────────────────────────────
+
+POST   /lab/orders
+  → requirePermission('lab','lab_orders',
+      'pending_orders','create')
+
+POST   /lab/orders/:id/collect-sample
+  → requirePermission('lab','lab_orders',
+      'sample_collection','edit')
+
+POST   /lab/results/:id/enter
+  → requirePermission('lab','lab_results',
+      'result_entry','create')
+
+POST   /lab/results/:id/validate
+  → requirePermission('lab','lab_results',
+      'result_validation','approve')
+
+POST   /lab/results/:id/dispatch
+  → requirePermission('lab','lab_results',
+      'result_dispatch','edit')
+
+POST   /lab/master/tests
+PUT    /lab/master/tests/:id
+  → requirePermission('lab','lab_master',
+      'test_master','edit')
+
+DELETE /lab/master/tests/:id
+  → requirePermission('lab','lab_master',
+      'test_master','delete')
+
+─────────────────────────────────────────────
+RADIOLOGY ROUTES
+─────────────────────────────────────────────
+
+POST   /radiology/orders
+  → requirePermission('radiology','rad_orders',
+      'pending_orders','create')
+
+POST   /radiology/reports/:id/draft
+  → requirePermission('radiology','rad_reporting',
+      'draft_reports','create')
+
+POST   /radiology/reports/:id/validate
+  → requirePermission('radiology','rad_reporting',
+      'validate_report','approve')
+
+POST   /radiology/reports/:id/sign
+  → requirePermission('radiology','rad_reporting',
+      'signed_reports','approve')
+
+POST   /radiology/master/procedures
+PUT    /radiology/master/procedures/:id
+  → requirePermission('radiology','rad_master',
+      'procedure_master','edit')
+
+─────────────────────────────────────────────
+HR ROUTES
+─────────────────────────────────────────────
+
+GET    /hr/employees
+  → requirePermission('hr','hr_employees',
+      'employee_list','view')
+
+POST   /hr/employees
+  → requirePermission('hr','hr_employees',
+      'add_employee','create')
+
+PUT    /hr/employees/:id
+  → requirePermission('hr','hr_employees',
+      'employee_profile','edit')
+
+DELETE /hr/employees/:id
+POST   /hr/employees/:id/separate
+  → requirePermission('hr','hr_employees',
+      'separation_tab','delete')
+
+POST   /hr/attendance/approve
+  → requirePermission('hr','hr_attendance',
+      'attendance_approval','approve')
+
+POST   /hr/attendance/leaves/approve
+  → requirePermission('hr','hr_attendance',
+      'leave_management','approve')
+
+POST   /hr/duty-roster
+  → requirePermission('hr','hr_duty_roster',
+      'create_roster','create')
+
+POST   /hr/duty-roster/publish
+  → requirePermission('hr','hr_duty_roster',
+      'roster_publish','approve')
+
+POST   /hr/duty-roster/swap/:id/approve
+  → requirePermission('hr','hr_duty_roster',
+      'swap_requests','approve')
+
+─────────────────────────────────────────────
+REFERRAL ROUTES
+─────────────────────────────────────────────
+
+POST   /referral/outgoing
+  → requirePermission('referral',
+      'referral_outgoing','create_referral','create')
+
+POST   /referral/incoming/:id/accept
+  → requirePermission('referral',
+      'referral_incoming','accept_referral','approve')
+
+POST   /referral/incentives/config
+PUT    /referral/incentives/config/:id
+  → requirePermission('referral',
+      'referral_incentives','incentive_config','edit')
+
+POST   /referral/incentives/payout
+  → requirePermission('referral',
+      'referral_incentives','incentive_payout',
+      'disburse')
+
+─────────────────────────────────────────────
+AMBULANCE ROUTES
+─────────────────────────────────────────────
+
+POST   /ambulance/dispatch
+  → requirePermission('ambulance',
+      'ambulance_dispatch','new_dispatch','create')
+
+POST   /ambulance/fleet/vehicles
+PUT    /ambulance/fleet/vehicles/:id
+  → requirePermission('ambulance',
+      'ambulance_fleet','vehicle_list','edit')
+
+POST   /ambulance/fleet/maintenance
+  → requirePermission('ambulance',
+      'ambulance_fleet','maintenance_log','create')
+
+─────────────────────────────────────────────
+ADMIN / RBAC ROUTES
+─────────────────────────────────────────────
+
+GET    /admin/rbac/roles
+  → requirePermission('admin','admin_rbac',
+      'role_manager','view')
+
+POST   /admin/rbac/roles
+  → requirePermission('admin','admin_rbac',
+      'role_manager','create')
+
+PUT    /admin/rbac/roles/:id
+  → requirePermission('admin','admin_rbac',
+      'role_manager','edit')
+
+DELETE /admin/rbac/roles/:id
+  → requirePermission('admin','admin_rbac',
+      'role_manager','delete')
+
+GET    /admin/rbac/roles/:id/permissions
+PUT    /admin/rbac/roles/:id/permissions
+  → requirePermission('admin','admin_rbac',
+      'permission_matrix','edit')
+
+POST   /admin/rbac/users/:id/roles
+DELETE /admin/rbac/users/:id/roles/:roleId
+  → requirePermission('admin','admin_rbac',
+      'user_role_assignment','assign')
+
+GET    /admin/users
+  → requirePermission('admin','admin_users',
+      'user_list','view')
+
+POST   /admin/users
+  → requirePermission('admin','admin_users',
+      'add_user','create')
+
+PUT    /admin/users/:id
+  → requirePermission('admin','admin_users',
+      'user_profile','edit')
+
+DELETE /admin/users/:id
+  → requirePermission('admin','admin_users',
+      'user_list','delete')
+
+POST   /admin/users/:id/reset-password
+  → requirePermission('admin','admin_users',
+      'reset_password','edit')
+
+PUT    /admin/org/*
+  → requirePermission('admin','admin_org',
+      'org_profile','configure')
+
+PUT    /admin/ai-config/*
+  → requirePermission('admin','admin_ai_config',
+      'routing_config','configure')
+
+─────────────────────────────────────────────
+DASHBOARD ROUTES
+─────────────────────────────────────────────
+
+POST   /dashboard/designer/publish
+  → requirePermission('dashboard',
+      'dashboard_designer','publish_dashboard',
+      'configure')
+
+POST   /dashboard/designer/assign
+  → requirePermission('dashboard',
+      'dashboard_designer','assign_dashboard',
+      'assign')
+
+PUT    /dashboard/designer/layout
+  → requirePermission('dashboard',
+      'dashboard_designer','layout_designer','edit')
+
+════════════════════════════════════════════════════════════════
+## STEP 3: EXECUTION RULES
+════════════════════════════════════════════════════════════════
+
+Follow these rules exactly when editing route files:
+
+RULE 1 — Placement:
+  requirePermission() must go AFTER auth middleware
+  and BEFORE the controller function.
+
+  CORRECT:
+    router.post('/purchase-orders/:id/approve',
+      authenticateToken,           // ← auth first
+      requirePermission(           // ← rbac second
+        'inventory',
+        'inv_purchase_orders',
+        'po_approval',
+        'approve'
+      ),
+      purchaseOrderController.approve  // ← controller
+    );
+
+  WRONG:
+    router.post('/approve',
+      requirePermission(...),
+      authenticateToken,    // auth AFTER rbac = broken
+      controller
+    );
+
+RULE 2 — Import:
+  Add this import at the top of EVERY route file
+  you modify (only if not already imported):
+
+    const requirePermission =
+      require('../middleware/requirePermission');
+
+  Adjust relative path based on file depth:
+    /src/routes/          → '../middleware/...'
+    /src/routes/admin/    → '../../middleware/...'
+
+RULE 3 — Remove legacy guard completely:
+  DELETE the entire if-block, do not comment it out.
+
+  DELETE THIS:
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({
+        error: 'Forbidden'
+      });
+    }
+
+  Also delete any helper functions like:
+    const requireRole = (role) => { ... }
+    const isAdmin = (req, res, next) => { ... }
+    const checkRole = (...) => { ... }
+
+  If these helpers are in a shared file used
+  ONLY for role checking, delete the whole file
+  after all routes are migrated.
+
+RULE 4 — Routes not in mapping table:
+  If you find a route with legacy gating that is
+  NOT listed in the mapping table above,
+  use this generic fallback based on HTTP method:
+
+    GET    → requirePermission(module, screen,
+                               tab, 'view')
+    POST   → requirePermission(module, screen,
+                               tab, 'create')
+    PUT    → requirePermission(module, screen,
+                               tab, 'edit')
+    DELETE → requirePermission(module, screen,
+                               tab, 'delete')
+    PATCH  → requirePermission(module, screen,
+                               tab, 'edit')
+
+  Derive module/screen/tab from the route path.
+  Log these as: "INFERRED MAPPING — review manually"
+
+RULE 5 — Never remove auth middleware:
+  Only replace role-checking code.
+  authenticateToken / verifyToken / auth
+  middleware must remain untouched on every route.
+
+RULE 6 — Test each file after editing:
+  After editing each route file, confirm:
+    ✅ No syntax errors
+    ✅ Import path resolves correctly
+    ✅ authenticateToken still present
+    ✅ requirePermission added correctly
+
+════════════════════════════════════════════════════════════════
+## STEP 4: HANDLE CONDITION ENFORCEMENT
+════════════════════════════════════════════════════════════════
+
+Some permissions have conditions attached
+(e.g. own_branch_only, max_amount).
+After requirePermission() sets req.permissionConditions,
+enforce them in controllers like this:
+
+File: /src/middleware/enforceConditions.js
+(Create this file)
+
+```javascript
+// Enforces RBAC conditions set by requirePermission()
+// Attach AFTER requirePermission() on financial routes
+
+const enforceConditions = (req, res, next) => {
+  const conditions = req.permissionConditions;
+  if (!conditions) return next();
+
+  // own_branch_only
+  if (conditions.own_branch_only) {
+    const targetBranch =
+      req.body.branch_id
+      || req.query.branch_id
+      || req.params.branch_id;
+    if (targetBranch
+        && parseInt(targetBranch)
+           !== req.user.branch_id) {
+      return res.status(403).json({
+        error: 'Access restricted to own branch'
+      });
+    }
+  }
+
+  // max_amount — for PO/payment routes
+  if (conditions.max_amount) {
+    const amount =
+      parseFloat(req.body.total_amount
+        || req.body.amount || 0);
+    if (amount > conditions.max_amount) {
+      return res.status(403).json({
+        error: `Amount ₹${amount} exceeds your `
+             + `approval limit of `
+             + `₹${conditions.max_amount}`,
+        requires_escalation: true
+      });
+    }
+  }
+
+  // time_from / time_to
+  if (conditions.time_from && conditions.time_to) {
+    const now = new Date();
+    const timeStr =
+      now.getHours().toString().padStart(2,'0')
+      + ':' +
+      now.getMinutes().toString().padStart(2,'0');
+    if (timeStr < conditions.time_from
+        || timeStr > conditions.time_to) {
+      return res.status(403).json({
+        error: `Action only permitted between `
+             + `${conditions.time_from} and `
+             + `${conditions.time_to}`
+      });
+    }
+  }
+
+  next();
+};
+
+module.exports = enforceConditions;
+```
+
+Apply enforceConditions() on these route types:
+  - All approve routes (PO, GRN, Payment, Payroll)
+  - All disburse routes
+  - All financial create/edit routes
+
+Example:
+  router.post('/purchase-orders/:id/approve',
+    authenticateToken,
+    requirePermission('inventory',
+      'inv_purchase_orders','po_approval','approve'),
+    enforceConditions,   // ← add here
+    controller.approve
+  );
+
+════════════════════════════════════════════════════════════════
+## STEP 5: UPDATE AUTH ENDPOINT
+════════════════════════════════════════════════════════════════
+
+After login, the app must return the user's
+complete permission map to the frontend.
+
+Find the existing login/auth endpoint and add:
+
+File: /src/controllers/authController.js
+
+```javascript
+const { getUserPermissionMap } =
+  require('../services/rbac/permissionEngine');
+
+// In your login success handler,
+// AFTER generating JWT, ADD:
+
+const permissionMap = await getUserPermissionMap(
+  user.id,
+  user.org_id
+);
+
+// Include in login response:
+res.json({
+  token,
+  user: {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    org_id: user.org_id,
+    branch_id: user.branch_id,
+    // RBAC additions:
+    role_ids: userRoles.map(r => r.role_id),
+    role_names: userRoles.map(r => r.role_name),
+    permission_map: permissionMap
+    // This is the flat map used by usePermission()
+    // hook on the frontend
+  }
+});
+```
+
+Also add a standalone endpoint for refreshing
+permissions without re-login:
+
+  GET /api/auth/permissions
+    → auth middleware
+    → return getUserPermissionMap(
+         req.user.id, req.user.org_id
+       )
+
+This is called by the frontend when:
+  - User's role is changed by admin
+  - Session is restored from localStorage
+
+════════════════════════════════════════════════════════════════
+## STEP 6: FRONTEND — PROTECT SIDEBAR NAVIGATION
+════════════════════════════════════════════════════════════════
+
+Find the sidebar/navigation component
+(likely: Sidebar.jsx or AppNav.jsx or Layout.jsx)
+
+Replace static menu rendering with
+permission-checked rendering:
+
+```jsx
+import usePermission from '../hooks/usePermission';
+
+const Sidebar = () => {
+  const { canAccessModule } = usePermission();
+
+  const NAV_ITEMS = [
+    { key:'dashboard', label:'Dashboard',
+      icon:'📊', path:'/dashboard' },
+    { key:'opd',       label:'OPD',
+      icon:'🏥', path:'/opd' },
+    { key:'ipd',       label:'IPD',
+      icon:'🛏', path:'/ipd' },
+    { key:'pharmacy',  label:'Pharmacy',
+      icon:'💊', path:'/pharmacy' },
+    { key:'inventory', label:'Inventory',
+      icon:'📦', path:'/inventory' },
+    { key:'lab',       label:'Laboratory',
+      icon:'🧪', path:'/lab' },
+    { key:'radiology', label:'Radiology',
+      icon:'🔬', path:'/radiology' },
+    { key:'billing',   label:'Billing',
+      icon:'🧾', path:'/billing' },
+    { key:'finance',   label:'Finance',
+      icon:'💰', path:'/finance' },
+    { key:'hr',        label:'HR & Staff',
+      icon:'👥', path:'/hr' },
+    { key:'referral',  label:'Referral',
+      icon:'🔄', path:'/referral' },
+    { key:'procedures',label:'Procedures',
+      icon:'⚕️', path:'/procedures' },
+    { key:'ambulance', label:'Ambulance',
+      icon:'🚑', path:'/ambulance' },
+    { key:'admin',     label:'Admin',
+      icon:'⚙️', path:'/admin' },
+  ];
+
+  // Only render nav items user can access
+  const visibleItems = NAV_ITEMS.filter(item =>
+    canAccessModule(item.key)
+  );
+
+  return (
+    <nav>
+      {visibleItems.map(item => (
+        <NavLink key={item.key} to={item.path}>
+          {item.icon} {item.label}
+        </NavLink>
+      ))}
+    </nav>
+  );
+};
+```
+
+Also add a ProtectedRoute wrapper:
+
+```jsx
+// File: /client/src/components/ProtectedRoute.jsx
+
+import { Navigate } from 'react-router-dom';
+import usePermission from '../hooks/usePermission';
+
+const ProtectedRoute = ({
+  children,
+  module,
+  screen = null,
+  tab = null,
+  action = 'view'
+}) => {
+  const { can } = usePermission();
+
+  if (!can(module, screen, tab, action)) {
+    return <Navigate to="/403" replace />;
+  }
+  return children;
+};
+
+export default ProtectedRoute;
+
+// Usage in routes:
+// <ProtectedRoute module="finance"
+//   screen="fin_reports" action="view">
+//   <FinanceReports />
+// </ProtectedRoute>
+```
+
+Wrap ALL page-level routes in App.jsx or
+router config with ProtectedRoute.
+
+════════════════════════════════════════════════════════════════
+## STEP 7: CREATE 403 PAGE
+════════════════════════════════════════════════════════════════
+
+File: /client/src/pages/errors/Page403.jsx
+
+```jsx
+import { ShieldX, ArrowLeft } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+
+const Page403 = () => {
+  const navigate = useNavigate();
+  return (
+    <div className="flex flex-col items-center
+                    justify-center h-screen
+                    bg-gray-50 text-center px-4">
+      <ShieldX size={64}
+        className="text-red-300 mb-4"/>
+      <h1 className="text-2xl font-bold
+                     text-gray-700 mb-2">
+        Access Denied
+      </h1>
+      <p className="text-sm text-gray-400
+                    max-w-sm mb-6">
+        You do not have permission to access
+        this page. Please contact your
+        administrator if this is an error.
+      </p>
+      <button
+        onClick={() => navigate(-1)}
+        className="flex items-center gap-2
+                   px-4 py-2 text-sm
+                   bg-blue-600 text-white
+                   rounded-lg hover:bg-blue-700"
+      >
+        <ArrowLeft size={14}/>
+        Go Back
+      </button>
+    </div>
+  );
+};
+
+export default Page403;
+```
+
+════════════════════════════════════════════════════════════════
+## EXECUTION ORDER FOR REPLIT
+════════════════════════════════════════════════════════════════
+
+Execute in this exact order to avoid breaking
+the running app:
+
+  1. Create enforceConditions.js middleware
+  2. Update authController login response
+  3. Add GET /api/auth/permissions endpoint
+  4. Migrate Finance routes (highest risk)
+  5. Migrate Billing routes
+  6. Migrate Inventory routes
+  7. Migrate Admin/RBAC routes
+  8. Migrate Pharmacy routes
+  9. Migrate IPD routes
+  10. Migrate OPD routes
+  11. Migrate Lab + Radiology routes
+  12. Migrate HR + Referral + Ambulance routes
+  13. Migrate Dashboard routes
+  14. Update Sidebar navigation (frontend)
+  15. Add ProtectedRoute wrapper to all pages
+  16. Create 403 page
+  17. Delete all legacy role-checking helpers
+  18. Final scan: confirm zero legacy guards remain
+
+After completing all steps, run a final scan:
+  grep -r "req.user.role" /src/routes/
+  grep -r "is_admin" /src/routes/
+  grep -r "requireRole" /src/routes/
+
+All results should return ZERO matches.
+If any remain, fix them before marking complete.
+
+════════════════════════════════════════════════════════════════
+END OF PROMPT
+════════════════════════════════════════════════════════════════

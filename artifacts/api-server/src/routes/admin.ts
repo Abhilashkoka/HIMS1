@@ -10,9 +10,10 @@ import {
 } from "@workspace/db";
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
-const auth: RequestHandler[] = [requireAuth, requireRole("org_admin", "branch_admin")];
+const auth: RequestHandler[] = [requireAuth, requireRbac("admin",null,null,"view")];
 
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
@@ -42,7 +43,7 @@ router.get("/admin/org", ...auth, async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/admin/org", ...auth, async (req, res) => {
+router.patch("/admin/org", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const parsed = orgUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
@@ -93,7 +94,7 @@ const branchUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-router.post("/admin/branches", ...auth, async (req, res) => {
+router.post("/admin/branches", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = branchCreateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
@@ -105,7 +106,7 @@ router.post("/admin/branches", ...auth, async (req, res) => {
   }
 });
 
-router.patch("/admin/branches/:id", ...auth, async (req, res) => {
+router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = branchUpdateSchema.safeParse(req.body);
@@ -158,7 +159,7 @@ const userUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 }).strict();
 
-router.post("/admin/users", ...auth, async (req, res) => {
+router.post("/admin/users", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = userCreateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
@@ -172,7 +173,7 @@ router.post("/admin/users", ...auth, async (req, res) => {
   }
 });
 
-router.patch("/admin/users/:id", ...auth, async (req, res) => {
+router.patch("/admin/users/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = userUpdateSchema.safeParse(req.body);
@@ -184,7 +185,7 @@ router.patch("/admin/users/:id", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/users/:id/reset-password", ...auth, async (req, res) => {
+router.post("/admin/users/:id/reset-password", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({ newPassword: z.string().min(6) }).safeParse(req.body);
@@ -211,7 +212,7 @@ router.get("/admin/departments", ...auth, async (_req, res) => {
 const deptCreateSchema = z.object({ name: z.string().min(1).max(100), description: z.string().optional() }).strict();
 const deptUpdateSchema = z.object({ name: z.string().min(1).max(100).optional(), description: z.string().optional(), isActive: z.boolean().optional() }).strict();
 
-router.post("/admin/departments", ...auth, async (req, res) => {
+router.post("/admin/departments", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = deptCreateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
@@ -223,7 +224,7 @@ router.post("/admin/departments", ...auth, async (req, res) => {
   }
 });
 
-router.patch("/admin/departments/:id", ...auth, async (req, res) => {
+router.patch("/admin/departments/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = deptUpdateSchema.safeParse(req.body);
@@ -244,7 +245,7 @@ router.get("/admin/geo/continents", ...auth, async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/geo/continents", ...auth, async (req, res) => {
+router.post("/admin/geo/continents", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = z.object({ name: z.string().min(1).max(100), code: z.string().min(1).max(10) }).safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
@@ -256,7 +257,7 @@ router.post("/admin/geo/continents", ...auth, async (req, res) => {
   }
 });
 
-router.patch("/admin/geo/continents/:id", ...auth, async (req, res) => {
+router.patch("/admin/geo/continents/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({ name: z.string().min(1).max(100).optional(), code: z.string().min(1).max(10).optional(), isActive: z.boolean().optional() }).safeParse(req.body);
@@ -296,7 +297,7 @@ router.get("/admin/geo/countries", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/geo/countries", ...auth, async (req, res) => {
+router.post("/admin/geo/countries", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = z.object({
     continentId: z.number().int().positive(),
     name: z.string().min(1).max(200),
@@ -316,7 +317,7 @@ router.post("/admin/geo/countries", ...auth, async (req, res) => {
   }
 });
 
-router.patch("/admin/geo/countries/:id", ...auth, async (req, res) => {
+router.patch("/admin/geo/countries/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({
@@ -360,7 +361,7 @@ router.get("/admin/geo/states", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/geo/states", ...auth, async (req, res) => {
+router.post("/admin/geo/states", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = z.object({
     countryId: z.number().int().positive(),
     name: z.string().min(1).max(200),
@@ -373,7 +374,7 @@ router.post("/admin/geo/states", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/admin/geo/states/:id", ...auth, async (req, res) => {
+router.patch("/admin/geo/states/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({
@@ -413,7 +414,7 @@ router.get("/admin/geo/cities", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/geo/cities", ...auth, async (req, res) => {
+router.post("/admin/geo/cities", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = z.object({
     stateId: z.number().int().positive(),
     name: z.string().min(1).max(200),
@@ -426,7 +427,7 @@ router.post("/admin/geo/cities", ...auth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/admin/geo/cities/:id", ...auth, async (req, res) => {
+router.patch("/admin/geo/cities/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({

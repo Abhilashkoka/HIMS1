@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission, appendBranchScope } from "../middleware/auth";
+import { requireAuth, appendBranchScope } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
@@ -13,7 +14,7 @@ function branchWhere(req: any, alias?: string): { clause: string; params: any[] 
   return { clause: ` AND ${col} = `, params: [req.user.branchId] };
 }
 
-router.get("/roster/attendance", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { date, department_id, status } = req.query;
     const targetDate = date || new Date().toISOString().split('T')[0];
@@ -34,7 +35,7 @@ router.get("/roster/attendance", requireAuth, requirePermission("duty_roster"), 
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/attendance/dashboard", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
     const bw = branchWhere(req);
@@ -237,7 +238,7 @@ router.post("/roster/attendance/app-checkout", requireAuth, async (req: Request,
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/attendance/manual", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/attendance/manual", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
     if (!b.staff_id || !b.attendance_date) { res.status(400).json({ error: "staff_id and attendance_date required" }); return; }
@@ -286,7 +287,7 @@ router.post("/roster/attendance/:id/regularize", requireAuth, async (req: Reques
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/attendance/:id/regularize-approve", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/attendance/:id/regularize-approve", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { action, corrected_checkin, corrected_checkout } = req.body;
@@ -317,7 +318,7 @@ router.put("/roster/attendance/:id/regularize-approve", requireAuth, requireWrit
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/attendance/detect-absent", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/attendance/detect-absent", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
     const config = await pool.query(`SELECT * FROM roster_config LIMIT 1`);
@@ -364,7 +365,7 @@ router.post("/roster/attendance/detect-absent", requireAuth, requireWriteRole("d
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/attendance/replacements", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance/replacements", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { date } = req.query;
     const targetDate = date || new Date().toISOString().split('T')[0];
@@ -376,7 +377,7 @@ router.get("/roster/attendance/replacements", requireAuth, requirePermission("du
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/attendance/replacements/:id", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/attendance/replacements/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { replacement_staff_id, action } = req.body;
@@ -411,7 +412,7 @@ router.put("/roster/attendance/replacements/:id", requireAuth, requireWriteRole(
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/attendance/staff-history/:staffId", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance/staff-history/:staffId", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staffId } = req.params;
     const { month, year } = req.query;
@@ -444,7 +445,7 @@ router.get("/roster/attendance/staff-history/:staffId", requireAuth, requirePerm
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/attendance/biometric-status", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance/biometric-status", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const devices = await pool.query(
       `SELECT device_id, device_location, MAX(punch_time) AS last_punch, COUNT(*) FILTER (WHERE processed = FALSE) AS unprocessed FROM biometric_raw_logs GROUP BY device_id, device_location ORDER BY last_punch DESC`
@@ -453,7 +454,7 @@ router.get("/roster/attendance/biometric-status", requireAuth, requireWriteRole(
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/attendance/regularization-pending", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/attendance/regularization-pending", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query(
       `SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.regularization_requested = TRUE AND ar.regularization_approved_by IS NULL ORDER BY ar.attendance_date DESC`

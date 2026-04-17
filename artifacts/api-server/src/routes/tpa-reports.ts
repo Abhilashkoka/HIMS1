@@ -2,10 +2,11 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
-router.use("/tpa-reports", requireAuth, readOnly, requirePermission("tpa_reports"), requireWriteRole("tpa_reports"));
+router.use("/tpa-reports", requireAuth);
 
 interface ParsedFilters {
   dateFrom?: string;
@@ -69,7 +70,7 @@ function paginatedResponse(data: any[], total: number, f: ParsedFilters) {
   return { data, total, page: f.page, limit: f.limit };
 }
 
-router.get("/tpa-reports/operational/preauth-pending", async (req: Request, res: Response) => {
+router.get("/tpa-reports/operational/preauth-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = preauthWhere(f, "pr", "created_at", sql`WHERE pr.status IN ('submitted','acknowledged','query_raised')`);
@@ -96,7 +97,7 @@ router.get("/tpa-reports/operational/preauth-pending", async (req: Request, res:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/operational/preauth-tat", async (req: Request, res: Response) => {
+router.get("/tpa-reports/operational/preauth-tat", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = preauthWhere(f, "pr", "submitted_at", sql`WHERE pr.submitted_at IS NOT NULL AND pr.status IN ('approved','partially_approved','denied')`);
@@ -141,7 +142,7 @@ router.get("/tpa-reports/operational/preauth-tat", async (req: Request, res: Res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/operational/query-pending", async (req: Request, res: Response) => {
+router.get("/tpa-reports/operational/query-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -214,7 +215,7 @@ router.get("/tpa-reports/operational/query-pending", async (req: Request, res: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/operational/active-insurance-admissions", async (req: Request, res: Response) => {
+router.get("/tpa-reports/operational/active-insurance-admissions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -259,7 +260,7 @@ router.get("/tpa-reports/operational/active-insurance-admissions", async (req: R
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/operational/discharge-pending", async (req: Request, res: Response) => {
+router.get("/tpa-reports/operational/discharge-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -300,7 +301,7 @@ router.get("/tpa-reports/operational/discharge-pending", async (req: Request, re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/outstanding-aging", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/outstanding-aging", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -335,7 +336,7 @@ router.get("/tpa-reports/financial/outstanding-aging", async (req: Request, res:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpaId } = req.params;
     const f = parseFilters(req.query);
@@ -375,7 +376,7 @@ router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", async (req:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/settlement-stats", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/settlement-stats", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
@@ -422,7 +423,7 @@ router.get("/tpa-reports/financial/settlement-stats", async (req: Request, res: 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/deduction-analysis", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/deduction-analysis", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = billWhere(f, "ib", "created_at", sql`WHERE 1=1`, { preauthAlias: "ib", claimAlias: "ib" });
@@ -474,7 +475,7 @@ router.get("/tpa-reports/financial/deduction-analysis", async (req: Request, res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/copay-collection", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/copay-collection", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = billWhere(f, "ib", "created_at", sql`WHERE ib.copay_amount > 0`, { preauthAlias: "ib", claimAlias: "ib" });
@@ -511,7 +512,7 @@ router.get("/tpa-reports/financial/copay-collection", async (req: Request, res: 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/scheme-revenue", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/scheme-revenue", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
@@ -545,7 +546,7 @@ router.get("/tpa-reports/financial/scheme-revenue", async (req: Request, res: Re
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/corporate-outstanding", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/corporate-outstanding", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -579,7 +580,7 @@ router.get("/tpa-reports/financial/corporate-outstanding", async (req: Request, 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/financial/monthly-reconciliation", async (req: Request, res: Response) => {
+router.get("/tpa-reports/financial/monthly-reconciliation", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -607,7 +608,7 @@ router.get("/tpa-reports/financial/monthly-reconciliation", async (req: Request,
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/performance/denial-rate", async (req: Request, res: Response) => {
+router.get("/tpa-reports/performance/denial-rate", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE cs.status IN ('settled','rejected')`);
@@ -664,7 +665,7 @@ router.get("/tpa-reports/performance/denial-rate", async (req: Request, res: Res
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/performance/query-rate", async (req: Request, res: Response) => {
+router.get("/tpa-reports/performance/query-rate", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
@@ -719,7 +720,7 @@ router.get("/tpa-reports/performance/query-rate", async (req: Request, res: Resp
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/performance/preauth-outcome", async (req: Request, res: Response) => {
+router.get("/tpa-reports/performance/preauth-outcome", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = preauthWhere(f, "pr", "created_at", sql`WHERE pr.status IN ('approved','partially_approved','denied')`);
@@ -767,7 +768,7 @@ router.get("/tpa-reports/performance/preauth-outcome", async (req: Request, res:
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/performance/claim-tat", async (req: Request, res: Response) => {
+router.get("/tpa-reports/performance/claim-tat", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
     const where = claimWhere(f, "cs", "submission_date", sql`WHERE cs.status = 'settled' AND cs.submission_date IS NOT NULL`);
@@ -810,7 +811,7 @@ router.get("/tpa-reports/performance/claim-tat", async (req: Request, res: Respo
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/dashboard", async (req: Request, res: Response) => {
+router.get("/tpa-reports/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const f = parseFilters(req.query);
 
@@ -1286,7 +1287,7 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
   }
 };
 
-router.get("/tpa-reports/export/csv", async (req: Request, res: Response): Promise<void> => {
+router.get("/tpa-reports/export/csv", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const reportName = req.query.report as string;
     if (!reportName || !REPORT_QUERIES[reportName]) {
@@ -1321,7 +1322,7 @@ router.get("/tpa-reports/export/csv", async (req: Request, res: Response): Promi
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/lookup-options", async (_req: Request, res: Response) => {
+router.get("/tpa-reports/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
     const [tpas, schemes, branches] = await Promise.all([
       db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`),

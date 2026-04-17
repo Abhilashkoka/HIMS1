@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
 const router = Router();
@@ -27,7 +28,7 @@ async function generateGrievanceNumber(branchId: number): Promise<string> {
   return `GR/${year}/${branchCode}/${seq}`;
 }
 
-router.post("/opd/grievance/submit", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/grievance/submit", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, complaint_text, submission_channel, visit_id, complaint_language } = req.body;
     const branchId = getUserBranchId(req);
@@ -83,7 +84,7 @@ router.post("/opd/grievance/submit", requireAuth, requirePermission("opd"), asyn
   }
 });
 
-router.get("/opd/grievances", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/grievances", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "g", 1);
     const { status } = req.query;
@@ -106,7 +107,7 @@ router.get("/opd/grievances", requireAuth, requirePermission("opd"), async (req:
   }
 });
 
-router.patch("/opd/grievance/:id/resolve", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/grievance/:id/resolve", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { resolution_notes, patient_satisfied } = req.body;
     const userId = (req as any).user?.id;
@@ -121,7 +122,7 @@ router.patch("/opd/grievance/:id/resolve", requireAuth, requirePermission("opd")
   }
 });
 
-router.patch("/opd/grievance/:id/acknowledge", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/grievance/:id/acknowledge", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { rows } = await pool.query(
       "UPDATE grievances SET acknowledged_at = NOW(), status = 'acknowledged' WHERE id = $1 RETURNING *",
@@ -133,7 +134,7 @@ router.patch("/opd/grievance/:id/acknowledge", requireAuth, requirePermission("o
   }
 });
 
-router.patch("/opd/grievance/:id/escalate", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.patch("/opd/grievance/:id/escalate", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { assigned_to } = req.body;
     const { rows } = await pool.query(
@@ -146,7 +147,7 @@ router.patch("/opd/grievance/:id/escalate", requireAuth, requirePermission("opd"
   }
 });
 
-router.post("/opd/satisfaction/submit", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.post("/opd/satisfaction/submit", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, doctor_id, department_id,
             score_waiting_time, score_doctor_communication, score_staff_behaviour,
@@ -204,7 +205,7 @@ router.post("/opd/satisfaction/submit", requireAuth, requirePermission("opd"), a
   }
 });
 
-router.get("/opd/satisfaction/dashboard", requireAuth, requirePermission("opd"), async (req: Request, res: Response) => {
+router.get("/opd/satisfaction/dashboard", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const bf = branchFilter(req, "s", 1);
     const { rows: overview } = await pool.query(`

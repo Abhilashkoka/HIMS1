@@ -1,11 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireWriteRole, requirePermission } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
+import { requireRbac } from "../middleware/require-permission";
 
 const router = Router();
 
-router.get("/roster/branch/overview", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/branch/overview", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const branches = await pool.query(
       `SELECT DISTINCT branch_id FROM staff_roster_profile WHERE is_active = TRUE ORDER BY branch_id`
@@ -47,7 +48,7 @@ router.get("/roster/branch/overview", requireAuth, requirePermission("duty_roste
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/branch/:branchId/staffing", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/branch/:branchId/staffing", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { branchId } = req.params;
     if (req.user?.role !== "org_admin" && req.user?.role !== "super_admin" && req.user?.branchId && String(req.user.branchId) !== branchId) {
@@ -84,7 +85,7 @@ router.get("/roster/branch/:branchId/staffing", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/branch/cross-branch-staff", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/branch/cross-branch-staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await pool.query(
       `SELECT srp.*, u.full_name AS staff_name, d.name AS department_name
@@ -98,7 +99,7 @@ router.get("/roster/branch/cross-branch-staff", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.put("/roster/branch/staff/:staffId/cross-branch", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.put("/roster/branch/staff/:staffId/cross-branch", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { can_cross_branch } = req.body;
     await pool.query(
@@ -110,7 +111,7 @@ router.put("/roster/branch/staff/:staffId/cross-branch", requireAuth, requireWri
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.post("/roster/branch/cross-assign", requireAuth, requireWriteRole("duty_roster"), async (req: Request, res: Response) => {
+router.post("/roster/branch/cross-assign", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { staff_id, target_branch_id, assignment_date, shift_id, department_id } = req.body;
     if (!staff_id || !target_branch_id || !assignment_date || !shift_id) {
@@ -131,7 +132,7 @@ router.post("/roster/branch/cross-assign", requireAuth, requireWriteRole("duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/branch/compliance-summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/branch/compliance-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { month, year } = req.query;
     const y = year || new Date().getFullYear();
@@ -162,7 +163,7 @@ router.get("/roster/branch/compliance-summary", requireAuth, requirePermission("
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/branch/payroll-summary", requireAuth, requirePermission("duty_roster"), async (req: Request, res: Response) => {
+router.get("/roster/branch/payroll-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }
