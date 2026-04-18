@@ -92,10 +92,7 @@ const MODULE_MAP: Record<string, string> = {
   "/budget-control": "inventory",
   "/hr": "hr",
   "/admin": "settings",
-  "/admin/rbac/roles": "settings",
-  "/admin/rbac/permissions": "settings",
-  "/admin/rbac/users": "settings",
-  "/admin/rbac/audit": "settings",
+  "/admin/rbac": "settings",
   "/referral-management": "referral",
   "/dashboard-management": "settings",
   "/settings": "settings",
@@ -126,15 +123,7 @@ const navigation = [
   { name: "Human Resources", href: "/hr", icon: Building2 },
   { name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
   { name: "Administration", href: "/admin", icon: Shield },
-  {
-    name: "RBAC", href: "/admin/rbac", icon: Shield,
-    children: [
-      { name: "Roles", href: "/admin/rbac/roles" },
-      { name: "Permissions", href: "/admin/rbac/permissions" },
-      { name: "Users", href: "/admin/rbac/users" },
-      { name: "Audit", href: "/admin/rbac/audit" },
-    ],
-  },
+  { name: "RBAC", href: "/admin/rbac", icon: Shield },
   { name: "Settings", href: "/settings", icon: Settings },
 ] as NavItem[];
 

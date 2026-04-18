@@ -31,10 +31,7 @@ import HumanResources from "@/pages/HumanResources";
 import Inventory from "@/pages/Inventory";
 import BudgetControl from "@/pages/BudgetControl";
 import Administration from "@/pages/Administration";
-import RbacRoles from "@/pages/admin/RbacRoles";
-import RbacPermissions from "@/pages/admin/RbacPermissions";
-import RbacUsers from "@/pages/admin/RbacUsers";
-import RbacAudit from "@/pages/admin/RbacAudit";
+import RbacModule from "@/pages/admin/RbacModule";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
@@ -111,10 +108,8 @@ function ProtectedRoutes() {
             <Route path="/duty-roster" component={DutyRoster} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
-            <Route path="/admin/rbac/roles" component={RbacRoles} />
-            <Route path="/admin/rbac/permissions" component={RbacPermissions} />
-            <Route path="/admin/rbac/users" component={RbacUsers} />
-            <Route path="/admin/rbac/audit" component={RbacAudit} />
+            <Route path="/admin/rbac/:tab*" component={RbacModule} />
+            <Route path="/admin/rbac" component={RbacModule} />
             <Route path="/admin" component={Administration} />
             <Route path="/referral-management" component={ReferralManagement} />
             <Route path="/dashboard-management" component={DashboardManagement} />
