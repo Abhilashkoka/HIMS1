@@ -6701,13 +6701,32 @@ function ProcurementTab() {
   ).slice(0, 8);
 
   const createContract = async () => {
-    if (!rcForm.vendorId || !rcForm.validFrom || !rcForm.validTo || rcItems.length === 0) { alert("Fill all required fields and add items"); return; }
+    const missing: string[] = [];
+    if (!rcForm.vendorId) missing.push("Vendor");
+    if (!rcForm.validFrom) missing.push("Valid From");
+    if (!rcForm.validTo) missing.push("Valid To");
+    if (rcItems.length === 0) missing.push("at least one Item");
+    if (missing.length > 0) { alert("Please provide: " + missing.join(", ")); return; }
     try {
-      const r = await authFetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...rcForm, vendorId: parseInt(rcForm.vendorId), items: rcItems }) });
-      const d = await r.json();
-      if (d.success) { alert(`Contract ${d.contractNumber} created`); qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] }); setView("contracts"); setRcForm({ vendorId: "", title: "", validFrom: "", validTo: "", termsConditions: "" }); setRcItems([]); }
-      else alert(d.error);
-    } catch { alert("Error creating contract"); }
+      const payload = {
+        vendorId: parseInt(rcForm.vendorId),
+        title: rcForm.title || undefined,
+        validFrom: rcForm.validFrom,
+        validTo: rcForm.validTo,
+        termsConditions: rcForm.termsConditions || undefined,
+        items: rcItems.map((it: any) => ({
+          itemId: Number(it.itemId),
+          contractRate: String(it.contractRate ?? "0"),
+          gstRate: String(it.gstRate ?? "18"),
+          minOrderQty: it.minOrderQty != null ? Number(it.minOrderQty) : undefined,
+          maxOrderQty: it.maxOrderQty != null ? Number(it.maxOrderQty) : undefined,
+        })),
+      };
+      const r = await authFetch(`${API}/inventory/rate-contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.success) { alert(`Contract ${d.contractNumber} created`); qc.invalidateQueries({ queryKey: ["inv-rate-contracts"] }); setView("contracts"); setRcForm({ vendorId: "", title: "", validFrom: "", validTo: "", termsConditions: "" }); setRcItems([]); }
+      else alert(d.error || `Error creating contract (HTTP ${r.status})`);
+    } catch (err: any) { alert("Error creating contract: " + (err?.message || "network error")); }
   };
 
   const activateContract = async (cn: string) => {
