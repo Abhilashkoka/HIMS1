@@ -17,10 +17,12 @@ const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
-type MainTab = "dashboard" | "templates" | "queue" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
+type MainTab = "dashboard" | "queue" | "registration" | "patient-list" | "duplicates" | "visits" | "consent" | "cdss" | "grievance" | "procedures" | "records" | "prescriptions";
+type DashboardSubTab = "view" | "templates";
 
 export default function OPDModule() {
   const [mainTab, setMainTab] = useState<MainTab>("dashboard");
+  const [dashboardSubTab, setDashboardSubTab] = useState<DashboardSubTab>("view");
   const [patients, setPatients] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [duplicates, setDuplicates] = useState<any[]>([]);
@@ -46,8 +48,7 @@ export default function OPDModule() {
   }, [mainTab, loadPatients, loadDuplicates]);
 
   const tabs: { id: MainTab; label: string; group?: string }[] = [
-    { id: "dashboard", label: "Dashboard" },
-    { id: "templates", label: "Dashboard Templates" },
+    { id: "dashboard", label: "Dashboard Management" },
     { id: "queue", label: "Queue" },
     { id: "registration", label: "Registration" },
     { id: "visits", label: "Visits" },
@@ -92,7 +93,36 @@ export default function OPDModule() {
 
       <div className="p-6">
         {mainTab === "dashboard" && (
-          <OPDDashboard />
+          <div>
+            <div className="flex items-center gap-1 mb-4 border-b">
+              <button
+                onClick={() => setDashboardSubTab("view")}
+                className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                  dashboardSubTab === "view"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-gray-500 hover:text-gray-700"
+                }`}
+              >
+                Live View
+              </button>
+              <button
+                onClick={() => setDashboardSubTab("templates")}
+                className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                  dashboardSubTab === "templates"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-gray-500 hover:text-gray-700"
+                }`}
+              >
+                Templates
+              </button>
+            </div>
+            {dashboardSubTab === "view" && <OPDDashboard />}
+            {dashboardSubTab === "templates" && (
+              <Suspense fallback={<div className="text-sm text-gray-500 py-8 text-center">Loading templates...</div>}>
+                <DashboardTemplates />
+              </Suspense>
+            )}
+          </div>
         )}
         {mainTab === "queue" && (
           <OpdQueue />
@@ -122,7 +152,6 @@ export default function OPDModule() {
           {mainTab === "procedures" && <OPDProcedures />}
           {mainTab === "records" && <OPDMedicalRecords />}
           {mainTab === "prescriptions" && <OPDPrescriptionAI />}
-          {mainTab === "templates" && <DashboardTemplates />}
         </Suspense>
       </div>
     </div>
