@@ -35,6 +35,8 @@ import {
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
+import { useAppearance } from "@/contexts/AppearanceContext";
+import { isSafeImageDataUrl } from "@/lib/appearance";
 
 type NavItem = {
   name: string;
@@ -137,6 +139,7 @@ interface SidebarProps {
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: SidebarProps) {
   const [location] = useLocation();
   const { user, logout, hasPermission } = useAuth();
+  const appearance = useAppearance();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
     // Auto-open the RBAC group when the user is currently inside it.
     RBAC: location.startsWith("/admin/rbac"),
@@ -170,10 +173,14 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
         "flex h-14 shrink-0 items-center border-b border-sidebar-border",
         collapsed ? "justify-center px-2" : "px-4"
       )}>
-        <Activity className="h-5 w-5 text-primary flex-shrink-0" />
+        {appearance.spec.showSidebarLogo && isSafeImageDataUrl(appearance.spec.logoDataUrl) ? (
+          <img src={appearance.spec.logoDataUrl!} alt={appearance.spec.brandName} className="h-7 w-7 object-contain flex-shrink-0 rounded" />
+        ) : (
+          <Activity className="h-5 w-5 text-primary flex-shrink-0" />
+        )}
         {!collapsed && (
-          <span className="text-base font-semibold text-sidebar-foreground ml-2 whitespace-nowrap">
-            MedCore HIMS
+          <span className="text-base font-semibold text-sidebar-foreground ml-2 whitespace-nowrap truncate" title={appearance.spec.brandName}>
+            {appearance.spec.brandName}
           </span>
         )}
       </div>

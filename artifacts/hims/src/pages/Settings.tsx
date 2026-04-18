@@ -29,6 +29,7 @@ import {
 import SettingsOrganization from "./SettingsOrganization";
 import { lazy, Suspense } from "react";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
+const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -91,6 +92,10 @@ export default function Settings() {
           <TabsTrigger value="display" className="text-xs" data-testid="tab-display">
             <Palette className="h-3.5 w-3.5 mr-1.5" />
             Display
+          </TabsTrigger>
+          <TabsTrigger value="appearance" className="text-xs" data-testid="tab-appearance">
+            <Palette className="h-3.5 w-3.5 mr-1.5" />
+            Appearance
           </TabsTrigger>
           <TabsTrigger value="patients" className="text-xs" data-testid="tab-patients">
             <Users className="h-3.5 w-3.5 mr-1.5" />
@@ -411,6 +416,12 @@ export default function Settings() {
               </Button>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="appearance">
+          <Suspense fallback={<div className="h-64 bg-muted animate-pulse rounded-lg" />}>
+            <SettingsAppearance />
+          </Suspense>
         </TabsContent>
 
         <TabsContent value="patients">
