@@ -6213,28 +6213,37 @@ router.get("/inventory/asset-amc/renewal-due", async (req, res) => {
 router.post("/inventory/asset-maintenance", async (req, res) => {
   try {
     const body = z.object({
-      assetId: z.number(),
+      assetId: z.number().nullable().optional(),
       maintenanceType: z.enum(["preventive", "breakdown", "calibration"]),
       reportedBy: z.string().optional(),
       description: z.string().optional(),
       assignedToVendorId: z.number().nullable().optional(),
       assignedToName: z.string().optional(),
+      location: z.string().optional(),
+      reporterContact: z.string().optional(),
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
-    const assetCheck = await db.execute(sql`SELECT status FROM assets WHERE id = ${d.assetId}`);
-    if (!assetCheck.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
-    const assetStatus = (assetCheck.rows[0] as any).status;
-    if (assetStatus === "condemned" || assetStatus === "disposed") {
-      res.status(400).json({ error: `Cannot create ticket for ${assetStatus} asset` }); return;
-    }
-    if (d.maintenanceType === "breakdown") {
-      await db.execute(sql`UPDATE assets SET status = 'under_repair', updated_at = now() WHERE id = ${d.assetId}`);
+    if (d.assetId) {
+      const assetCheck = await db.execute(sql`SELECT status FROM assets WHERE id = ${d.assetId}`);
+      if (!assetCheck.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+      const assetStatus = (assetCheck.rows[0] as any).status;
+      if (assetStatus === "condemned" || assetStatus === "disposed") {
+        res.status(400).json({ error: `Cannot create ticket for ${assetStatus} asset` }); return;
+      }
+      if (d.maintenanceType === "breakdown") {
+        await db.execute(sql`UPDATE assets SET status = 'under_repair', updated_at = now() WHERE id = ${d.assetId}`);
+      }
+    } else {
+      if (!d.description && !d.location) {
+        res.status(400).json({ error: "For general (non-asset) requests, please provide a location and description" }); return;
+      }
     }
     const result = await db.execute(sql`
-      INSERT INTO asset_maintenance (asset_id, maintenance_type, reported_by, description, assigned_to_vendor_id, assigned_to_name, status)
-      VALUES (${d.assetId}, ${d.maintenanceType}, ${d.reportedBy || null}, ${d.description || null},
-        ${d.assignedToVendorId || null}, ${d.assignedToName || null}, 'open')
+      INSERT INTO asset_maintenance (asset_id, maintenance_type, reported_by, description, assigned_to_vendor_id, assigned_to_name, status, location, reporter_contact)
+      VALUES (${d.assetId ?? null}, ${d.maintenanceType}, ${d.reportedBy || null}, ${d.description || null},
+        ${d.assignedToVendorId ?? null}, ${d.assignedToName || null}, 'open',
+        ${d.location || null}, ${d.reporterContact || null})
       RETURNING *
     `);
     res.json({ success: true, ticket: result.rows[0] });

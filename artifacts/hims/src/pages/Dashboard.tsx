@@ -1,12 +1,15 @@
 import { useGetDashboardStats, useGetOpdTrends, useGetRecentActivity, useGetDepartmentStats, useListPathCriticalAlerts } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Users, Stethoscope, Bed, FlaskConical, Calendar, Activity, Clock, AlertTriangle, Bell } from "lucide-react";
+import { Users, Stethoscope, Bed, FlaskConical, Calendar, Activity, Clock, AlertTriangle, Bell, Wrench } from "lucide-react";
 import { format } from "date-fns";
 import { useLocation } from "wouter";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
+import { useState } from "react";
+import { ReportProblemDialog } from "@/components/ReportProblemDialog";
 
 export default function Dashboard() {
+  const [reportOpen, setReportOpen] = useState(false);
   const { data: stats, isLoading: statsLoading } = useGetDashboardStats();
   const { data: opdTrends, isLoading: trendsLoading } = useGetOpdTrends();
   const { data: recentActivity, isLoading: activityLoading } = useGetRecentActivity({ limit: 10 });
@@ -30,12 +33,21 @@ export default function Dashboard() {
               <span className="text-xs font-semibold text-red-700">{unacknowledgedCount} Critical</span>
             </button>
           )}
+          <button
+            onClick={() => setReportOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-full hover:bg-amber-100 transition-colors"
+            title="Report a broken equipment or facility issue"
+          >
+            <Wrench className="h-3.5 w-3.5 text-amber-700" />
+            <span className="text-xs font-semibold text-amber-800">Report a Problem</span>
+          </button>
           <div className="text-sm text-muted-foreground flex items-center">
             <Calendar className="mr-2 h-4 w-4" />
             {format(new Date(), "EEEE, MMMM d, yyyy")}
           </div>
         </div>
       </div>
+      <ReportProblemDialog open={reportOpen} onOpenChange={setReportOpen} />
 
       {statsLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
