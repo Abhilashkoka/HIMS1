@@ -6263,7 +6263,7 @@ router.put("/inventory/asset-maintenance/:id", async (req, res) => {
         cost = COALESCE(${d.cost != null ? d.cost : null}, cost),
         downtime_hours = COALESCE(${d.downtime_hours != null ? d.downtime_hours : null}, downtime_hours),
         assigned_to_name = COALESCE(${d.assignedToName || null}, assigned_to_name),
-        assigned_to_vendor_id = COALESCE(${d.assignedToVendorId}, assigned_to_vendor_id),
+        assigned_to_vendor_id = COALESCE(${d.assignedToVendorId ?? null}, assigned_to_vendor_id),
         resolved_at = ${resolvedAt}
       WHERE id = ${id}
     `);
