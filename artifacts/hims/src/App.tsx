@@ -108,8 +108,11 @@ function ProtectedRoutes() {
             <Route path="/duty-roster" component={DutyRoster} />
             <Route path="/budget-control" component={BudgetControl} />
             <Route path="/hr" component={HumanResources} />
-            <Route path="/admin/rbac/:tab*" component={RbacModule} />
             <Route path="/admin/rbac" component={RbacModule} />
+            <Route path="/admin/rbac/roles" component={RbacModule} />
+            <Route path="/admin/rbac/permissions" component={RbacModule} />
+            <Route path="/admin/rbac/users" component={RbacModule} />
+            <Route path="/admin/rbac/audit" component={RbacModule} />
             <Route path="/admin" component={Administration} />
             <Route path="/referral-management" component={ReferralManagement} />
             <Route path="/dashboard-management" component={DashboardManagement} />
