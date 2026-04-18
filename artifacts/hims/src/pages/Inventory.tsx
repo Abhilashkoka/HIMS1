@@ -6869,7 +6869,7 @@ function ProcurementTab() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setView("contracts")}>Cancel</Button>
-            <Button onClick={createContract}>Create Contract</Button>
+            <Button onClick={createContract} disabled={!rcForm.vendorId || !rcForm.validFrom || !rcForm.validTo || rcItems.length === 0}>Create Contract</Button>
           </div>
         </div>
       </div>
