@@ -836,7 +836,7 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
         counter++;
         const [indent] = await tx.insert(invIndentsTable).values({
           indentNumber,
-          branchId: branch.branchId || null,
+          branchId: branch.branchId || 1,
           requestedBy: body.data.requestedBy,
           requestDate: new Date().toISOString().split("T")[0],
           priority: body.data.priority || "normal",
@@ -1680,7 +1680,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
-          itemId: it.itemId, branchId: grn.branchId || null,
+          itemId: it.itemId, branchId: grn.branchId || 1,
           batchNo: it.batchNo || null,
           expiryDate: it.expiryDate || null, currentQty: it.quantityAccepted,
           unitCost: it.unitRate,
@@ -1693,7 +1693,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
       const closingQty = openingQty + it.quantityAccepted;
 
       await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, branchId: grn.branchId || null,
+        itemId: it.itemId, branchId: grn.branchId || 1,
         batchNo: it.batchNo || null,
         expiryDate: it.expiryDate || null, transactionType: "GRN",
         transactionRefId: grn.id, transactionDate: grn.receiveDate,
@@ -2057,7 +2057,7 @@ router.post("/inventory/issue", async (req, res) => {
 
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
         ledgerEntries.push({
-          itemId: it.itemId, branchId: issueBranchId || null,
+          itemId: it.itemId, branchId: issueBranchId || 1,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: body.data.issueDate,
           openingQty: batch.current_qty, quantityIn: 0, quantityOut: it.qty,
@@ -2100,7 +2100,7 @@ router.post("/inventory/issue", async (req, res) => {
         const openingQty = (afterBal[0]?.total ?? 0) + deduct;
 
         ledgerEntries.push({
-          itemId: it.itemId, branchId: issueBranchId || null,
+          itemId: it.itemId, branchId: issueBranchId || 1,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: body.data.issueDate,
           openingQty, quantityIn: 0, quantityOut: deduct,
@@ -2116,7 +2116,7 @@ router.post("/inventory/issue", async (req, res) => {
 
     const [issue] = await db.insert(invIssueNotesTable).values({
       issueNumber,
-      branchId: issueBranchId || null,
+      branchId: issueBranchId || 1,
       patientId: body.data.patientId || null,
       saleId: body.data.saleId ? (typeof body.data.saleId === "string" ? (parseInt(body.data.saleId) || null) : body.data.saleId) : null,
       manualOverride: manualOverride || false,
@@ -2343,7 +2343,7 @@ router.post("/inventory/stock/adjust", async (req, res) => {
     const [row] = await db.insert(invStockAdjustmentsTable).values({
       adjustmentNumber,
       itemId: d.itemId,
-      branchId: d.branchId || null,
+      branchId: d.branchId || 1,
       batchNo: d.batchNo || null,
       adjustmentType: d.adjustmentType,
       adjustmentQty: d.adjustmentQty,
@@ -2388,7 +2388,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
         .where(eq(invStockBalanceTable.id, existing.id));
     } else if (effectiveQty > 0) {
       await db.insert(invStockBalanceTable).values({
-        itemId: adj.itemId, branchId: adj.branchId || null,
+        itemId: adj.itemId, branchId: adj.branchId || 1,
         batchNo: adj.batchNo || null, currentQty: effectiveQty,
       });
     }
@@ -2398,7 +2398,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
 
     const reasonLabel = adj.reasonCode.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
     await db.insert(invStockLedgerTable).values({
-      itemId: adj.itemId, branchId: adj.branchId || null,
+      itemId: adj.itemId, branchId: adj.branchId || 1,
       batchNo: adj.batchNo || null,
       transactionType: "adjustment", transactionRefId: adj.id,
       transactionDate: adj.adjustmentDate,
@@ -2589,7 +2589,7 @@ router.patch("/inventory/transfers/:id/dispatch", async (req, res) => {
             transfer.fromBranchId ? eq(invStockBalanceTable.branchId, transfer.fromBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
 
         await db.insert(invStockLedgerTable).values({
-          itemId: it.itemId, branchId: transfer.fromBranchId || null,
+          itemId: it.itemId, branchId: transfer.fromBranchId || 1,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "transfer", transactionRefId: transfer.id,
           transactionDate: transfer.transferDate,
@@ -2639,7 +2639,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
-          itemId: it.itemId, branchId: transfer.toBranchId || null,
+          itemId: it.itemId, branchId: transfer.toBranchId || 1,
           batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
           currentQty: it.qty, unitCost: "0",
         });
@@ -2650,7 +2650,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
           transfer.toBranchId ? eq(invStockBalanceTable.branchId, transfer.toBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
 
       await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, branchId: transfer.toBranchId || null,
+        itemId: it.itemId, branchId: transfer.toBranchId || 1,
         batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
         transactionType: "transfer", transactionRefId: transfer.id,
         transactionDate: transfer.transferDate,
@@ -3064,7 +3064,7 @@ router.post("/inventory/returns", async (req, res) => {
 
     const [ret] = await db.insert(invDepartmentReturnsTable).values({
       returnNumber,
-      branchId: returnData.branchId || null,
+      branchId: returnData.branchId || 1,
       departmentId: returnData.departmentId,
       issueNoteId: body.data.issueNoteId || null,
       returnDate: returnData.returnDate,
@@ -3110,7 +3110,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
           } else {
             await tx.insert(invStockBalanceTable).values({
               itemId: it.itemId,
-              branchId: branchId || null,
+              branchId: branchId || 1,
               batchNo: it.batchNo || null,
               expiryDate: it.expiryDate || null,
               currentQty: it.returnQty,
@@ -3129,7 +3129,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
 
           await tx.insert(invStockLedgerTable).values({
             itemId: it.itemId,
-            branchId: branchId || null,
+            branchId: branchId || 1,
             batchNo: it.batchNo || null,
             expiryDate: it.expiryDate || null,
             transactionType: "return",
@@ -4160,7 +4160,7 @@ router.post("/inventory/integration/issue-to-patient", async (req, res) => {
 
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
         ledgerEntries.push({
-          itemId: it.itemId, branchId: branchId || null,
+          itemId: it.itemId, branchId: branchId || 1,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: issueDate,
           openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,
@@ -4182,7 +4182,7 @@ router.post("/inventory/integration/issue-to-patient", async (req, res) => {
     }
 
     const [issue] = await db.insert(invIssueNotesTable).values({
-      issueNumber, branchId: branchId || null, patientId,
+      issueNumber, branchId: branchId || 1, patientId,
       issueType: "patient", issuedBy, issueDate, remarks: remarks || null,
       manualOverride: false, items: issuedItems,
     }).returning();
@@ -4440,7 +4440,7 @@ router.post("/inventory/integration/pos-deduct", async (req, res) => {
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, itemInfo.id));
 
         ledgerEntries.push({
-          itemId: itemInfo.id, branchId: branchId || null,
+          itemId: itemInfo.id, branchId: branchId || 1,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "sale", transactionDate: new Date().toISOString().split("T")[0],
           openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,
