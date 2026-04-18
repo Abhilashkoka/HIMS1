@@ -6867,9 +6867,17 @@ function ProcurementTab() {
               </div>
             )}
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end items-center gap-3 pt-2">
+            {(() => {
+              const miss: string[] = [];
+              if (!rcForm.vendorId) miss.push("Vendor");
+              if (!rcForm.validFrom) miss.push("Valid From");
+              if (!rcForm.validTo) miss.push("Valid To");
+              if (rcItems.length === 0) miss.push("Items");
+              return miss.length > 0 ? <span className="text-xs text-amber-600">Missing: {miss.join(", ")}</span> : null;
+            })()}
             <Button variant="outline" onClick={() => setView("contracts")}>Cancel</Button>
-            <Button onClick={createContract} disabled={!rcForm.vendorId || !rcForm.validFrom || !rcForm.validTo || rcItems.length === 0}>Create Contract</Button>
+            <Button onClick={createContract}>Create Contract</Button>
           </div>
         </div>
       </div>
