@@ -1019,6 +1019,7 @@ function BookingForm({
   userId: number | null;
   roomsLoading: boolean;
 }) {
+  const { toast } = useToast();
   const branchPrefKey = userId != null ? `hims:ot-booking:lastBranch:${userId}` : null;
   const branchKey = (room: OtRoom) => (room.branchId == null ? "none" : String(room.branchId));
   const branchLabel = (room: OtRoom) => {
@@ -1152,7 +1153,29 @@ function BookingForm({
 
       <div className="grid grid-cols-3 gap-4">
         <div className="space-y-2">
-          <Label>Branch</Label>
+          <div className="flex items-center justify-between min-h-[20px]">
+            <Label>Branch</Label>
+            {branchFilter !== "all" && (
+              <button
+                type="button"
+                data-testid="ot-booking-branch-reset"
+                onClick={() => {
+                  if (branchPrefKey) {
+                    try { localStorage.removeItem(branchPrefKey); } catch {}
+                  }
+                  setBranchFilter("all");
+                  setDidDefault(true);
+                  toast({
+                    title: "Branch preference cleared",
+                    description: "The booking form will no longer remember a default branch.",
+                  });
+                }}
+                className="text-xs text-muted-foreground hover:text-foreground underline-offset-2 hover:underline"
+              >
+                Reset to default
+              </button>
+            )}
+          </div>
           <Select value={branchFilter} onValueChange={setBranchFilter}>
             <SelectTrigger data-testid="ot-booking-branch-filter"><SelectValue placeholder="All branches" /></SelectTrigger>
             <SelectContent>
