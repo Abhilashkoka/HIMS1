@@ -61,6 +61,28 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
+// Lightweight module list for any authenticated user. Used by the appearance
+// settings to populate the per-module tab-style picker so newly-added modules
+// show up automatically without redeploys.
+router.get("/rbac/modules", requireAuth, async (_req, res) => {
+  try {
+    const rows = await db
+      .select({
+        moduleKey: rbacModulesTable.moduleKey,
+        moduleName: rbacModulesTable.moduleName,
+        icon: rbacModulesTable.icon,
+        displayOrder: rbacModulesTable.displayOrder,
+        isActive: rbacModulesTable.isActive,
+      })
+      .from(rbacModulesTable)
+      .where(eq(rbacModulesTable.isActive, true))
+      .orderBy(asc(rbacModulesTable.displayOrder));
+    res.json({ modules: rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ── ADMIN: structure ────────────────────────────
 router.get("/admin/rbac/structure", requireAuth, requireAdmin, async (_req, res) => {
   try {

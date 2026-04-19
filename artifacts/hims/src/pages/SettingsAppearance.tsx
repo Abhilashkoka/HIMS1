@@ -10,8 +10,11 @@ import { THEME_PRESETS, ThemeSpec, Mode, Density, SidebarVariant, Scope, isSafeI
 import { Sun, Moon, Monitor, Lock, Unlock, Upload, RotateCcw, Palette, Building2, User, Globe, Image as ImageIcon, LayoutPanelTop, ShieldAlert } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
-import { TAB_STYLES, TabStyleId, MODULE_CATALOG } from "@/lib/tab-styles";
+import { TAB_STYLES, TabStyleId, MODULE_CATALOG, type ModuleCatalogEntry } from "@/lib/tab-styles";
 import { ModuleTabsView } from "@/components/ModuleTabs";
+import { authFetch } from "@/lib/authFetch";
+
+const API_BASE = (import.meta as any).env?.VITE_API_URL || "";
 
 const MODES: { id: Mode; label: string; icon: any }[] = [
   { id: "light", label: "Light", icon: Sun },
@@ -526,6 +529,42 @@ function ModuleTabStyleCard() {
   const moduleStyles = spec.moduleTabStyles || {};
   const [previewTab, setPreviewTab] = useState("dashboard");
 
+  // Fetch the live module list so newly-added modules show up automatically.
+  // Falls back to the static catalog if the endpoint is unreachable.
+  const [liveModules, setLiveModules] = useState<ModuleCatalogEntry[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const r = await authFetch(`${API_BASE}/api/rbac/modules`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!alive || !Array.isArray(data?.modules)) return;
+        const catalogById = new Map(MODULE_CATALOG.map((m) => [m.id, m]));
+        const merged: ModuleCatalogEntry[] = data.modules.map((m: any) => {
+          const fallback = catalogById.get(m.moduleKey);
+          return {
+            id: m.moduleKey,
+            label: fallback?.label || m.moduleName || m.moduleKey,
+            description: fallback?.description || m.moduleName || "",
+          };
+        });
+        // Append any catalog-only entries (e.g. legacy aliases) that the
+        // server doesn't return so existing per-module settings still render.
+        for (const c of MODULE_CATALOG) {
+          if (!merged.some((m) => m.id === c.id)) merged.push(c);
+        }
+        setLiveModules(merged);
+      } catch {
+        /* keep static fallback */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const modules = liveModules ?? MODULE_CATALOG;
+
   return (
     <Card>
       <CardHeader>
@@ -600,8 +639,8 @@ function ModuleTabStyleCard() {
                 {TAB_STYLES.find((s) => s.id === globalStyle)?.label || globalStyle}
               </span>.
             </p>
-            <div className="rounded-md border divide-y">
-              {MODULE_CATALOG.map((m) => {
+            <div className="rounded-md border divide-y max-h-[420px] overflow-y-auto">
+              {modules.map((m) => {
                 const current = moduleStyles[m.id];
                 return (
                   <div key={m.id} className="flex items-center justify-between gap-3 px-3 py-2">

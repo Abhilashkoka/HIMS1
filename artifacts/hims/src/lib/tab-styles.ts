@@ -58,16 +58,25 @@ export interface ModuleCatalogEntry {
   description: string;
 }
 
+// Static fallback. The settings UI also fetches the live list from
+// `/api/rbac/modules` and merges in any new modules added after release.
 export const MODULE_CATALOG: ModuleCatalogEntry[] = [
   { id: "opd", label: "OPD", description: "Outpatient department, registration & visits" },
   { id: "ipd", label: "IPD", description: "Inpatient department & ward management" },
-  { id: "pathology", label: "Pathology", description: "Lab orders, samples, results" },
-  { id: "radiology", label: "Radiology", description: "Imaging orders & reports" },
   { id: "pharmacy", label: "Pharmacy", description: "Dispensing, formulary, inventory" },
-  { id: "billing", label: "Billing", description: "Invoices, payments, claims" },
   { id: "inventory", label: "Inventory", description: "Stock, indents, vendors" },
-  { id: "hr", label: "HR", description: "Staff, attendance, payroll" },
+  { id: "lab", label: "Laboratory", description: "Lab orders, samples, results" },
+  { id: "radiology", label: "Radiology", description: "Imaging orders & reports" },
   { id: "finance", label: "Finance", description: "Ledger, AR/AP, GST & reports" },
+  { id: "hr", label: "HR & Staff", description: "Staff, attendance, payroll" },
+  { id: "billing", label: "Billing", description: "Invoices, payments, claims" },
+  { id: "referral", label: "Referral", description: "Inter-facility referrals" },
+  { id: "procedures", label: "Procedures", description: "Procedure & OT management" },
+  { id: "ambulance", label: "Ambulance", description: "Fleet & dispatch" },
+  { id: "dashboard", label: "Dashboard", description: "Executive overview" },
+  { id: "admin", label: "Administration", description: "System & user administration" },
+  // Legacy alias kept for back-compat with existing per-module style entries.
+  { id: "pathology", label: "Pathology", description: "Lab orders (legacy alias for lab)" },
 ];
 
 export const DEFAULT_GLOBAL_TAB_STYLE: TabStyleId = "underline";
