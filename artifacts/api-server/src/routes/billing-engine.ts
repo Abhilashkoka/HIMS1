@@ -292,7 +292,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
                 patient_id, visit_id, final_bill_id, referral_date, gross_bill_amount, net_bill_amount,
                 status, incentive_status, created_by)
                VALUES ($1, 1, $2, 'incoming', $3, $4, $5, $6, CURRENT_DATE, $7, $8, 'completed', 'pending', $9)`,
-              [refNum, req.user?.branchId || 1, referralPartnerId, patientId, visitId || null,
+              [refNum, billBranchId ?? req.user?.branchId ?? 1, referralPartnerId, patientId, visitId || null,
                createdBill.id, createdBill.net_amount, createdBill.net_amount, req.user?.userId || null]
             );
           }
