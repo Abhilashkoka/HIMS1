@@ -1,6 +1,6 @@
 import { authFetch } from "@/lib/authFetch";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearch } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { format } from "date-fns";
 import {
   useListOtRooms,
@@ -179,6 +179,23 @@ const initialOperationForm = {
 
 export default function OperationTheater() {
   const search = useSearch();
+  const [location, navigate] = useLocation();
+  const clearHighlightForRoom = (roomId: number) => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("highlight");
+    if (!raw) return;
+    const remaining = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && s !== String(roomId));
+    if (remaining.length > 0) {
+      params.set("highlight", remaining.join(","));
+    } else {
+      params.delete("highlight");
+    }
+    const qs = params.toString();
+    navigate(qs ? `${location}?${qs}` : location, { replace: true });
+  };
   const highlightedRoomIds = useMemo(() => {
     const params = new URLSearchParams(search);
     const raw = params.get("highlight");
@@ -275,6 +292,7 @@ export default function OperationTheater() {
             delete next[roomId];
             return next;
           });
+          clearHighlightForRoom(roomId);
           toast({ title: "Branch assigned", description: "OT room is now scoped to the selected branch." });
         },
         onError: (error: any) => {
@@ -317,8 +335,12 @@ export default function OperationTheater() {
       notes: roomForm.notes.trim() || null,
       branchId: roomForm.branchId ? Number(roomForm.branchId) : null,
     };
+    const editingRoomId = editingRoom?.id;
     const onDone = () => {
       queryClient.invalidateQueries({ queryKey: getListOtRoomsQueryKey() });
+      if (editingRoomId != null && data.branchId != null) {
+        clearHighlightForRoom(editingRoomId);
+      }
       setShowRoomDialog(false);
       setEditingRoom(null);
       toast({ title: editingRoom ? "OT room updated" : "OT room created" });
