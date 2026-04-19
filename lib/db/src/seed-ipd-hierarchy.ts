@@ -1,5 +1,6 @@
 import { db } from "./index";
 import { wardsTable, bedsTable } from "./schema/ipd";
+import { authBranchesTable } from "./schema/auth";
 import { sql } from "drizzle-orm";
 import { eq } from "drizzle-orm";
 
@@ -39,8 +40,12 @@ async function seedIpdHierarchy() {
   const newWards = wardSeedData.filter(w => !existingNames.has(w.name));
 
   if (newWards.length > 0) {
-    console.log(`Inserting ${newWards.length} new wards...`);
-    const inserted = await db.insert(wardsTable).values(newWards).returning();
+    const [defaultBranch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.isActive, true)).limit(1);
+    if (!defaultBranch) {
+      throw new Error("Cannot seed wards: no active branches found in auth_branches. Seed branches first.");
+    }
+    console.log(`Inserting ${newWards.length} new wards into branch ${defaultBranch.code}...`);
+    const inserted = await db.insert(wardsTable).values(newWards.map(w => ({ ...w, branchId: defaultBranch.id }))).returning();
 
     for (const ward of inserted) {
       const seedInfo = wardSeedData.find(w => w.name === ward.name);

@@ -1,8 +1,9 @@
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
+import { branchScopeWhere } from "../lib/branch-scope";
 import { checkBillingClearanceForDischarge } from "./ipd-advance-deposits";
 
 async function checkTpaClearanceForDischarge(admissionId: number): Promise<{ cleared: boolean; message: string }> {
@@ -71,9 +72,12 @@ router.get("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"view"), 
     return;
   }
 
-  let conditions = [];
+  const conditions = [];
   if (params.data.status) conditions.push(eq(ipdAdmissionsTable.status, params.data.status));
-  // NOTE: IPD branch scoping deferred — wards/beds/admissions have no branch_id column yet.
+  // Branch scoping: filter admissions to wards in the user's allowed branches.
+  // Org/super admins (allowedBranchIds === null) see all branches.
+  const branchClause = branchScopeWhere(wardsTable.branchId, req.allowedBranchIds ?? null);
+  if (branchClause) conditions.push(branchClause);
 
   const baseQuery = db
     .select({
@@ -104,7 +108,7 @@ router.get("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"view"), 
     .orderBy(desc(ipdAdmissionsTable.admissionDate));
 
   const admissions = conditions.length > 0
-    ? await baseQuery.where(conditions[0])
+    ? await baseQuery.where(and(...conditions))
     : await baseQuery;
 
   res.json(ListIpdAdmissionsResponse.parse(admissions));
@@ -115,6 +119,29 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
     return;
+  }
+
+  // Branch scope check: if a bed is supplied, the user must be allowed to admit at that bed's branch.
+  if (parsed.data.bedId != null) {
+    const [target] = await db
+      .select({ branchId: wardsTable.branchId })
+      .from(bedsTable)
+      .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+      .where(eq(bedsTable.id, parsed.data.bedId));
+    if (!target) {
+      res.status(404).json({ error: "Bed not found" });
+      return;
+    }
+    if (!assertBranchAllowed(req, res, target.branchId)) return;
+  } else {
+    // Branch-scoped users (non-admins) cannot create bed-less admissions:
+    // without a bed there is no branch attribution and they would lose
+    // visibility on subsequent reads/updates.
+    const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin";
+    if (!isAdmin) {
+      res.status(400).json({ error: "bedId is required when creating an admission as a branch-scoped user" });
+      return;
+    }
   }
 
   const seqResult = await db.execute(sql`SELECT nextval('case_number_seq') as seq`);
@@ -167,6 +194,7 @@ router.get("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"view
       bedId: ipdAdmissionsTable.bedId,
       bedNumber: bedsTable.bedNumber,
       wardName: wardsTable.name,
+      branchId: wardsTable.branchId,
       admissionDate: ipdAdmissionsTable.admissionDate,
       dischargeDate: ipdAdmissionsTable.dischargeDate,
       diagnosis: ipdAdmissionsTable.diagnosis,
@@ -188,7 +216,12 @@ router.get("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"view
     return;
   }
 
-  res.json(GetIpdAdmissionResponse.parse(admission));
+  // Branch scope: hide admissions outside the caller's allowed branches.
+  // Treat unknown branch (no bed/ward) as not-visible for scoped users.
+  if (!assertBranchAllowed(req, res, admission.branchId)) return;
+
+  const { branchId: _branchId, ...rest } = admission;
+  res.json(GetIpdAdmissionResponse.parse(rest));
 });
 
 router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
@@ -202,6 +235,41 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
     return;
+  }
+
+  // Branch scope: load admission with its branch (via bed -> ward) and gate.
+  const [existingAdm] = await db
+    .select({ id: ipdAdmissionsTable.id, bedId: ipdAdmissionsTable.bedId, branchId: wardsTable.branchId })
+    .from(ipdAdmissionsTable)
+    .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
+    .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .where(eq(ipdAdmissionsTable.id, params.data.id));
+  if (!existingAdm) {
+    res.status(404).json({ error: "Admission not found" });
+    return;
+  }
+  if (!assertBranchAllowed(req, res, existingAdm.branchId)) return;
+
+  // If the update reassigns the bed, the new bed's branch must also be in scope.
+  if (parsed.data.bedId !== undefined && parsed.data.bedId !== existingAdm.bedId) {
+    if (parsed.data.bedId == null) {
+      const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin";
+      if (!isAdmin) {
+        res.status(400).json({ error: "Cannot clear bedId on a branch-scoped admission" });
+        return;
+      }
+    } else {
+      const [newBed] = await db
+        .select({ branchId: wardsTable.branchId })
+        .from(bedsTable)
+        .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+        .where(eq(bedsTable.id, parsed.data.bedId));
+      if (!newBed) {
+        res.status(404).json({ error: "Target bed not found" });
+        return;
+      }
+      if (!assertBranchAllowed(req, res, newBed.branchId)) return;
+    }
   }
 
   const updates: Record<string, unknown> = { ...parsed.data };
@@ -244,9 +312,12 @@ router.get("/ipd/beds", requireAuth, requireRbac("ipd",null,null,"view"), async 
     return;
   }
 
-  let conditions = [];
+  const conditions = [];
   if (params.data.wardId) conditions.push(eq(bedsTable.wardId, params.data.wardId));
   if (params.data.status) conditions.push(eq(bedsTable.status, params.data.status));
+  // Branch scoping: a bed inherits its branch from its ward.
+  const bedBranchClause = branchScopeWhere(wardsTable.branchId, req.allowedBranchIds ?? null);
+  if (bedBranchClause) conditions.push(bedBranchClause);
 
   const baseQuery = db
     .select({
@@ -263,7 +334,7 @@ router.get("/ipd/beds", requireAuth, requireRbac("ipd",null,null,"view"), async 
       admissionId: ipdAdmissionsTable.id,
     })
     .from(bedsTable)
-    .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
     .leftJoin(patientsTable, eq(bedsTable.patientId, patientsTable.id))
     .leftJoin(
       ipdAdmissionsTable,
@@ -285,6 +356,17 @@ router.post("/ipd/beds", requireAuth, requireRbac("ipd",null,null,"create"), asy
     return;
   }
 
+  // Branch scope check: a bed inherits its branch from the ward it belongs to.
+  const [ward] = await db
+    .select({ branchId: wardsTable.branchId })
+    .from(wardsTable)
+    .where(eq(wardsTable.id, parsed.data.wardId));
+  if (!ward) {
+    res.status(404).json({ error: "Ward not found" });
+    return;
+  }
+  if (!assertBranchAllowed(req, res, ward.branchId)) return;
+
   const [bed] = await db.insert(bedsTable).values(parsed.data).returning();
   res.status(201).json(bed);
 });
@@ -301,6 +383,18 @@ router.patch("/ipd/beds/:id", requireAuth, requireRbac("ipd",null,null,"edit"), 
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  // Branch scope: resolve the bed's ward branch and gate.
+  const [existingBed] = await db
+    .select({ id: bedsTable.id, branchId: wardsTable.branchId })
+    .from(bedsTable)
+    .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
+    .where(eq(bedsTable.id, params.data.id));
+  if (!existingBed) {
+    res.status(404).json({ error: "Bed not found" });
+    return;
+  }
+  if (!assertBranchAllowed(req, res, existingBed.branchId)) return;
 
   const [bed] = await db.update(bedsTable).set(parsed.data).where(eq(bedsTable.id, params.data.id)).returning();
   if (!bed) {

@@ -7,6 +7,7 @@ import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";
 import { autoRegisterRbac, watchManifests } from "./rbac/auto-register";
 import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
+import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -22,6 +23,7 @@ bootstrapRbac()
   .catch(e => console.error("[RBAC] Bootstrap failed:", e));
 seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
+backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 
 const rawPort = process.env["PORT"];
 

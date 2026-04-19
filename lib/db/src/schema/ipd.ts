@@ -5,6 +5,7 @@ import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
 import { departmentsTable } from "./departments";
 import { casesTable } from "./cases";
+import { authBranchesTable } from "./auth";
 
 export const wardsTable = pgTable("wards", {
   id: serial("id").primaryKey(),
@@ -12,6 +13,7 @@ export const wardsTable = pgTable("wards", {
   block: varchar("block", { length: 50 }),
   floor: integer("floor"),
   departmentId: integer("department_id").references(() => departmentsTable.id),
+  branchId: integer("branch_id").notNull().references(() => authBranchesTable.id),
   totalBeds: integer("total_beds").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
