@@ -1,6 +1,8 @@
 import { ReactNode, useState, useEffect } from "react";
 import { Sidebar } from "./Sidebar";
 import { Menu } from "lucide-react";
+import { NotificationBell } from "@/components/NotificationBell";
+import { useAuth } from "@/contexts/AuthContext";
 
 interface LayoutProps {
   children: ReactNode;
@@ -9,6 +11,8 @@ interface LayoutProps {
 const STORAGE_KEY = "hims-sidebar-collapsed";
 
 export function Layout({ children }: LayoutProps) {
+  const { hasRole, isAuthenticated } = useAuth();
+  const showAdminBell = isAuthenticated && hasRole("org_admin", "super_admin");
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(STORAGE_KEY) === "true"; } catch { return false; }
   });
@@ -48,14 +52,25 @@ export function Layout({ children }: LayoutProps) {
         onMobileClose={() => setMobileOpen(false)}
       />
       <main className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
-        <div className="lg:hidden flex items-center h-12 px-3 border-b border-border bg-background flex-shrink-0">
+        <div
+          className={
+            showAdminBell
+              ? "flex items-center h-12 lg:h-10 px-3 lg:px-4 border-b border-border bg-background flex-shrink-0"
+              : "lg:hidden flex items-center h-12 px-3 border-b border-border bg-background flex-shrink-0"
+          }
+        >
           <button
             onClick={() => setMobileOpen(true)}
-            className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+            className="lg:hidden p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-sm font-semibold text-foreground ml-2">MedCore HIMS</span>
+          <span className="lg:hidden text-sm font-semibold text-foreground ml-2">MedCore HIMS</span>
+          {showAdminBell && (
+            <div className="ml-auto">
+              <NotificationBell />
+            </div>
+          )}
         </div>
         <div className="flex-1 overflow-y-auto">
           {children}
