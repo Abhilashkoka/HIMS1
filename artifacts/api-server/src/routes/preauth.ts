@@ -3,7 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
-import { assertEntityBranchAllowed } from "../lib/branch-scope";
+import { assertEntityBranchAllowed, resolveRequestBranchScope } from "../lib/branch-scope";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -166,6 +166,20 @@ router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view")
     if (status && status !== "all") conds.push(sql`pr.status = ${status}`);
     if (patient_id) conds.push(sql`pr.patient_id = ${Number(patient_id)}`);
     if (search) conds.push(sql`(pr.preauth_number ILIKE ${'%' + search + '%'} OR p.first_name ILIKE ${'%' + search + '%'} OR p.last_name ILIKE ${'%' + search + '%'})`);
+    // Branch isolation: scoped users see only their branch's preauth requests.
+    // Optional ?branch=<id> override only takes effect if it intersects scope.
+    const scope = resolveRequestBranchScope(req);
+    const rawBranch = req.query.branch;
+    if (rawBranch !== undefined && rawBranch !== "" && rawBranch !== "all") {
+      const explicit = Number(rawBranch);
+      if (!Number.isFinite(explicit) || (scope !== null && !scope.includes(explicit))) {
+        return res.json([]);
+      }
+      conds.push(sql`pr.branch_id = ${explicit}`);
+    } else if (scope !== null) {
+      if (scope.length === 0) return res.json([]);
+      conds.push(sql`pr.branch_id = ANY(ARRAY[${sql.join(scope.map(n => sql`${n}`), sql`, `)}]::int[])`);
+    }
     if (conds.length) { parts.push(sql`WHERE`); parts.push(sql.join(conds, sql` AND `)); }
     parts.push(sql`ORDER BY pr.created_at DESC`);
     const result = await db.execute(sql.join(parts, sql` `));

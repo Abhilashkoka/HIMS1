@@ -1,41 +1,70 @@
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail } from "../lib/audit-logger";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router = Router();
 
 router.use("/claims", requireAuth);
 
-router.get("/claims/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
+/**
+ * Build a branch-scope WHERE fragment for `claim_submissions` rows. Honours
+ * the caller's allowed branches plus an optional explicit `?branch=<id>`
+ * override (which only takes effect when it intersects the caller's scope —
+ * scoped users cannot peek into other branches by passing the parameter).
+ *
+ * Returns `TRUE` for org/super admin, `FALSE` for an empty/invalid scope,
+ * and an `alias.branch_id = ...` predicate otherwise.
+ */
+function claimsBranchClause(req: Request, alias: string): SQL {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) return sql`FALSE`;
+  const scope = resolveRequestBranchScope(req);
+  const rawBranch = req.query.branch;
+  if (rawBranch !== undefined && rawBranch !== "" && rawBranch !== "all") {
+    const explicit = Number(rawBranch);
+    if (!Number.isFinite(explicit)) return sql`FALSE`;
+    if (scope !== null && !scope.includes(explicit)) return sql`FALSE`;
+    return sql.raw(`${alias}.branch_id = ${explicit}`);
+  }
+  if (scope === null) return sql`TRUE`;
+  if (scope.length === 0) return sql`FALSE`;
+  const ids = scope.map(n => Number(n)).filter(n => Number.isFinite(n));
+  if (ids.length === 0) return sql`FALSE`;
+  return sql.raw(`${alias}.branch_id = ANY(ARRAY[${ids.join(",")}]::int[])`);
+}
+
+router.get("/claims/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    const branchClause = claimsBranchClause(req, "cs");
     const [total, byStatus, aging, recentQueries] = await Promise.all([
       db.execute(sql`
         SELECT count(*) as total,
-          count(*) FILTER (WHERE status NOT IN ('settled','rejected')) as active,
-          COALESCE(sum(claim_amount),0) as total_amount,
-          COALESCE(sum(claim_amount) FILTER (WHERE status NOT IN ('settled','rejected')),0) as outstanding_amount
-        FROM claim_submissions
+          count(*) FILTER (WHERE cs.status NOT IN ('settled','rejected')) as active,
+          COALESCE(sum(cs.claim_amount),0) as total_amount,
+          COALESCE(sum(cs.claim_amount) FILTER (WHERE cs.status NOT IN ('settled','rejected')),0) as outstanding_amount
+        FROM claim_submissions cs WHERE ${branchClause}
       `),
       db.execute(sql`
-        SELECT status, count(*) as count, COALESCE(sum(claim_amount),0) as amount
-        FROM claim_submissions GROUP BY status ORDER BY count DESC
+        SELECT cs.status, count(*) as count, COALESCE(sum(cs.claim_amount),0) as amount
+        FROM claim_submissions cs WHERE ${branchClause}
+        GROUP BY cs.status ORDER BY count DESC
       `),
       db.execute(sql`
         SELECT
-          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') as within_30,
-          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '60 days' AND created_at < NOW() - INTERVAL '30 days') as days_30_60,
-          count(*) FILTER (WHERE created_at >= NOW() - INTERVAL '90 days' AND created_at < NOW() - INTERVAL '60 days') as days_60_90,
-          count(*) FILTER (WHERE created_at < NOW() - INTERVAL '90 days') as over_90
-        FROM claim_submissions WHERE status NOT IN ('settled','rejected')
+          count(*) FILTER (WHERE cs.created_at >= NOW() - INTERVAL '30 days') as within_30,
+          count(*) FILTER (WHERE cs.created_at >= NOW() - INTERVAL '60 days' AND cs.created_at < NOW() - INTERVAL '30 days') as days_30_60,
+          count(*) FILTER (WHERE cs.created_at >= NOW() - INTERVAL '90 days' AND cs.created_at < NOW() - INTERVAL '60 days') as days_60_90,
+          count(*) FILTER (WHERE cs.created_at < NOW() - INTERVAL '90 days') as over_90
+        FROM claim_submissions cs WHERE cs.status NOT IN ('settled','rejected') AND ${branchClause}
       `),
       db.execute(sql`
         SELECT cq.*, cs.claim_number
         FROM claim_queries cq
         JOIN claim_submissions cs ON cq.claim_id = cs.id
-        WHERE cq.status IN ('open','overdue')
+        WHERE cq.status IN ('open','overdue') AND ${branchClause}
         ORDER BY cq.query_received_at DESC LIMIT 10
       `),
     ]);
@@ -48,14 +77,15 @@ router.get("/claims/dashboard", requireRbac("billing","billing_tpa",null,"view")
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/claims/queries-open", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
+router.get("/claims/queries-open", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    const branchClause = claimsBranchClause(req, "cs");
     const result = await db.execute(sql`
       SELECT cq.*, cs.claim_number, p.first_name || ' ' || p.last_name as patient_name
       FROM claim_queries cq
       JOIN claim_submissions cs ON cq.claim_id = cs.id
       LEFT JOIN patients p ON cs.patient_id = p.id
-      WHERE cq.status IN ('open', 'overdue')
+      WHERE cq.status IN ('open', 'overdue') AND ${branchClause}
       ORDER BY cq.query_received_at DESC
     `);
     res.json(result.rows);
@@ -65,7 +95,7 @@ router.get("/claims/queries-open", requireRbac("billing","billing_tpa",null,"vie
 router.get("/claims/list", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, tpa_id, search } = req.query;
-    let where = sql`WHERE 1=1`;
+    let where = sql`WHERE ${claimsBranchClause(req, "cs")}`;
     if (status && status !== "all") where = sql`${where} AND cs.status = ${String(status)}`;
     if (tpa_id) where = sql`${where} AND cs.tpa_id = ${Number(tpa_id)}`;
     if (search) where = sql`${where} AND (cs.claim_number ILIKE ${'%' + String(search) + '%'} OR p.first_name ILIKE ${'%' + String(search) + '%'} OR p.last_name ILIKE ${'%' + String(search) + '%'})`;

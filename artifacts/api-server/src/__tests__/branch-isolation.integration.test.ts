@@ -1640,3 +1640,153 @@ describe("branch isolation: TPA reports CSV export (/tpa-reports/export/csv)", (
     expect(r.text).not.toContain(`${TAG}-csA-settled`);
   });
 });
+
+// ─── Operational claim/preauth list endpoints (Task #63) ─────────────────
+// Task #58 covered the read-only `/api/tpa-reports/*` reporting surface, but
+// the user-facing operational list endpoints (`/claims/list`,
+// `/claims/dashboard`, `/claims/queries-open`, `/preauth/requests`) were
+// not part of that scope. These tests assert the same three-caller pattern:
+// branch A sees only A's rows, branch B only sees B, org_admin sees both,
+// and a scoped user passing `?branch=<otherBranch>` gets no other-branch
+// rows back.
+
+describe("branch isolation: claims list (/claims/list)", () => {
+  it("branch users only see their own claims; org_admin sees both", async () => {
+    const ra = await get(`/api/claims/list`, aToken).expect(200);
+    const rb = await get(`/api/claims/list`, bToken).expect(200);
+    const rorg = await get(`/api/claims/list`, orgToken).expect(200);
+    const tagged = (rows: any[]) =>
+      rows.map((r: any) => String(r.claim_number)).filter((n: string) => n.startsWith(TAG));
+    expect(tagged(ra.body)).toEqual(
+      expect.arrayContaining([`${TAG}-csA-settled`, `${TAG}-csA-rejected`]),
+    );
+    expect(tagged(ra.body)).not.toContain(`${TAG}-csB-settled`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-csB-rejected`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-csB-tpaB`);
+    expect(tagged(rb.body)).toEqual(
+      expect.arrayContaining([`${TAG}-csB-settled`, `${TAG}-csB-rejected`, `${TAG}-csB-tpaB`]),
+    );
+    expect(tagged(rb.body)).not.toContain(`${TAG}-csA-settled`);
+    expect(tagged(rb.body)).not.toContain(`${TAG}-csA-rejected`);
+    expect(tagged(rorg.body)).toEqual(
+      expect.arrayContaining([
+        `${TAG}-csA-settled`, `${TAG}-csA-rejected`,
+        `${TAG}-csB-settled`, `${TAG}-csB-rejected`, `${TAG}-csB-tpaB`,
+      ]),
+    );
+  });
+
+  it("?branch=B from branch A returns no branch-B rows", async () => {
+    const r = await get(`/api/claims/list?branch=${branchBId}`, aToken).expect(200);
+    const tagged = r.body
+      .map((x: any) => String(x.claim_number))
+      .filter((n: string) => n.startsWith(TAG));
+    expect(tagged).not.toContain(`${TAG}-csB-settled`);
+    expect(tagged).not.toContain(`${TAG}-csB-rejected`);
+    expect(tagged).not.toContain(`${TAG}-csB-tpaB`);
+    expect(tagged).not.toContain(`${TAG}-csA-settled`);
+  });
+});
+
+describe("branch isolation: claims dashboard (/claims/dashboard)", () => {
+  it("open queries on dashboard are branch-scoped; org sees both", async () => {
+    const ra = await get(`/api/claims/dashboard`, aToken).expect(200);
+    const rb = await get(`/api/claims/dashboard`, bToken).expect(200);
+    const rorg = await get(`/api/claims/dashboard`, orgToken).expect(200);
+    const tagged = (b: any) =>
+      (b.openQueries ?? [])
+        .map((q: any) => String(q.claim_number))
+        .filter((n: string) => n.startsWith(TAG));
+    expect(tagged(ra.body)).toContain(`${TAG}-csA-rejected`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-csB-rejected`);
+    expect(tagged(rb.body)).toContain(`${TAG}-csB-rejected`);
+    expect(tagged(rb.body)).not.toContain(`${TAG}-csA-rejected`);
+    expect(tagged(rorg.body)).toEqual(
+      expect.arrayContaining([`${TAG}-csA-rejected`, `${TAG}-csB-rejected`]),
+    );
+  });
+
+  it("byStatus aggregates are branch-scoped; org totals >= sum of branches", async () => {
+    const ra = await get(`/api/claims/dashboard`, aToken).expect(200);
+    const rb = await get(`/api/claims/dashboard`, bToken).expect(200);
+    const rorg = await get(`/api/claims/dashboard`, orgToken).expect(200);
+    const total = (b: any) => Number(b?.summary?.total ?? 0);
+    expect(total(rorg.body)).toBeGreaterThanOrEqual(total(ra.body) + total(rb.body));
+    expect(total(ra.body)).toBeGreaterThanOrEqual(2);
+    expect(total(rb.body)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("?branch=B from branch A returns zero claim aggregates", async () => {
+    const r = await get(`/api/claims/dashboard?branch=${branchBId}`, aToken).expect(200);
+    expect(Number(r.body?.summary?.total ?? 0)).toBe(0);
+    const taggedQueries = (r.body.openQueries ?? [])
+      .map((q: any) => String(q.claim_number))
+      .filter((n: string) => n.startsWith(TAG));
+    expect(taggedQueries).toEqual([]);
+  });
+});
+
+describe("branch isolation: claims queries-open (/claims/queries-open)", () => {
+  it("scopes queries by their parent claim's branch; org sees both", async () => {
+    const ra = await get(`/api/claims/queries-open`, aToken).expect(200);
+    const rb = await get(`/api/claims/queries-open`, bToken).expect(200);
+    const rorg = await get(`/api/claims/queries-open`, orgToken).expect(200);
+    const tagged = (rows: any[]) =>
+      rows.map((r: any) => String(r.claim_number)).filter((n: string) => n.startsWith(TAG));
+    expect(tagged(ra.body)).toContain(`${TAG}-csA-rejected`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-csB-rejected`);
+    expect(tagged(rb.body)).toContain(`${TAG}-csB-rejected`);
+    expect(tagged(rb.body)).not.toContain(`${TAG}-csA-rejected`);
+    expect(tagged(rorg.body)).toEqual(
+      expect.arrayContaining([`${TAG}-csA-rejected`, `${TAG}-csB-rejected`]),
+    );
+  });
+
+  it("?branch=B from branch A returns no branch-B queries", async () => {
+    const r = await get(`/api/claims/queries-open?branch=${branchBId}`, aToken).expect(200);
+    const tagged = r.body
+      .map((x: any) => String(x.claim_number))
+      .filter((n: string) => n.startsWith(TAG));
+    expect(tagged).not.toContain(`${TAG}-csB-rejected`);
+    expect(tagged).not.toContain(`${TAG}-csA-rejected`);
+  });
+});
+
+describe("branch isolation: preauth requests (/preauth/requests)", () => {
+  it("scopes preauth_requests by branch; org sees both", async () => {
+    const ra = await get(`/api/preauth/requests`, aToken).expect(200);
+    const rb = await get(`/api/preauth/requests`, bToken).expect(200);
+    const rorg = await get(`/api/preauth/requests`, orgToken).expect(200);
+    const tagged = (rows: any[]) =>
+      rows.map((r: any) => String(r.preauth_number)).filter((n: string) => n.startsWith(TAG));
+    expect(tagged(ra.body)).toEqual(
+      expect.arrayContaining([`${TAG}-preA`, `${TAG}-paA-app`, `${TAG}-paA-den`]),
+    );
+    expect(tagged(ra.body)).not.toContain(`${TAG}-preB`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-paB-app`);
+    expect(tagged(ra.body)).not.toContain(`${TAG}-paB-den`);
+    expect(tagged(rb.body)).toEqual(
+      expect.arrayContaining([`${TAG}-preB`, `${TAG}-paB-app`, `${TAG}-paB-den`]),
+    );
+    expect(tagged(rb.body)).not.toContain(`${TAG}-preA`);
+    expect(tagged(rb.body)).not.toContain(`${TAG}-paA-app`);
+    expect(tagged(rorg.body)).toEqual(
+      expect.arrayContaining([
+        `${TAG}-preA`, `${TAG}-preB`,
+        `${TAG}-paA-app`, `${TAG}-paB-app`,
+        `${TAG}-paA-den`, `${TAG}-paB-den`,
+      ]),
+    );
+  });
+
+  it("?branch=B from branch A returns no branch-B requests", async () => {
+    const r = await get(`/api/preauth/requests?branch=${branchBId}`, aToken).expect(200);
+    const tagged = r.body
+      .map((x: any) => String(x.preauth_number))
+      .filter((n: string) => n.startsWith(TAG));
+    expect(tagged).not.toContain(`${TAG}-preB`);
+    expect(tagged).not.toContain(`${TAG}-paB-app`);
+    expect(tagged).not.toContain(`${TAG}-paB-den`);
+    expect(tagged).not.toContain(`${TAG}-preA`);
+  });
+});
