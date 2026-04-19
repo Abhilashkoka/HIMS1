@@ -1,8 +1,9 @@
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { Router } from "express";
-import { eq, and, desc, sql, gte, lte } from "drizzle-orm";
+import { eq, and, desc, sql, gte, lte, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 import {
   otRoomsTable,
   otBookingsTable,
@@ -124,6 +125,12 @@ router.get("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"view"), asy
   }
   if (params.data.otRoomId) {
     conditions.push(eq(otBookingsTable.otRoomId, params.data.otRoomId));
+  }
+  // Branch scope: filter bookings by their patient's registration branch.
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    conditions.push(inArray(patientsTable.registrationBranchId, branchScope));
   }
   if (params.data.date) {
     const dayStart = new Date(params.data.date);
@@ -262,6 +269,13 @@ router.get("/ot/bookings/:id", requireAuth, requireRbac("ipd",null,null,"view"),
     return;
   }
 
+  // Branch scope: gate visibility by the booked patient's registration branch.
+  const [pat] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(patientsTable)
+    .where(eq(patientsTable.id, booking.patientId));
+  if (pat?.branchId != null && !assertBranchAllowed(req, res, pat.branchId)) return;
+
   res.json(ListOtBookingsResponseItem.parse(booking));
 });
 
@@ -271,6 +285,14 @@ router.post("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"create"), 
     res.status(400).json({ error: body.error.message });
     return;
   }
+
+  // Branch scope: caller must be allowed to book for this patient's branch.
+  const [targetPatient] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(patientsTable)
+    .where(eq(patientsTable.id, body.data.patientId));
+  if (!targetPatient) { res.status(404).json({ error: "Patient not found" }); return; }
+  if (targetPatient.branchId != null && !assertBranchAllowed(req, res, targetPatient.branchId)) return;
 
   const [room] = await db
     .select()
@@ -383,6 +405,14 @@ router.patch("/ot/bookings/:id", requireAuth, requireRbac("ipd",null,null,"edit"
     res.status(404).json({ error: "OT booking not found" });
     return;
   }
+
+  // Branch scope: caller must be allowed to mutate a booking belonging to
+  // this patient's registration branch.
+  const [existingPatient] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(patientsTable)
+    .where(eq(patientsTable.id, existing.patientId));
+  if (existingPatient?.branchId != null && !assertBranchAllowed(req, res, existingPatient.branchId)) return;
 
   await db
     .update(otBookingsTable)

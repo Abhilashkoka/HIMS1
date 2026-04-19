@@ -106,6 +106,17 @@ let reconBId = 0;
 let corpAId = 0;
 let corpBId = 0;
 
+// Task #60: IPD admissions (bed/ward-scoped) + OT bookings test data
+let isoWardAId = 0;
+let isoWardBId = 0;
+let isoBedAId = 0;
+let isoBedBId = 0;
+let isoAdmAId = 0;
+let isoAdmBId = 0;
+let otRoomId = 0;
+let otBookingAId = 0;
+let otBookingBId = 0;
+
 function tokenFor(userId: number, username: string, role: string, branchId: number | null, sessionId: number) {
   return jwt.sign({ userId, username, role, branchId, sessionId }, JWT_SECRET, { expiresIn: "1h" });
 }
@@ -411,6 +422,58 @@ beforeAll(async () => {
   `);
   admB_dischNoClaimId = Number((aBnc.rows[0] as any).id);
 
+  // ── Task #60: bed/ward-scoped IPD admissions + OT bookings ────────────
+  // The /api/ipd/admissions route scopes by ward.branch_id (via bed→ward),
+  // so the bare ipd_admissions rows above (no bedId) are invisible to scoped
+  // users. Create wards + beds + admissions wired through them so the
+  // branch-isolation assertions exercise the route's actual filter.
+  const wA = await exec(sql`
+    INSERT INTO wards (name, branch_id, total_beds)
+    VALUES (${TAG + "-wardA"}, ${branchAId}, 1) RETURNING id
+  `);
+  isoWardAId = Number((wA.rows[0] as any).id);
+  const wB = await exec(sql`
+    INSERT INTO wards (name, branch_id, total_beds)
+    VALUES (${TAG + "-wardB"}, ${branchBId}, 1) RETURNING id
+  `);
+  isoWardBId = Number((wB.rows[0] as any).id);
+  const bA = await exec(sql`
+    INSERT INTO beds (bed_number, ward_id, status) VALUES (${"A-" + (Date.now() % 1000000)}, ${isoWardAId}, 'available') RETURNING id
+  `);
+  isoBedAId = Number((bA.rows[0] as any).id);
+  const bB = await exec(sql`
+    INSERT INTO beds (bed_number, ward_id, status) VALUES (${"B-" + (Date.now() % 1000000)}, ${isoWardBId}, 'available') RETURNING id
+  `);
+  isoBedBId = Number((bB.rows[0] as any).id);
+  const isoAdA = await exec(sql`
+    INSERT INTO ipd_admissions (patient_id, doctor_id, bed_id, status, diagnosis, branch_id)
+    VALUES (${patientAId}, ${doctorId}, ${isoBedAId}, 'admitted', ${TAG + "-isoDxA"}, ${branchAId}) RETURNING id
+  `);
+  isoAdmAId = Number((isoAdA.rows[0] as any).id);
+  const isoAdB = await exec(sql`
+    INSERT INTO ipd_admissions (patient_id, doctor_id, bed_id, status, diagnosis, branch_id)
+    VALUES (${patientBId}, ${doctorId}, ${isoBedBId}, 'admitted', ${TAG + "-isoDxB"}, ${branchBId}) RETURNING id
+  `);
+  isoAdmBId = Number((isoAdB.rows[0] as any).id);
+
+  // OT room is org-level (no branch column). Bookings are scoped via the
+  // booked patient's registration branch.
+  const otR = await exec(sql`
+    INSERT INTO ot_rooms (name, room_number, status)
+    VALUES (${TAG + "-otRoom"}, ${TAG + "-r1"}, 'available') RETURNING id
+  `);
+  otRoomId = Number((otR.rows[0] as any).id);
+  const otBA = await exec(sql`
+    INSERT INTO ot_bookings (ot_room_id, patient_id, doctor_id, operation_category, description, operation_date, status)
+    VALUES (${otRoomId}, ${patientAId}, ${doctorId}, ${TAG + "-catA"}, ${TAG + "-otBookA"}, NOW(), 'scheduled') RETURNING id
+  `);
+  otBookingAId = Number((otBA.rows[0] as any).id);
+  const otBB = await exec(sql`
+    INSERT INTO ot_bookings (ot_room_id, patient_id, doctor_id, operation_category, description, operation_date, status)
+    VALUES (${otRoomId}, ${patientBId}, ${doctorId}, ${TAG + "-catB"}, ${TAG + "-otBookB"}, NOW(), 'scheduled') RETURNING id
+  `);
+  otBookingBId = Number((otBB.rows[0] as any).id);
+
   // Insurance bills (one per branch): copay > 0 to populate copay-collection.
   const ibA = await exec(sql`
     INSERT INTO insurance_bills (admission_id, patient_id, bill_number, tpa_id, branch_id,
@@ -675,6 +738,12 @@ afterAll(async () => {
     sql`DELETE FROM preauth_requests WHERE id IN (${preauthAId}, ${preauthBId},
       ${preauthA_approvedId}, ${preauthB_approvedId},
       ${preauthA_deniedId}, ${preauthB_deniedId})`,
+    sql`DELETE FROM ot_bookings WHERE id IN (${otBookingAId}, ${otBookingBId})`,
+    sql`DELETE FROM ot_rooms WHERE id = ${otRoomId}`,
+    sql`DELETE FROM ipd_admissions WHERE id IN (${isoAdmAId}, ${isoAdmBId})`,
+    sql`UPDATE beds SET patient_id = NULL WHERE id IN (${isoBedAId}, ${isoBedBId})`,
+    sql`DELETE FROM beds WHERE id IN (${isoBedAId}, ${isoBedBId})`,
+    sql`DELETE FROM wards WHERE id IN (${isoWardAId}, ${isoWardBId})`,
     sql`DELETE FROM ipd_admissions WHERE id IN (${admA_admittedId}, ${admA_dischargedId},
       ${admA_dischNoClaimId}, ${admB_admittedId}, ${admB_dischargedId}, ${admB_dischNoClaimId})`,
     sql`DELETE FROM corporate_accounts WHERE id IN (${corpAId}, ${corpBId})`,
@@ -1787,5 +1856,131 @@ describe("branch isolation: preauth requests (/preauth/requests)", () => {
     expect(tagged).not.toContain(`${TAG}-paB-app`);
     expect(tagged).not.toContain(`${TAG}-paB-den`);
     expect(tagged).not.toContain(`${TAG}-preA`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// Task #60: branch isolation for IPD admissions and operation-theater (OT)
+// scheduling endpoints. IPD admissions are scoped via bed → ward.branch_id;
+// OT bookings are scoped via the booked patient's registration branch.
+// ─────────────────────────────────────────────────────────────────────────
+
+describe("branch isolation: IPD admissions (/api/ipd/admissions)", () => {
+  it("list filters by ward.branch_id; org_admin and super_admin see both", async () => {
+    const ra = await get(`/api/ipd/admissions`, aToken).expect(200);
+    const rb = await get(`/api/ipd/admissions`, bToken).expect(200);
+    const rorg = await get(`/api/ipd/admissions`, orgToken).expect(200);
+    const rsup = await get(`/api/ipd/admissions`, superToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(isoAdmAId);
+    expect(ids(ra.body)).not.toContain(isoAdmBId);
+    expect(ids(rb.body)).toContain(isoAdmBId);
+    expect(ids(rb.body)).not.toContain(isoAdmAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([isoAdmAId, isoAdmBId]));
+    expect(ids(rsup.body)).toEqual(expect.arrayContaining([isoAdmAId, isoAdmBId]));
+  });
+
+  it("branch A user cannot fetch a branch B admission by id (403)", async () => {
+    const cross = await get(`/api/ipd/admissions/${isoAdmBId}`, aToken);
+    expect(cross.status).toBe(403);
+    const own = await get(`/api/ipd/admissions/${isoAdmAId}`, aToken);
+    expect(own.status).toBe(200);
+  });
+
+  it("org_admin can fetch admissions in either branch by id", async () => {
+    const a = await get(`/api/ipd/admissions/${isoAdmAId}`, orgToken);
+    const b = await get(`/api/ipd/admissions/${isoAdmBId}`, orgToken);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+  });
+
+  it("branch A user PATCHing a branch B admission is rejected (403)", async () => {
+    const r = await patch(`/api/ipd/admissions/${isoAdmBId}`, aToken, { notes: TAG + "-cross-write" });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user creating an admission with a branch B bed is rejected (403)", async () => {
+    const r = await post(`/api/ipd/admissions`, aToken, {
+      patientId: patientAId,
+      doctorId,
+      bedId: isoBedBId,
+      diagnosis: TAG + "-spoof",
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCH on own admission succeeds", async () => {
+    const r = await patch(`/api/ipd/admissions/${isoAdmAId}`, aToken, { notes: TAG + "-own-write" });
+    expect(r.status).toBe(200);
+  });
+
+  it("super_admin can PATCH admissions in either branch", async () => {
+    const a = await patch(`/api/ipd/admissions/${isoAdmAId}`, superToken, { notes: TAG + "-super-A" });
+    const b = await patch(`/api/ipd/admissions/${isoAdmBId}`, superToken, { notes: TAG + "-super-B" });
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+  });
+});
+
+describe("branch isolation: operation theater bookings (/api/ot/bookings)", () => {
+  it("list filters by patient registration branch; org_admin and super_admin see both", async () => {
+    const ra = await get(`/api/ot/bookings`, aToken).expect(200);
+    const rb = await get(`/api/ot/bookings`, bToken).expect(200);
+    const rorg = await get(`/api/ot/bookings`, orgToken).expect(200);
+    const rsup = await get(`/api/ot/bookings`, superToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(otBookingAId);
+    expect(ids(ra.body)).not.toContain(otBookingBId);
+    expect(ids(rb.body)).toContain(otBookingBId);
+    expect(ids(rb.body)).not.toContain(otBookingAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([otBookingAId, otBookingBId]));
+    expect(ids(rsup.body)).toEqual(expect.arrayContaining([otBookingAId, otBookingBId]));
+  });
+
+  it("branch A user cannot fetch a branch B booking by id (403); own succeeds", async () => {
+    const cross = await get(`/api/ot/bookings/${otBookingBId}`, aToken);
+    expect(cross.status).toBe(403);
+    const own = await get(`/api/ot/bookings/${otBookingAId}`, aToken);
+    expect(own.status).toBe(200);
+  });
+
+  it("org_admin can fetch a booking in either branch", async () => {
+    const a = await get(`/api/ot/bookings/${otBookingAId}`, orgToken);
+    const b = await get(`/api/ot/bookings/${otBookingBId}`, orgToken);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+  });
+
+  it("branch A user PATCHing the status of a branch B booking is rejected (403)", async () => {
+    const r = await patch(`/api/ot/bookings/${otBookingBId}`, aToken, { status: "cancelled" });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCH status on own booking succeeds", async () => {
+    const r = await patch(`/api/ot/bookings/${otBookingAId}`, aToken, { status: "in_progress" });
+    expect(r.status).toBe(200);
+    expect(r.body?.status).toBe("in_progress");
+    // Reset for downstream tests so the booking remains "scheduled".
+    await exec(sql`UPDATE ot_bookings SET status = 'scheduled' WHERE id = ${otBookingAId}`);
+  });
+
+  it("super_admin can PATCH the status of a booking in either branch", async () => {
+    const a = await patch(`/api/ot/bookings/${otBookingAId}`, superToken, { status: "in_progress" });
+    const b = await patch(`/api/ot/bookings/${otBookingBId}`, superToken, { status: "in_progress" });
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    await exec(sql`UPDATE ot_bookings SET status = 'scheduled' WHERE id IN (${otBookingAId}, ${otBookingBId})`);
+  });
+
+  it("branch A user POSTing a booking for a branch B patient is rejected (403)", async () => {
+    const r = await post(`/api/ot/bookings`, aToken, {
+      otRoomId,
+      patientId: patientBId,
+      doctorId,
+      operationCategory: TAG + "-cross-cat",
+      description: TAG + "-cross-book",
+      operationDate: new Date().toISOString(),
+    });
+    expect(r.status).toBe(403);
   });
 });
