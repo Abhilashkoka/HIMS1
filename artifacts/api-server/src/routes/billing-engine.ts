@@ -343,6 +343,8 @@ router.put("/billing/engine/bills/:id", requireRbac("billing",null,null,"edit"),
     const [existing] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, id));
     if (!existing) { res.status(404).json({ error: "Bill not found" }); return; }
     if (existing.paymentStatus === "paid") { res.status(400).json({ error: "Cannot edit a paid bill" }); return; }
+    // Branch-scope write enforcement: caller must be allowed to write to the bill's branch.
+    if (!assertBranchAllowed(req, res, (existing as any).branchId ?? null, { allowNull: true })) return;
 
     if (items && Array.isArray(items)) {
       let subtotal = 0, totalDiscount = 0, totalTaxable = 0, totalGst = 0, totalNet = 0;
@@ -409,6 +411,10 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
       res.status(403).json({ error: "Only billing managers can cancel bills" });
       return;
     }
+    // Branch-scope write enforcement.
+    const [target] = await db.select({ branchId: patientBillsTable.branchId }).from(patientBillsTable).where(eq(patientBillsTable.id, id));
+    if (!target) { res.status(404).json({ error: "Bill not found" }); return; }
+    if (!assertBranchAllowed(req, res, target.branchId ?? null, { allowNull: true })) return;
 
     await db.execute(sql`
       UPDATE patient_bills SET
