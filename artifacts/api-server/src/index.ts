@@ -3,6 +3,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
+import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";
 import { autoRegisterRbac, watchManifests } from "./rbac/auto-register";
 import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
@@ -16,6 +17,8 @@ bootstrapVendorPortalTables().catch(e => console.error("[VendorPortal] Bootstrap
 bootstrapRbac()
   .then(() => autoRegisterRbac())
   .then(() => watchManifests())
+  .then(() => backfillUserRoleBranches())
+  .then(r => { if (r.updated > 0) console.log("[RBAC] Branch backfill:", r); })
   .catch(e => console.error("[RBAC] Bootstrap failed:", e));
 seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
