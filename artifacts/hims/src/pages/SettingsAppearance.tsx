@@ -511,13 +511,13 @@ function ModuleTabStyleCard() {
   const { spec, scope, patch, lockedBy } = useAppearance();
   const { user } = useAuth();
   const role = user?.role || "guest";
-  const isSuperAdmin = role === "super_admin";
+  const isOrgAdmin = role === "super_admin" || role === "org_admin";
 
-  // Only super_admin may finalize at organization scope; org_admin and below
-  // can still customize at branch / user scope.
+  // Org-level admins (super_admin / org_admin) finalize at organization scope;
+  // branch_admin and below can still customize at branch / user scope.
   const canEditHere =
     scope === "organization"
-      ? isSuperAdmin
+      ? isOrgAdmin
       : !(scope === "user" && (lockedBy === "organization" || lockedBy === "branch")) &&
         !(scope === "branch" && lockedBy === "organization");
 
@@ -540,9 +540,9 @@ function ModuleTabStyleCard() {
             </CardDescription>
           </div>
           {scope === "organization" && (
-            <span className={`text-xs flex items-center gap-1 px-2 py-1 rounded ${isSuperAdmin ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+            <span className={`text-xs flex items-center gap-1 px-2 py-1 rounded ${isOrgAdmin ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
               <ShieldAlert className="h-3 w-3" />
-              {isSuperAdmin ? "Super admin" : "Super admin only"}
+              {isOrgAdmin ? "Org admin" : "Org admin only"}
             </span>
           )}
         </div>
@@ -655,8 +655,8 @@ function ModuleTabStyleCard() {
 
         {!canEditHere && scope === "organization" && (
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
-            Module tab styles at the organization scope can only be changed by the super admin of
-            the application.
+            Module tab styles at the organization scope can only be changed by the organization
+            admin or super admin.
           </p>
         )}
       </CardContent>

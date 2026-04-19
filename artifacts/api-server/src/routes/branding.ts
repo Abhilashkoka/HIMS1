@@ -47,12 +47,15 @@ const specSchema = z
   })
   .strict();
 
-// Module tab styling at the organization scope is reserved for super_admin so
-// only the platform-level admin can finalize the cross-tenant default look.
-// org_admin / branch_admin can still customize at branch / user scope.
+// Module tab styling at the organization scope is reserved for super_admin
+// and org_admin so only org-level admins can finalize the default look.
+// branch_admin / users can still customize at branch / user scope.
 const TAB_STYLE_KEYS = ["tabStyleMode", "globalTabStyle", "moduleTabStyles"] as const;
 function specTouchesTabStyles(spec: Record<string, unknown>): boolean {
   return TAB_STYLE_KEYS.some((k) => k in spec);
+}
+function canEditTabStylesAtOrg(role: string): boolean {
+  return role === "super_admin" || role === "org_admin";
 }
 
 function canEditScope(role: string, scope: Scope): boolean {
@@ -150,10 +153,10 @@ router.put("/branding", requireAuth, async (req, res) => {
       res.status(403).json({ error: "Not allowed to edit this scope" });
       return;
     }
-    // Module tab styles at organization scope are reserved for super_admin.
-    if (scope === "organization" && specTouchesTabStyles(cleanSpec) && role !== "super_admin") {
+    // Module tab styles at organization scope are reserved for org-level admins.
+    if (scope === "organization" && specTouchesTabStyles(cleanSpec) && !canEditTabStylesAtOrg(role)) {
       res.status(403).json({
-        error: "Only the super admin can change module tab styles at the organization scope",
+        error: "Only the organization admin or super admin can change module tab styles at the organization scope",
       });
       return;
     }
