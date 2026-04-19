@@ -836,6 +836,8 @@ export default function OperationTheater() {
             onSubmit={handleCreateBooking}
             isPending={createBooking.isPending}
             allowedBranches={allowedBranches || []}
+            userId={user?.id ?? null}
+            roomsLoading={roomsLoading}
           />
         </DialogContent>
       </Dialog>
@@ -1001,6 +1003,8 @@ function BookingForm({
   onSubmit,
   isPending,
   allowedBranches,
+  userId,
+  roomsLoading,
 }: {
   form: typeof initialBookingForm;
   setForm: (f: typeof initialBookingForm) => void;
@@ -1012,7 +1016,10 @@ function BookingForm({
   onSubmit: () => void;
   isPending: boolean;
   allowedBranches: { id: number; name: string }[];
+  userId: number | null;
+  roomsLoading: boolean;
 }) {
+  const branchPrefKey = userId != null ? `hims:ot-booking:lastBranch:${userId}` : null;
   const branchKey = (room: OtRoom) => (room.branchId == null ? "none" : String(room.branchId));
   const branchLabel = (room: OtRoom) => {
     if (room.branchId == null) return "All branches";
@@ -1033,19 +1040,63 @@ function BookingForm({
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [availableRooms]);
 
-  const [branchFilter, setBranchFilter] = useState<string>("all");
+  const [branchFilter, setBranchFilter] = useState<string>(() => {
+    if (!branchPrefKey) return "all";
+    try {
+      return localStorage.getItem(branchPrefKey) || "all";
+    } catch {
+      return "all";
+    }
+  });
   const [didDefault, setDidDefault] = useState(false);
+
+  // Rehydrate from storage and reset defaulting when the active user changes,
+  // so a remembered preference never bleeds across accounts on a shared device.
+  useEffect(() => {
+    let next = "all";
+    if (branchPrefKey) {
+      try {
+        next = localStorage.getItem(branchPrefKey) || "all";
+      } catch {
+        next = "all";
+      }
+    }
+    setBranchFilter(next);
+    setDidDefault(false);
+  }, [branchPrefKey]);
 
   useEffect(() => {
     if (didDefault) return;
-    if (allowedBranches.length === 1) {
+    // Wait until the rooms query has resolved before validating the remembered
+    // branch — otherwise we'd discard a valid preference while data is loading.
+    if (roomsLoading) return;
+    if (branchFilter !== "all" && !branchOptions.some((b) => b.id === branchFilter)) {
+      setBranchFilter("all");
+      setDidDefault(true);
+      return;
+    }
+    if (branchFilter === "all" && allowedBranches.length === 1) {
       const id = String(allowedBranches[0].id);
       if (branchOptions.some((b) => b.id === id)) {
         setBranchFilter(id);
-        setDidDefault(true);
       }
     }
-  }, [allowedBranches, branchOptions, didDefault]);
+    setDidDefault(true);
+  }, [allowedBranches, branchOptions, didDefault, branchFilter, roomsLoading]);
+
+  useEffect(() => {
+    if (!branchPrefKey) return;
+    if (!didDefault) return;
+    try {
+      if (branchFilter === "all") {
+        localStorage.removeItem(branchPrefKey);
+      } else {
+        localStorage.setItem(branchPrefKey, branchFilter);
+      }
+    } catch {
+      // ignore storage errors (private mode, quota, etc.)
+    }
+  }, [branchFilter, branchPrefKey, didDefault]);
 
   const filteredRooms = useMemo(() => {
     if (branchFilter === "all") return availableRooms;
