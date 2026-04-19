@@ -12,6 +12,14 @@ export async function bootstrapTpaBranchColumns(): Promise<void> {
   await db.execute(sql`ALTER TABLE insurance_bills    ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES auth_branches(id)`);
   await db.execute(sql`ALTER TABLE bill_non_payables  ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES auth_branches(id)`);
 
+  // The deduction-analysis and denial-rate report endpoints group/filter by
+  // bill_non_payables.reason_category. The column is part of the Drizzle
+  // schema (`lib/db/src/schema/cashless-billing.ts`), but databases that
+  // were created before it was added would otherwise return HTTP 500 on
+  // the first hit. Add it idempotently so the bootstrap matches what the
+  // routes assume.
+  await db.execute(sql`ALTER TABLE bill_non_payables  ADD COLUMN IF NOT EXISTS reason_category VARCHAR(30) NOT NULL DEFAULT 'exclusion'`);
+
   // Master/account tables: branch_id is OPTIONAL — NULL means "applies to all
   // branches in the org" (the typical case for empanelments and corporate
   // contracts). Hospitals that want branch-specific masters can populate it.

@@ -351,11 +351,6 @@ beforeAll(async () => {
   preauthBId = Number((preB.rows[0] as any).id);
 
   // ── Extended TPA / insurance reporting fixtures (Task #58) ────────────
-  // Some report queries reference `bill_non_payables.reason_category`, which
-  // is not present in the live schema. The bootstrap doesn't add it, so we
-  // do so idempotently here so the endpoints don't 500 on this column.
-  await exec(sql`ALTER TABLE bill_non_payables ADD COLUMN IF NOT EXISTS reason_category VARCHAR(50)`);
-
   // Two TPAs so the org-level monthly_reconciliation table can be visible to
   // exactly one branch (TPA-B is only used by branch B, isolating recon-B).
   const tpaA = await exec(sql`
