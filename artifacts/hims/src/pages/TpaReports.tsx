@@ -92,6 +92,11 @@ function FilterBar({ dateFrom, setDateFrom, dateTo, setDateTo, tpaId, setTpaId, 
     queryKey: ["tpa-master-filter"],
     queryFn: () => apiFetch("/tpa/master?status=active"),
   });
+  const { data: lookupOptions } = useQuery({
+    queryKey: ["tpa-reports-lookup-options"],
+    queryFn: () => apiFetch("/tpa-reports/lookup-options"),
+  });
+  const branches: { id: number; branch_code: string; branch_name: string }[] = lookupOptions?.branches || [];
 
   return (
     <div className="flex items-center gap-2 flex-wrap bg-muted/30 p-3 rounded-lg">
@@ -104,7 +109,10 @@ function FilterBar({ dateFrom, setDateFrom, dateTo, setDateTo, tpaId, setTpaId, 
         {tpas.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}
       </select>
       <Input className="h-8 w-32 text-sm" placeholder="Scheme/Payer" value={schemeId} onChange={e => setSchemeId(e.target.value)} />
-      <Input className="h-8 w-28 text-sm" placeholder="Branch" value={branch} onChange={e => setBranch(e.target.value)} />
+      <select className="border rounded-md px-2 py-1.5 text-sm bg-background h-8" value={branch} onChange={e => setBranch(e.target.value)}>
+        <option value="">All Branches</option>
+        {branches.map(b => <option key={b.id} value={String(b.id)}>{b.branch_name}</option>)}
+      </select>
     </div>
   );
 }
