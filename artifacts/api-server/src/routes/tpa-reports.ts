@@ -3,7 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, type BranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause, type BranchScope } from "../lib/branch-scope";
 
 const router = Router();
 
@@ -43,31 +43,36 @@ function parseFilters(req: Request): ParsedFilters {
  * Build a branch-scope SQL clause for an aliased table whose own branch_id column
  * should be checked. Honours the requester's allowed branches and an optional
  * explicit ?branch=<id> filter (which must intersect the scope to take effect).
+ *
+ * Implemented on top of the shared `branchScopeRawClause` helper so this
+ * surface uses the same scope-to-SQL mapping as the rest of the reporting
+ * codebase (financial-reports, pharmacy-reports, etc.).
  */
 function branchScopeCond(f: ParsedFilters, alias: string, opts: { allowNull?: boolean; column?: string } = {}) {
-  const col = sql`${sql.identifier(alias)}.${sql.identifier(opts.column || "branch_id")}`;
-  const scope = f.branchScope;
-  let allowed: number[] | null = null;
-  if (scope === null) {
-    allowed = null;
-  } else if (scope.length === 0) {
+  // Validate alias / column to a strict identifier set before splicing into raw SQL.
+  const safeIdent = (s: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+  const aliasOk = safeIdent(alias);
+  const column = opts.column || "branch_id";
+  const columnOk = safeIdent(column);
+  if (!aliasOk || !columnOk) {
     return sql`FALSE`;
-  } else {
-    allowed = scope;
   }
+  const colExpr = `${alias}.${column}`;
+  const scope = f.branchScope;
 
   if (f.branch) {
     const explicit = Number(f.branch);
     if (!Number.isFinite(explicit)) return sql`FALSE`;
-    if (allowed !== null && !allowed.includes(explicit)) return sql`FALSE`;
-    return sql`${col} = ${explicit}`;
+    if (scope !== null && !scope.includes(explicit)) return sql`FALSE`;
+    return sql.raw(`${colExpr} = ${explicit}`);
   }
 
-  if (allowed === null) return sql`TRUE`;
+  const baseClause = branchScopeRawClause(scope, colExpr);
+  if (baseClause === "TRUE" || baseClause === "FALSE") return sql.raw(baseClause);
   if (opts.allowNull) {
-    return sql`(${col} IS NULL OR ${col} = ANY(ARRAY[${sql.join(allowed.map(id => sql`${id}`), sql`, `)}]::int[]))`;
+    return sql.raw(`(${colExpr} IS NULL OR ${baseClause})`);
   }
-  return sql`${col} = ANY(ARRAY[${sql.join(allowed.map(id => sql`${id}`), sql`, `)}]::int[])`;
+  return sql.raw(baseClause);
 }
 
 function claimWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any) {

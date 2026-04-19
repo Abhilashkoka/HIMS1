@@ -64,6 +64,8 @@ let dispenseAId = 0;
 let dispenseBId = 0;
 let labReportAId = 0;
 let labReportBId = 0;
+let preauthAId = 0;
+let preauthBId = 0;
 
 function tokenFor(userId: number, username: string, role: string, branchId: number | null, sessionId: number) {
   return jwt.sign({ userId, username, role, branchId, sessionId }, JWT_SECRET, { expiresIn: "1h" });
@@ -286,6 +288,25 @@ beforeAll(async () => {
     VALUES (${dispenseBId}, ${drugMasterId}, ${TAG + "-drug"}, ${TAG + "-gen"}, 5, 10)
   `);
 
+  // ── TPA preauth requests (branch-scoped via preauth_requests.branch_id) ─
+  // Make sure the column exists; the bootstrap is idempotent and may not have
+  // run in this test environment.
+  const { bootstrapTpaBranchColumns } = await import("../services/tpa-branch-bootstrap");
+  const { ensurePreauthTables } = await import("../seed/tpa-seed");
+  await ensurePreauthTables();
+  await bootstrapTpaBranchColumns();
+
+  const preA = await exec(sql`
+    INSERT INTO preauth_requests (preauth_number, patient_id, branch_id, status, admission_type)
+    VALUES (${TAG + "-preA"}, ${patientAId}, ${branchAId}, 'submitted', 'planned') RETURNING id
+  `);
+  preauthAId = Number((preA.rows[0] as any).id);
+  const preB = await exec(sql`
+    INSERT INTO preauth_requests (preauth_number, patient_id, branch_id, status, admission_type)
+    VALUES (${TAG + "-preB"}, ${patientBId}, ${branchBId}, 'submitted', 'planned') RETURNING id
+  `);
+  preauthBId = Number((preB.rows[0] as any).id);
+
   // ── Lab reports linked through patients.registration_branch_id ────────
   const labA = await exec(sql`
     INSERT INTO lab_reports (patient_id, doctor_id, test_name, test_category)
@@ -302,6 +323,7 @@ beforeAll(async () => {
 afterAll(async () => {
   // Clean up everything tagged with TAG. Order matters for FKs.
   const cleanup = [
+    sql`DELETE FROM preauth_requests WHERE id IN (${preauthAId}, ${preauthBId})`,
     sql`DELETE FROM lab_reports WHERE id IN (${labReportAId}, ${labReportBId})`,
     sql`DELETE FROM dispense_items WHERE dispense_order_id IN (${dispenseAId}, ${dispenseBId})`,
     sql`DELETE FROM dispense_orders WHERE id IN (${dispenseAId}, ${dispenseBId})`,
@@ -593,5 +615,28 @@ describe("branch isolation: pharmacy reports (/pharmacy/reports/daily-dispensing
     const bQty = Number(rb.body?.summary?.total_qty ?? 0);
     expect(aQty).toBeGreaterThanOrEqual(3);
     expect(bQty).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("branch isolation: TPA reports (/tpa-reports/operational/preauth-pending)", () => {
+  it("preauth-pending list filters by branch; org_admin sees both", async () => {
+    const url = `/api/tpa-reports/operational/preauth-pending?limit=500`;
+    const ra = await get(url, aToken).expect(200);
+    const rb = await get(url, bToken).expect(200);
+    const rorg = await get(url, orgToken).expect(200);
+    const ids = (body: any) => (body?.data ?? []).map((r: any) => Number(r.id));
+    expect(ids(ra.body)).toContain(preauthAId);
+    expect(ids(ra.body)).not.toContain(preauthBId);
+    expect(ids(rb.body)).toContain(preauthBId);
+    expect(ids(rb.body)).not.toContain(preauthAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([preauthAId, preauthBId]));
+  });
+
+  it("branch A user cannot widen scope by passing branch=B explicitly (returns no row from branch B)", async () => {
+    const url = `/api/tpa-reports/operational/preauth-pending?limit=500&branch=${branchBId}`;
+    const r = await get(url, aToken).expect(200);
+    const ids = (r.body?.data ?? []).map((row: any) => Number(row.id));
+    expect(ids).not.toContain(preauthBId);
+    expect(ids).not.toContain(preauthAId);
   });
 });
