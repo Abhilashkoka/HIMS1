@@ -33,16 +33,21 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAppearance } from "@/contexts/AppearanceContext";
 import { isSafeImageDataUrl } from "@/lib/appearance";
+import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 
 type NavItem = {
+  /** i18n key under nav.* */
+  i18nKey: string;
+  /** Default English label, used as fallback. */
   name: string;
   href: string;
   icon: any;
-  children?: { name: string; href: string }[];
+  children?: { i18nKey: string; name: string; href: string }[];
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -100,34 +105,34 @@ const MODULE_MAP: Record<string, string> = {
   "/settings": "settings",
 };
 
-const navigation = [
-  { name: "Dashboard", href: "/", icon: LayoutDashboard },
-  { name: "Patients", href: "/patients", icon: Users },
-  { name: "OPD Module", href: "/opd/module", icon: ClipboardList },
-  { name: "IPD", href: "/ipd", icon: Bed },
-  { name: "IPD Deposits", href: "/ipd/advance-deposits", icon: Wallet },
-  { name: "Operation Theater", href: "/operation-theater", icon: Scissors },
-  { name: "Book Appointments", href: "/book-appointments", icon: Calendar },
-  { name: "Pathology", href: "/pathology", icon: Microscope },
-  { name: "Radiology", href: "/radiology", icon: ScanLine },
-  { name: "Blood Bank", href: "/blood-bank", icon: Droplets },
-  { name: "Fleet & Ambulance", href: "/fleet", icon: Truck },
-  { name: "Duty Roster", href: "/duty-roster", icon: CalendarDays },
-  { name: "Doctors", href: "/doctors", icon: UserRound },
-  { name: "Inventory", href: "/inventory", icon: Package },
-  { name: "Pharmacy", href: "/pharmacy", icon: Pill },
-  { name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
-  { name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
-  { name: "Billing", href: "/billing", icon: CreditCard },
-  { name: "Finance", href: "/finance", icon: Landmark },
-  { name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
-  { name: "Budget Control", href: "/budget-control", icon: Wallet },
-  { name: "Human Resources", href: "/hr", icon: Building2 },
-  { name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
-  { name: "Administration", href: "/admin", icon: Shield },
-  { name: "RBAC", href: "/admin/rbac", icon: Shield },
-  { name: "Settings", href: "/settings", icon: Settings },
-] as NavItem[];
+const navigation: NavItem[] = [
+  { i18nKey: "nav.dashboard", name: "Dashboard", href: "/", icon: LayoutDashboard },
+  { i18nKey: "nav.patients", name: "Patients", href: "/patients", icon: Users },
+  { i18nKey: "nav.opdModule", name: "OPD Module", href: "/opd/module", icon: ClipboardList },
+  { i18nKey: "nav.ipd", name: "IPD", href: "/ipd", icon: Bed },
+  { i18nKey: "nav.ipdDeposits", name: "IPD Deposits", href: "/ipd/advance-deposits", icon: Wallet },
+  { i18nKey: "nav.operationTheater", name: "Operation Theater", href: "/operation-theater", icon: Scissors },
+  { i18nKey: "nav.bookAppointments", name: "Book Appointments", href: "/book-appointments", icon: Calendar },
+  { i18nKey: "nav.pathology", name: "Pathology", href: "/pathology", icon: Microscope },
+  { i18nKey: "nav.radiology", name: "Radiology", href: "/radiology", icon: ScanLine },
+  { i18nKey: "nav.bloodBank", name: "Blood Bank", href: "/blood-bank", icon: Droplets },
+  { i18nKey: "nav.fleet", name: "Fleet & Ambulance", href: "/fleet", icon: Truck },
+  { i18nKey: "nav.dutyRoster", name: "Duty Roster", href: "/duty-roster", icon: CalendarDays },
+  { i18nKey: "nav.doctors", name: "Doctors", href: "/doctors", icon: UserRound },
+  { i18nKey: "nav.inventory", name: "Inventory", href: "/inventory", icon: Package },
+  { i18nKey: "nav.pharmacy", name: "Pharmacy", href: "/pharmacy", icon: Pill },
+  { i18nKey: "nav.tpaInsurance", name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
+  { i18nKey: "nav.referral", name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
+  { i18nKey: "nav.billing", name: "Billing", href: "/billing", icon: CreditCard },
+  { i18nKey: "nav.finance", name: "Finance", href: "/finance", icon: Landmark },
+  { i18nKey: "nav.financialReports", name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
+  { i18nKey: "nav.budgetControl", name: "Budget Control", href: "/budget-control", icon: Wallet },
+  { i18nKey: "nav.humanResources", name: "Human Resources", href: "/hr", icon: Building2 },
+  { i18nKey: "nav.dashboardManagement", name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
+  { i18nKey: "nav.administration", name: "Administration", href: "/admin", icon: Shield },
+  { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac", icon: Shield },
+  { i18nKey: "nav.settings", name: "Settings", href: "/settings", icon: Settings },
+];
 
 interface SidebarProps {
   collapsed: boolean;
@@ -140,6 +145,8 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   const [location] = useLocation();
   const { user, logout, hasPermission } = useAuth();
   const appearance = useAppearance();
+  const { t } = useTranslation();
+  const navLabel = (item: NavItem) => t(item.i18nKey, { defaultValue: item.name });
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
     // Auto-open the RBAC group when the user is currently inside it.
     RBAC: location.startsWith("/admin/rbac"),
@@ -205,7 +212,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                       "group w-full flex items-center rounded-md text-sm font-medium transition-colors",
                       collapsed ? "justify-center px-2 py-2" : "px-2.5 py-1.5"
                     )}
-                    title={collapsed ? item.name : undefined}
+                    title={collapsed ? navLabel(item) : undefined}
                     data-testid={`nav-group-${item.name.toLowerCase()}`}
                   >
                     <item.icon
@@ -218,7 +225,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                     />
                     {!collapsed && (
                       <>
-                        <span className="truncate flex-1 text-left">{item.name}</span>
+                        <span className="truncate flex-1 text-left">{navLabel(item)}</span>
                         {groupOpen
                           ? <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                           : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
@@ -240,7 +247,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                           )}
                           data-testid={`nav-${item.name.toLowerCase()}-${child.name.toLowerCase()}`}
                         >
-                          <span className="truncate">{child.name}</span>
+                          <span className="truncate">{t(child.i18nKey, { defaultValue: child.name })}</span>
                         </Link>
                       ))}
                     </div>
@@ -261,7 +268,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                   "group flex items-center rounded-md text-sm font-medium transition-colors",
                   collapsed ? "justify-center px-2 py-2" : "px-2.5 py-1.5"
                 )}
-                title={collapsed ? item.name : undefined}
+                title={collapsed ? navLabel(item) : undefined}
               >
                 <item.icon
                   className={cn(
@@ -271,7 +278,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                   )}
                   aria-hidden="true"
                 />
-                {!collapsed && <span className="truncate">{item.name}</span>}
+                {!collapsed && <span className="truncate">{navLabel(item)}</span>}
               </Link>
             );
           })}
@@ -285,7 +292,8 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
               <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center text-xs font-semibold text-primary" title={user.fullName}>
                 {user.fullName.split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase()}
               </div>
-              <button onClick={logout} className="text-muted-foreground hover:text-foreground p-1.5 rounded-md hover:bg-sidebar-accent/50 transition-colors" title="Sign Out">
+              <LanguageSwitcher collapsed className="!p-1.5" />
+              <button onClick={logout} className="text-muted-foreground hover:text-foreground p-1.5 rounded-md hover:bg-sidebar-accent/50 transition-colors" title={t("common.logout")}>
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
@@ -303,6 +311,9 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                   </div>
                 </div>
               </div>
+              <div className="flex items-center gap-1 mb-1">
+                <LanguageSwitcher className="flex-1 justify-center text-[10px]" />
+              </div>
               <div className="flex gap-1">
                 <Link href="/mobile" onClick={onMobileClose} className="flex items-center gap-1.5 flex-1 px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
                   <Smartphone className="h-3 w-3" />
@@ -310,7 +321,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                 </Link>
                 <button onClick={logout} className="flex items-center gap-1.5 flex-1 px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
                   <LogOut className="h-3 w-3" />
-                  Sign Out
+                  {t("common.logout")}
                 </button>
               </div>
             </>
@@ -372,7 +383,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                             "mr-2.5 h-4.5 w-4.5 flex-shrink-0"
                           )}
                         />
-                        <span className="truncate">{item.name}</span>
+                        <span className="truncate">{navLabel(item)}</span>
                       </Link>
                     ))}
                   </nav>
@@ -388,9 +399,12 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                         <span className="text-[10px] text-muted-foreground">{ROLE_LABELS[user.role] || user.role}</span>
                       </div>
                     </div>
+                    <div className="mb-1">
+                      <LanguageSwitcher className="w-full justify-center text-[10px]" />
+                    </div>
                     <button onClick={logout} className="flex items-center gap-1.5 w-full px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
                       <LogOut className="h-3 w-3" />
-                      Sign Out
+                      {t("common.logout")}
                     </button>
                   </div>
                 )}

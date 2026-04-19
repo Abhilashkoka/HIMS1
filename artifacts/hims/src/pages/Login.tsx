@@ -1,12 +1,15 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package } from "lucide-react";
+import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 
 export default function Login() {
+  const { t } = useTranslation();
   const { login } = useAuth();
   const [, setLocation] = useLocation();
   const [username, setUsername] = useState("");
@@ -22,7 +25,7 @@ export default function Login() {
     const result = await login(username, password);
     setLoading(false);
     if (!result.success) {
-      setError(result.error || "Login failed");
+      setError(result.error || t("auth.loginFailed"));
     }
   };
 
@@ -30,14 +33,17 @@ export default function Login() {
     <div className="min-h-screen flex items-center justify-center bg-gray-50">
       <div className="w-full max-w-md">
         <div className="bg-white rounded-lg border shadow-sm p-8">
-          <div className="flex items-center justify-center mb-8">
-            <Activity className="h-8 w-8 text-primary mr-2" />
-            <span className="text-2xl font-bold text-gray-900">MedCore HIMS</span>
+          <div className="flex items-center justify-between mb-8">
+            <div className="flex items-center">
+              <Activity className="h-8 w-8 text-primary mr-2" />
+              <span className="text-2xl font-bold text-gray-900">{t("auth.appName")}</span>
+            </div>
+            <LanguageSwitcher />
           </div>
 
           <div className="text-center mb-6">
-            <h1 className="text-xl font-semibold text-gray-900">Sign in to your account</h1>
-            <p className="text-sm text-muted-foreground mt-1">Hospital Information Management System</p>
+            <h1 className="text-xl font-semibold text-gray-900">{t("auth.signIn")}</h1>
+            <p className="text-sm text-muted-foreground mt-1">{t("auth.tagline")}</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -49,13 +55,13 @@ export default function Login() {
             )}
 
             <div className="space-y-2">
-              <Label htmlFor="username">Username</Label>
+              <Label htmlFor="username">{t("auth.username")}</Label>
               <Input
                 id="username"
                 type="text"
                 value={username}
                 onChange={e => setUsername(e.target.value)}
-                placeholder="Enter your username"
+                placeholder={t("auth.usernamePlaceholder")}
                 autoComplete="username"
                 autoFocus
                 required
@@ -63,14 +69,14 @@ export default function Login() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
+              <Label htmlFor="password">{t("auth.password")}</Label>
               <div className="relative">
                 <Input
                   id="password"
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder="Enter your password"
+                  placeholder={t("auth.passwordPlaceholder")}
                   autoComplete="current-password"
                   required
                   className="pr-10"
@@ -90,19 +96,19 @@ export default function Login() {
               {loading ? (
                 <span className="flex items-center gap-2">
                   <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Signing in...
+                  {t("auth.signingIn")}
                 </span>
               ) : (
                 <span className="flex items-center gap-2">
                   <LogIn className="h-4 w-4" />
-                  Sign In
+                  {t("auth.signInButton")}
                 </span>
               )}
             </Button>
           </form>
 
           <div className="mt-6 pt-6 border-t">
-            <p className="text-xs text-muted-foreground text-center mb-3">Demo Credentials</p>
+            <p className="text-xs text-muted-foreground text-center mb-3">{t("auth.demoCredentials")}</p>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-gray-50 rounded p-2">
                 <p className="font-medium">Admin</p>
@@ -139,7 +145,7 @@ export default function Login() {
             </div>
 
             <div className="mt-3 pt-3 border-t border-dashed">
-              <p className="text-[10px] text-muted-foreground text-center mb-2">Vendor Portal (Separate Login)</p>
+              <p className="text-[10px] text-muted-foreground text-center mb-2">{t("auth.vendorPortal")}</p>
               <button
                 onClick={() => setLocation("/vendor-portal/login")}
                 className="w-full bg-blue-50 rounded p-2 text-left hover:bg-blue-100 transition-colors"
@@ -157,7 +163,7 @@ export default function Login() {
         </div>
 
         <p className="text-xs text-muted-foreground text-center mt-4">
-          Auto-logout after 30 minutes of inactivity
+          {t("auth.autoLogout")}
         </p>
       </div>
     </div>
