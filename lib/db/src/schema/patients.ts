@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, varchar } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, varchar, integer } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -22,6 +22,7 @@ export const patientsTable = pgTable("patients", {
   insuranceProvider: varchar("insurance_provider", { length: 100 }),
   insuranceId: varchar("insurance_id", { length: 50 }),
   status: varchar("status", { length: 20 }).notNull().default("active"),
+  registrationBranchId: integer("registration_branch_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

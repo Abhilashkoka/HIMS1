@@ -3,7 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
@@ -55,11 +55,10 @@ function parseFilters(query: any, defaultDays = 0, req?: any): ReportFilters {
 }
 
 function branchScopeCond(f: ReportFilters, alias: string, column = "branch_id") {
-  const col = sql.raw(`${alias}.${column}`);
-  if (f.branchId !== null) return sql`${col} = ${f.branchId}`;
+  const colExpr = `${alias}.${column}`;
+  if (f.branchId !== null) return sql`${sql.raw(colExpr)} = ${f.branchId}`;
   if (f.branchScope === null) return null;
-  if (f.branchScope.length === 0) return sql`FALSE`;
-  return sql`${col} = ANY(${f.branchScope}::int[])`;
+  return sql.raw(branchScopeRawClause(f.branchScope, colExpr));
 }
 
 function receiptDateConds(f: ReportFilters) {

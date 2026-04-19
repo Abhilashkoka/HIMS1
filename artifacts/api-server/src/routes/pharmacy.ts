@@ -6,17 +6,15 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { verifyToken } from "../middleware/auth";
-import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 import { assertBranchAllowed } from "../middleware/require-permission";
 
 const router = Router();
 
 function branchScopeSql(req: any, alias = "", column = "branch_id") {
   const scope = resolveRequestBranchScope(req);
-  if (scope === null) return sql`TRUE`;
-  if (scope.length === 0) return sql`FALSE`;
-  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
-  return sql`${col} = ANY(${scope}::int[])`;
+  const col = alias ? `${alias}.${column}` : column;
+  return sql.raw(branchScopeRawClause(scope, col));
 }
 function userPrimaryBranch(req: any): number | null {
   const u = req.user;

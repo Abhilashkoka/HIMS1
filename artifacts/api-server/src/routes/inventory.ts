@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {

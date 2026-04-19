@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { branchScopeRawClause } from "../lib/branch-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
@@ -60,7 +61,7 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     const scope = req.allowedBranchIds;
     if (scope !== undefined && scope !== null) {
       if (scope.length === 0) conditions.push(sql`pb.branch_id IS NULL`);
-      else conditions.push(sql`(pb.branch_id IS NULL OR pb.branch_id = ANY(${scope}::int[]))`);
+      else conditions.push(sql.raw(`(pb.branch_id IS NULL OR ${branchScopeRawClause(scope, "pb.branch_id")})`));
     }
 
     const whereClause = sql.join(conditions, sql` AND `);

@@ -5,7 +5,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/inventory", requireAuth, requirePharmacyAccess("stock"));
@@ -14,10 +14,8 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
 
 function branchScopeSql(req: any, alias = "", column = "branch_id") {
   const scope = resolveRequestBranchScope(req);
-  if (scope === null) return sql`TRUE`;
-  if (scope.length === 0) return sql`FALSE`;
-  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
-  return sql`${col} = ANY(${scope}::int[])`;
+  const col = alias ? `${alias}.${column}` : column;
+  return sql.raw(branchScopeRawClause(scope, col));
 }
 
 // ===================== PHARMACY STOCK LEDGER =====================
