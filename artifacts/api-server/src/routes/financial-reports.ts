@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
@@ -23,22 +24,42 @@ interface ReportFilters {
   department: string | null;
   paymentMode: string | null;
   branchId: number | null;
+  branchScope: number[] | null;
   patientCategory: string | null;
 }
 
-function parseFilters(query: any, defaultDays = 0): ReportFilters {
+function parseFilters(query: any, defaultDays = 0, req?: any): ReportFilters {
   const today = new Date().toISOString().split("T")[0];
   const defaultFrom = defaultDays > 0
     ? new Date(Date.now() - defaultDays * 86400000).toISOString().split("T")[0]
     : today;
+  const requestedBranch = query.branchId && Number.isFinite(Number(query.branchId)) && Number(query.branchId) > 0 ? Number(query.branchId) : null;
+  const allowed = req ? resolveRequestBranchScope(req) : null;
+  let branchId = requestedBranch;
+  let branchScope: number[] | null = allowed;
+  if (allowed !== null && requestedBranch !== null && !allowed.includes(requestedBranch)) {
+    branchId = null;
+    branchScope = [];
+  } else if (allowed !== null && requestedBranch !== null) {
+    branchScope = null;
+  }
   return {
     dateFrom: sanitizeDate(query.from) || defaultFrom,
     dateTo: sanitizeDate(query.to) || today,
     department: query.department && ALLOWED_BILL_TYPES.includes(query.department) ? query.department : null,
     paymentMode: query.paymentMode && ALLOWED_PAYMENT_MODES.includes(query.paymentMode) ? query.paymentMode : null,
-    branchId: query.branchId && Number.isFinite(Number(query.branchId)) && Number(query.branchId) > 0 ? Number(query.branchId) : null,
+    branchId,
+    branchScope,
     patientCategory: query.patientCategory && ALLOWED_PATIENT_CATEGORIES.includes(query.patientCategory) ? query.patientCategory : null,
   };
+}
+
+function branchScopeCond(f: ReportFilters, alias: string, column = "branch_id") {
+  const col = sql.raw(`${alias}.${column}`);
+  if (f.branchId !== null) return sql`${col} = ${f.branchId}`;
+  if (f.branchScope === null) return null;
+  if (f.branchScope.length === 0) return sql`FALSE`;
+  return sql`${col} = ANY(${f.branchScope}::int[])`;
 }
 
 function receiptDateConds(f: ReportFilters) {
@@ -46,7 +67,8 @@ function receiptDateConds(f: ReportFilters) {
   parts.push(sql`pr.receipt_date::date >= ${f.dateFrom}::date`);
   parts.push(sql`pr.receipt_date::date <= ${f.dateTo}::date`);
   if (f.paymentMode) parts.push(sql`pr.payment_mode = ${f.paymentMode}`);
-  if (f.branchId) parts.push(sql`pr.branch_id = ${f.branchId}`);
+  const bs = branchScopeCond(f, "pr");
+  if (bs) parts.push(bs);
   return parts;
 }
 
@@ -55,7 +77,8 @@ function billDateConds(f: ReportFilters, alias = "pb") {
   parts.push(sql`${sql.raw(alias)}.bill_date::date >= ${f.dateFrom}::date`);
   parts.push(sql`${sql.raw(alias)}.bill_date::date <= ${f.dateTo}::date`);
   if (f.department) parts.push(sql`${sql.raw(alias)}.bill_type = ${f.department}`);
-  if (f.branchId) parts.push(sql`${sql.raw(alias)}.branch_id = ${f.branchId}`);
+  const bs = branchScopeCond(f, alias);
+  if (bs) parts.push(bs);
   if (f.patientCategory) parts.push(sql`${sql.raw(alias)}.patient_category = ${f.patientCategory}`);
   return parts;
 }
@@ -107,7 +130,7 @@ setInterval(() => computeNextDueDates(), 60 * 60 * 1000);
 
 router.get("/financial-reports/daily-collection", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conditions = [
       sql`pr.is_cancelled = false`,
       ...receiptDateConds(f),
@@ -173,19 +196,19 @@ router.get("/financial-reports/daily-collection", requireRbac("finance",null,nul
 
 router.get("/financial-reports/daily-cash-register", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const collectionConds = [
       sql`pr.is_cancelled = false`,
       sql`pr.receipt_date::date = ${f.dateFrom}::date`,
     ];
-    if (f.branchId) collectionConds.push(sql`pr.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "pr"); if (_bs) collectionConds.push(_bs); }
     if (f.paymentMode) collectionConds.push(sql`pr.payment_mode = ${f.paymentMode}`);
 
     const refundConds = [
       sql`r.status = 'processed'`,
       sql`r.processed_at::date = ${f.dateFrom}::date`,
     ];
-    if (f.branchId) refundConds.push(sql`r.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "r"); if (_bs) refundConds.push(_bs); }
 
     const [collections, refunds] = await Promise.all([
       db.execute(sql`
@@ -220,9 +243,9 @@ router.get("/financial-reports/daily-cash-register", requireRbac("finance",null,
 
 router.get("/financial-reports/ipd-advance-register", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [sql`d.created_at::date = ${f.dateFrom}::date`];
-    if (f.branchId) conds.push(sql`d.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "d"); if (_bs) conds.push(_bs); }
     if (f.paymentMode) conds.push(sql`d.payment_mode = ${f.paymentMode}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -244,13 +267,13 @@ router.get("/financial-reports/ipd-advance-register", requireRbac("finance",null
 
 router.get("/financial-reports/discharge-settlement", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [
       sql`a.status = 'discharged'`,
       sql`a.discharge_date::date >= ${f.dateFrom}::date`,
       sql`a.discharge_date::date <= ${f.dateTo}::date`,
     ];
-    if (f.branchId) conds.push(sql`a.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "a"); if (_bs) conds.push(_bs); }
     if (f.department) conds.push(sql`a.department = ${f.department}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -279,9 +302,10 @@ router.get("/financial-reports/discharge-settlement", requireRbac("finance",null
 
 router.get("/financial-reports/pending-payments", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const baseConds: string[] = [];
-    let branchFilter = f.branchId ? sql`AND pr2.branch_id = ${f.branchId}` : sql``;
+    const _bsPr2 = branchScopeCond(f, "pr2");
+    let branchFilter = _bsPr2 ? sql`AND ${_bsPr2}` : sql``;
     let catFilter = f.patientCategory ? sql`AND p.category = ${f.patientCategory}` : sql``;
 
     const result = await db.execute(sql`
@@ -322,9 +346,9 @@ router.get("/financial-reports/pending-payments", requireRbac("finance",null,nul
 
 router.get("/financial-reports/active-deposit-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [sql`a.status = 'admitted'`];
-    if (f.branchId) conds.push(sql`a.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "a"); if (_bs) conds.push(_bs); }
     if (f.department) conds.push(sql`a.department = ${f.department}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -364,6 +388,22 @@ router.get("/financial-reports/advance-deposit-ledger/:admissionId", requireRbac
   try {
     const admissionId = parseInt(req.params.admissionId);
 
+    const branchScope = resolveRequestBranchScope(req);
+    if (branchScope !== null) {
+      if (branchScope.length === 0) { res.status(403).json({ error: "Forbidden" }); return; }
+      const check = await db.execute(sql`
+        SELECT p.registration_branch_id AS branch_id
+        FROM ipd_admissions a
+        LEFT JOIN patients p ON a.patient_id = p.id
+        WHERE a.id = ${admissionId}
+      `);
+      const row = check.rows[0] as any;
+      if (!row) { res.status(404).json({ error: "Admission not found" }); return; }
+      if (row.branch_id != null && !branchScope.includes(Number(row.branch_id))) {
+        res.status(403).json({ error: "Forbidden" }); return;
+      }
+    }
+
     const [ledger, admission] = await Promise.all([
       db.execute(sql`
         SELECT dl.*, concat(p.first_name, ' ', p.last_name) as patient_name
@@ -390,9 +430,9 @@ router.get("/financial-reports/advance-deposit-ledger/:admissionId", requireRbac
 
 router.get("/financial-reports/running-bill-summary", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [sql`a.status = 'admitted'`, sql`rb.id IS NOT NULL`];
-    if (f.branchId) conds.push(sql`a.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "a"); if (_bs) conds.push(_bs); }
     if (f.department) conds.push(sql`a.department = ${f.department}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -437,9 +477,9 @@ router.get("/financial-reports/running-bill-summary", requireRbac("finance",null
 
 router.get("/financial-reports/discharge-pending", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [sql`a.status = 'admitted'`];
-    if (f.branchId) conds.push(sql`a.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "a"); if (_bs) conds.push(_bs); }
     if (f.department) conds.push(sql`a.department = ${f.department}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -474,12 +514,12 @@ router.get("/financial-reports/discharge-pending", requireRbac("finance",null,nu
 
 router.get("/financial-reports/appointment-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const baseConds = [
       sql`apt.appointment_date::date >= ${f.dateFrom}::date`,
       sql`apt.appointment_date::date <= ${f.dateTo}::date`,
     ];
-    if (f.branchId) baseConds.push(sql`apt.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "apt"); if (_bs) baseConds.push(_bs); }
     if (f.department) baseConds.push(sql`pb.bill_type = ${f.department}`);
     if (f.patientCategory) baseConds.push(sql`pb.patient_category = ${f.patientCategory}`);
 
@@ -519,7 +559,7 @@ router.get("/financial-reports/appointment-payment-status", requireRbac("finance
 
 router.get("/financial-reports/opd-revenue", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [
       sql`pb.bill_type IN ('opd', 'consultation')`,
       sql`pb.is_cancelled = false`,
@@ -560,7 +600,7 @@ router.get("/financial-reports/opd-revenue", requireRbac("finance",null,null,"vi
 
 router.get("/financial-reports/lab-order-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const emptyResponse = { dateFrom: f.dateFrom, dateTo: f.dateTo, summary: { prescribed: 0, paid: 0, sample_collected: 0, reported: 0 }, orders: [] };
 
     const tableCheck = await db.execute(sql`
@@ -580,6 +620,8 @@ router.get("/financial-reports/lab-order-payment-status", requireRbac("finance",
       sql`po.created_at::date >= ${f.dateFrom}::date`,
       sql`po.created_at::date <= ${f.dateTo}::date`,
     ];
+    const _bsLab = branchScopeCond(f, "p", "registration_branch_id");
+    if (_bsLab) conds.push(_bsLab);
 
     const summary = await db.execute(sql`
       SELECT
@@ -588,6 +630,7 @@ router.get("/financial-reports/lab-order-payment-status", requireRbac("finance",
         COUNT(*) FILTER (WHERE po.status IN ('in_progress', 'sample_collected', 'completed')) as sample_collected,
         COUNT(*) FILTER (WHERE po.status = 'completed') as reported
       FROM path_orders po
+      LEFT JOIN patients p ON po.patient_id = p.id
       WHERE ${buildWhere(conds)}
     `);
 
@@ -610,7 +653,7 @@ router.get("/financial-reports/lab-order-payment-status", requireRbac("finance",
 
 router.get("/financial-reports/radiology-order-payment-status", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const emptyResponse = { dateFrom: f.dateFrom, dateTo: f.dateTo, summary: { prescribed: 0, paid: 0, performed: 0, reported: 0 }, orders: [] };
 
     const tableCheck = await db.execute(sql`
@@ -625,7 +668,7 @@ router.get("/financial-reports/radiology-order-payment-status", requireRbac("fin
       sql`rob.created_at::date >= ${f.dateFrom}::date`,
       sql`rob.created_at::date <= ${f.dateTo}::date`,
     ];
-    if (f.branchId) conds.push(sql`pb.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "pb"); if (_bs) conds.push(_bs); }
     if (f.patientCategory) conds.push(sql`pb.patient_category = ${f.patientCategory}`);
 
     const summary = await db.execute(sql`
@@ -667,7 +710,7 @@ router.get("/financial-reports/radiology-order-payment-status", requireRbac("fin
 
 router.get("/financial-reports/revenue-by-department", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [sql`pb.is_cancelled = false`, ...billDateConds(f)];
 
     const result = await db.execute(sql`
@@ -689,7 +732,7 @@ router.get("/financial-reports/revenue-by-department", requireRbac("finance",nul
 
 router.get("/financial-reports/revenue-by-payment-mode", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [
       sql`pr.is_cancelled = false`,
       ...receiptDateConds(f),
@@ -712,13 +755,13 @@ router.get("/financial-reports/revenue-by-payment-mode", requireRbac("finance",n
 router.get("/financial-reports/monthly-revenue-trend", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const months = Math.min(Math.max(parseInt(req.query.months as string) || 12, 1), 60);
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [
       sql`pb.is_cancelled = false`,
       sql`pb.bill_date >= NOW() - (${months} || ' months')::interval`,
     ];
     if (f.department) conds.push(sql`pb.bill_type = ${f.department}`);
-    if (f.branchId) conds.push(sql`pb.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "pb"); if (_bs) conds.push(_bs); }
     if (f.patientCategory) conds.push(sql`pb.patient_category = ${f.patientCategory}`);
 
     const result = await db.execute(sql`
@@ -738,7 +781,7 @@ router.get("/financial-reports/monthly-revenue-trend", requireRbac("finance",nul
 
 router.get("/financial-reports/concession-waiver", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [
       sql`pb.is_cancelled = false`,
       sql`pb.concession_amount::numeric > 0`,
@@ -769,12 +812,12 @@ router.get("/financial-reports/concession-waiver", requireRbac("finance",null,nu
 
 router.get("/financial-reports/refund-report", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [
       sql`r.created_at::date >= ${f.dateFrom}::date`,
       sql`r.created_at::date <= ${f.dateTo}::date`,
     ];
-    if (f.branchId) conds.push(sql`r.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "r"); if (_bs) conds.push(_bs); }
     if (f.paymentMode) conds.push(sql`r.refund_mode = ${f.paymentMode}`);
     if (f.patientCategory) conds.push(sql`p.category = ${f.patientCategory}`);
 
@@ -802,14 +845,14 @@ router.get("/financial-reports/refund-report", requireRbac("finance",null,null,"
 
 router.get("/financial-reports/outstanding-dues", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req.query, 0, req);
     const conds = [
       sql`pb.is_cancelled = false`,
       sql`pb.balance_due::numeric > 0`,
       sql`pb.payment_status IN ('pending', 'partial')`,
     ];
     if (f.department) conds.push(sql`pb.bill_type = ${f.department}`);
-    if (f.branchId) conds.push(sql`pb.branch_id = ${f.branchId}`);
+    { const _bs = branchScopeCond(f, "pb"); if (_bs) conds.push(_bs); }
     if (f.patientCategory) conds.push(sql`pb.patient_category = ${f.patientCategory}`);
     if (f.paymentMode) conds.push(sql`pb.payment_mode = ${f.paymentMode}`);
 
@@ -832,7 +875,7 @@ router.get("/financial-reports/outstanding-dues", requireRbac("finance",null,nul
 
 router.get("/financial-reports/gst-collection", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const f = parseFilters(req.query, 30);
+    const f = parseFilters(req.query, 30, req);
     const conds = [
       sql`pb.is_cancelled = false`,
       sql`pb.gst_amount::numeric > 0`,
@@ -864,51 +907,74 @@ router.get("/financial-reports/dashboard-kpis", requireRbac("finance",null,null,
     const lastMonthEnd = new Date(new Date(monthStart).getTime() - 86400000).toISOString().split("T")[0];
     const lastMonthStart = `${lastMonthEnd.slice(0, 7)}-01`;
 
+    const branchScope = resolveRequestBranchScope(req);
+    if (branchScope !== null && branchScope.length === 0) {
+      res.json({
+        todayCollections: 0, todayAdvances: 0, activeAdmissions: 0,
+        totalAdvance: 0, totalRunningBill: 0, netExposure: 0,
+        depositAlerts: 0, pendingExceptions: 0,
+        pendingRefundsCount: 0, pendingRefundsAmount: 0,
+        mtdRevenue: 0, lastMonthRevenue: 0, departmentRevenue: [],
+      });
+      return;
+    }
+    const bsArr = branchScope;
+    const bFilterPr = bsArr ? sql` AND pr.branch_id = ANY(${bsArr}::int[])` : sql``;
+    const bFilterPb = bsArr ? sql` AND pb.branch_id = ANY(${bsArr}::int[])` : sql``;
+    const patBranchFilter = bsArr ? sql` AND p.registration_branch_id = ANY(${bsArr}::int[])` : sql``;
+
     const [
       todayCollections, todayAdvances, activeAdmissions,
       depositAlerts, pendingExceptions, pendingRefunds,
       mtdRevenue, lastMonthRevenue, deptRevenue
     ] = await Promise.all([
       db.execute(sql`
-        SELECT COALESCE(SUM(amount::numeric), 0) as total
-        FROM payment_receipts
-        WHERE is_cancelled = false AND receipt_date::date = ${today}::date
+        SELECT COALESCE(SUM(pr.amount::numeric), 0) as total
+        FROM payment_receipts pr
+        WHERE pr.is_cancelled = false AND pr.receipt_date::date = ${today}::date${bFilterPr}
       `),
       db.execute(sql`
-        SELECT COALESCE(SUM(amount::numeric), 0) as total
-        FROM ipd_advance_deposits
-        WHERE created_at::date = ${today}::date
+        SELECT COALESCE(SUM(d.amount::numeric), 0) as total
+        FROM ipd_advance_deposits d
+        ${bsArr ? sql`LEFT JOIN ipd_admissions a ON d.admission_id = a.id LEFT JOIN patients p ON a.patient_id = p.id` : sql``}
+        WHERE d.created_at::date = ${today}::date${bsArr ? patBranchFilter : sql``}
       `),
       db.execute(sql`
         SELECT COUNT(*) as count,
           COALESCE(SUM((SELECT COALESCE(SUM(dl.amount::numeric), 0) FROM ipd_deposit_ledger dl WHERE dl.admission_id = a.id AND dl.entry_type = 'deposit')), 0) as total_advance,
           COALESCE(SUM((SELECT COALESCE(SUM(rb.amount::numeric), 0) FROM ipd_running_bills rb WHERE rb.admission_id = a.id)), 0) as total_running_bill
-        FROM ipd_admissions a WHERE a.status = 'admitted'
+        FROM ipd_admissions a
+        ${bsArr ? sql`LEFT JOIN patients p ON a.patient_id = p.id` : sql``}
+        WHERE a.status = 'admitted'${bsArr ? patBranchFilter : sql``}
       `),
       db.execute(sql`
-        SELECT COUNT(*) as count FROM ipd_utilization_alerts
-        WHERE acknowledged = false
+        SELECT COUNT(*) as count FROM ipd_utilization_alerts ua
+        ${bsArr ? sql`LEFT JOIN ipd_admissions a ON ua.admission_id = a.id LEFT JOIN patients p ON a.patient_id = p.id` : sql``}
+        WHERE ua.acknowledged = false${bsArr ? patBranchFilter : sql``}
       `),
       db.execute(sql`
-        SELECT COUNT(*) as count FROM payment_gate_log
-        WHERE override_granted = true
-          AND check_timestamp::date >= (NOW() - interval '7 days')::date
+        SELECT COUNT(*) as count FROM payment_gate_log pgl
+        ${bsArr ? sql`LEFT JOIN patient_bills pb ON pgl.bill_id = pb.id` : sql``}
+        WHERE pgl.override_granted = true
+          AND pgl.check_timestamp::date >= (NOW() - interval '7 days')::date${bsArr ? sql` AND pb.branch_id = ANY(${bsArr}::int[])` : sql``}
       `),
       db.execute(sql`
-        SELECT COUNT(*) as count, COALESCE(SUM(refund_amount::numeric), 0) as total
-        FROM ipd_refunds WHERE status IN ('requested', 'approved')
+        SELECT COUNT(*) as count, COALESCE(SUM(r.refund_amount::numeric), 0) as total
+        FROM ipd_refunds r
+        ${bsArr ? sql`LEFT JOIN ipd_admissions a ON r.admission_id = a.id LEFT JOIN patients p ON a.patient_id = p.id` : sql``}
+        WHERE r.status IN ('requested', 'approved')${bsArr ? patBranchFilter : sql``}
       `),
       db.execute(sql`
-        SELECT COALESCE(SUM(net_amount::numeric), 0) as total
-        FROM patient_bills
-        WHERE is_cancelled = false AND bill_date::date >= ${monthStart}::date
+        SELECT COALESCE(SUM(pb.net_amount::numeric), 0) as total
+        FROM patient_bills pb
+        WHERE pb.is_cancelled = false AND pb.bill_date::date >= ${monthStart}::date${bFilterPb}
       `),
       db.execute(sql`
-        SELECT COALESCE(SUM(net_amount::numeric), 0) as total
-        FROM patient_bills
-        WHERE is_cancelled = false
-          AND bill_date::date >= ${lastMonthStart}::date
-          AND bill_date::date <= ${lastMonthEnd}::date
+        SELECT COALESCE(SUM(pb.net_amount::numeric), 0) as total
+        FROM patient_bills pb
+        WHERE pb.is_cancelled = false
+          AND pb.bill_date::date >= ${lastMonthStart}::date
+          AND pb.bill_date::date <= ${lastMonthEnd}::date${bFilterPb}
       `),
       db.execute(sql`
         SELECT COALESCE(dep.name, pb.bill_type, 'Other') as department,
@@ -916,7 +982,7 @@ router.get("/financial-reports/dashboard-kpis", requireRbac("finance",null,null,
         FROM patient_bills pb
         LEFT JOIN doctors d ON pb.doctor_id = d.id
         LEFT JOIN departments dep ON d.department_id = dep.id
-        WHERE pb.is_cancelled = false AND pb.bill_date::date >= ${monthStart}::date
+        WHERE pb.is_cancelled = false AND pb.bill_date::date >= ${monthStart}::date${bFilterPb}
         GROUP BY COALESCE(dep.name, pb.bill_type, 'Other')
         ORDER BY revenue DESC LIMIT 10
       `),

@@ -6,11 +6,13 @@ import { pool } from "@workspace/db";
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
-function branchFilter(req: Request, alias = "", paramOffset = 1) {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
+import { branchFilterRaw as branchFilter } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
+
+async function loadGrievanceBranch(id: string): Promise<number | null | undefined> {
+  const r = await pool.query("SELECT branch_id FROM grievances WHERE id = $1", [id]);
+  if (r.rows.length === 0) return undefined;
+  return r.rows[0].branch_id ?? null;
 }
 
 function getUserBranchId(req: Request): number {
@@ -109,6 +111,9 @@ router.get("/opd/grievances", requireAuth, requireRbac("opd",null,null,"view"), 
 
 router.patch("/opd/grievance/:id/resolve", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
+    const gb = await loadGrievanceBranch(req.params.id);
+    if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
+    if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { resolution_notes, patient_satisfied } = req.body;
     const userId = (req as any).user?.id;
     const { rows } = await pool.query(`
@@ -124,6 +129,9 @@ router.patch("/opd/grievance/:id/resolve", requireAuth, requireRbac("opd",null,n
 
 router.patch("/opd/grievance/:id/acknowledge", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
+    const gb = await loadGrievanceBranch(req.params.id);
+    if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
+    if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { rows } = await pool.query(
       "UPDATE grievances SET acknowledged_at = NOW(), status = 'acknowledged' WHERE id = $1 RETURNING *",
       [req.params.id]
@@ -136,6 +144,9 @@ router.patch("/opd/grievance/:id/acknowledge", requireAuth, requireRbac("opd",nu
 
 router.patch("/opd/grievance/:id/escalate", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
+    const gb = await loadGrievanceBranch(req.params.id);
+    if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
+    if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { assigned_to } = req.body;
     const { rows } = await pool.query(
       "UPDATE grievances SET assigned_to = $1, assigned_at = NOW(), status = 'escalated' WHERE id = $2 RETURNING *",

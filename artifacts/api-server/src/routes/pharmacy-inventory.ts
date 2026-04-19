@@ -5,11 +5,20 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/inventory", requireAuth, requirePharmacyAccess("stock"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
+
+function branchScopeSql(req: any, alias = "", column = "branch_id") {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return sql`TRUE`;
+  if (scope.length === 0) return sql`FALSE`;
+  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
+  return sql`${col} = ANY(${scope}::int[])`;
+}
 
 // ===================== PHARMACY STOCK LEDGER =====================
 
@@ -19,7 +28,7 @@ router.get("/pharmacy/inventory/stock", requireAuth, requireRbac("pharmacy",null
   const coldChain = req.query.cold_chain as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 100, 500);
   try {
-    let cond = sql`1=1`;
+    let cond = branchScopeSql(req, "ps");
     if (search) cond = sql`${cond} AND (dm.brand_name ILIKE ${'%' + search + '%'} OR dm.generic_name ILIKE ${'%' + search + '%'})`;
     if (coldChain === 'true') cond = sql`${cond} AND ps.is_cold_chain = true`;
     if (expiryFilter === 'critical') cond = sql`${cond} AND ps.expiry_date <= CURRENT_DATE + interval '30 days'`;
@@ -51,7 +60,7 @@ router.get("/pharmacy/inventory/stock", requireAuth, requireRbac("pharmacy",null
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/inventory/stock/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/inventory/stock/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
@@ -74,7 +83,7 @@ router.get("/pharmacy/inventory/stock/summary", requireAuth, requireRbac("pharma
       FROM pharmacy_stock ps
       JOIN drug_master dm ON ps.drug_master_id = dm.id
       LEFT JOIN drug_categories dc ON dm.drug_category_id = dc.id
-      WHERE ps.qty_available > 0
+      WHERE ps.qty_available > 0 AND ${branchScopeSql(req, "ps")}
       GROUP BY dm.id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
         dm.schedule_type, dm.mrp, dm.unit_of_measure, dc.name
       ORDER BY dm.brand_name
@@ -85,7 +94,7 @@ router.get("/pharmacy/inventory/stock/summary", requireAuth, requireRbac("pharma
 
 // ===================== NEAR-EXPIRY DASHBOARD =====================
 
-router.get("/pharmacy/inventory/near-expiry", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/inventory/near-expiry", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT ps.id, ps.batch_no, ps.expiry_date, ps.qty_available, ps.mrp, ps.unit_cost,
@@ -103,7 +112,7 @@ router.get("/pharmacy/inventory/near-expiry", requireAuth, requireRbac("pharmacy
       FROM pharmacy_stock ps
       JOIN drug_master dm ON ps.drug_master_id = dm.id
       LEFT JOIN rack_locations rl ON ps.rack_location_id = rl.id
-      WHERE ps.qty_available > 0 AND ps.expiry_date <= CURRENT_DATE + interval '90 days'
+      WHERE ps.qty_available > 0 AND ps.expiry_date <= CURRENT_DATE + interval '90 days' AND ${branchScopeSql(req, "ps")}
       ORDER BY ps.expiry_date ASC
     `);
 
@@ -124,7 +133,7 @@ router.get("/pharmacy/inventory/near-expiry", requireAuth, requireRbac("pharmacy
 router.get("/pharmacy/inventory/indents", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || null;
   try {
-    let cond = sql`1=1`;
+    let cond = branchScopeSql(req, "pi");
     if (status) cond = sql`${cond} AND pi.status = ${status}`;
     const rows = await db.execute(sql`
       SELECT pi.* FROM pharmacy_indent pi WHERE ${cond} ORDER BY pi.created_at DESC LIMIT 50
@@ -152,9 +161,11 @@ router.post("/pharmacy/inventory/indents", requireAuth, requireRbac("pharmacy",n
     const d = body.data;
     const seqResult = await db.execute(sql`SELECT nextval('pharmacy_indent_number_seq') as num`);
     const indentNum = `PI-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
+    const scope = resolveRequestBranchScope(req);
+    const branchId = scope === null ? null : (scope[0] ?? null);
     const result = await db.execute(sql`
-      INSERT INTO pharmacy_indent (indent_number, requested_by, items, status, notes)
-      VALUES (${indentNum}, ${d.requested_by}, ${JSON.stringify(d.items)}::jsonb, ${d.status}, ${d.notes || null})
+      INSERT INTO pharmacy_indent (indent_number, branch_id, requested_by, items, status, notes)
+      VALUES (${indentNum}, ${branchId}, ${d.requested_by}, ${JSON.stringify(d.items)}::jsonb, ${d.status}, ${d.notes || null})
       RETURNING *
     `);
     res.status(201).json(result.rows[0]);
@@ -176,7 +187,7 @@ router.patch("/pharmacy/inventory/indents/:id/status", requireAuth, requireRbac(
       UPDATE pharmacy_indent SET status=${d.status},
         approved_by=COALESCE(${d.approved_by || null}, approved_by),
         notes=COALESCE(${d.notes || null}, notes), updated_at=now()
-      WHERE id=${id} RETURNING *
+      WHERE id=${id} AND ${branchScopeSql(req,"pharmacy_indent")} RETURNING *
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(result.rows[0]);

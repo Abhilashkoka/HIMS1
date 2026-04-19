@@ -1,6 +1,51 @@
 import { sql, type SQL, type AnyColumn } from "drizzle-orm";
+import type { Request } from "express";
 
 export type BranchScope = number[] | null;
+
+/**
+ * Resolve the effective branch scope for the current request.
+ *  - org_admin / super_admin → null  (all branches)
+ *  - middleware populated `req.allowedBranchIds` → use as-is
+ *  - else fall back to JWT branchId (single-branch user)
+ *  - else empty array (deny-all)
+ */
+export function resolveRequestBranchScope(req: Request): BranchScope {
+  const u = (req as any).user;
+  if (!u) return [];
+  if (u.role === "org_admin" || u.role === "super_admin") return null;
+  const scope = (req as any).allowedBranchIds as BranchScope | undefined;
+  if (scope === null) return null;
+  if (Array.isArray(scope)) return scope;
+  return u.branchId ? [u.branchId] : [];
+}
+
+/**
+ * Build a raw-SQL branch filter clause for `pool.query` style code.
+ *   const bf = branchFilterRaw(req, "v", paramOffset);
+ *   sql += ` AND ${bf.clause}`;
+ *   params.push(...bf.params);
+ *   nextParamIndex = bf.nextParam;
+ *
+ * Falls back to "1=1" for org/super admins or when scope === null.
+ * Returns "FALSE" if the user has no allowed branches.
+ */
+export function branchFilterRaw(
+  req: Request,
+  alias = "",
+  paramOffset = 1,
+  column = "branch_id",
+): { clause: string; params: any[]; nextParam: number } {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return { clause: "1=1", params: [], nextParam: paramOffset };
+  const col = alias ? `${alias}.${column}` : column;
+  if (scope.length === 0) return { clause: "FALSE", params: [], nextParam: paramOffset };
+  return {
+    clause: `${col} = ANY($${paramOffset}::int[])`,
+    params: [scope],
+    nextParam: paramOffset + 1,
+  };
+}
 
 export function isAllBranches(scope: BranchScope): boolean {
   return scope === null;

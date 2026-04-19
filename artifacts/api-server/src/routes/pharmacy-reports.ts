@@ -5,24 +5,34 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/reports", requireAuth, requirePharmacyAccess("reports"));
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-router.get("/pharmacy/reports/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+function bs(req: any, alias = "", column = "branch_id") {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return sql`TRUE`;
+  if (scope.length === 0) return sql`FALSE`;
+  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
+  return sql`${col} = ANY(${scope}::int[])`;
+}
+
+router.get("/pharmacy/reports/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const scope = bs(req);
     const kpis = await db.execute(sql`
       SELECT
-        COALESCE((SELECT SUM(net_amount) FROM pharmacy_bills WHERE created_at >= CURRENT_DATE), 0) +
-        COALESCE((SELECT SUM(net_amount) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at >= CURRENT_DATE), 0) as today_revenue,
-        (SELECT count(*) FROM dispense_orders WHERE created_at >= CURRENT_DATE) as prescriptions_today,
-        (SELECT count(*) FROM pharmacy_stock WHERE qty_available > 0 AND expiry_date <= CURRENT_DATE + interval '30 days') as near_expiry_items,
+        COALESCE((SELECT SUM(net_amount) FROM pharmacy_bills WHERE created_at >= CURRENT_DATE AND ${scope}), 0) +
+        COALESCE((SELECT SUM(net_amount) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at >= CURRENT_DATE AND ${scope}), 0) as today_revenue,
+        (SELECT count(*) FROM dispense_orders WHERE created_at >= CURRENT_DATE AND ${scope}) as prescriptions_today,
+        (SELECT count(*) FROM pharmacy_stock WHERE qty_available > 0 AND expiry_date <= CURRENT_DATE + interval '30 days' AND ${scope}) as near_expiry_items,
         (SELECT count(DISTINCT drug_master_id) FROM pharmacy_stock ps
-          WHERE ps.qty_available < 10 AND ps.qty_available > 0) as stockout_risk,
+          WHERE ps.qty_available < 10 AND ps.qty_available > 0 AND ${bs(req,"ps")}) as stockout_risk,
         (SELECT count(*) FROM insurance_claims WHERE status IN ('submitted','under_review')) as pending_claims,
         (SELECT ROUND(AVG(rating)::numeric, 1) FROM patient_feedback WHERE submitted_at >= CURRENT_DATE - interval '30 days') as satisfaction_score,
-        (SELECT count(*) FROM dispense_orders WHERE status = 'queued' AND created_at < NOW() - interval '2 hours') as overdue_prescriptions
+        (SELECT count(*) FROM dispense_orders WHERE status = 'queued' AND created_at < NOW() - interval '2 hours' AND ${scope}) as overdue_prescriptions
     `);
 
     const revenueTrend = await db.execute(sql`
@@ -31,13 +41,13 @@ router.get("/pharmacy/reports/dashboard", requireAuth, requireRbac("pharmacy",nu
         COALESCE(rets.amt, 0) as returns
       FROM generate_series(CURRENT_DATE - interval '29 days', CURRENT_DATE, '1 day') d(dt)
       LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(net_amount), 0) as amt FROM pharmacy_bills WHERE created_at::date = d.dt::date
+        SELECT COALESCE(SUM(net_amount), 0) as amt FROM pharmacy_bills WHERE created_at::date = d.dt::date AND ${scope}
       ) bills ON true
       LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(net_amount), 0) as amt FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date = d.dt::date
+        SELECT COALESCE(SUM(net_amount), 0) as amt FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date = d.dt::date AND ${scope}
       ) pos ON true
       LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(total_refund_amount), 0) as amt FROM pharmacy_returns WHERE created_at::date = d.dt::date
+        SELECT COALESCE(SUM(total_refund_amount), 0) as amt FROM pharmacy_returns WHERE created_at::date = d.dt::date AND ${scope}
       ) rets ON true
       ORDER BY d.dt
     `);
@@ -97,7 +107,7 @@ router.get("/pharmacy/reports/daily-dispensing", requireAuth, requireRbac("pharm
       JOIN dispense_items di ON di.dispense_order_id = dord.id
       JOIN drug_master dm ON di.drug_master_id = dm.id
       LEFT JOIN pharm_patients pp ON dord.patient_id = pp.id
-      WHERE dord.created_at::date >= ${dateFrom}::date AND dord.created_at::date <= ${dateTo}::date
+      WHERE dord.created_at::date >= ${dateFrom}::date AND dord.created_at::date <= ${dateTo}::date AND ${bs(req,"dord")}
       ORDER BY dord.created_at DESC
     `);
     const summary = {
@@ -126,7 +136,7 @@ router.get("/pharmacy/reports/counter-sales", requireAuth, requireRbac("pharmacy
       FROM pos_sessions ps
       LEFT JOIN counters c ON ps.counter_id = c.id
       LEFT JOIN pos_transactions pt ON pt.session_id = ps.id
-      WHERE ps.session_open_at::date >= ${dateFrom}::date AND ps.session_open_at::date <= ${dateTo}::date
+      WHERE ps.session_open_at::date >= ${dateFrom}::date AND ps.session_open_at::date <= ${dateTo}::date AND ${bs(req,"ps")}
       GROUP BY ps.id, c.counter_name, ps.cashier_name, ps.session_open_at, ps.session_close_at
       ORDER BY ps.session_open_at DESC
     `);
@@ -134,7 +144,7 @@ router.get("/pharmacy/reports/counter-sales", requireAuth, requireRbac("pharmacy
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/reports/pending-prescriptions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/reports/pending-prescriptions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT dord.id, dord.dispense_number, dord.status, dord.created_at,
@@ -143,7 +153,7 @@ router.get("/pharmacy/reports/pending-prescriptions", requireAuth, requireRbac("
         (SELECT count(*) FROM dispense_items di WHERE di.dispense_order_id = dord.id) as item_count
       FROM dispense_orders dord
       LEFT JOIN pharm_patients pp ON dord.patient_id = pp.id
-      WHERE dord.status IN ('queued', 'in_progress')
+      WHERE dord.status IN ('queued', 'in_progress') AND ${bs(req,"dord")}
       ORDER BY dord.created_at ASC
     `);
     res.json(rows.rows);
@@ -153,7 +163,7 @@ router.get("/pharmacy/reports/pending-prescriptions", requireAuth, requireRbac("
 router.get("/pharmacy/reports/stock-statement", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const search = (req.query.q as string || '').trim();
   try {
-    let cond = sql`ps.qty_available > 0`;
+    let cond = sql`ps.qty_available > 0 AND ${bs(req,"ps")}`;
     if (search) cond = sql`${cond} AND (dm.brand_name ILIKE ${'%' + search + '%'} OR dm.generic_name ILIKE ${'%' + search + '%'})`;
     const rows = await db.execute(sql`
       SELECT dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
@@ -193,6 +203,7 @@ router.get("/pharmacy/reports/dead-stock", requireAuth, requireRbac("pharmacy",n
       JOIN drug_master dm ON ps.drug_master_id = dm.id
       WHERE ps.qty_available > 0
         AND ps.last_movement_date < CURRENT_DATE - (${days} || ' days')::interval
+        AND ${bs(req,"ps")}
       ORDER BY days_no_movement DESC
     `);
     res.json({ rows: rows.rows, days_threshold: days, total_stuck_value: rows.rows.reduce((s: number, r: any) => s + parseFloat(r.stuck_value || 0), 0) });
@@ -271,7 +282,7 @@ router.get("/pharmacy/reports/daily-sales-register", requireAuth, requireRbac("p
         pb.net_amount as total_amount, pb.payment_mode
       FROM pharmacy_bills pb
       LEFT JOIN pharm_patients pp ON pb.patient_id = pp.id
-      WHERE pb.created_at::date >= ${dateFrom}::date AND pb.created_at::date <= ${dateTo}::date
+      WHERE pb.created_at::date >= ${dateFrom}::date AND pb.created_at::date <= ${dateTo}::date AND ${bs(req,"pb")}
       ORDER BY pb.created_at DESC
     `);
     const pos = await db.execute(sql`
@@ -280,7 +291,7 @@ router.get("/pharmacy/reports/daily-sales-register", requireAuth, requireRbac("p
         pt.subtotal, pt.discount_amount, pt.gst_total as tax_amount,
         pt.net_amount as total_amount, pt.payment_mode
       FROM pos_transactions pt
-      WHERE pt.transaction_type = 'sale' AND pt.status = 'completed' AND pt.created_at::date >= ${dateFrom}::date AND pt.created_at::date <= ${dateTo}::date
+      WHERE pt.transaction_type = 'sale' AND pt.status = 'completed' AND pt.created_at::date >= ${dateFrom}::date AND pt.created_at::date <= ${dateTo}::date AND ${bs(req,"pt")}
       ORDER BY pt.created_at DESC
     `);
     const allSales = [...bills.rows, ...pos.rows].sort((a: any, b: any) =>
@@ -312,6 +323,7 @@ router.get("/pharmacy/reports/gst-register", requireAuth, requireRbac("pharmacy"
       JOIN dispense_orders dord ON di.dispense_order_id = dord.id
       WHERE EXTRACT(MONTH FROM dord.created_at) = ${month}
         AND EXTRACT(YEAR FROM dord.created_at) = ${year}
+        AND ${bs(req,"dord")}
       GROUP BY dm.hsn_code, dm.gst_rate
       ORDER BY dm.hsn_code
     `);
@@ -323,14 +335,15 @@ router.get("/pharmacy/reports/revenue", requireAuth, requireRbac("pharmacy",null
   const dateFrom = req.query.from as string || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
   const dateTo = req.query.to as string || new Date().toISOString().split('T')[0];
   try {
+    const scope = bs(req);
     const result = await db.execute(sql`
       SELECT
-        COALESCE((SELECT SUM(net_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) as bill_revenue,
-        COALESCE((SELECT SUM(net_amount) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) as pos_revenue,
-        COALESCE((SELECT SUM(total_refund_amount) FROM pharmacy_returns WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) as total_returns,
-        COALESCE((SELECT SUM(discount_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) as total_discount,
-        COALESCE((SELECT SUM(gst_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) +
-        COALESCE((SELECT SUM(gst_total) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date), 0) as total_tax
+        COALESCE((SELECT SUM(net_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) as bill_revenue,
+        COALESCE((SELECT SUM(net_amount) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) as pos_revenue,
+        COALESCE((SELECT SUM(total_refund_amount) FROM pharmacy_returns WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) as total_returns,
+        COALESCE((SELECT SUM(discount_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) as total_discount,
+        COALESCE((SELECT SUM(gst_amount) FROM pharmacy_bills WHERE created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) +
+        COALESCE((SELECT SUM(gst_total) FROM pos_transactions WHERE transaction_type='sale' AND status='completed' AND created_at::date >= ${dateFrom}::date AND created_at::date <= ${dateTo}::date AND ${scope}), 0) as total_tax
     `);
     const r = result.rows[0] as any;
     const gross = parseFloat(r.bill_revenue) + parseFloat(r.pos_revenue);

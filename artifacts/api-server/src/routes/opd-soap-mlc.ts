@@ -12,16 +12,28 @@ function getUserBranchId(req: Request): number {
   return u?.branchId || 1;
 }
 
-function branchFilter(req: Request, alias = "", paramOffset = 1) {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
+import { branchFilterRaw as branchFilter } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
+
+async function ensureVisitAllowed(req: Request, res: Response, visitId: any): Promise<boolean> {
+  const r = await pool.query("SELECT branch_id FROM opd_visits WHERE id = $1", [visitId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Visit not found" }); return false; }
+  const b = r.rows[0].branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
+}
+async function ensureMlcAllowed(req: Request, res: Response, mlcId: any): Promise<boolean> {
+  const r = await pool.query("SELECT branch_id FROM mlc_records WHERE id = $1", [mlcId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "MLC record not found" }); return false; }
+  const b = r.rows[0].branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
 }
 
 router.post("/opd/soap-notes/generate/:visitId", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visitId } = req.params;
+    if (!(await ensureVisitAllowed(req, res, visitId))) return;
     const userId = (req as any).user?.id;
 
     const visit = await pool.query(`
@@ -140,6 +152,7 @@ router.post("/opd/soap-notes/generate/:visitId", requireAuth, requireRbac("opd",
 
 router.post("/opd/soap-notes/approve/:visitId", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureVisitAllowed(req, res, req.params.visitId))) return;
     const { final_subjective, final_objective, final_assessment, final_plan } = req.body;
     const userId = (req as any).user?.id;
     const { rows } = await pool.query(`
@@ -157,6 +170,7 @@ router.post("/opd/soap-notes/approve/:visitId", requireAuth, requireRbac("opd",n
 
 router.get("/opd/soap-notes/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureVisitAllowed(req, res, req.params.visitId))) return;
     const { rows } = await pool.query(
       "SELECT * FROM opd_soap_notes WHERE visit_id = $1",
       [req.params.visitId]
@@ -179,6 +193,7 @@ async function generateMlcNumber(branchId: number): Promise<string> {
 router.post("/opd/mlc/create/:visitId", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visitId } = req.params;
+    if (!(await ensureVisitAllowed(req, res, visitId))) return;
     const branchId = getUserBranchId(req);
     const userId = (req as any).user?.id;
     const {
@@ -248,6 +263,7 @@ router.post("/opd/mlc/create/:visitId", requireAuth, requireRbac("opd",null,null
 
 router.get("/opd/mlc/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureVisitAllowed(req, res, req.params.visitId))) return;
     const { rows } = await pool.query(
       `SELECT m.*, u.full_name as examining_doctor_name
        FROM mlc_records m LEFT JOIN auth_users u ON m.examining_doctor_id = u.id
@@ -279,6 +295,7 @@ router.get("/opd/mlc", requireAuth, requireRbac("opd",null,null,"view"), async (
 
 router.patch("/opd/mlc/:id/sign", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureMlcAllowed(req, res, req.params.id))) return;
     const { rows } = await pool.query(
       "UPDATE mlc_records SET examining_doctor_signed_at = NOW() WHERE id = $1 RETURNING *",
       [req.params.id]

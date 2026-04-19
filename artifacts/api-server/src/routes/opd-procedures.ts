@@ -6,11 +6,36 @@ import { pool } from "@workspace/db";
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
-function branchFilter(req: Request, alias = "", paramOffset = 1) {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
+import { branchFilterRaw as branchFilter } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
+
+async function ensureVisitAllowed(req: Request, res: Response, visitId: any): Promise<boolean> {
+  const r = await pool.query("SELECT branch_id FROM opd_visits WHERE id = $1", [visitId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Visit not found" }); return false; }
+  const b = r.rows[0].branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
+}
+async function ensurePatientAllowed(req: Request, res: Response, patientId: any): Promise<boolean> {
+  const r = await pool.query("SELECT registration_branch_id FROM patients WHERE id = $1", [patientId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Patient not found" }); return false; }
+  const b = r.rows[0].registration_branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
+}
+async function ensureProcedureAllowed(req: Request, res: Response, procId: any): Promise<boolean> {
+  const r = await pool.query("SELECT branch_id FROM opd_procedures WHERE id = $1", [procId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Procedure not found" }); return false; }
+  const b = r.rows[0].branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
+}
+async function ensureRoomAllowed(req: Request, res: Response, roomId: any): Promise<boolean> {
+  const r = await pool.query("SELECT branch_id FROM procedure_rooms WHERE id = $1", [roomId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Room not found" }); return false; }
+  const b = r.rows[0].branch_id;
+  if (b == null) return true;
+  return assertBranchAllowed(req, res, b);
 }
 
 function getUserBranchId(req: Request): number {
@@ -71,6 +96,7 @@ router.post("/opd/procedures", requireAuth, requireRbac("opd",null,null,"create"
 
 router.get("/opd/procedures/visit/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureVisitAllowed(req, res, req.params.visitId))) return;
     const { rows } = await pool.query(`
       SELECT op.*, u1.full_name as performed_by_name, u2.full_name as assisted_by_name,
              pr.room_name
@@ -112,6 +138,7 @@ router.get("/opd/procedures", requireAuth, requireRbac("opd",null,null,"view"), 
 router.post("/opd/procedures/safety-check", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, procedure_name, anaesthetic_planned, visit_id } = req.body;
+    if (!(await ensurePatientAllowed(req, res, patient_id))) return;
     const patient = await pool.query(
       "SELECT id, first_name, last_name, date_of_birth, gender, known_allergies, chronic_conditions FROM patients WHERE id = $1",
       [patient_id]
@@ -234,6 +261,7 @@ router.patch("/opd/procedures/:id/status", requireAuth, requireRbac("opd",null,n
 router.post("/opd/procedures/generate-note", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { procedure_id } = req.body;
+    if (!(await ensureProcedureAllowed(req, res, procedure_id))) return;
     const proc = await pool.query("SELECT * FROM opd_procedures WHERE id = $1", [procedure_id]);
     if (!proc.rows[0]) return res.status(404).json({ error: "Procedure not found" });
     const p = proc.rows[0];
@@ -297,6 +325,7 @@ router.get("/opd/procedure-rooms", requireAuth, requireRbac("opd",null,null,"vie
 
 router.patch("/opd/procedure-rooms/:id/status", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureRoomAllowed(req, res, req.params.id))) return;
     const { current_status } = req.body;
     const updates: string[] = ["current_status = $2"];
     const params: any[] = [req.params.id, current_status];

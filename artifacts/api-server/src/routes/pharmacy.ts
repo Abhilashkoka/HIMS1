@@ -6,8 +6,26 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { verifyToken } from "../middleware/auth";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
 
 const router = Router();
+
+function branchScopeSql(req: any, alias = "", column = "branch_id") {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return sql`TRUE`;
+  if (scope.length === 0) return sql`FALSE`;
+  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
+  return sql`${col} = ANY(${scope}::int[])`;
+}
+function userPrimaryBranch(req: any): number | null {
+  const u = req.user;
+  if (!u) return null;
+  if (u.role === "org_admin" || u.role === "super_admin") return u.branchId ?? null;
+  const scope = resolveRequestBranchScope(req);
+  if (Array.isArray(scope) && scope.length > 0) return scope[0];
+  return u.branchId ?? null;
+}
 router.use("/pharmacy", requireAuth, requirePharmacyAccess("dispensing"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
@@ -1158,15 +1176,16 @@ router.patch("/pharmacy/counters/:id", requireAuth, requireRbac("pharmacy",null,
 });
 
 // Dispensing queue dashboard stats
-router.get("/pharmacy/dispensing/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/dispensing/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const bs = branchScopeSql(req);
     const stats = await db.execute(sql`
       SELECT
-        (SELECT count(*) FROM dispense_orders WHERE status = 'queued') as queued,
-        (SELECT count(*) FROM dispense_orders WHERE status = 'in_progress') as in_progress,
-        (SELECT count(*) FROM dispense_orders WHERE status = 'ready_for_pickup') as ready_for_pickup,
-        (SELECT count(*) FROM dispense_orders WHERE status = 'dispensed' AND dispensed_at > now() - interval '24 hours') as dispensed_today,
-        (SELECT count(*) FROM dispense_orders WHERE status = 'partially_dispensed') as partially_dispensed
+        (SELECT count(*) FROM dispense_orders WHERE status = 'queued' AND ${bs}) as queued,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'in_progress' AND ${bs}) as in_progress,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'ready_for_pickup' AND ${bs}) as ready_for_pickup,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'dispensed' AND dispensed_at > now() - interval '24 hours' AND ${bs}) as dispensed_today,
+        (SELECT count(*) FROM dispense_orders WHERE status = 'partially_dispensed' AND ${bs}) as partially_dispensed
     `);
     res.json(stats.rows[0]);
   } catch (err) { dbError(res, err); }
@@ -1177,7 +1196,7 @@ router.get("/pharmacy/dispensing/orders", requireAuth, requireRbac("pharmacy",nu
   const status = (req.query.status as string) || null;
   const counter_id = req.query.counter_id ? validId(req.query.counter_id as string) : null;
   try {
-    let conds = [sql`1=1`];
+    let conds = [branchScopeSql(req, "d")];
     if (status) conds.push(sql`d.status = ${status}`);
     if (counter_id) conds.push(sql`d.counter_id = ${counter_id}`);
     const rows = await db.execute(sql`
@@ -1213,7 +1232,7 @@ router.get("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharmacy
       JOIN pharm_patients pp ON d.patient_id = pp.id
       LEFT JOIN pharm_prescriptions rx ON d.prescription_id = rx.id
       LEFT JOIN counters c ON d.counter_id = c.id
-      WHERE d.id = ${id}
+      WHERE d.id = ${id} AND ${branchScopeSql(req, "d")}
     `);
     if (!order.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     const items = await db.execute(sql`
@@ -1276,9 +1295,11 @@ router.post("/pharmacy/dispensing/orders", requireAuth, requireRbac("pharmacy",n
       qty: it.qty_pending || it.total_qty_prescribed,
     }));
 
+    const targetBranchId = userPrimaryBranch(req);
+    if (!assertBranchAllowed(req, res, targetBranchId)) return;
     const order = await db.execute(sql`
       INSERT INTO dispense_orders (prescription_id, branch_id, counter_id, dispense_number, patient_id, status, pick_list, counselling_required, priority, notes)
-      VALUES (${d.prescription_id}, ${1}, ${d.counter_id || null}, ${dispNum}, ${rxData.pp_id}, 'queued', ${JSON.stringify(pickList)}::jsonb, ${needsCounselling}, ${d.priority}, ${d.notes || null})
+      VALUES (${d.prescription_id}, ${targetBranchId}, ${d.counter_id || null}, ${dispNum}, ${rxData.pp_id}, 'queued', ${JSON.stringify(pickList)}::jsonb, ${needsCounselling}, ${d.priority}, ${d.notes || null})
       RETURNING *
     `);
     const orderId = (order.rows[0] as any).id;
@@ -1587,8 +1608,8 @@ router.post("/pharmacy/dispensing/emergency", requireAuth, requireRbac("pharmacy
 router.get("/pharmacy/pos/sessions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || null;
   try {
-    let cond = sql`1=1`;
-    if (status) cond = sql`s.status = ${status}`;
+    let cond = branchScopeSql(req, "s");
+    if (status) cond = sql`${cond} AND s.status = ${status}`;
     const rows = await db.execute(sql`
       SELECT s.*, c.counter_name, c.counter_type
       FROM pos_sessions s
@@ -1600,13 +1621,13 @@ router.get("/pharmacy/pos/sessions", requireAuth, requireRbac("pharmacy",null,nu
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/pos/sessions/active", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/pos/sessions/active", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const rows = await db.execute(sql`
       SELECT s.*, c.counter_name, c.counter_type
       FROM pos_sessions s
       LEFT JOIN counters c ON s.counter_id = c.id
-      WHERE s.status = 'open'
+      WHERE s.status = 'open' AND ${branchScopeSql(req, "s")}
       ORDER BY s.session_open_at DESC LIMIT 1
     `);
     res.json(rows.rows[0] || null);
@@ -1621,12 +1642,14 @@ router.post("/pharmacy/pos/sessions", requireAuth, requireRbac("pharmacy",null,n
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const existing = await db.execute(sql`SELECT id FROM pos_sessions WHERE status = 'open' LIMIT 1`);
+    const targetBranchId = userPrimaryBranch(req);
+    if (!assertBranchAllowed(req, res, targetBranchId)) return;
+    const existing = await db.execute(sql`SELECT id FROM pos_sessions WHERE status = 'open' AND branch_id = ${targetBranchId} LIMIT 1`);
     if (existing.rows.length) { res.status(409).json({ error: "An active session already exists. Close it first.", session_id: existing.rows[0].id }); return; }
     const d = body.data;
     const result = await db.execute(sql`
       INSERT INTO pos_sessions (branch_id, counter_id, cashier_name, opening_cash, status)
-      VALUES (1, ${d.counter_id || null}, ${d.cashier_name}, ${d.opening_cash}, 'open')
+      VALUES (${targetBranchId}, ${d.counter_id || null}, ${d.cashier_name}, ${d.opening_cash}, 'open')
       RETURNING *
     `);
     res.status(201).json(result.rows[0]);
@@ -1758,8 +1781,10 @@ router.post("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",nu
   try {
     const d = body.data;
 
-    const sessionCheck = await db.execute(sql`SELECT id, status FROM pos_sessions WHERE id = ${d.session_id} AND status = 'open' LIMIT 1`);
+    const sessionCheck = await db.execute(sql`SELECT id, status, branch_id FROM pos_sessions WHERE id = ${d.session_id} AND status = 'open' LIMIT 1`);
     if (!sessionCheck.rows.length) { res.status(400).json({ error: "No active POS session found. Open a session first." }); return; }
+    const sessionBranchId = (sessionCheck.rows[0] as any).branch_id ?? userPrimaryBranch(req);
+    if (!assertBranchAllowed(req, res, sessionBranchId)) return;
 
     // Schedule gate: block H/H1 without prescription
     const scheduleBlocked = d.items.filter(it => ['H','H1','X','narcotic','psychotropic'].includes(it.schedule_type || ''));
@@ -1791,7 +1816,7 @@ router.post("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",nu
       INSERT INTO pos_transactions (session_id, branch_id, transaction_number, patient_id, customer_name, customer_phone,
         transaction_type, prescription_id, items, subtotal, discount_amount, discount_type, gst_total, net_amount,
         payment_mode, payment_reference, split_payments, insurance_company, policy_number, preauth_code, cashier_name, status)
-      VALUES (${d.session_id}, 1, ${txnNum}, ${d.patient_id || null}, ${d.customer_name || null}, ${d.customer_phone || null},
+      VALUES (${d.session_id}, ${sessionBranchId}, ${txnNum}, ${d.patient_id || null}, ${d.customer_name || null}, ${d.customer_phone || null},
         'sale', ${d.prescription_id || null}, ${JSON.stringify(itemsWithTotals)}::jsonb,
         ${subtotal}, ${d.discount_amount}, ${d.discount_type || null}, ${gstTotal}, ${netAmount},
         ${d.payment_mode}, ${d.payment_reference || null},
@@ -1808,8 +1833,9 @@ router.post("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",nu
 router.get("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const sessionId = req.query.session_id ? validId(req.query.session_id as string) : null;
   try {
-    let cond = sql`1=1`;
-    if (sessionId) cond = sql`t.session_id = ${sessionId}`;
+    const conds: any[] = [branchScopeSql(req, "t")];
+    if (sessionId) conds.push(sql`t.session_id = ${sessionId}`);
+    const cond = conds.reduce((a, b) => sql`${a} AND ${b}`);
     const rows = await db.execute(sql`
       SELECT t.*, pp.name as patient_name FROM pos_transactions t
       LEFT JOIN pharm_patients pp ON t.patient_id = pp.id
@@ -1830,6 +1856,8 @@ router.get("/pharmacy/pos/transactions/:id", requireAuth, requireRbac("pharmacy"
       WHERE t.id = ${id}
     `);
     if (!row.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    const branchId = (row.rows[0] as any).branch_id;
+    if (!assertBranchAllowed(req, res, branchId)) return;
     res.json(row.rows[0]);
   } catch (err) { dbError(res, err); }
 });
@@ -1843,6 +1871,7 @@ router.patch("/pharmacy/pos/transactions/:id/void", requireAuth, requireRbac("ph
   try {
     const txn = await db.execute(sql`SELECT t.*, s.status as session_status FROM pos_transactions t LEFT JOIN pos_sessions s ON t.session_id = s.id WHERE t.id = ${id} AND t.status = 'completed' LIMIT 1`);
     if (!txn.rows.length) { res.status(404).json({ error: "Transaction not found or already voided" }); return; }
+    if (!assertBranchAllowed(req, res, (txn.rows[0] as any).branch_id)) return;
     const result = await db.execute(sql`
       UPDATE pos_transactions SET status = 'voided', voided_by = ${body.data.voided_by}, void_reason = ${body.data.void_reason}
       WHERE id = ${id} AND status = 'completed' RETURNING *
@@ -1874,11 +1903,13 @@ router.post("/pharmacy/pos/returns", requireAuth, requireRbac("pharmacy",null,nu
     const origTxn = await db.execute(sql`SELECT * FROM pos_transactions WHERE id = ${d.original_transaction_id} AND status = 'completed' LIMIT 1`);
     if (!origTxn.rows.length) { res.status(400).json({ error: "Original transaction not found or not eligible for return" }); return; }
     const orig = origTxn.rows[0] as any;
+    const origBranchId = orig.branch_id ?? userPrimaryBranch(req);
+    if (!assertBranchAllowed(req, res, origBranchId)) return;
 
     const refundAmount = d.items.reduce((s, it) => s + it.refund_line_total, 0);
     const result = await db.execute(sql`
       INSERT INTO pos_returns (original_transaction_id, branch_id, return_reason, items, refund_amount, refund_mode, return_condition, approved_by)
-      VALUES (${d.original_transaction_id}, 1, ${d.return_reason}, ${JSON.stringify(d.items)}::jsonb, ${refundAmount}, ${d.refund_mode}, ${d.return_condition}, ${d.approved_by})
+      VALUES (${d.original_transaction_id}, ${origBranchId}, ${d.return_reason}, ${JSON.stringify(d.items)}::jsonb, ${refundAmount}, ${d.refund_mode}, ${d.return_condition}, ${d.approved_by})
       RETURNING *
     `);
     await db.execute(sql`UPDATE pos_transactions SET status = 'refunded' WHERE id = ${d.original_transaction_id}`);
@@ -1888,7 +1919,7 @@ router.post("/pharmacy/pos/returns", requireAuth, requireRbac("pharmacy",null,nu
     await db.execute(sql`
       INSERT INTO pos_transactions (session_id, branch_id, transaction_number, patient_id, customer_name, customer_phone,
         transaction_type, items, subtotal, discount_amount, gst_total, net_amount, payment_mode, cashier_name, status)
-      VALUES (${orig.session_id}, 1, ${txnNum}, ${orig.patient_id}, ${orig.customer_name}, ${orig.customer_phone},
+      VALUES (${orig.session_id}, ${origBranchId}, ${txnNum}, ${orig.patient_id}, ${orig.customer_name}, ${orig.customer_phone},
         'return', ${JSON.stringify(d.items)}::jsonb, ${refundAmount}, 0, 0, ${refundAmount},
         ${d.refund_mode === 'store_credit' ? 'cash' : d.refund_mode}, ${d.approved_by}, 'completed')
     `);
@@ -1898,14 +1929,20 @@ router.post("/pharmacy/pos/returns", requireAuth, requireRbac("pharmacy",null,nu
 });
 
 // POS Stats
-router.get("/pharmacy/pos/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/pos/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    if (scope !== null && scope.length === 0) {
+      res.json({ today_transactions: 0, today_sales: 0, today_returns: 0, active_sessions: 0 });
+      return;
+    }
+    const bs = scope ? sql` AND branch_id = ANY(${scope}::int[])` : sql``;
     const stats = await db.execute(sql`
       SELECT
-        (SELECT count(*) FROM pos_transactions WHERE status='completed' AND created_at > now() - interval '24 hours') as today_transactions,
-        (SELECT COALESCE(SUM(net_amount),0) FROM pos_transactions WHERE status='completed' AND transaction_type='sale' AND created_at > now() - interval '24 hours') as today_sales,
-        (SELECT count(*) FROM pos_returns WHERE created_at > now() - interval '24 hours') as today_returns,
-        (SELECT count(*) FROM pos_sessions WHERE status='open') as active_sessions
+        (SELECT count(*) FROM pos_transactions WHERE status='completed' AND created_at > now() - interval '24 hours'${bs}) as today_transactions,
+        (SELECT COALESCE(SUM(net_amount),0) FROM pos_transactions WHERE status='completed' AND transaction_type='sale' AND created_at > now() - interval '24 hours'${bs}) as today_sales,
+        (SELECT count(*) FROM pos_returns WHERE created_at > now() - interval '24 hours'${bs}) as today_returns,
+        (SELECT count(*) FROM pos_sessions WHERE status='open'${bs}) as active_sessions
     `);
     res.json(stats.rows[0]);
   } catch (err) { dbError(res, err); }

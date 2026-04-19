@@ -5,18 +5,27 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/returns", requireAuth, requirePharmacyAccess("returns"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
+function branchScopeSql(req: any, alias = "", column = "branch_id") {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return sql`TRUE`;
+  if (scope.length === 0) return sql`FALSE`;
+  const col = alias ? sql.raw(`${alias}.${column}`) : sql.raw(column);
+  return sql`${col} = ANY(${scope}::int[])`;
+}
+
 router.get("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const returnType = req.query.return_type as string || null;
   const status = req.query.status as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
   try {
-    let cond = sql`1=1`;
+    let cond = branchScopeSql(req, "pr");
     if (returnType) cond = sql`${cond} AND pr.return_type = ${returnType}`;
     if (status) cond = sql`${cond} AND pr.status = ${status}`;
     const rows = await db.execute(sql`
@@ -38,7 +47,7 @@ router.get("/pharmacy/returns/:id", requireAuth, requireRbac("pharmacy",null,nul
       SELECT pr.*, pp.name as patient_name, pp.phone as patient_phone
       FROM pharmacy_returns pr
       LEFT JOIN pharm_patients pp ON pr.patient_id = pp.id
-      WHERE pr.id = ${id}
+      WHERE pr.id = ${id} AND ${branchScopeSql(req, "pr")}
     `);
     if (!row.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row.rows[0]);
@@ -53,14 +62,14 @@ router.get("/pharmacy/returns/lookup-bill/:billNumber", requireAuth, requireRbac
       SELECT pb.*, pp.name as patient_name, pp.phone as patient_phone
       FROM pharmacy_bills pb
       LEFT JOIN pharm_patients pp ON pb.patient_id = pp.id
-      WHERE pb.bill_number = ${billNumber} AND pb.payment_status != 'refunded'
+      WHERE pb.bill_number = ${billNumber} AND pb.payment_status != 'refunded' AND ${branchScopeSql(req,"pb")}
       LIMIT 1
     `);
     if (!bill.rows.length) {
       const posTxn = await db.execute(sql`
         SELECT t.*, t.transaction_number as bill_number
         FROM pos_transactions t
-        WHERE t.transaction_number = ${billNumber} AND t.status = 'completed'
+        WHERE t.transaction_number = ${billNumber} AND t.status = 'completed' AND ${branchScopeSql(req,"t")}
         LIMIT 1
       `);
       if (!posTxn.rows.length) { res.status(404).json({ error: "Bill not found or already refunded" }); return; }
@@ -78,7 +87,7 @@ router.get("/pharmacy/returns/ipd-items/:admissionId", requireAuth, requireRbac(
     const bills = await db.execute(sql`
       SELECT pb.id, pb.bill_number, pb.items, pb.created_at
       FROM pharmacy_bills pb
-      WHERE pb.admission_id = ${admissionId} AND pb.bill_type = 'IPD'
+      WHERE pb.admission_id = ${admissionId} AND pb.bill_type = 'IPD' AND ${branchScopeSql(req,"pb")}
       ORDER BY pb.created_at
     `);
     const allItems: any[] = [];
@@ -150,11 +159,13 @@ router.post("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"
     const overallStockAction = itemsWithActions.every(it => it.stock_action === 'reinstate') ? 'reinstate'
       : itemsWithActions.every(it => it.stock_action === 'dispose') ? 'dispose' : 'quarantine';
 
+    const scope = resolveRequestBranchScope(req);
+    const branchId = scope === null ? null : (scope[0] ?? null);
     const result = await db.execute(sql`
-      INSERT INTO pharmacy_returns (return_number, return_type, original_bill_id, original_bill_number,
+      INSERT INTO pharmacy_returns (branch_id, return_number, return_type, original_bill_id, original_bill_number,
         patient_id, admission_id, items, total_refund_amount, refund_mode, stock_action,
         return_reason, approved_by, status, notes, created_by)
-      VALUES (${returnNum}, ${d.return_type}, ${d.original_bill_id || null}, ${d.original_bill_number || null},
+      VALUES (${branchId}, ${returnNum}, ${d.return_type}, ${d.original_bill_id || null}, ${d.original_bill_number || null},
         ${d.patient_id || null}, ${d.admission_id || null}, ${JSON.stringify(itemsWithActions)}::jsonb,
         ${d.total_refund_amount}, ${d.refund_mode}, ${overallStockAction},
         ${d.return_reason || null}, ${d.approved_by}, 'approved', ${d.notes || null}, ${d.created_by || null})
@@ -180,28 +191,29 @@ router.patch("/pharmacy/returns/:id/status", requireAuth, requireRbac("pharmacy"
       UPDATE pharmacy_returns SET status=${d.status},
         approved_by=COALESCE(${d.approved_by || null}, approved_by),
         notes=COALESCE(${d.notes || null}, notes), updated_at=now()
-      WHERE id=${id} RETURNING *
+      WHERE id=${id} AND ${branchScopeSql(req)} RETURNING *
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(result.rows[0]);
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/returns/stats/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/returns/stats/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const bs = branchScopeSql(req);
     const stats = await db.execute(sql`
       SELECT
-        (SELECT count(*) FROM pharmacy_returns WHERE created_at > now() - interval '24 hours') as today_returns,
-        (SELECT COALESCE(SUM(total_refund_amount),0) FROM pharmacy_returns WHERE status IN ('approved','completed') AND created_at > now() - interval '24 hours') as today_refunds,
-        (SELECT count(*) FROM pharmacy_returns WHERE status = 'pending') as pending_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'patient_return') as patient_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'IPD_discharge_return') as ipd_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'expired_return') as expired_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'vendor_return') as vendor_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'damaged_return') as damaged_returns,
-        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'reinstate' AND status IN ('approved','completed')) as reinstated,
-        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'quarantine' AND status IN ('approved','completed')) as quarantined,
-        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'dispose' AND status IN ('approved','completed')) as disposed
+        (SELECT count(*) FROM pharmacy_returns WHERE created_at > now() - interval '24 hours' AND ${bs}) as today_returns,
+        (SELECT COALESCE(SUM(total_refund_amount),0) FROM pharmacy_returns WHERE status IN ('approved','completed') AND created_at > now() - interval '24 hours' AND ${bs}) as today_refunds,
+        (SELECT count(*) FROM pharmacy_returns WHERE status = 'pending' AND ${bs}) as pending_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'patient_return' AND ${bs}) as patient_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'IPD_discharge_return' AND ${bs}) as ipd_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'expired_return' AND ${bs}) as expired_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'vendor_return' AND ${bs}) as vendor_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE return_type = 'damaged_return' AND ${bs}) as damaged_returns,
+        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'reinstate' AND status IN ('approved','completed') AND ${bs}) as reinstated,
+        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'quarantine' AND status IN ('approved','completed') AND ${bs}) as quarantined,
+        (SELECT count(*) FROM pharmacy_returns WHERE stock_action = 'dispose' AND status IN ('approved','completed') AND ${bs}) as disposed
     `);
     res.json(stats.rows[0]);
   } catch (err) { dbError(res, err); }
@@ -217,7 +229,7 @@ router.get("/pharmacy/returns/reports/by-type", requireAuth, requireRbac("pharma
         COUNT(*) FILTER (WHERE stock_action='quarantine') as quarantined,
         COUNT(*) FILTER (WHERE stock_action='dispose') as disposed
       FROM pharmacy_returns
-      WHERE created_at > now() - (${days} || ' days')::interval
+      WHERE created_at > now() - (${days} || ' days')::interval AND ${branchScopeSql(req)}
       GROUP BY return_type ORDER BY count DESC
     `);
     res.json(rows.rows);

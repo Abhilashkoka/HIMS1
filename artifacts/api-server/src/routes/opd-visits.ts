@@ -2,15 +2,9 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
+import { branchFilterRaw as branchFilter, resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router = Router();
-
-function branchFilter(req: Request, alias = "", paramOffset = 1): { clause: string; params: any[]; nextParam: number } {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
-}
 
 function sanitizeError(err: any): string {
   if (err.code === "23505") return "A record with this identifier already exists";

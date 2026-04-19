@@ -1,9 +1,11 @@
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
-import { eq, desc, sql } from "drizzle-orm";
+import { eq, desc, sql, and, inArray } from "drizzle-orm";
 import { db, labReportsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
 import { updateCheckupServiceByOrder } from "./health-checkup-billing";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
 import {
   ListLabReportsQueryParams,
   ListLabReportsResponse,
@@ -24,9 +26,15 @@ router.get("/lab-reports", requireAuth, requireRbac("lab",null,null,"view"), asy
     return;
   }
 
-  let conditions = [];
+  let conditions: any[] = [];
   if (params.data.patientId) conditions.push(eq(labReportsTable.patientId, params.data.patientId));
   if (params.data.status) conditions.push(eq(labReportsTable.status, params.data.status));
+
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    conditions.push(inArray(patientsTable.registrationBranchId, branchScope));
+  }
 
   const baseQuery = db
     .select({
@@ -51,7 +59,7 @@ router.get("/lab-reports", requireAuth, requireRbac("lab",null,null,"view"), asy
     .orderBy(desc(labReportsTable.orderedAt));
 
   const reports = conditions.length > 0
-    ? await baseQuery.where(conditions[0])
+    ? await baseQuery.where(and(...conditions))
     : await baseQuery;
 
   res.json(ListLabReportsResponse.parse(reports));
@@ -63,6 +71,13 @@ router.post("/lab-reports", requireAuth, requireRbac("lab",null,null,"create"), 
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  const [targetPatient] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(patientsTable)
+    .where(eq(patientsTable.id, parsed.data.patientId));
+  if (!targetPatient) { res.status(404).json({ error: "Patient not found" }); return; }
+  if (targetPatient.branchId != null && !assertBranchAllowed(req, res, targetPatient.branchId)) return;
 
   const [report] = await db.insert(labReportsTable).values({
     patientId: parsed.data.patientId,
@@ -116,6 +131,9 @@ router.get("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"view"),
     return;
   }
 
+  const [pat] = await db.select({ branchId: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, report.patientId));
+  if (pat?.branchId != null && !assertBranchAllowed(req, res, pat.branchId)) return;
+
   res.json(GetLabReportResponse.parse(report));
 });
 
@@ -131,6 +149,14 @@ router.patch("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"edit"
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  const [existing] = await db
+    .select({ patientId: labReportsTable.patientId, branchId: patientsTable.registrationBranchId })
+    .from(labReportsTable)
+    .leftJoin(patientsTable, eq(labReportsTable.patientId, patientsTable.id))
+    .where(eq(labReportsTable.id, params.data.id));
+  if (!existing) { res.status(404).json({ error: "Lab report not found" }); return; }
+  if (existing.branchId != null && !assertBranchAllowed(req, res, existing.branchId)) return;
 
   const updates: Record<string, unknown> = { ...parsed.data };
   if (parsed.data.status === "completed") {

@@ -42,8 +42,20 @@ import {
   AcknowledgePathCriticalAlertBody,
   UpsertPathTatConfigBody,
 } from "@workspace/api-zod";
+import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { assertBranchAllowed } from "../middleware/require-permission";
 
 const router: IRouter = Router();
+
+/**
+ * Path/Lab tables (path_orders, path_samples, path_results, path_billing, path_reports,
+ * lab_reports) do not carry their own branch_id column. They are scoped indirectly
+ * through the linked patient's `patients.registration_branch_id`. Org/super admins
+ * (resolveRequestBranchScope === null) bypass this filter.
+ */
+function patientBranchInArray(scope: number[]) {
+  return inArray(patientsTable.registrationBranchId, scope);
+}
 
 function validId(val: string | number): number | null {
   const n = Number(val);
@@ -140,6 +152,12 @@ router.get("/pathology/orders", requireAuth, requireRbac("lab",null,null,"view")
   if (status) conditions.push(eq(pathOrdersTable.status, status));
   if (priority) conditions.push(eq(pathOrdersTable.priority, priority));
 
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    conditions.push(patientBranchInArray(branchScope));
+  }
+
   const orders = await db
     .select({
       id: pathOrdersTable.id,
@@ -194,6 +212,9 @@ router.get("/pathology/orders/:id", requireAuth, requireRbac("lab",null,null,"vi
 
   if (!order) { res.status(404).json({ error: "Order not found" }); return; }
 
+  const [pat] = await db.select({ branchId: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, order.patientId));
+  if (pat?.branchId != null && !assertBranchAllowed(req, res, pat.branchId)) return;
+
   const tests = await db
     .select({
       id: pathOrderTestsTable.id,
@@ -219,6 +240,13 @@ router.post("/pathology/orders", requireAuth, requireRbac("lab",null,null,"creat
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [pat] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, body.data.patientId));
+    if (!pat) { res.status(404).json({ error: "Patient not found" }); return; }
+    if (pat.branchId != null && !assertBranchAllowed(req, res, pat.branchId)) return;
+
     let validatedCaseId: number | null = null;
     if (body.data.caseId) {
       const [linkedCase] = await db
@@ -273,6 +301,14 @@ router.patch("/pathology/orders/:id", requireAuth, requireRbac("lab",null,null,"
   const body = UpdatePathOrderBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
+  const [existing] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathOrdersTable)
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathOrdersTable.id, id));
+  if (!existing) { res.status(404).json({ error: "Order not found" }); return; }
+  if (existing.branchId != null && !assertBranchAllowed(req, res, existing.branchId)) return;
+
   const [order] = await db
     .update(pathOrdersTable)
     .set(body.data)
@@ -286,6 +322,19 @@ router.get("/pathology/samples", requireAuth, requireRbac("lab",null,null,"view"
   const orderId = req.query.orderId ? validId(req.query.orderId as string) : undefined;
   const conditions: any[] = [];
   if (orderId) conditions.push(eq(pathSamplesTable.orderId, orderId));
+
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    const allowedOrders = await db
+      .select({ id: pathOrdersTable.id })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(patientBranchInArray(branchScope));
+    const ids = allowedOrders.map(o => o.id);
+    if (ids.length === 0) { res.json([]); return; }
+    conditions.push(inArray(pathSamplesTable.orderId, ids));
+  }
 
   const samples = await db
     .select()
@@ -319,6 +368,12 @@ router.get("/pathology/work-queue", requireAuth, requireRbac("lab",null,null,"vi
   const conditions: any[] = [];
   if (department) conditions.push(eq(pathTestMasterTable.department, department));
   if (status) conditions.push(eq(pathOrdersTable.status, status));
+
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    conditions.push(patientBranchInArray(branchScope));
+  }
 
   const tatConfigs = await db.select().from(pathTatConfigTable);
   const tatMap = new Map<number, any>();
@@ -411,6 +466,14 @@ router.post("/pathology/samples", requireAuth, requireRbac("lab",null,null,"crea
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [ord] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(eq(pathOrdersTable.id, body.data.orderId));
+    if (!ord) { res.status(404).json({ error: "Order not found" }); return; }
+    if (ord.branchId != null && !assertBranchAllowed(req, res, ord.branchId)) return;
+
     const result = await db.transaction(async (tx) => {
       const orderTests = await tx
         .select({ tubeColour: pathTestMasterTable.tubeColour })
@@ -494,6 +557,15 @@ router.patch("/pathology/samples/:id", requireAuth, requireRbac("lab",null,null,
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [smp] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(pathSamplesTable)
+      .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(eq(pathSamplesTable.id, id));
+    if (!smp) { res.status(404).json({ error: "Sample not found" }); return; }
+    if (smp.branchId != null && !assertBranchAllowed(req, res, smp.branchId)) return;
+
     const result = await db.transaction(async (tx) => {
       const [sample] = await tx
         .update(pathSamplesTable)
@@ -548,6 +620,16 @@ function formatRange(range: { low: string | null; high: string | null }): string
 router.get("/pathology/results", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
   const sampleId = validId(req.query.sampleId as string);
   if (!sampleId) { res.status(400).json({ error: "Valid sampleId query is required" }); return; }
+
+  const [smp] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathSamplesTable.id, sampleId));
+  if (!smp) { res.status(404).json({ error: "Sample not found" }); return; }
+  if (smp.branchId != null && !assertBranchAllowed(req, res, smp.branchId)) return;
+
   const results = await db
     .select()
     .from(pathResultsTable)
@@ -641,6 +723,15 @@ router.post("/pathology/results", requireAuth, requireRbac("lab",null,null,"crea
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [smp] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(pathSamplesTable)
+      .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(eq(pathSamplesTable.id, body.data.sampleId));
+    if (!smp) { res.status(404).json({ error: "Sample not found" }); return; }
+    if (smp.branchId != null && !assertBranchAllowed(req, res, smp.branchId)) return;
+
     let refRanges: any[] = [];
     let age = body.data.patientAge;
     let gender = body.data.patientGender;
@@ -1040,6 +1131,16 @@ router.patch("/pathology/results/:id/submit", requireAuth, requireRbac("lab",nul
   const body = SubmitPathResultBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
+  const [scopeRow] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathResultsTable)
+    .innerJoin(pathSamplesTable, eq(pathResultsTable.sampleId, pathSamplesTable.id))
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathResultsTable.id, id));
+  if (!scopeRow) { res.status(404).json({ error: "Result not found" }); return; }
+  if (scopeRow.branchId != null && !assertBranchAllowed(req, res, scopeRow.branchId)) return;
+
   const [result] = await db
     .update(pathResultsTable)
     .set({ status: "submitted", submittedBy: body.data.submittedBy, submittedAt: new Date() })
@@ -1068,6 +1169,16 @@ router.patch("/pathology/results/:id/approve", requireAuth, requireRbac("lab",nu
   if (!id) { res.status(400).json({ error: "Invalid result ID" }); return; }
   const body = ApprovePathResultBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+
+  const [scopeRow] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathResultsTable)
+    .innerJoin(pathSamplesTable, eq(pathResultsTable.sampleId, pathSamplesTable.id))
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathResultsTable.id, id));
+  if (!scopeRow) { res.status(404).json({ error: "Result not found" }); return; }
+  if (scopeRow.branchId != null && !assertBranchAllowed(req, res, scopeRow.branchId)) return;
 
   const [result] = await db
     .update(pathResultsTable)
@@ -1106,6 +1217,16 @@ router.patch("/pathology/results/:id/reject", requireAuth, requireRbac("lab",nul
   const body = RejectPathResultBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
+  const [scopeRow] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathResultsTable)
+    .innerJoin(pathSamplesTable, eq(pathResultsTable.sampleId, pathSamplesTable.id))
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathResultsTable.id, id));
+  if (!scopeRow) { res.status(404).json({ error: "Result not found" }); return; }
+  if (scopeRow.branchId != null && !assertBranchAllowed(req, res, scopeRow.branchId)) return;
+
   const [result] = await db
     .update(pathResultsTable)
     .set({ status: "rejected", rejectedReason: body.data.rejectedReason })
@@ -1124,6 +1245,14 @@ router.post("/pathology/results/:id/rerun", requireAuth, requireRbac("lab",null,
     .from(pathResultsTable)
     .where(eq(pathResultsTable.id, id));
   if (!original) { res.status(404).json({ error: "Result not found" }); return; }
+
+  const [scopeRow] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathSamplesTable)
+    .innerJoin(pathOrdersTable, eq(pathSamplesTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathSamplesTable.id, original.sampleId));
+  if (scopeRow?.branchId != null && !assertBranchAllowed(req, res, scopeRow.branchId)) return;
 
   const [rerun] = await db
     .insert(pathResultsTable)
@@ -1148,6 +1277,19 @@ router.get("/pathology/billing", requireAuth, requireRbac("lab",null,null,"view"
   if (orderId) conditions.push(eq(pathBillingTable.orderId, orderId));
   if (status) conditions.push(eq(pathBillingTable.status, status));
 
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    const allowedOrders = await db
+      .select({ id: pathOrdersTable.id })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(patientBranchInArray(branchScope));
+    const ids = allowedOrders.map(o => o.id);
+    if (ids.length === 0) { res.json([]); return; }
+    conditions.push(inArray(pathBillingTable.orderId, ids));
+  }
+
   const bills = await db
     .select()
     .from(pathBillingTable)
@@ -1161,6 +1303,14 @@ router.post("/pathology/billing", requireAuth, requireRbac("lab",null,null,"crea
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [ord] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(eq(pathOrdersTable.id, body.data.orderId));
+    if (!ord) { res.status(404).json({ error: "Order not found" }); return; }
+    if (ord.branchId != null && !assertBranchAllowed(req, res, ord.branchId)) return;
+
     const billNumber = await nextSeqNumber(pathBillingTable, pathBillingTable.billNumber, "PB-", 5);
     const [bill] = await db
       .insert(pathBillingTable)
@@ -1182,6 +1332,15 @@ router.patch("/pathology/billing/:id", requireAuth, requireRbac("lab",null,null,
   const body = UpdatePathBillBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
+  const [scopeRow] = await db
+    .select({ branchId: patientsTable.registrationBranchId })
+    .from(pathBillingTable)
+    .innerJoin(pathOrdersTable, eq(pathBillingTable.orderId, pathOrdersTable.id))
+    .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+    .where(eq(pathBillingTable.id, id));
+  if (!scopeRow) { res.status(404).json({ error: "Bill not found" }); return; }
+  if (scopeRow.branchId != null && !assertBranchAllowed(req, res, scopeRow.branchId)) return;
+
   const [bill] = await db
     .update(pathBillingTable)
     .set(body.data)
@@ -1196,6 +1355,19 @@ router.get("/pathology/reports", requireAuth, requireRbac("lab",null,null,"view"
   const conditions: any[] = [];
   if (orderId) conditions.push(eq(pathReportsTable.orderId, orderId));
 
+  const branchScope = resolveRequestBranchScope(req);
+  if (branchScope !== null) {
+    if (branchScope.length === 0) { res.json([]); return; }
+    const allowedOrders = await db
+      .select({ id: pathOrdersTable.id })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(patientBranchInArray(branchScope));
+    const ids = allowedOrders.map(o => o.id);
+    if (ids.length === 0) { res.json([]); return; }
+    conditions.push(inArray(pathReportsTable.orderId, ids));
+  }
+
   const reports = await db
     .select()
     .from(pathReportsTable)
@@ -1209,6 +1381,14 @@ router.post("/pathology/reports", requireAuth, requireRbac("lab",null,null,"crea
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
+    const [ord] = await db
+      .select({ branchId: patientsTable.registrationBranchId })
+      .from(pathOrdersTable)
+      .innerJoin(patientsTable, eq(pathOrdersTable.patientId, patientsTable.id))
+      .where(eq(pathOrdersTable.id, body.data.orderId));
+    if (!ord) { res.status(404).json({ error: "Order not found" }); return; }
+    if (ord.branchId != null && !assertBranchAllowed(req, res, ord.branchId)) return;
+
     const result = await db.transaction(async (tx) => {
       const [report] = await tx
         .insert(pathReportsTable)
@@ -1241,6 +1421,9 @@ router.post("/pathology/reports/:id/regenerate", requireAuth, requireRbac("lab",
 
   const [order] = await db.select().from(pathOrdersTable).where(eq(pathOrdersTable.id, report.orderId));
   if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+
+  const [pat] = await db.select({ branchId: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, order.patientId));
+  if (pat?.branchId != null && !assertBranchAllowed(req, res, pat.branchId)) return;
 
   const results = await db
     .select()

@@ -5,11 +5,9 @@ import { pool } from "@workspace/db";
 
 const router = Router();
 
-function branchFilter(req: Request, alias = "", paramOffset = 1): { clause: string; params: any[]; nextParam: number } {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.registration_branch_id` : "registration_branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
+import { branchFilterRaw } from "../lib/branch-scope";
+function branchFilter(req: Request, alias = "", paramOffset = 1) {
+  return branchFilterRaw(req, alias, paramOffset, "registration_branch_id");
 }
 
 function validatePhone(phone: string): boolean {
