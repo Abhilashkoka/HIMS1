@@ -71,5 +71,52 @@ export async function bootstrapTpaBranchColumns(): Promise<void> {
     updated += ((r1 as any).rowCount ?? 0) + ((r2 as any).rowCount ?? 0);
   }
 
+  // Fallback backfill from patients.registration_branch_id. Patients carry
+  // a registration branch from the moment they are created, so this covers
+  // historical preauth/bill rows whose admission has no branch yet (or that
+  // never had an admission in the first place).
+  const patientBranchCol = await db.execute(sql`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name='patients' AND column_name='registration_branch_id'
+  `);
+  if (patientBranchCol.rows.length > 0) {
+    const r3 = await db.execute(sql`
+      UPDATE preauth_requests pr SET branch_id = p.registration_branch_id
+      FROM patients p
+      WHERE pr.branch_id IS NULL AND pr.patient_id = p.id AND p.registration_branch_id IS NOT NULL
+    `);
+    const r4 = await db.execute(sql`
+      UPDATE insurance_bills ib SET branch_id = p.registration_branch_id
+      FROM patients p
+      WHERE ib.branch_id IS NULL AND ib.patient_id = p.id AND p.registration_branch_id IS NOT NULL
+    `);
+    updated += ((r3 as any).rowCount ?? 0) + ((r4 as any).rowCount ?? 0);
+  }
+
+  // Re-propagate to bill_non_payables now that insurance_bills is more complete.
+  const r5 = await db.execute(sql`
+    UPDATE bill_non_payables bnp SET branch_id = ib.branch_id
+    FROM insurance_bills ib
+    WHERE bnp.branch_id IS NULL AND bnp.bill_id = ib.id AND ib.branch_id IS NOT NULL
+  `);
+  updated += (r5 as any).rowCount ?? 0;
+
+  // Final fallback for single-branch hospitals: if exactly one active branch
+  // exists, any remaining NULLs unambiguously belong to it. Multi-branch
+  // hospitals leave the rows NULL — strict-equality scoping in tpa-reports
+  // will exclude them rather than risk leaking data across branches.
+  const branches = await db.execute(sql`
+    SELECT id FROM auth_branches WHERE is_active = true ORDER BY id ASC LIMIT 2
+  `);
+  if (branches.rows.length === 1) {
+    const onlyBranchId = Number((branches.rows[0] as { id: number }).id);
+    for (const table of ["preauth_requests", "insurance_bills", "bill_non_payables"]) {
+      const r = await db.execute(sql.raw(
+        `UPDATE ${table} SET branch_id = ${onlyBranchId} WHERE branch_id IS NULL`,
+      ));
+      updated += (r as any).rowCount ?? 0;
+    }
+  }
+
   console.log(`[TPA Branch Bootstrap] Columns ensured; backfilled ${updated} row(s).`);
 }

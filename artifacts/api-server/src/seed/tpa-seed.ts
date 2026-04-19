@@ -450,8 +450,54 @@ export async function seedTpaModule() {
   const doctorResult = await db.execute(sql`SELECT id FROM doctors ORDER BY id LIMIT 5`);
   const doctorIds = doctorResult.rows.map((r) => Number((r as DbRow).id));
 
-  const admissionResult = await db.execute(sql`SELECT id, patient_id FROM ipd_admissions ORDER BY id LIMIT 10`);
-  const admissions = admissionResult.rows.map((r) => ({ id: Number((r as DbRow).id), patientId: Number((r as DbRow).patient_id) }));
+  // Pull branch_id alongside id/patient so that downstream preauth/insurance
+  // bill seed rows can be tagged with the admission's branch (keeps multi-
+  // branch report queries honest without relying on the bootstrap backfill).
+  const admissionBranchCol = await db.execute(sql`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name='ipd_admissions' AND column_name='branch_id'
+  `);
+  const admissionResult = admissionBranchCol.rows.length > 0
+    ? await db.execute(sql`SELECT id, patient_id, branch_id FROM ipd_admissions ORDER BY id LIMIT 10`)
+    : await db.execute(sql`SELECT id, patient_id, NULL::int AS branch_id FROM ipd_admissions ORDER BY id LIMIT 10`);
+  const admissions = admissionResult.rows.map((r) => ({
+    id: Number((r as DbRow).id),
+    patientId: Number((r as DbRow).patient_id),
+    branchId: (r as DbRow).branch_id != null ? Number((r as DbRow).branch_id) : null,
+  }));
+
+  // Patient-level fallback branch in case the admission row predates branch_id.
+  const patientBranchById = new Map<number, number | null>();
+  if (patientIds.length > 0) {
+    const patientBranchRows = await db.execute(sql`
+      SELECT id, registration_branch_id FROM patients
+      WHERE id IN (${sql.join(patientIds.map(id => sql`${id}`), sql`, `)})
+    `);
+    for (const r of patientBranchRows.rows) {
+      patientBranchById.set(
+        Number((r as DbRow).id),
+        (r as DbRow).registration_branch_id != null
+          ? Number((r as DbRow).registration_branch_id)
+          : null,
+      );
+    }
+  }
+
+  // Default branch as last-resort fallback so seed rows are never null when at
+  // least one branch exists.
+  const defaultBranchRow = await db.execute(sql`
+    SELECT id FROM auth_branches WHERE is_active = true ORDER BY id ASC LIMIT 1
+  `);
+  const defaultBranchId = defaultBranchRow.rows.length > 0
+    ? Number((defaultBranchRow.rows[0] as DbRow).id)
+    : null;
+
+  function resolveBranchId(admBranch: number | null, patId: number): number | null {
+    if (admBranch != null) return admBranch;
+    const fromPatient = patientBranchById.get(patId);
+    if (fromPatient != null) return fromPatient;
+    return defaultBranchId;
+  }
 
   if (patientIds.length > 0 && admissions.length > 0) {
     await ensurePreauthTables();
@@ -474,8 +520,10 @@ export async function seedTpaModule() {
     for (let i = 0; i < preauthData.length; i++) {
       const pa = preauthData[i];
       const patId = patientIds[pa.patIdx % patientIds.length];
-      const admId = admissions[pa.admIdx % admissions.length]?.id || null;
+      const adm = admissions[pa.admIdx % admissions.length];
+      const admId = adm?.id || null;
       const docId = doctorIds[pa.doctIdx % doctorIds.length] || null;
+      const branchId = resolveBranchId(adm?.branchId ?? null, patId);
 
       const seqResult = await db.execute(sql`SELECT nextval('preauth_seq') as seq`);
       const seq = Number((seqResult.rows[0] as DbRow).seq || 1);
@@ -500,12 +548,12 @@ export async function seedTpaModule() {
       const submittedAt = pa.status !== "draft" ? new Date(Date.now() - (9 - i) * 86400000).toISOString() : null;
 
       const r = await db.execute(sql`
-        INSERT INTO preauth_requests (preauth_number, admission_id, patient_id, doctor_id, tpa_id,
+        INSERT INTO preauth_requests (preauth_number, admission_id, patient_id, doctor_id, branch_id, tpa_id,
           policy_number, request_type, admission_type, status,
           diagnosis_codes, procedures, estimated_cost, room_type, room_charges_per_day, expected_los,
           submission_mode, submitted_at, submitted_by, notes, status_log,
           denial_reason, denial_category)
-        VALUES (${preauthNumber}, ${admId}, ${patId}, ${docId}, ${tpaIds[pa.tpaIdx]},
+        VALUES (${preauthNumber}, ${admId}, ${patId}, ${docId}, ${branchId}, ${tpaIds[pa.tpaIdx]},
           ${pa.policy}, ${pa.type}, ${pa.admType}, ${pa.status},
           ${JSON.stringify(pa.procedures.map(p => ({ code: p.icd10Code, description: p.name })))},
           ${JSON.stringify(pa.procedures)},
@@ -571,7 +619,9 @@ export async function seedTpaModule() {
     for (let i = 0; i < claimData.length; i++) {
       const cd = claimData[i];
       const patId = patientIds[cd.patIdx % patientIds.length];
-      const admId = admissions[cd.admIdx % admissions.length]?.id || null;
+      const adm = admissions[cd.admIdx % admissions.length];
+      const admId = adm?.id || null;
+      const branchId = resolveBranchId(adm?.branchId ?? null, patId);
 
       const billNumber = `INS/2025/${String(i + 1).padStart(4, "0")}`;
       const billStatus = cd.status === "settled" ? "settled" : (cd.status === "partially_approved" ? "submitted" : "draft");
@@ -582,10 +632,10 @@ export async function seedTpaModule() {
         billId = getRowId(existingBill.rows[0] as DbRow);
       } else {
         const billR = await db.execute(sql`
-          INSERT INTO insurance_bills (admission_id, patient_id, bill_number, bill_type, billing_mode, status,
+          INSERT INTO insurance_bills (admission_id, patient_id, branch_id, bill_number, bill_type, billing_mode, status,
             tpa_id, policy_number, total_billed_amount, tpa_payable_amount, patient_payable_amount,
             approved_amount, settlement_amount, created_by)
-          VALUES (${admId || 1}, ${patId}, ${billNumber}, 'final', 'cashless', ${billStatus},
+          VALUES (${admId || 1}, ${patId}, ${branchId}, ${billNumber}, 'final', 'cashless', ${billStatus},
             ${tpaIds[cd.tpaIdx]}, ${"POL/2024/" + String(i + 1).padStart(3, "0")},
             ${cd.billAmount}, ${cd.tpaPayable}, ${cd.patientPayable},
             ${cd.tpaPayable}, ${cd.status === "settled" ? cd.tpaPayable : 0}, 'seed_system')
