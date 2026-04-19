@@ -65,6 +65,34 @@ async function loadScope(scope: Scope, scopeId: number | null) {
   return rows[0] ?? null;
 }
 
+// Public, unauthenticated endpoint that returns ONLY the organization-scope
+// branding so the login screen, favicon, and other pre-auth surfaces can
+// render the customer's brand. No user/branch info is exposed.
+router.get("/branding/public", async (_req, res) => {
+  try {
+    const org = await loadScope("organization", null);
+    res.set("Cache-Control", "public, max-age=60");
+    if (!org) {
+      res.json({ spec: {}, locked: false });
+      return;
+    }
+    const s = (org.spec || {}) as Record<string, unknown>;
+    const publicSpec = {
+      brandName: s.brandName,
+      brandTagline: s.brandTagline,
+      logoDataUrl: s.logoDataUrl,
+      faviconDataUrl: s.faviconDataUrl,
+      primary: s.primary,
+      accent: s.accent,
+      mode: s.mode,
+    };
+    res.json({ spec: publicSpec, locked: org.locked });
+  } catch (err) {
+    console.error("[branding] PUBLIC GET error", err);
+    res.json({ spec: {}, locked: false });
+  }
+});
+
 router.get("/branding", requireAuth, async (req, res) => {
   try {
     const userId = req.user!.userId;

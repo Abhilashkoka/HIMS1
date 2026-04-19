@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "wouter";
@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { fetchPublicBranding } from "@/lib/branding-api";
+import { isSafeImageDataUrl } from "@/lib/appearance";
 
 export default function Login() {
   const { t } = useTranslation();
@@ -17,6 +19,43 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [brand, setBrand] = useState<{
+    name?: string;
+    tagline?: string;
+    logo?: string | null;
+    favicon?: string | null;
+  }>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const r = await fetchPublicBranding();
+      if (cancelled || !r) return;
+      const s = r.spec as any;
+      setBrand({
+        name: typeof s?.brandName === "string" ? s.brandName : undefined,
+        tagline: typeof s?.brandTagline === "string" ? s.brandTagline : undefined,
+        logo: typeof s?.logoDataUrl === "string" ? s.logoDataUrl : null,
+        favicon: typeof s?.faviconDataUrl === "string" ? s.faviconDataUrl : null,
+      });
+      if (typeof s?.faviconDataUrl === "string" && isSafeImageDataUrl(s.faviconDataUrl)) {
+        let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
+        if (!link) {
+          link = document.createElement("link");
+          link.rel = "icon";
+          document.head.appendChild(link);
+        }
+        link.href = s.faviconDataUrl;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const brandName = brand.name || t("auth.appName");
+  const brandTagline = brand.tagline || t("auth.tagline");
+  const showLogo = brand.logo && isSafeImageDataUrl(brand.logo);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,17 +72,21 @@ export default function Login() {
     <div className="min-h-screen flex items-center justify-center bg-gray-50">
       <div className="w-full max-w-md">
         <div className="bg-white rounded-lg border shadow-sm p-8">
-          <div className="flex items-center justify-between mb-8">
-            <div className="flex items-center">
-              <Activity className="h-8 w-8 text-primary mr-2" />
-              <span className="text-2xl font-bold text-gray-900">{t("auth.appName")}</span>
+          <div className="flex items-center justify-between mb-8 gap-3">
+            <div className="flex items-center min-w-0">
+              {showLogo ? (
+                <img src={brand.logo!} alt={brandName} className="h-9 w-9 object-contain mr-2 flex-shrink-0" />
+              ) : (
+                <Activity className="h-8 w-8 text-primary mr-2 flex-shrink-0" />
+              )}
+              <span className="text-2xl font-bold text-gray-900 truncate">{brandName}</span>
             </div>
             <LanguageSwitcher />
           </div>
 
           <div className="text-center mb-6">
             <h1 className="text-xl font-semibold text-gray-900">{t("auth.signIn")}</h1>
-            <p className="text-sm text-muted-foreground mt-1">{t("auth.tagline")}</p>
+            <p className="text-sm text-muted-foreground mt-1">{brandTagline}</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">

@@ -1,6 +1,55 @@
 import PDFDocument from "pdfkit";
 import bwipjs from "bwip-js";
 import { format } from "date-fns";
+import { db, brandingSettingsTable } from "@workspace/db";
+import { and, eq, isNull } from "drizzle-orm";
+
+interface OrgBrand {
+  brandName: string;
+  brandTagline: string;
+  logoBuffer: Buffer | null;
+  footerText: string;
+}
+
+async function loadOrgBrand(): Promise<OrgBrand> {
+  const fallback: OrgBrand = {
+    brandName: "MedCore Hospital & Diagnostics",
+    brandTagline: "123 Healthcare Avenue, Medical District, Metro City - 400001 | Phone: +91 22 1234 5678 | NABL: MC-1234",
+    logoBuffer: null,
+    footerText: "NABL Accredited Laboratory | Reg No: MC-1234",
+  };
+  try {
+    const rows = await db
+      .select()
+      .from(brandingSettingsTable)
+      .where(and(eq(brandingSettingsTable.scope, "organization"), isNull(brandingSettingsTable.scopeId)))
+      .limit(1);
+    const spec = (rows[0]?.spec || {}) as Record<string, unknown>;
+    let logoBuffer: Buffer | null = null;
+    const logoUrl = typeof spec.logoDataUrl === "string" ? spec.logoDataUrl : null;
+    // Only PNG/JPEG can be embedded by pdfkit reliably.
+    if (logoUrl) {
+      const m = logoUrl.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+      if (m) {
+        try {
+          logoBuffer = Buffer.from(m[2], "base64");
+        } catch {
+          logoBuffer = null;
+        }
+      }
+    }
+    return {
+      brandName: (typeof spec.brandName === "string" && spec.brandName.trim()) || fallback.brandName,
+      brandTagline: (typeof spec.brandTagline === "string" && spec.brandTagline.trim()) || fallback.brandTagline,
+      logoBuffer,
+      footerText: (typeof spec.brandTagline === "string" && spec.brandTagline.trim())
+        ? spec.brandTagline.trim()
+        : fallback.footerText,
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 interface PatientInfo {
   mrn: string;
@@ -140,6 +189,7 @@ async function generateBarcodePng(text: string): Promise<Buffer> {
 export async function generateLabReportPdf(data: ReportData): Promise<Buffer> {
   const templateType = getTemplateType(data.test.name);
   const templateSubtitle = getTemplateSubtitle(templateType);
+  const brand = await loadOrgBrand();
 
   return new Promise(async (resolve, reject) => {
     try {
@@ -148,7 +198,7 @@ export async function generateLabReportPdf(data: ReportData): Promise<Buffer> {
         margins: { top: 40, bottom: 60, left: 45, right: 45 },
         info: {
           Title: `Lab Report - ${data.order.orderNumber}`,
-          Author: "MedCore HIMS",
+          Author: brand.brandName,
           Subject: `${data.test.name} Report`,
         },
       });
@@ -161,20 +211,26 @@ export async function generateLabReportPdf(data: ReportData): Promise<Buffer> {
       const pageWidth = 595.28 - 45 - 45;
       let y = 40;
 
+      if (brand.logoBuffer) {
+        try {
+          doc.image(brand.logoBuffer, 45, y, { fit: [44, 44] });
+        } catch {
+          // ignore decode errors and just print text
+        }
+      }
+
       doc
         .fontSize(18)
         .font("Helvetica-Bold")
         .fillColor(COLORS.primary)
-        .text("MedCore Hospital & Diagnostics", 45, y, { width: pageWidth, align: "center" });
+        .text(brand.brandName, 45, y, { width: pageWidth, align: "center" });
       y += 22;
 
       doc
         .fontSize(8)
         .font("Helvetica")
         .fillColor(COLORS.muted)
-        .text("123 Healthcare Avenue, Medical District, Metro City - 400001", 45, y, { width: pageWidth, align: "center" });
-      y += 12;
-      doc.text("Phone: +91 22 1234 5678 | Email: lab@medcorehims.com | NABL Accredited: MC-1234", 45, y, { width: pageWidth, align: "center" });
+        .text(brand.brandTagline, 45, y, { width: pageWidth, align: "center" });
       y += 16;
 
       doc
@@ -362,7 +418,7 @@ export async function generateLabReportPdf(data: ReportData): Promise<Buffer> {
 
       doc.fontSize(6).font("Helvetica").fillColor("#adb5bd");
       doc.text("This is a computer-generated report. No signature is required if generated electronically.", 45, 815, { width: pageWidth, align: "center" });
-      doc.text("NABL Accredited Laboratory | Reg No: MC-1234 | MedCore HIMS", 45, 823, { width: pageWidth, align: "center" });
+      doc.text(`${brand.footerText} | ${brand.brandName}`, 45, 823, { width: pageWidth, align: "center" });
 
       doc.end();
     } catch (err) {

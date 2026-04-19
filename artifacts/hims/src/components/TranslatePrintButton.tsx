@@ -20,6 +20,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useBranding } from "@/contexts/AppearanceContext";
+import { isSafeImageDataUrl } from "@/lib/appearance";
 
 const TARGET_LANGUAGES: { code: string; label: string }[] = [
   { code: "en", label: "English" },
@@ -80,14 +82,43 @@ function sanitize(html: string): string {
   });
 }
 
-function openPrintWindow(html: string, title: string, lang: string) {
+interface PrintBrand {
+  brandName?: string;
+  brandTagline?: string;
+  logoDataUrl?: string | null;
+  primaryColor?: string;
+}
+
+function buildBrandHeader(brand: PrintBrand): string {
+  const safeName = (brand.brandName || "").replace(/[<>&"]/g, (c) =>
+    ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c] || c),
+  );
+  const safeTagline = (brand.brandTagline || "").replace(/[<>&"]/g, (c) =>
+    ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c] || c),
+  );
+  const logo =
+    brand.logoDataUrl && isSafeImageDataUrl(brand.logoDataUrl)
+      ? `<img src="${brand.logoDataUrl}" alt="" style="height:48px;width:auto;object-fit:contain;" />`
+      : "";
+  const accent = brand.primaryColor && /^#[0-9a-fA-F]{3,8}$/.test(brand.primaryColor) ? brand.primaryColor : "#1A8FCF";
+  if (!safeName && !logo) return "";
+  return `<div class="hims-print-header" style="display:flex;align-items:center;gap:12px;border-bottom:2px solid ${accent};padding-bottom:8px;margin-bottom:12px;">
+    ${logo}
+    <div style="display:flex;flex-direction:column;line-height:1.2;">
+      <div style="font-size:18px;font-weight:700;color:#111;">${safeName}</div>
+      ${safeTagline ? `<div style="font-size:11px;color:#555;">${safeTagline}</div>` : ""}
+    </div>
+  </div>`;
+}
+
+function openPrintWindow(html: string, title: string, lang: string, brand: PrintBrand) {
   // noopener prevents the popup from accessing window.opener (and our localStorage tokens).
   const w = window.open("", "_blank", "noopener,noreferrer,width=900,height=1000");
   if (!w) {
     throw new Error("Pop-up blocked. Please allow pop-ups for this site to print.");
   }
   try { (w as any).opener = null; } catch {}
-  const safeBody = sanitize(html);
+  const safeBody = buildBrandHeader(brand) + sanitize(html);
   const safeTitle = title.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c] || c));
   w.document.open();
   w.document.write(`<!doctype html>
@@ -116,6 +147,7 @@ function openPrintWindow(html: string, title: string, lang: string) {
 export function TranslatePrintButton({ contentRef, getHtml, title = "Document", trigger, className }: Props) {
   const { t } = useTranslation();
   const { toast } = useToast();
+  const { brandName, brandTagline, logoDataUrl, primaryColor } = useBranding();
   const [open, setOpen] = useState(false);
   // Default to original (English) — translation is opt-in to keep printed
   // documents in English by default, per pilot scope.
@@ -143,7 +175,7 @@ export function TranslatePrintButton({ contentRef, getHtml, title = "Document", 
       } else {
         lang = "en";
       }
-      openPrintWindow(outHtml, title, lang);
+      openPrintWindow(outHtml, title, lang, { brandName, brandTagline, logoDataUrl, primaryColor });
       setOpen(false);
     } catch (err: any) {
       toast({

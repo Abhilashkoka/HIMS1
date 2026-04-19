@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,12 +49,55 @@ async function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+// Downscale a raster image to fit within `maxDim` px on the longest side and
+// re-encode as PNG/JPEG so the resulting data URL stays comfortably under the
+// server's ~525KB cap. SVGs are returned unchanged. Returns the smaller of
+// the original or the resized version.
+async function downscaleImageDataUrl(file: File, maxDim: number): Promise<string> {
+  const original = await fileToDataUrl(file);
+  if (file.type === "image/svg+xml") return original;
+  if (typeof window === "undefined" || !("createImageBitmap" in window)) return original;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const longest = Math.max(bitmap.width, bitmap.height);
+    if (longest <= maxDim && original.length < 200 * 1024) return original;
+    const scale = Math.min(1, maxDim / longest);
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return original;
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    const isJpeg = file.type === "image/jpeg";
+    const out = canvas.toDataURL(isJpeg ? "image/jpeg" : "image/png", isJpeg ? 0.9 : undefined);
+    return out.length < original.length ? out : original;
+  } catch {
+    return original;
+  }
+}
+
 export default function SettingsAppearance() {
-  const { spec, scope, setScope, patch, reset, orgLocked, setOrgLocked, branchLocked, setBranchLocked, canEditOrg, canEditBranch, lockedBy, branchId } = useAppearance();
+  const { spec, scope, setScope, patch, reset, orgLocked, setOrgLocked, branchLocked, setBranchLocked, canEditOrg, canEditBranch, lockedBy, branchId, syncStatus } = useAppearance();
   const { toast } = useToast();
   const logoInputRef = useRef<HTMLInputElement>(null);
   const faviconInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const lastSyncStatus = useRef(syncStatus);
+
+  // Surface server-sync failures (e.g. payload too big, validation rejected)
+  // as a visible toast so users notice when their changes did not persist.
+  useEffect(() => {
+    if (lastSyncStatus.current !== "error" && syncStatus === "error") {
+      toast({
+        title: "Couldn't save to server",
+        description: "Your changes are saved on this device but didn't sync. Other users won't see them yet.",
+        variant: "destructive",
+      });
+    }
+    lastSyncStatus.current = syncStatus;
+  }, [syncStatus, toast]);
 
   const isReadonlyByLock =
     (scope === "user" && (lockedBy === "organization" || lockedBy === "branch")) ||
@@ -81,19 +124,36 @@ export default function SettingsAppearance() {
       toast({ title: "Theme is locked", description: `An ${lockedBy} administrator has locked the theme.`, variant: "destructive" });
       return;
     }
-    if (file.size > 1024 * 512) {
-      toast({ title: "File too large", description: "Please choose an image under 500KB.", variant: "destructive" });
+    // Hard upper bound — anything bigger is almost certainly the wrong file.
+    if (file.size > 5 * 1024 * 1024) {
+      toast({ title: "File too large", description: "Please choose an image under 5MB.", variant: "destructive" });
       return;
     }
     setUploading(true);
     try {
-      const dataUrl = await fileToDataUrl(file);
+      const maxDim = kind === "logo" ? 256 : 64;
+      const dataUrl = await downscaleImageDataUrl(file, maxDim);
       if (!isSafeImageDataUrl(dataUrl)) {
         toast({ title: "Unsupported image", description: "Please upload a PNG, JPEG, SVG, WebP or ICO file.", variant: "destructive" });
         return;
       }
+      // Server caps at ~525KB after base64; bail early with a clear message.
+      if (dataUrl.length > 520_000) {
+        toast({
+          title: "Image still too large after compression",
+          description: "Try a simpler PNG/SVG, or crop the image to under ~400KB before uploading.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const wasResized = file.size > dataUrl.length * 0.75 && file.type !== "image/svg+xml";
       patch(kind === "logo" ? { logoDataUrl: dataUrl } : { faviconDataUrl: dataUrl });
-      toast({ title: "Image uploaded", description: kind === "logo" ? "Logo updated" : "Favicon updated" });
+      toast({
+        title: wasResized ? "Image uploaded and resized" : "Image uploaded",
+        description: kind === "logo"
+          ? `Logo updated${wasResized ? ` (resized to ${maxDim}px)` : ""}.`
+          : `Favicon updated${wasResized ? ` (resized to ${maxDim}px)` : ""}.`,
+      });
     } catch {
       toast({ title: "Upload failed", variant: "destructive" });
     } finally {
@@ -370,7 +430,12 @@ export default function SettingsAppearance() {
                   <Button variant="ghost" size="sm" onClick={() => guard(() => patch({ logoDataUrl: null }))()}>Remove</Button>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">PNG / SVG, under 500KB.</p>
+              <p className="text-xs text-muted-foreground">
+                PNG / JPEG / SVG. Larger images are automatically resized to 256px.
+                {syncStatus === "saving" && <span className="ml-2 text-amber-600">Saving…</span>}
+                {syncStatus === "error" && <span className="ml-2 text-red-600">Save failed</span>}
+                {syncStatus === "idle" && <span className="ml-2 text-emerald-600">Saved</span>}
+              </p>
             </div>
             <div className="space-y-2">
               <Label>Favicon</Label>

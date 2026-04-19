@@ -136,7 +136,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       if (fullSpec === null) {
         ok = await deleteBrandingScope(targetScope);
       } else {
-        ok = await saveBrandingScope(targetScope, fullSpec);
+        const res = await saveBrandingScope(targetScope, fullSpec);
+        ok = res.ok;
       }
       setSyncStatus(ok ? "idle" : "error");
     }, SYNC_DEBOUNCE_MS);
