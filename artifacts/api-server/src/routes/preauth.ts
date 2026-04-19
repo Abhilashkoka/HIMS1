@@ -24,7 +24,7 @@ router.post("/preauth/ensure-tables", requireRbac("billing","billing_tpa",null,"
         admission_id INTEGER REFERENCES ipd_admissions(id),
         patient_id INTEGER NOT NULL REFERENCES patients(id),
         doctor_id INTEGER REFERENCES doctors(id),
-        branch_id INTEGER REFERENCES auth_branches(id),
+        branch_id INTEGER NOT NULL REFERENCES auth_branches(id),
         tpa_id INTEGER,
         policy_number VARCHAR(50),
         insurance_card_number VARCHAR(50),

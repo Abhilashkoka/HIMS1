@@ -119,4 +119,25 @@ export async function bootstrapTpaBranchColumns(): Promise<void> {
   }
 
   console.log(`[TPA Branch Bootstrap] Columns ensured; backfilled ${updated} row(s).`);
+
+  // Once every row is tagged with a branch, promote branch_id to NOT NULL so
+  // future inserts cannot slip in unscoped. Verify per-table to avoid blocking
+  // startup on tables that still have legitimate NULLs (multi-branch hospitals
+  // whose admission/patient/claim sources never carried a branch).
+  const tablesToHarden = ["preauth_requests", "insurance_bills", "bill_non_payables"] as const;
+  for (const table of tablesToHarden) {
+    const nulls = await db.execute(sql.raw(
+      `SELECT COUNT(*)::int AS n FROM ${table} WHERE branch_id IS NULL`,
+    ));
+    const remaining = Number((nulls.rows[0] as { n: number })?.n ?? 0);
+    if (remaining > 0) {
+      console.warn(
+        `[TPA Branch Bootstrap] ${table} still has ${remaining} row(s) with NULL branch_id; ` +
+          `leaving column nullable. Backfill these rows and restart to enforce NOT NULL.`,
+      );
+      continue;
+    }
+    await db.execute(sql.raw(`ALTER TABLE ${table} ALTER COLUMN branch_id SET NOT NULL`));
+    console.log(`[TPA Branch Bootstrap] ${table}.branch_id is now NOT NULL.`);
+  }
 }
