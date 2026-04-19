@@ -56,6 +56,49 @@ export interface DigestSettings {
 let logTableReady: Promise<void> | null = null;
 let settingsTableReady: Promise<void> | null = null;
 
+export interface AdminAlertDigestLogEntry {
+  digestDate: string;
+  fingerprint: string;
+  recipients: number;
+  alertCount: number;
+  sentAt: string;
+}
+
+export async function listAdminAlertDigestLog(
+  limit = 20,
+): Promise<AdminAlertDigestLogEntry[]> {
+  await ensureLogTable();
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
+  const r = await db.execute(sql`
+    SELECT digest_date, fingerprint, recipients, alert_count, sent_at
+      FROM admin_alert_digest_log
+     ORDER BY sent_at DESC
+     LIMIT ${safeLimit}
+  `);
+  return r.rows.map(row => {
+    const r = row as {
+      digest_date: string | Date;
+      fingerprint: string;
+      recipients: number;
+      alert_count: number;
+      sent_at: string | Date;
+    };
+    const dateStr =
+      r.digest_date instanceof Date
+        ? r.digest_date.toISOString().slice(0, 10)
+        : String(r.digest_date).slice(0, 10);
+    const sentAt =
+      r.sent_at instanceof Date ? r.sent_at.toISOString() : String(r.sent_at);
+    return {
+      digestDate: dateStr,
+      fingerprint: r.fingerprint,
+      recipients: Number(r.recipients) || 0,
+      alertCount: Number(r.alert_count) || 0,
+      sentAt,
+    };
+  });
+}
+
 function ensureLogTable(): Promise<void> {
   if (!logTableReady) {
     logTableReady = (async () => {

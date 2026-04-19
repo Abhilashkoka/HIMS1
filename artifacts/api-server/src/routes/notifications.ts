@@ -7,6 +7,8 @@ import {
   listActiveAdminAlerts,
   resolveAdminAlert,
 } from "../services/admin-alerts";
+import { listAdminAlertDigestLog } from "../services/admin-alert-digest";
+import { isEmailConfigured } from "../services/email";
 import { publishUnassignedOtRoomsAlert } from "../services/ot-branch-bootstrap";
 import emitter from "../realtime/realtimeEmitter";
 
@@ -133,6 +135,26 @@ router.get(
       }
       const alerts = await listActiveAdminAlerts();
       res.json({ alerts });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+// Admin alert digest log: shows admins recent digest sends and SMTP status so
+// they can verify the digest is actually going out and troubleshoot when it
+// isn't (most commonly: SMTP credentials missing).
+router.get(
+  "/notifications/admin-alerts/digest-log",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
+      const smtpConfigured = isEmailConfigured();
+      const entries = await listAdminAlertDigestLog(limit);
+      res.json({ smtpConfigured, entries });
     } catch (e: unknown) {
       const err = e as Error;
       res.status(500).json({ error: err.message });

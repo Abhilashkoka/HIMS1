@@ -15,7 +15,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
-  Check, X, ChevronRight, Mail, Send,
+  Check, X, ChevronRight, Mail, Send, AlertTriangle,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -36,6 +36,131 @@ const tabs = [
   { value: "departments", label: "Departments", icon: <Layers className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "alert-digest", label: "Alert Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
 ];
+
+interface DigestLogEntry {
+  digestDate: string;
+  fingerprint: string;
+  recipients: number;
+  alertCount: number;
+  sentAt: string;
+}
+
+interface DigestLogResponse {
+  smtpConfigured: boolean;
+  entries: DigestLogEntry[];
+}
+
+function AlertDigestTab() {
+  const { data, isLoading, error } = useFetch<DigestLogResponse>(
+    ["admin-alert-digest-log"],
+    "/notifications/admin-alerts/digest-log",
+  );
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <div className="h-8 w-48 bg-muted animate-pulse rounded" />
+        <div className="h-64 bg-muted animate-pulse rounded-lg" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <Card>
+        <CardContent className="p-6 text-sm text-muted-foreground">
+          Failed to load digest log. You may not have permission to view this section.
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const entries = data?.entries ?? [];
+  const smtpConfigured = data?.smtpConfigured ?? false;
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Mail className="h-4 w-4" /> Alert Email Digest
+          </CardTitle>
+          <CardDescription>
+            Daily email digest of active admin alerts. Use this log to confirm
+            digests are being sent.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {smtpConfigured ? (
+            <div className="flex items-center gap-2 text-sm text-green-700 bg-green-50 border border-green-200 rounded-md px-3 py-2">
+              <Check className="h-4 w-4" />
+              SMTP is configured. Digests can be delivered.
+            </div>
+          ) : (
+            <div className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+              <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+              <div>
+                <div className="font-medium">SMTP is not configured.</div>
+                <div className="text-xs mt-0.5">
+                  No alert emails will be sent until <code>SMTP_HOST</code>,{" "}
+                  <code>SMTP_PORT</code>, and <code>SMTP_FROM</code> are set on
+                  the server.
+                </div>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Sends</CardTitle>
+          <CardDescription>
+            The last {entries.length === 0 ? "" : entries.length + " "}digest
+            {entries.length === 1 ? "" : "s"} recorded by the server.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {entries.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-8">
+              No digests have been sent yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="text-left font-medium px-4 py-2">Sent At</th>
+                    <th className="text-left font-medium px-4 py-2">Digest Date (UTC)</th>
+                    <th className="text-right font-medium px-4 py-2">Recipients</th>
+                    <th className="text-right font-medium px-4 py-2">Alerts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map(e => (
+                    <tr
+                      key={`${e.digestDate}-${e.fingerprint}-${e.sentAt}`}
+                      className="border-t"
+                    >
+                      <td className="px-4 py-2">
+                        {new Date(e.sentAt).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        {e.digestDate}
+                      </td>
+                      <td className="px-4 py-2 text-right">{e.recipients}</td>
+                      <td className="px-4 py-2 text-right">{e.alertCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 const ORG_TYPES = [
   { value: "hospital", label: "Hospital" },
