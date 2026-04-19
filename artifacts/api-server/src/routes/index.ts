@@ -91,6 +91,7 @@ import dashboardMgmtRouter from "./dashboard-mgmt";
 import vendorPortalRouter from "./vendor-portal";
 import inventoryAiRouter from "./inventory-ai";
 import rbacRouter from "./rbac";
+import brandingRouter from "./branding";
 
 const router: IRouter = Router();
 
@@ -112,6 +113,7 @@ router.use(radiologyRouter);
 router.use(ipdRouter);
 router.use(appointmentsRouter);
 router.use(settingsRouter);
+router.use(brandingRouter);
 router.use(dashboardRouter);
 router.use(aiRouter);
 router.use(translateRouter);

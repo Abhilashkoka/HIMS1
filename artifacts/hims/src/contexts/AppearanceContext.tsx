@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, useCallback, ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback, ReactNode } from "react";
 import {
   ThemeSpec,
   Scope,
@@ -14,6 +14,12 @@ import {
   EVENT_NAME,
 } from "@/lib/appearance";
 import { useAuth } from "@/contexts/AuthContext";
+import {
+  fetchBranding,
+  saveBrandingScope,
+  deleteBrandingScope,
+  setBrandingLock,
+} from "@/lib/branding-api";
 
 interface AppearanceCtx {
   spec: ThemeSpec;
@@ -31,9 +37,12 @@ interface AppearanceCtx {
   branchId: number | null;
   userId: number | string | null;
   reloadFromStorage: () => void;
+  syncStatus: "idle" | "saving" | "error";
 }
 
 const Ctx = createContext<AppearanceCtx | null>(null);
+
+const SYNC_DEBOUNCE_MS = 600;
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -47,6 +56,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => setTick(t => t + 1), []);
 
   const [scope, setScope] = useState<Scope>(() => (canEditOrg ? "organization" : canEditBranch ? "branch" : "user"));
+  const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "error">("idle");
 
   useEffect(() => {
     setScope(canEditOrg ? "organization" : canEditBranch ? "branch" : "user");
@@ -81,35 +91,90 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh, spec]);
 
+  // Load from server when auth becomes available; merge into localStorage.
+  useEffect(() => {
+    let cancelled = false;
+    if (!userId) return;
+    (async () => {
+      const payload = await fetchBranding();
+      if (cancelled || !payload) return;
+      if (payload.organization) {
+        saveTheme("organization", undefined, payload.organization.spec || {});
+        saveOrgLocked(!!payload.organization.locked);
+      }
+      if (payload.branch && branchId != null) {
+        saveTheme("branch", branchId, payload.branch.spec || {});
+        saveBranchLocked(branchId, !!payload.branch.locked);
+      }
+      if (payload.user) {
+        saveTheme("user", userId, payload.user.spec || {});
+      }
+      refresh();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, branchId, refresh]);
+
   const orgLocked = loadOrgLocked();
   const branchLocked = branchId != null ? loadBranchLocked(branchId) : false;
+
+  // Debounced server sync per scope.
+  const syncTimers = useRef<Record<Scope, ReturnType<typeof setTimeout> | null>>({
+    organization: null,
+    branch: null,
+    user: null,
+  });
+
+  const queueSync = useCallback((targetScope: Scope, fullSpec: Partial<ThemeSpec> | null) => {
+    if (typeof window === "undefined") return;
+    const existing = syncTimers.current[targetScope];
+    if (existing) clearTimeout(existing);
+    setSyncStatus("saving");
+    syncTimers.current[targetScope] = setTimeout(async () => {
+      let ok = false;
+      if (fullSpec === null) {
+        ok = await deleteBrandingScope(targetScope);
+      } else {
+        ok = await saveBrandingScope(targetScope, fullSpec);
+      }
+      setSyncStatus(ok ? "idle" : "error");
+    }, SYNC_DEBOUNCE_MS);
+  }, []);
 
   const patch = useCallback((partial: Partial<ThemeSpec>) => {
     const id = scope === "user" ? userId ?? undefined : scope === "branch" ? branchId ?? undefined : undefined;
     if (scope === "organization" && !canEditOrg) return;
     if (scope === "branch" && !canEditBranch) return;
     const current = loadTheme(scope, id) || {};
-    saveTheme(scope, id, { ...current, ...partial });
+    const next = { ...current, ...partial };
+    saveTheme(scope, id, next);
+    queueSync(scope, next);
     refresh();
-  }, [scope, userId, branchId, canEditOrg, canEditBranch, refresh]);
+  }, [scope, userId, branchId, canEditOrg, canEditBranch, refresh, queueSync]);
 
   const reset = useCallback(() => {
     const id = scope === "user" ? userId ?? undefined : scope === "branch" ? branchId ?? undefined : undefined;
     if (scope === "organization" && !canEditOrg) return;
     if (scope === "branch" && !canEditBranch) return;
     saveTheme(scope, id, null);
+    queueSync(scope, null);
     refresh();
-  }, [scope, userId, branchId, canEditOrg, canEditBranch, refresh]);
+  }, [scope, userId, branchId, canEditOrg, canEditBranch, refresh, queueSync]);
 
   const setOrgLockedHandler = useCallback((v: boolean) => {
     if (!canEditOrg) return;
     saveOrgLocked(v);
+    setSyncStatus("saving");
+    setBrandingLock("organization", v).then((ok) => setSyncStatus(ok ? "idle" : "error"));
     refresh();
   }, [canEditOrg, refresh]);
 
   const setBranchLockedHandler = useCallback((v: boolean) => {
     if (!canEditBranch || branchId == null) return;
     saveBranchLocked(branchId, v);
+    setSyncStatus("saving");
+    setBrandingLock("branch", v).then((ok) => setSyncStatus(ok ? "idle" : "error"));
     refresh();
   }, [canEditBranch, branchId, refresh]);
 
@@ -129,6 +194,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     branchId,
     userId: userId ?? null,
     reloadFromStorage: refresh,
+    syncStatus,
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
@@ -153,7 +219,28 @@ export function useAppearance() {
       branchId: null,
       userId: null,
       reloadFromStorage: () => {},
+      syncStatus: "idle" as const,
     } as AppearanceCtx;
   }
   return ctx;
+}
+
+/**
+ * Convenience hook for non-settings screens (login page, print headers,
+ * report covers, sidebar, etc.) that just want the active brand details.
+ * Always returns the merged effective theme for the current user.
+ */
+export function useBranding() {
+  const { spec } = useAppearance();
+  return {
+    brandName: spec.brandName,
+    brandTagline: spec.brandTagline,
+    logoDataUrl: spec.logoDataUrl,
+    faviconDataUrl: spec.faviconDataUrl,
+    primaryColor: spec.primary,
+    accentColor: spec.accent,
+    successColor: spec.success,
+    warningColor: spec.warning,
+    destructiveColor: spec.destructive,
+  };
 }
