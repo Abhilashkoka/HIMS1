@@ -1,5 +1,8 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useLocation } from "wouter";
+import { useAuth } from "@/contexts/AuthContext";
+import { authFetch } from "@/lib/authFetch";
+import { Input } from "@/components/ui/input";
 import {
   useListBeds,
   useListIpdAdmissions,
@@ -21,7 +24,11 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { BedDouble, UserPlus, ChevronDown, Building2, Layers, DoorOpen, Stethoscope } from "lucide-react";
+import { BedDouble, UserPlus, ChevronDown, Building2, Layers, DoorOpen, Stethoscope, Plus } from "lucide-react";
+
+const API_BASE = (import.meta as any).env?.VITE_API_URL || "";
+
+interface BranchSummary { id: number; name: string; code?: string }
 
 type BedItem = {
   id: number;
@@ -63,6 +70,96 @@ export default function IpdModule() {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ patientId: "", doctorId: "", bedId: "", diagnosis: "", notes: "" });
+
+  // ── Branch context ────────────────────────────────────────────────────────
+  // Bed visibility is enforced server-side from the user's session. Here we
+  // load the branches the current user is allowed to see so we can (a) show a
+  // banner identifying the active branch, and (b) pick a target branch when an
+  // admin (who can see multiple) creates a new ward.
+  const { user } = useAuth();
+  const isAdmin = user?.role === "super_admin" || user?.role === "org_admin";
+  const [branches, setBranches] = useState<BranchSummary[]>([]);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const r = await authFetch(`${API_BASE}/api/admin/branches`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!alive || !Array.isArray(data)) return;
+        setBranches(data.map((b: any) => ({ id: b.id, name: b.name, code: b.code })));
+      } catch {
+        // Non-admins may lack access to /admin/branches; that's fine — we only
+        // need branch metadata for the admin add-ward flow and the banner.
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // Distinct branch IDs actually represented in the bed list (inferred from
+  // wards). Useful for showing "viewing N branch(es)" feedback.
+  const visibleBranchIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const b of beds || []) {
+      // bedItem doesn't carry branchId today, so we rely on ward+block uniqueness
+      // grouped by (block, floor, wardName) — for the banner we just count
+      // unique ward names as a proxy. This is intentionally lightweight.
+      ids.add(b.wardId);
+    }
+    return ids;
+  }, [beds]);
+
+  // ── Add Ward dialog state ────────────────────────────────────────────────
+  const [wardDialogOpen, setWardDialogOpen] = useState(false);
+  const [wardForm, setWardForm] = useState({
+    name: "",
+    block: "Block A",
+    floor: "1",
+    branchId: "",
+    bedCount: "6",
+    bedPrefix: "",
+  });
+  const [savingWard, setSavingWard] = useState(false);
+  const handleCreateWard = async () => {
+    if (!wardForm.name.trim()) {
+      toast({ title: "Ward name is required", variant: "destructive" });
+      return;
+    }
+    const branchId = wardForm.branchId
+      ? parseInt(wardForm.branchId, 10)
+      : (user?.branchId ?? branches[0]?.id ?? null);
+    if (!branchId) {
+      toast({ title: "No branch context — cannot create ward.", variant: "destructive" });
+      return;
+    }
+    setSavingWard(true);
+    try {
+      const r = await authFetch(`${API_BASE}/api/ipd/wards`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: wardForm.name.trim(),
+          block: wardForm.block.trim() || null,
+          floor: wardForm.floor ? parseInt(wardForm.floor, 10) : null,
+          branchId,
+          bedCount: wardForm.bedCount ? parseInt(wardForm.bedCount, 10) : 0,
+          bedPrefix: wardForm.bedPrefix.trim() || undefined,
+        }),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${r.status}`);
+      }
+      toast({ title: "Ward created", description: `${wardForm.name} added to your branch layout.` });
+      setWardDialogOpen(false);
+      setWardForm({ name: "", block: "Block A", floor: "1", branchId: "", bedCount: "6", bedPrefix: "" });
+      queryClient.invalidateQueries({ queryKey: getListBedsQueryKey() });
+    } catch (e: any) {
+      toast({ title: "Failed to create ward", description: e?.message || String(e), variant: "destructive" });
+    } finally {
+      setSavingWard(false);
+    }
+  };
 
   const bedStatusColor: Record<string, string> = {
     available: "bg-green-100 text-green-700 border-green-300",
@@ -111,6 +208,64 @@ export default function IpdModule() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-ipd-title">IPD Module</h1>
           <p className="text-muted-foreground">Ward management, bed allocation, and admissions.</p>
         </div>
+        <div className="flex items-center gap-2">
+          <Dialog open={wardDialogOpen} onOpenChange={setWardDialogOpen}>
+            <DialogTrigger asChild>
+              <Button variant="outline" data-testid="button-add-ward">
+                <Plus className="h-4 w-4 mr-2" /> Add Ward
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader><DialogTitle>Add ward to bed layout</DialogTitle></DialogHeader>
+              <div className="space-y-4 pt-4">
+                {isAdmin && branches.length > 1 && (
+                  <div className="space-y-2">
+                    <Label>Branch</Label>
+                    <Select value={wardForm.branchId} onValueChange={(v) => setWardForm({ ...wardForm, branchId: v })}>
+                      <SelectTrigger data-testid="select-ward-branch">
+                        <SelectValue placeholder={user?.branchId ? `My branch (#${user.branchId})` : "Select branch"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {branches.map((b) => (
+                          <SelectItem key={b.id} value={String(b.id)}>{b.name}{b.code ? ` (${b.code})` : ""}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label>Block</Label>
+                    <Input data-testid="input-ward-block" value={wardForm.block} onChange={(e) => setWardForm({ ...wardForm, block: e.target.value })} placeholder="Block A" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Floor</Label>
+                    <Input data-testid="input-ward-floor" type="number" value={wardForm.floor} onChange={(e) => setWardForm({ ...wardForm, floor: e.target.value })} placeholder="1" />
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label>Ward name</Label>
+                  <Input data-testid="input-ward-name" value={wardForm.name} onChange={(e) => setWardForm({ ...wardForm, name: e.target.value })} placeholder="e.g. General Ward A" />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label>Initial bed count</Label>
+                    <Input data-testid="input-ward-bedcount" type="number" min="0" max="100" value={wardForm.bedCount} onChange={(e) => setWardForm({ ...wardForm, bedCount: e.target.value })} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Bed prefix (optional)</Label>
+                    <Input data-testid="input-ward-bedprefix" value={wardForm.bedPrefix} onChange={(e) => setWardForm({ ...wardForm, bedPrefix: e.target.value })} placeholder={`${wardForm.block || "B"}-`} />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Beds will be created as available and numbered sequentially (e.g. {(wardForm.bedPrefix || `${wardForm.block || "B"}-`)}01, {(wardForm.bedPrefix || `${wardForm.block || "B"}-`)}02, …).
+                </p>
+                <Button className="w-full" onClick={handleCreateWard} disabled={savingWard} data-testid="button-submit-ward">
+                  {savingWard ? "Creating…" : "Create ward"}
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
         <Dialog open={open} onOpenChange={(v) => { if (!v) setForm({ patientId: "", doctorId: "", bedId: "", diagnosis: "", notes: "" }); setOpen(v); }}>
           <DialogTrigger asChild>
             <Button data-testid="button-new-admission" onClick={() => setForm({ patientId: "", doctorId: "", bedId: "", diagnosis: "", notes: "" })}><UserPlus className="h-4 w-4 mr-2" /> Admit Patient</Button>
@@ -161,6 +316,7 @@ export default function IpdModule() {
             </div>
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       <Tabs defaultValue="beds">
@@ -176,6 +332,37 @@ export default function IpdModule() {
             </div>
           ) : (
             <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 p-3 bg-primary/5 rounded-lg border border-primary/20">
+                <div className="flex items-center gap-2 text-sm">
+                  <Building2 className="h-4 w-4 text-primary" />
+                  <span className="font-medium">
+                    {isAdmin
+                      ? `Showing all branches you have access to${branches.length ? ` (${branches.length})` : ""}.`
+                      : (() => {
+                          const myBranch = branches.find((b) => b.id === user?.branchId);
+                          return `Showing beds for: ${myBranch?.name || (user?.branchId ? `Branch #${user.branchId}` : "your branch")}`;
+                        })()}
+                  </span>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {visibleBranchIds.size} ward{visibleBranchIds.size === 1 ? "" : "s"} visible
+                </span>
+              </div>
+              {totalBeds === 0 && (
+                <Card>
+                  <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+                    <BedDouble className="h-10 w-10 text-muted-foreground mb-3" />
+                    <p className="font-medium">No bed layout configured for this branch yet.</p>
+                    <p className="text-sm text-muted-foreground mt-1 mb-4">
+                      Click <span className="font-medium">Add Ward</span> above to start building this branch's layout.
+                      New branches are auto-seeded with a starter ward, but custom branches can be designed from scratch.
+                    </p>
+                    <Button onClick={() => setWardDialogOpen(true)} data-testid="button-empty-add-ward">
+                      <Plus className="h-4 w-4 mr-2" /> Add your first ward
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
               <div className="flex items-center gap-6 p-3 bg-muted/40 rounded-lg border">
                 <div className="text-sm font-medium">Total: {totalBeds} beds</div>
                 <div className="flex items-center gap-2 text-sm">

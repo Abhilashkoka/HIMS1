@@ -11,6 +11,7 @@ import {
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { provisionDefaultBedLayout } from "../services/ipd/provision-default-layout";
 import {
   getDigestSettings,
   updateDigestSettings,
@@ -105,7 +106,16 @@ router.post("/admin/branches", requireAuth, requireRbac("admin",null,null,"creat
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
     const [row] = await db.insert(authBranchesTable).values(parsed.data).returning();
-    res.status(201).json(row);
+    // Auto-provision a default IPD bed layout (block/floor/ward/beds) for the new branch
+    // so administrators have a starting point they can then customize. Failure here must
+    // not fail the branch creation itself — the layout can be added manually later.
+    let layout: Awaited<ReturnType<typeof provisionDefaultBedLayout>> | null = null;
+    try {
+      layout = await provisionDefaultBedLayout(row.id);
+    } catch (e) {
+      console.error("Default bed layout provisioning failed for branch", row.id, e);
+    }
+    res.status(201).json({ ...row, defaultLayout: layout });
   } catch (err: any) {
     if (err?.code === "23505") { res.status(409).json({ error: "Branch code already exists" }); return; }
     dbError(res, err);

@@ -417,4 +417,156 @@ router.patch("/ipd/beds/:id", requireAuth, requireRbac("ipd",null,null,"edit"), 
   res.json(UpdateBedResponse.parse(bed));
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Ward CRUD — per-branch bed-layout customization. All endpoints enforce that
+// the caller can only see/touch wards belonging to their allowed branches.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { z as wardZod } from "zod";
+
+const wardCreateSchema = wardZod.object({
+  name: wardZod.string().min(1).max(100),
+  block: wardZod.string().max(50).optional().nullable(),
+  floor: wardZod.number().int().optional().nullable(),
+  branchId: wardZod.number().int().positive(),
+  departmentId: wardZod.number().int().positive().optional().nullable(),
+  // Optional: seed N empty beds with auto-numbered prefix in one shot.
+  bedCount: wardZod.number().int().min(0).max(100).optional(),
+  bedPrefix: wardZod.string().max(20).optional(),
+});
+
+const wardUpdateSchema = wardZod.object({
+  name: wardZod.string().min(1).max(100).optional(),
+  block: wardZod.string().max(50).optional().nullable(),
+  floor: wardZod.number().int().optional().nullable(),
+  departmentId: wardZod.number().int().positive().optional().nullable(),
+});
+
+router.get("/ipd/wards", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
+  const branchIdRaw = req.query.branchId;
+  const branchIdFilter = typeof branchIdRaw === "string" && branchIdRaw ? parseInt(branchIdRaw, 10) : null;
+  if (branchIdFilter && !assertBranchAllowed(req, res, branchIdFilter)) return;
+
+  const conditions = [];
+  const scopeClause = branchScopeWhere(wardsTable.branchId, req.allowedBranchIds ?? null);
+  if (scopeClause) conditions.push(scopeClause);
+  if (branchIdFilter) conditions.push(eq(wardsTable.branchId, branchIdFilter));
+
+  const baseQuery = db
+    .select({
+      id: wardsTable.id,
+      name: wardsTable.name,
+      block: wardsTable.block,
+      floor: wardsTable.floor,
+      branchId: wardsTable.branchId,
+      departmentId: wardsTable.departmentId,
+      totalBeds: wardsTable.totalBeds,
+      bedCount: sql<number>`(SELECT COUNT(*)::int FROM beds WHERE beds.ward_id = ${wardsTable.id})`,
+    })
+    .from(wardsTable)
+    .orderBy(wardsTable.branchId, wardsTable.block, wardsTable.floor, wardsTable.name);
+
+  const rows = conditions.length > 0
+    ? await baseQuery.where(and(...conditions))
+    : await baseQuery;
+  res.json(rows);
+});
+
+router.post("/ipd/wards", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
+  const parsed = wardCreateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  if (!assertBranchAllowed(req, res, parsed.data.branchId)) return;
+
+  try {
+    const { bedCount, bedPrefix, ...wardData } = parsed.data;
+    // Atomic ward + initial-beds creation. If the bed insert fails (e.g. unique
+    // bed-number violation, constraint error) the ward insert is rolled back so
+    // the layout is never left in a half-created state.
+    const result = await db.transaction(async (tx) => {
+      const [ward] = await tx.insert(wardsTable).values({
+        name: wardData.name,
+        block: wardData.block ?? null,
+        floor: wardData.floor ?? null,
+        branchId: wardData.branchId,
+        departmentId: wardData.departmentId ?? null,
+        totalBeds: bedCount ?? 0,
+      }).returning();
+
+      let createdBeds: { id: number }[] = [];
+      if (bedCount && bedCount > 0) {
+        const prefix = bedPrefix && bedPrefix.length > 0
+          ? bedPrefix
+          : (ward.block ? `${ward.block}-` : "B-");
+        const desiredNumbers = Array.from({ length: bedCount }, (_, i) =>
+          `${prefix}${String(i + 1).padStart(2, "0")}`,
+        );
+
+        // Pre-check: bed numbers must be unique within the ward we just created
+        // (it's brand new, so this should always pass — but it also catches the
+        // pathological case of duplicate generated values from a strange prefix).
+        const uniq = new Set(desiredNumbers);
+        if (uniq.size !== desiredNumbers.length) {
+          const e: any = new Error("Generated bed numbers contain duplicates — pick a different prefix.");
+          e.statusCode = 409;
+          throw e;
+        }
+
+        const rows = desiredNumbers.map((bedNumber) => ({
+          bedNumber,
+          wardId: ward.id,
+          status: "available",
+        }));
+        createdBeds = await tx.insert(bedsTable).values(rows).returning({ id: bedsTable.id });
+      }
+      return { ward, beds: createdBeds };
+    });
+    res.status(201).json({ ...result.ward, beds: result.beds });
+  } catch (err: any) {
+    if (err?.statusCode === 409) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
+    if (err?.code === "23505") {
+      res.status(409).json({ error: "Duplicate bed number — pick a different prefix or numbering." });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: "Database error" });
+  }
+});
+
+router.patch("/ipd/wards/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
+  const id = parseInt(req.params.id, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+  const parsed = wardUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+
+  const [existing] = await db.select({ branchId: wardsTable.branchId }).from(wardsTable).where(eq(wardsTable.id, id));
+  if (!existing) { res.status(404).json({ error: "Ward not found" }); return; }
+  if (!assertBranchAllowed(req, res, existing.branchId)) return;
+
+  const [row] = await db.update(wardsTable).set(parsed.data).where(eq(wardsTable.id, id)).returning();
+  res.json(row);
+});
+
+router.delete("/ipd/wards/:id", requireAuth, requireRbac("ipd",null,null,"delete"), async (req, res): Promise<void> => {
+  const id = parseInt(req.params.id, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+
+  const [existing] = await db.select({ branchId: wardsTable.branchId }).from(wardsTable).where(eq(wardsTable.id, id));
+  if (!existing) { res.status(404).json({ error: "Ward not found" }); return; }
+  if (!assertBranchAllowed(req, res, existing.branchId)) return;
+
+  // Refuse to delete a ward that still has beds — caller should clear beds first
+  // (which itself enforces no occupied/admitted beds via existing constraints).
+  const [bedCheck] = await db.select({ count: sql<number>`count(*)::int` }).from(bedsTable).where(eq(bedsTable.wardId, id));
+  if (bedCheck && bedCheck.count > 0) {
+    res.status(409).json({ error: `Cannot delete ward: ${bedCheck.count} bed(s) still attached. Remove beds first.` });
+    return;
+  }
+
+  await db.delete(wardsTable).where(eq(wardsTable.id, id));
+  res.json({ ok: true });
+});
+
 export default router;
