@@ -146,9 +146,19 @@ router.get("/inventory/dashboard/role", async (req, res) => {
   const validRoles = ["org_admin", "branch_admin", "branch_manager", "store_keeper", "auditor"];
   const roleParam = (req.query.role as string) || "store_keeper";
   const role = validRoles.includes(roleParam) ? roleParam : "store_keeper";
-  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+  let branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
   if (req.query.branchId && (isNaN(branchId!) || branchId! <= 0)) {
     res.status(400).json({ error: "Invalid branchId" }); return;
+  }
+  // Enforce branch scope: if user has branch-scoped roles, restrict to their allowed branches.
+  const scope = req.allowedBranchIds;
+  if (scope !== undefined && scope !== null) {
+    if (branchId == null) {
+      // No filter requested but user is restricted — just show their first allowed branch.
+      branchId = scope.length > 0 ? scope[0] : -1;
+    } else if (!scope.includes(branchId)) {
+      res.status(403).json({ error: "Branch not in your allowed scope", allowedBranchIds: scope }); return;
+    }
   }
   try {
     const result: any = { role };

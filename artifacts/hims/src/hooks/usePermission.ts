@@ -1,5 +1,22 @@
 import { useAuth } from "@/contexts/AuthContext";
 
+export function useAllowedBranches() {
+  const { allowedBranchIds, allowedBranches, rbacAdmin } = useAuth();
+  return {
+    /** null = unrestricted (admin or all-branch user) */
+    allowedBranchIds: rbacAdmin ? null : allowedBranchIds,
+    /** id+name list filtered to scope (or all branches when unrestricted) */
+    branches: allowedBranches,
+    isAllBranches: rbacAdmin || allowedBranchIds === null,
+    isBranchAllowed: (branchId: number | null | undefined) => {
+      if (rbacAdmin) return true;
+      if (allowedBranchIds === null) return true;
+      if (branchId == null) return false;
+      return allowedBranchIds.includes(Number(branchId));
+    },
+  };
+}
+
 function key(module: string, screen?: string | null, tab?: string | null, action?: string) {
   return `${module}:${screen || "*"}:${tab || "*"}:${action}`;
 }

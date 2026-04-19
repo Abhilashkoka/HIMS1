@@ -93,6 +93,7 @@ export const rbacUserRolesTable = pgTable("user_roles", {
   roleId: integer("role_id").notNull().references(() => rbacRolesTable.id, { onDelete: "cascade" }),
   orgId: integer("org_id").notNull().default(1),
   branchId: integer("branch_id"),
+  branchIds: integer("branch_ids").array(),
   isPrimary: boolean("is_primary").notNull().default(false),
   assignedBy: integer("assigned_by"),
   validFrom: date("valid_from").notNull().defaultNow(),
@@ -120,6 +121,7 @@ export const rbacAuditLogsTable = pgTable("rbac_audit_logs", {
   userAgent: varchar("user_agent", { length: 300 }),
   apiEndpoint: varchar("api_endpoint", { length: 200 }),
   httpMethod: varchar("http_method", { length: 10 }),
+  branchId: integer("branch_id"),
   checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   byUser: index("rbac_audit_user_idx").on(t.userId, t.checkedAt),

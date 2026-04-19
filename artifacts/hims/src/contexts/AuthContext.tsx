@@ -42,6 +42,10 @@ interface AuthContextType extends AuthState {
   canWriteModule: (module: string) => boolean;
   rbacAdmin: boolean;
   rbacPermissions: Record<string, boolean>;
+  /** null = all branches; number[] = explicit allowed branches */
+  allowedBranchIds: number[] | null;
+  /** Branches the user is allowed to see (id+name pairs) */
+  allowedBranches: { id: number; name: string }[];
   refreshPermissions: () => Promise<void>;
 }
 
@@ -86,6 +90,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshingRef = useRef<Promise<boolean> | null>(null);
   const [rbacAdmin, setRbacAdmin] = useState(false);
   const [rbacPermissions, setRbacPermissions] = useState<Record<string, boolean>>({});
+  const [allowedBranchIds, setAllowedBranchIds] = useState<number[] | null>(null);
+  const [allowedBranches, setAllowedBranches] = useState<{ id: number; name: string }[]>([]);
 
   const refreshPermissions = useCallback(async () => {
     const t = localStorage.getItem("hims_access_token");
@@ -96,6 +102,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const data = await r.json();
       setRbacAdmin(!!data.admin);
       setRbacPermissions(data.permissions || {});
+      setAllowedBranchIds(data.allowedBranchIds === undefined ? null : data.allowedBranchIds);
+      setAllowedBranches(Array.isArray(data.branches) ? data.branches : []);
     } catch {}
   }, []);
 
@@ -111,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     clearStored();
     setRbacAdmin(false); setRbacPermissions({});
+    setAllowedBranchIds(null); setAllowedBranches([]);
     setState({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, isLoading: false });
     if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -246,7 +255,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, refreshPermissions }}>
+    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, allowedBranchIds, allowedBranches, refreshPermissions }}>
       {children}
     </AuthContext.Provider>
   );

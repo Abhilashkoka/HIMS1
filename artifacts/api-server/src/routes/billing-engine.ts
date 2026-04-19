@@ -54,6 +54,13 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     if (patientId) conditions.push(sql`pb.patient_id = ${patientId}`);
     if (billType && billType !== "all") conditions.push(sql`pb.bill_type = ${billType}`);
 
+    // Branch scope enforcement
+    const scope = req.allowedBranchIds;
+    if (scope !== undefined && scope !== null) {
+      if (scope.length === 0) conditions.push(sql`FALSE`);
+      else conditions.push(sql`pb.branch_id = ANY(${scope}::int[])`);
+    }
+
     const whereClause = sql.join(conditions, sql` AND `);
 
     const result = await db.execute(sql`
@@ -101,7 +108,12 @@ router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"),
       WHERE pb.id = ${id}
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Bill not found" }); return; }
-    res.json(result.rows[0]);
+    const bill = result.rows[0] as any;
+    const scope = req.allowedBranchIds;
+    if (scope !== undefined && scope !== null && bill.branch_id != null && !scope.includes(Number(bill.branch_id))) {
+      res.status(403).json({ error: "Bill is in a branch outside your scope" }); return;
+    }
+    res.json(bill);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

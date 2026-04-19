@@ -13,7 +13,8 @@ import { Plus, X } from "lucide-react";
 
 interface User { id: number; username: string; fullName: string; email: string | null; role: string; isActive: boolean; }
 interface Role { id: number; roleKey: string; roleName: string; color: string; }
-interface Assignment { id: number; roleId: number; roleKey: string; roleName: string; color: string; isPrimary: boolean; branchId: number | null; validUntil: string | null; isActive: boolean; }
+interface Branch { id: number; name: string; }
+interface Assignment { id: number; roleId: number; roleKey: string; roleName: string; color: string; isPrimary: boolean; branchId: number | null; branchIds: number[] | null; validUntil: string | null; isActive: boolean; }
 
 export default function RbacUsers() {
   const { toast } = useToast();
@@ -22,16 +23,20 @@ export default function RbacUsers() {
   const [filter, setFilter] = useState("");
   const [selUser, setSelUser] = useState<User | null>(null);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ roleId: "", validUntil: "", isPrimary: false });
+  const [form, setForm] = useState<{ roleId: string; validUntil: string; isPrimary: boolean; branchIds: number[]; allBranches: boolean }>({
+    roleId: "", validUntil: "", isPrimary: false, branchIds: [], allBranches: true,
+  });
 
   useEffect(() => { (async () => {
     try {
-      const [u, r] = await Promise.all([
+      const [u, r, b] = await Promise.all([
         rbacFetch<{ users: User[] }>("/admin/rbac/users"),
         rbacFetch<{ roles: Role[] }>("/admin/rbac/roles"),
+        rbacFetch<{ branches: Branch[] }>("/admin/rbac/branches").catch(() => ({ branches: [] as Branch[] })),
       ]);
-      setUsers(u.users); setRoles(r.roles);
+      setUsers(u.users); setRoles(r.roles); setBranches(b.branches);
     } catch (e: any) { toast({ title: "Load failed", description: e.message, variant: "destructive" }); }
   })(); }, []);
 
@@ -51,10 +56,11 @@ export default function RbacUsers() {
           roleId: Number(form.roleId),
           validUntil: form.validUntil || null,
           isPrimary: form.isPrimary,
+          branchIds: form.allBranches ? null : form.branchIds,
         }),
       });
       toast({ title: "Role assigned" }); setOpen(false);
-      setForm({ roleId: "", validUntil: "", isPrimary: false });
+      setForm({ roleId: "", validUntil: "", isPrimary: false, branchIds: [], allBranches: true });
       loadAssignments(selUser);
     } catch (e: any) { toast({ title: "Assign failed", description: e.message, variant: "destructive" }); }
   };
@@ -115,16 +121,23 @@ export default function RbacUsers() {
               <div className="text-center text-muted-foreground py-8">No additional RBAC roles assigned</div>
             ) : (
               <Table>
-                <TableHeader><TableRow><TableHead>Role</TableHead><TableHead>Primary</TableHead><TableHead>Valid Until</TableHead><TableHead></TableHead></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead>Role</TableHead><TableHead>Branches</TableHead><TableHead>Primary</TableHead><TableHead>Valid Until</TableHead><TableHead></TableHead></TableRow></TableHeader>
                 <TableBody>
-                  {assignments.map(a => (
-                    <TableRow key={a.id}>
-                      <TableCell><span className="inline-block w-3 h-3 rounded mr-2" style={{ background: a.color }} />{a.roleName}</TableCell>
-                      <TableCell>{a.isPrimary ? <Badge>Primary</Badge> : "—"}</TableCell>
-                      <TableCell className="text-xs">{a.validUntil ? new Date(a.validUntil).toLocaleDateString() : "Never"}</TableCell>
-                      <TableCell><Button variant="ghost" size="sm" onClick={() => revoke(a)} data-testid={`button-revoke-${a.roleKey}`}><X className="h-4 w-4" /></Button></TableCell>
-                    </TableRow>
-                  ))}
+                  {assignments.map(a => {
+                    const scope = a.branchIds && a.branchIds.length > 0 ? a.branchIds : (a.branchId ? [a.branchId] : null);
+                    const branchLabel = scope === null
+                      ? "All branches"
+                      : scope.map(id => branches.find(b => b.id === id)?.name || `#${id}`).join(", ");
+                    return (
+                      <TableRow key={a.id}>
+                        <TableCell><span className="inline-block w-3 h-3 rounded mr-2" style={{ background: a.color }} />{a.roleName}</TableCell>
+                        <TableCell className="text-xs">{branchLabel}</TableCell>
+                        <TableCell>{a.isPrimary ? <Badge>Primary</Badge> : "—"}</TableCell>
+                        <TableCell className="text-xs">{a.validUntil ? new Date(a.validUntil).toLocaleDateString() : "Never"}</TableCell>
+                        <TableCell><Button variant="ghost" size="sm" onClick={() => revoke(a)} data-testid={`button-revoke-${a.roleKey}`}><X className="h-4 w-4" /></Button></TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -148,6 +161,32 @@ export default function RbacUsers() {
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div>
+              <Label>Branch Scope</Label>
+              <div className="flex items-center gap-2 mb-2">
+                <input id="all-branches" type="checkbox" checked={form.allBranches}
+                  onChange={e => setForm({ ...form, allBranches: e.target.checked, branchIds: e.target.checked ? [] : form.branchIds })} />
+                <Label htmlFor="all-branches" className="text-sm">All branches (organization-wide)</Label>
+              </div>
+              {!form.allBranches && (
+                <div className="border rounded p-2 max-h-40 overflow-y-auto space-y-1">
+                  {branches.length === 0 && <div className="text-xs text-muted-foreground">No branches available</div>}
+                  {branches.map(b => (
+                    <label key={b.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" checked={form.branchIds.includes(b.id)}
+                        onChange={e => {
+                          const next = e.target.checked
+                            ? [...form.branchIds, b.id]
+                            : form.branchIds.filter(id => id !== b.id);
+                          setForm({ ...form, branchIds: next });
+                        }}
+                        data-testid={`checkbox-branch-${b.id}`} />
+                      {b.name}
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <Label>Valid Until (optional)</Label>

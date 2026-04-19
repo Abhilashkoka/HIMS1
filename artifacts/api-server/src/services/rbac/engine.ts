@@ -10,7 +10,8 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 type CacheEntry<T> = { value: T; expiresAt: number };
 const permCache = new Map<string, CacheEntry<PermResult>>();
 const mapCache = new Map<string, CacheEntry<Record<string, boolean>>>();
-const userRolesCache = new Map<string, CacheEntry<{ roleId: number; branchId: number | null }[]>>();
+const userRolesCache = new Map<string, CacheEntry<{ roleId: number; branchId: number | null; branchIds: number[] | null }[]>>();
+const branchScopeCache = new Map<string, CacheEntry<number[] | null>>();
 
 export interface PermResult {
   allowed: boolean;
@@ -30,14 +31,15 @@ function getCache<T>(map: Map<string, CacheEntry<T>>, key: string): T | undefine
 }
 
 export function invalidateUserCache(userId: number, orgId = 1) {
-  const prefixes = [`perm:${userId}:${orgId}:`, `permmap:${userId}:${orgId}`, `roles:${userId}:${orgId}`];
+  const prefixes = [`perm:${userId}:${orgId}:`, `permmap:${userId}:${orgId}`, `roles:${userId}:${orgId}`, `bscope:${userId}:${orgId}`];
   for (const k of [...permCache.keys()]) if (k.startsWith(prefixes[0])) permCache.delete(k);
   mapCache.delete(prefixes[1]);
   userRolesCache.delete(prefixes[2]);
+  branchScopeCache.delete(prefixes[3]);
 }
 
 export function invalidateAllCaches() {
-  permCache.clear(); mapCache.clear(); userRolesCache.clear();
+  permCache.clear(); mapCache.clear(); userRolesCache.clear(); branchScopeCache.clear();
 }
 
 async function getActiveUserRoles(userId: number, orgId: number) {
@@ -49,6 +51,7 @@ async function getActiveUserRoles(userId: number, orgId: number) {
   const rows = await db.select({
     roleId: rbacUserRolesTable.roleId,
     branchId: rbacUserRolesTable.branchId,
+    branchIds: rbacUserRolesTable.branchIds,
   }).from(rbacUserRolesTable).where(and(
     eq(rbacUserRolesTable.userId, userId),
     eq(rbacUserRolesTable.orgId, orgId),
@@ -57,6 +60,50 @@ async function getActiveUserRoles(userId: number, orgId: number) {
   ));
   setCache(userRolesCache, cacheKey, rows);
   return rows;
+}
+
+/**
+ * Returns the set of branch IDs the user is allowed to operate on.
+ *   - `null`  → all branches (no restriction)
+ *   - `[...]` → explicit list (may be empty if no scope is granted)
+ *
+ * Semantics across multiple user_roles rows:
+ *   - If ANY active row has branchIds=NULL AND branchId=NULL  → all branches.
+ *   - Else union of (branchIds[] ∪ {branchId}) across rows.
+ *
+ * Falls back to authUsersTable.branchId if the user has no rbac rows (legacy).
+ */
+export async function getUserBranchScope(userId: number, orgId = 1): Promise<number[] | null> {
+  const cacheKey = `bscope:${userId}:${orgId}`;
+  const cached = getCache(branchScopeCache, cacheKey);
+  if (cached !== undefined) return cached;
+
+  const rows = await getActiveUserRoles(userId, orgId);
+  if (!rows.length) {
+    // Legacy fallback — read auth_users.branch_id directly.
+    const { authUsersTable } = await import("@workspace/db");
+    const [u] = await db.select({ branchId: authUsersTable.branchId })
+      .from(authUsersTable).where(eq(authUsersTable.id, userId)).limit(1);
+    const scope: number[] | null = u?.branchId ? [u.branchId] : null;
+    setCache(branchScopeCache, cacheKey, scope);
+    return scope;
+  }
+
+  const union = new Set<number>();
+  for (const r of rows) {
+    const ids = r.branchIds ?? null;
+    const single = r.branchId;
+    // A row is "all branches" when both branchIds and branchId are NULL.
+    if ((ids == null || ids.length === 0) && single == null) {
+      setCache(branchScopeCache, cacheKey, null);
+      return null;
+    }
+    if (ids && ids.length) for (const b of ids) union.add(Number(b));
+    if (single != null) union.add(Number(single));
+  }
+  const scope = [...union].sort((a, b) => a - b);
+  setCache(branchScopeCache, cacheKey, scope);
+  return scope;
 }
 
 async function resolveRoleChain(roleIds: number[]): Promise<number[]> {
@@ -191,6 +238,7 @@ export async function logPermissionCheck(opts: {
   moduleKey: string; screenKey: string | null; tabKey: string | null; actionKey: string;
   result: "allowed" | "denied"; denyReason?: string;
   ipAddress?: string; userAgent?: string; apiEndpoint?: string; httpMethod?: string;
+  branchId?: number | null;
 }) {
   const sensitive = ["approve", "disburse", "delete", "void", "configure"];
   if (opts.result !== "denied" && !sensitive.includes(opts.actionKey)) return;
@@ -201,6 +249,7 @@ export async function logPermissionCheck(opts: {
       result: opts.result, denyReason: opts.denyReason, ipAddress: opts.ipAddress,
       userAgent: opts.userAgent?.slice(0, 300), apiEndpoint: opts.apiEndpoint?.slice(0, 200),
       httpMethod: opts.httpMethod,
+      branchId: opts.branchId ?? null,
     });
   } catch (e) {
     console.error("[RBAC audit] insert failed:", e);

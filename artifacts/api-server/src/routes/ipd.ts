@@ -73,6 +73,7 @@ router.get("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"view"), 
 
   let conditions = [];
   if (params.data.status) conditions.push(eq(ipdAdmissionsTable.status, params.data.status));
+  // NOTE: IPD branch scoping deferred — wards/beds/admissions have no branch_id column yet.
 
   const baseQuery = db
     .select({

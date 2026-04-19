@@ -1,7 +1,17 @@
 import type { Request, Response, NextFunction } from "express";
-import { hasPermission, logPermissionCheck } from "../services/rbac/engine";
+import { hasPermission, logPermissionCheck, getUserBranchScope } from "../services/rbac/engine";
+import { isBranchAllowed, type BranchScope } from "../lib/branch-scope";
 
 const ORG_ID_DEFAULT = 1;
+
+declare global {
+  namespace Express {
+    interface Request {
+      allowedBranchIds?: BranchScope;
+      permissionConditions?: any;
+    }
+  }
+}
 
 export function requireRbac(
   moduleKey: string,
@@ -15,8 +25,12 @@ export function requireRbac(
       const userId = req.user.userId;
       const orgId = ORG_ID_DEFAULT;
 
-      // Bypass for super_admin / org_admin (legacy roles in JWT)
-      if (req.user.role === "super_admin" || req.user.role === "org_admin") {
+      // Always populate branch scope. Org/super admins get null (all branches).
+      const isOrgAdmin = req.user.role === "super_admin" || req.user.role === "org_admin";
+      req.allowedBranchIds = isOrgAdmin ? null : await getUserBranchScope(userId, orgId);
+
+      // Bypass permission check for super_admin / org_admin (legacy roles in JWT)
+      if (isOrgAdmin) {
         next();
         return;
       }
@@ -32,6 +46,7 @@ export function requireRbac(
         userAgent: req.headers["user-agent"] as string | undefined,
         apiEndpoint: req.originalUrl,
         httpMethod: req.method,
+        branchId: req.user.branchId ?? null,
       }).catch(() => {});
 
       if (!result.allowed) {
@@ -42,11 +57,49 @@ export function requireRbac(
         return;
       }
 
-      (req as any).permissionConditions = result.conditions;
+      req.permissionConditions = result.conditions;
       next();
     } catch (e: any) {
       console.error("[requireRbac] error:", e);
       res.status(500).json({ error: "Permission check failed" });
     }
   };
+}
+
+/**
+ * Validate that the target branchId is within the caller's allowed branch scope.
+ * - org/super admin → always allowed.
+ * - allowedBranchIds === null → allowed (all branches).
+ * - branchId required (non-null) for non-admins on a write that has a branch dimension.
+ *
+ * Returns true if allowed; otherwise sends a 403 response and returns false.
+ */
+export function assertBranchAllowed(
+  req: Request, res: Response, branchId: number | null | undefined,
+  opts: { allowNull?: boolean } = {},
+): boolean {
+  if (!req.user) { res.status(401).json({ error: "Authentication required" }); return false; }
+  if (req.user.role === "super_admin" || req.user.role === "org_admin") return true;
+
+  const scope = req.allowedBranchIds;
+  // If middleware did not populate scope (e.g. legacy route without requireRbac),
+  // fall back to the JWT's primary branchId.
+  const effectiveScope: BranchScope = scope === undefined
+    ? (req.user.branchId ? [req.user.branchId] : null)
+    : scope;
+
+  if (branchId == null) {
+    if (opts.allowNull) return true;
+    if (effectiveScope === null) return true;
+    res.status(403).json({ error: "branchId is required for users with branch-scoped roles" });
+    return false;
+  }
+
+  if (isBranchAllowed(effectiveScope, branchId)) return true;
+  res.status(403).json({
+    error: "Access to this branch is not permitted",
+    branchId,
+    allowedBranchIds: effectiveScope,
+  });
+  return false;
 }

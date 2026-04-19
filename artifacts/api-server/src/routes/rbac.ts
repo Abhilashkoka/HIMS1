@@ -7,9 +7,10 @@ import {
 } from "@workspace/db";
 import { and, eq, asc } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
+import { authBranchesTable } from "@workspace/db";
 import {
   getUserPermissionMap, invalidateUserCache, invalidateAllCaches,
-  getRecentAuditLogs, logAdminMutation,
+  getRecentAuditLogs, logAdminMutation, getUserBranchScope,
 } from "../services/rbac/engine";
 
 const ORG_ID = 1;
@@ -40,9 +41,23 @@ function auditCtx(req: Request) {
 router.get("/auth/permissions", requireAuth, async (req: Request, res: Response) => {
   try {
     if (!req.user) { res.status(401).json({ error: "Auth required" }); return; }
-    if (isAdmin(req)) { res.json({ admin: true, permissions: {} }); return; }
+    const allBranches = await db.select({ id: authBranchesTable.id, name: authBranchesTable.name })
+      .from(authBranchesTable).where(eq(authBranchesTable.isActive, true)).orderBy(asc(authBranchesTable.name));
+    if (isAdmin(req)) {
+      res.json({
+        admin: true, permissions: {},
+        allowedBranchIds: null, // null = all branches
+        branches: allBranches,
+      });
+      return;
+    }
     const perms = await getUserPermissionMap(req.user.userId, ORG_ID);
-    res.json({ admin: false, permissions: perms });
+    const scope = await getUserBranchScope(req.user.userId, ORG_ID);
+    res.json({
+      admin: false, permissions: perms,
+      allowedBranchIds: scope, // null = all, else int[]
+      branches: scope === null ? allBranches : allBranches.filter(b => scope.includes(b.id)),
+    });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -181,7 +196,8 @@ router.get("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (
     const userId = Number(req.params.userId);
     const rows = await db.select({
       id: rbacUserRolesTable.id, roleId: rbacUserRolesTable.roleId, isPrimary: rbacUserRolesTable.isPrimary,
-      branchId: rbacUserRolesTable.branchId, validFrom: rbacUserRolesTable.validFrom,
+      branchId: rbacUserRolesTable.branchId, branchIds: rbacUserRolesTable.branchIds,
+      validFrom: rbacUserRolesTable.validFrom,
       validUntil: rbacUserRolesTable.validUntil, isActive: rbacUserRolesTable.isActive,
       roleKey: rbacRolesTable.roleKey, roleName: rbacRolesTable.roleName, color: rbacRolesTable.color,
     }).from(rbacUserRolesTable)
@@ -191,33 +207,64 @@ router.get("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
+router.get("/admin/rbac/branches", requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const branches = await db.select({
+      id: authBranchesTable.id, name: authBranchesTable.name, isActive: authBranchesTable.isActive,
+    }).from(authBranchesTable).orderBy(asc(authBranchesTable.name));
+    res.json({ branches });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
 router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (req, res) => {
   try {
     const userId = Number(req.params.userId);
-    const { roleId, branchId, validUntil, isPrimary } = req.body;
+    const { roleId, branchId, branchIds, validUntil, isPrimary } = req.body as {
+      roleId: number; branchId?: number | null; branchIds?: number[] | null;
+      validUntil?: string | null; isPrimary?: boolean;
+    };
     if (!roleId) { res.status(400).json({ error: "roleId required" }); return; }
     // Validate role belongs to org
     const [role] = await db.select().from(rbacRolesTable)
       .where(and(eq(rbacRolesTable.id, roleId), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
     if (!role) { res.status(404).json({ error: "Role not found in this org" }); return; }
 
+    // Normalize branch payload.
+    // - branchIds === null OR omitted with no branchId → all branches (legacy behavior)
+    // - branchIds = [] → no branches (effectively no scope; fall back to legacy branchId if given)
+    // - branchIds = [n,...] → explicit list
+    let normalizedBranchIds: number[] | null = null;
+    let normalizedBranchId: number | null = null;
+    if (Array.isArray(branchIds)) {
+      const cleaned = branchIds.map(n => Number(n)).filter(n => Number.isFinite(n) && n > 0);
+      normalizedBranchIds = cleaned.length ? cleaned : null;
+      // Also pin the single branchId for legacy callers if the list has one item.
+      if (cleaned.length === 1) normalizedBranchId = cleaned[0];
+    } else if (branchId != null) {
+      normalizedBranchId = Number(branchId);
+      normalizedBranchIds = [Number(branchId)];
+    }
+
     const [existing] = await db.select().from(rbacUserRolesTable).where(and(
       eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, ORG_ID),
     )).limit(1);
     if (existing) {
       await db.update(rbacUserRolesTable).set({
-        branchId: branchId ?? null, validUntil: validUntil ?? null,
+        branchId: normalizedBranchId, branchIds: normalizedBranchIds,
+        validUntil: validUntil ?? null,
         isPrimary: !!isPrimary, isActive: true,
       }).where(eq(rbacUserRolesTable.id, existing.id));
     } else {
       await db.insert(rbacUserRolesTable).values({
-        userId, roleId, orgId: ORG_ID, branchId: branchId ?? null,
+        userId, roleId, orgId: ORG_ID,
+        branchId: normalizedBranchId, branchIds: normalizedBranchIds,
         validUntil: validUntil ?? null, isPrimary: !!isPrimary,
         assignedBy: req.user!.userId, isActive: true,
       });
     }
     invalidateUserCache(userId, ORG_ID);
-    await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_assign", resourceId: userId, reason: `role=${role.roleKey}` });
+    const scopeDesc = normalizedBranchIds === null ? "all branches" : `branches=[${normalizedBranchIds.join(",")}]`;
+    await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_assign", resourceId: userId, reason: `role=${role.roleKey} (${scopeDesc})` });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
