@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@swc/helpers": "^0.5.21",
+    "@types/nodemailer": "^8.0.0",
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
     "@workspace/shared": "workspace:*",
@@ -24,6 +25,7 @@
     "drizzle-orm": "catalog:",
     "express": "^5",
     "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^8.0.5",
     "pdfkit": "^0.18.0",
     "pino": "^9",
     "pino-http": "^10",
