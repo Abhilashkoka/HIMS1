@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { format } from "date-fns";
 import {
   useListOtRooms,
@@ -61,7 +61,9 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -785,6 +787,7 @@ export default function OperationTheater() {
             setPatientSearch={setPatientSearch}
             onSubmit={handleCreateBooking}
             isPending={createBooking.isPending}
+            allowedBranches={allowedBranches || []}
           />
         </DialogContent>
       </Dialog>
@@ -949,6 +952,7 @@ function BookingForm({
   setPatientSearch,
   onSubmit,
   isPending,
+  allowedBranches,
 }: {
   form: typeof initialBookingForm;
   setForm: (f: typeof initialBookingForm) => void;
@@ -959,11 +963,65 @@ function BookingForm({
   setPatientSearch: (s: string) => void;
   onSubmit: () => void;
   isPending: boolean;
+  allowedBranches: { id: number; name: string }[];
 }) {
+  const branchKey = (room: OtRoom) => (room.branchId == null ? "none" : String(room.branchId));
   const branchLabel = (room: OtRoom) => {
     if (room.branchId == null) return "All branches";
     return room.branchName || `Branch #${room.branchId}`;
   };
+
+  const availableRooms = useMemo(
+    () => rooms.filter((r) => r.status === "available"),
+    [rooms],
+  );
+
+  const branchOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of availableRooms) {
+      const key = branchKey(r);
+      if (!map.has(key)) map.set(key, branchLabel(r));
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [availableRooms]);
+
+  const [branchFilter, setBranchFilter] = useState<string>("all");
+  const [didDefault, setDidDefault] = useState(false);
+
+  useEffect(() => {
+    if (didDefault) return;
+    if (allowedBranches.length === 1) {
+      const id = String(allowedBranches[0].id);
+      if (branchOptions.some((b) => b.id === id)) {
+        setBranchFilter(id);
+        setDidDefault(true);
+      }
+    }
+  }, [allowedBranches, branchOptions, didDefault]);
+
+  const filteredRooms = useMemo(() => {
+    if (branchFilter === "all") return availableRooms;
+    return availableRooms.filter((r) => branchKey(r) === branchFilter);
+  }, [availableRooms, branchFilter]);
+
+  useEffect(() => {
+    if (!form.otRoomId) return;
+    if (!filteredRooms.some((r) => r.id === form.otRoomId)) {
+      setForm({ ...form, otRoomId: 0 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchFilter, filteredRooms, form.otRoomId]);
+
+  const groupedRooms = useMemo(() => {
+    const groups = new Map<string, { label: string; rooms: OtRoom[] }>();
+    for (const r of filteredRooms) {
+      const key = branchKey(r);
+      if (!groups.has(key)) groups.set(key, { label: branchLabel(r), rooms: [] });
+      groups.get(key)!.rooms.push(r);
+    }
+    return Array.from(groups.entries()).map(([id, v]) => ({ id, ...v }));
+  }, [filteredRooms]);
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-3 gap-4">
@@ -993,17 +1051,36 @@ function BookingForm({
         <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Operation description" rows={3} />
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-3 gap-4">
+        <div className="space-y-2">
+          <Label>Branch</Label>
+          <Select value={branchFilter} onValueChange={setBranchFilter}>
+            <SelectTrigger data-testid="ot-booking-branch-filter"><SelectValue placeholder="All branches" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All branches</SelectItem>
+              {branchOptions.map((b) => (
+                <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="space-y-2">
           <Label>OT Room *</Label>
           <Select value={form.otRoomId ? String(form.otRoomId) : ""} onValueChange={(v) => setForm({ ...form, otRoomId: Number(v) })}>
             <SelectTrigger data-testid="ot-booking-room-select"><SelectValue placeholder="Select OT Room" /></SelectTrigger>
             <SelectContent>
-              {rooms.filter((r) => r.status === "available").map((room) => (
-                <SelectItem key={room.id} value={String(room.id)}>
-                  {room.roomNumber} - {room.name}
-                  <span className="ml-2 text-xs text-muted-foreground">({branchLabel(room)})</span>
-                </SelectItem>
+              {groupedRooms.length === 0 && (
+                <div className="px-2 py-1.5 text-sm text-muted-foreground">No available rooms</div>
+              )}
+              {groupedRooms.map((group) => (
+                <SelectGroup key={group.id}>
+                  <SelectLabel>{group.label}</SelectLabel>
+                  {group.rooms.map((room) => (
+                    <SelectItem key={room.id} value={String(room.id)}>
+                      {room.roomNumber} - {room.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               ))}
             </SelectContent>
           </Select>
