@@ -45,7 +45,7 @@ export async function publishUnassignedOtRoomsAlert(): Promise<number> {
     payload: {
       count: rooms.length,
       rooms,
-      remediationUrl: "/operation-theater/rooms",
+      remediationUrl: "/operation-theater",
     },
   });
   return rooms.length;

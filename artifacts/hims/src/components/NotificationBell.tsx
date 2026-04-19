@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, Loader2, X } from "lucide-react";
+import { useLocation } from "wouter";
+import { ArrowRight, Bell, Loader2, X } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -10,6 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
+import { getAdminAlertRoute } from "@/lib/admin-alert-routes";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const POLL_MS = 60_000;
@@ -93,6 +95,7 @@ export function NotificationBell() {
   const [dismissing, setDismissing] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState(false);
   const mounted = useRef(true);
+  const [, navigate] = useLocation();
 
   const load = useCallback(async () => {
     if (!isAdmin) return;
@@ -218,47 +221,74 @@ export function NotificationBell() {
         ) : (
           <ScrollArea className="max-h-80">
             <ul className="divide-y">
-              {alerts.map(alert => (
-                <li
-                  key={alert.code}
-                  className="px-3 py-2.5"
-                  data-testid={`notification-alert-${alert.code}`}
-                >
-                  <div className="flex items-start gap-2">
-                    <span
-                      className={cn(
-                        "mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium uppercase tracking-wide flex-shrink-0",
-                        severityClasses(alert.severity),
-                      )}
-                    >
-                      {alert.severity}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium leading-snug break-words">
-                        {alert.title}
-                      </p>
-                      <PayloadPreview payload={alert.payload} />
-                      <p className="mt-1 text-[10px] text-muted-foreground">
-                        Since {new Date(alert.firstRaisedAt).toLocaleString()}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void dismiss(alert.code)}
-                      disabled={!!dismissing[alert.code]}
-                      className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-accent disabled:opacity-50"
-                      aria-label="Dismiss alert"
-                      data-testid={`notification-dismiss-${alert.code}`}
-                    >
-                      {dismissing[alert.code] ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {alerts.map(alert => {
+                const route = getAdminAlertRoute(alert);
+                const goToRoute = () => {
+                  if (!route) return;
+                  setOpen(false);
+                  navigate(route);
+                };
+                return (
+                  <li
+                    key={alert.code}
+                    className="px-3 py-2.5"
+                    data-testid={`notification-alert-${alert.code}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={cn(
+                          "mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium uppercase tracking-wide flex-shrink-0",
+                          severityClasses(alert.severity),
+                        )}
+                      >
+                        {alert.severity}
+                      </span>
+                      {route ? (
+                        <button
+                          type="button"
+                          onClick={goToRoute}
+                          className="flex-1 min-w-0 text-left rounded -mx-1 px-1 py-0.5 hover:bg-accent focus:bg-accent focus:outline-none transition-colors group"
+                          data-testid={`notification-alert-link-${alert.code}`}
+                          aria-label={`Open ${alert.title}`}
+                        >
+                          <p className="text-sm font-medium leading-snug break-words flex items-center gap-1">
+                            <span className="flex-1">{alert.title}</span>
+                            <ArrowRight className="h-3 w-3 flex-shrink-0 text-muted-foreground group-hover:text-foreground" />
+                          </p>
+                          <PayloadPreview payload={alert.payload} />
+                          <p className="mt-1 text-[10px] text-muted-foreground">
+                            Since {new Date(alert.firstRaisedAt).toLocaleString()}
+                          </p>
+                        </button>
                       ) : (
-                        <X className="h-3.5 w-3.5" />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium leading-snug break-words">
+                            {alert.title}
+                          </p>
+                          <PayloadPreview payload={alert.payload} />
+                          <p className="mt-1 text-[10px] text-muted-foreground">
+                            Since {new Date(alert.firstRaisedAt).toLocaleString()}
+                          </p>
+                        </div>
                       )}
-                    </button>
-                  </div>
-                </li>
-              ))}
+                      <button
+                        type="button"
+                        onClick={() => void dismiss(alert.code)}
+                        disabled={!!dismissing[alert.code]}
+                        className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-accent disabled:opacity-50"
+                        aria-label="Dismiss alert"
+                        data-testid={`notification-dismiss-${alert.code}`}
+                      >
+                        {dismissing[alert.code] ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <X className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </ScrollArea>
         )}
