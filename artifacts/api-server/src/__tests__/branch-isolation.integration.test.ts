@@ -1487,14 +1487,13 @@ describe("branch isolation: TPA reports (/tpa-reports/financial/monthly-reconcil
     expect(tpaIds(rorg.body)).toEqual(expect.arrayContaining([tpaAId, tpaBId]));
   });
 
-  it("branch A passing ?branch=B never sees branch B's TPA reconciliation", async () => {
-    // The endpoint's branchClause uses the caller's full branchScope rather
-    // than the explicit ?branch param, so branch A still sees its own TPA
-    // recon — but it must NEVER see TPA-B's recon (which only branch B has
-    // claims for). That is the actual cross-branch leakage check.
+  it("branch A passing ?branch=B returns no rows (explicit out-of-scope branch filter)", async () => {
+    // The endpoint now routes its branch predicate through `branchScopeCond`,
+    // so an explicit ?branch=<other> from a scoped caller resolves to FALSE
+    // and the result must be empty — matching the other /tpa-reports/*
+    // endpoints' behaviour.
     const r = await get(`/api/tpa-reports/financial/monthly-reconciliation?branch=${branchBId}`, aToken).expect(200);
-    const tpaIds = (r.body?.data ?? []).map((row: any) => Number(row.tpa_id));
-    expect(tpaIds).not.toContain(tpaBId);
+    expect((r.body?.data ?? []).length).toBe(0);
   });
 });
 

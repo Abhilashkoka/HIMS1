@@ -636,18 +636,20 @@ router.get("/tpa-reports/financial/monthly-reconciliation", requireRbac("billing
   try {
     const f = parseFilters(req);
 
-    // tpa_monthly_reconciliation is org-level. Branch users only see months where
-    // at least one of their branch's claims contributed to that TPA in that period.
-    const branchClause = f.branchScope === null
+    // tpa_monthly_reconciliation is org-level. Branch users (or any caller passing
+    // an explicit ?branch=) only see months where at least one matching claim
+    // contributed to that TPA in that period. Route the branch predicate through
+    // the shared `branchScopeCond` helper so the explicit `?branch=` query param
+    // is honoured the same way as every other /tpa-reports endpoint.
+    const restrictsBranch = f.branch !== undefined || f.branchScope !== null;
+    const branchClause = !restrictsBranch
       ? sql`TRUE`
-      : f.branchScope.length === 0
-        ? sql`FALSE`
-        : sql`EXISTS (
-            SELECT 1 FROM claim_submissions _cs
-            WHERE _cs.tpa_id = r.tpa_id
-              AND date_trunc('month', _cs.created_at) = make_date(r.reconciliation_year, r.reconciliation_month, 1)
-              AND (_cs.branch_id IS NULL OR _cs.branch_id = ANY(ARRAY[${sql.join(f.branchScope.map(id => sql`${id}`), sql`, `)}]::int[]))
-          )`;
+      : sql`EXISTS (
+          SELECT 1 FROM claim_submissions _cs
+          WHERE _cs.tpa_id = r.tpa_id
+            AND date_trunc('month', _cs.created_at) = make_date(r.reconciliation_year, r.reconciliation_month, 1)
+            AND ${branchScopeCond(f, "_cs", { allowNull: true })}
+        )`;
 
     let where = sql`WHERE ${branchClause}`;
     if (f.tpaId) where = sql`${where} AND r.tpa_id = ${f.tpaId}`;
