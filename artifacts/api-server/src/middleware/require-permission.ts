@@ -101,11 +101,19 @@ export function assertBranchAllowed(
   if (req.user.role === "super_admin" || req.user.role === "org_admin") return true;
 
   const scope = req.allowedBranchIds;
-  // If middleware did not populate scope (e.g. legacy route without requireRbac),
-  // fall back to the JWT's primary branchId.
-  const effectiveScope: BranchScope = scope === undefined
-    ? (req.user.branchId ? [req.user.branchId] : null)
-    : scope;
+  // Fail-closed: if branch-scope middleware was not run, require the JWT to carry a
+  // concrete branchId and treat that as the only allowed branch. A null JWT branchId
+  // for a non-admin without scope middleware is treated as deny-all (not allow-all),
+  // so legacy routes can't accidentally widen access.
+  let effectiveScope: BranchScope;
+  if (scope !== undefined) {
+    effectiveScope = scope;
+  } else if (req.user.branchId) {
+    effectiveScope = [req.user.branchId];
+  } else {
+    res.status(403).json({ error: "Branch scope unavailable for this user; route requires branch-scope middleware" });
+    return false;
+  }
 
   const writeAuditDeny = (reason: string) => {
     logPermissionCheck({
