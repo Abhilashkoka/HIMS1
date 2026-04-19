@@ -18,7 +18,21 @@ export type AdminAlertRouteResolver =
   | ((payload: Record<string, unknown>) => string | null | undefined);
 
 export const ADMIN_ALERT_ROUTES: Record<string, AdminAlertRouteResolver> = {
-  ot_rooms_unassigned_branch: "/operation-theater",
+  ot_rooms_unassigned_branch: payload => {
+    const rooms = Array.isArray(payload.rooms) ? payload.rooms : [];
+    const ids = rooms
+      .map(r => {
+        if (r && typeof r === "object" && "id" in r) {
+          const id = (r as { id: unknown }).id;
+          const n = typeof id === "number" ? id : Number(id);
+          return Number.isFinite(n) ? n : null;
+        }
+        return null;
+      })
+      .filter((n): n is number => n !== null);
+    if (ids.length === 0) return "/operation-theater";
+    return `/operation-theater?highlight=${ids.join(",")}`;
+  },
 };
 
 function isSafeInternalPath(path: unknown): path is string {

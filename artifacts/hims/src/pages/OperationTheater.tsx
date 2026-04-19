@@ -1,5 +1,6 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useMemo, useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearch } from "wouter";
 import { format } from "date-fns";
 import {
   useListOtRooms,
@@ -177,7 +178,21 @@ const initialOperationForm = {
 };
 
 export default function OperationTheater() {
+  const search = useSearch();
+  const highlightedRoomIds = useMemo(() => {
+    const params = new URLSearchParams(search);
+    const raw = params.get("highlight");
+    if (!raw) return new Set<number>();
+    return new Set(
+      raw
+        .split(",")
+        .map(s => Number(s.trim()))
+        .filter(n => Number.isFinite(n) && n > 0),
+    );
+  }, [search]);
   const [activeTab, setActiveTab] = useState("rooms");
+  const roomCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const didScrollToHighlight = useRef(false);
   const [showBookingDialog, setShowBookingDialog] = useState(false);
   const [selectedRoom, setSelectedRoom] = useState<number | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<OtBooking | null>(null);
@@ -196,6 +211,27 @@ export default function OperationTheater() {
   const canManageRooms = hasRole("org_admin", "branch_admin");
 
   const { data: rooms, isLoading: roomsLoading } = useListOtRooms();
+
+  useEffect(() => {
+    if (highlightedRoomIds.size === 0) {
+      didScrollToHighlight.current = false;
+      return;
+    }
+    if (activeTab !== "rooms") setActiveTab("rooms");
+    if (didScrollToHighlight.current) return;
+    if (roomsLoading || !rooms) return;
+    const firstId = (rooms.find(r => highlightedRoomIds.has(r.id)) || {}).id as
+      | number
+      | undefined;
+    if (firstId == null) return;
+    const node = roomCardRefs.current.get(firstId);
+    if (!node) return;
+    didScrollToHighlight.current = true;
+    requestAnimationFrame(() => {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }, [highlightedRoomIds, rooms, roomsLoading, activeTab]);
+
   const { data: bookings, isLoading: bookingsLoading } = useListOtBookings();
   const { data: patients } = useListPatients({ search: patientSearch });
   const { data: doctors } = useListDoctors();
@@ -632,18 +668,29 @@ export default function OperationTheater() {
                 <Skeleton key={i} className="h-40" />
               ))
             ) : (
-              rooms?.map((room) => (
+              rooms?.map((room) => {
+                const isHighlighted = highlightedRoomIds.has(room.id);
+                return (
                 <Card
                   key={room.id}
+                  ref={(node) => {
+                    if (node) roomCardRefs.current.set(room.id, node);
+                    else roomCardRefs.current.delete(room.id);
+                  }}
                   className={`cursor-pointer transition-all hover:shadow-md ${
                     room.status === "available"
                       ? "border-green-200 hover:border-green-400"
                       : room.status === "blocked"
                       ? "border-red-200 hover:border-red-400"
                       : "border-yellow-200"
+                  } ${
+                    isHighlighted
+                      ? "ring-2 ring-amber-500 ring-offset-2 shadow-lg animate-pulse"
+                      : ""
                   }`}
                   onClick={() => handleRoomSelect(room.id)}
                   data-testid={`ot-room-${room.id}`}
+                  data-highlighted={isHighlighted ? "true" : undefined}
                 >
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between">
@@ -696,7 +743,8 @@ export default function OperationTheater() {
                     )}
                   </CardContent>
                 </Card>
-              ))
+                );
+              })
             )}
           </div>
 
