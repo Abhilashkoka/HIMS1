@@ -67,6 +67,7 @@ export const MODULE_CATALOG: ModuleCatalogEntry[] = [
   { id: "billing", label: "Billing", description: "Invoices, payments, claims" },
   { id: "inventory", label: "Inventory", description: "Stock, indents, vendors" },
   { id: "hr", label: "HR", description: "Staff, attendance, payroll" },
+  { id: "finance", label: "Finance", description: "Ledger, AR/AP, GST & reports" },
 ];
 
 export const DEFAULT_GLOBAL_TAB_STYLE: TabStyleId = "underline";

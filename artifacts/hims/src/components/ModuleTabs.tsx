@@ -164,6 +164,8 @@ function BoxedTabs({ tabs, value, onChange, className }: BaseProps) {
   );
 }
 
+// Folder tabs use the theme's primary color as a top accent on the active
+// tab so they pick up the customer's brand color from Appearance > Colors.
 function FolderTabs({ tabs, value, onChange, className }: BaseProps) {
   return (
     <div className={`border-b bg-muted/30 px-3 pt-2 overflow-x-auto ${className || ""}`}>
@@ -174,9 +176,10 @@ function FolderTabs({ tabs, value, onChange, className }: BaseProps) {
             <button
               onClick={() => !t.disabled && onChange(t.id)}
               disabled={t.disabled}
+              style={value === t.id ? { borderTopColor: "hsl(var(--primary))" } : undefined}
               className={`px-4 py-2 text-sm rounded-t-md border border-b-0 transition-colors whitespace-nowrap disabled:opacity-50 ${
                 value === t.id
-                  ? "bg-background border-border text-primary font-medium"
+                  ? "bg-background border-x-border border-t-2 text-primary font-medium shadow-[0_-1px_0_hsl(var(--primary))]"
                   : "bg-transparent border-transparent text-muted-foreground hover:text-foreground hover:bg-background/60"
               }`}
             >
