@@ -68,6 +68,8 @@ let labReportAId = 0;
 let labReportBId = 0;
 let preauthAId = 0;
 let preauthBId = 0;
+let preauthQueryAId = 0;
+let preauthQueryBId = 0;
 let opdQueueAId = 0;
 let opdQueueBId = 0;
 let clinicalProtocolId = 0;
@@ -364,6 +366,19 @@ beforeAll(async () => {
     VALUES (${TAG + "-preB"}, ${patientBId}, ${branchBId}, 'submitted', 'planned') RETURNING id
   `);
   preauthBId = Number((preB.rows[0] as any).id);
+
+  // Pending TPA queries on each branch's preauth, used for the
+  // /preauth/all-open-queries branch-isolation tests (Task #70).
+  const pqA = await exec(sql`
+    INSERT INTO preauth_queries (preauth_id, query_text, query_from, status)
+    VALUES (${preauthAId}, ${TAG + "-pqA"}, 'tpa', 'pending') RETURNING id
+  `);
+  preauthQueryAId = Number((pqA.rows[0] as any).id);
+  const pqB = await exec(sql`
+    INSERT INTO preauth_queries (preauth_id, query_text, query_from, status)
+    VALUES (${preauthBId}, ${TAG + "-pqB"}, 'tpa', 'pending') RETURNING id
+  `);
+  preauthQueryBId = Number((pqB.rows[0] as any).id);
 
   // ── Extended TPA / insurance reporting fixtures (Task #58) ────────────
   // Two TPAs so the org-level monthly_reconciliation table can be visible to
@@ -749,6 +764,7 @@ afterAll(async () => {
     sql`DELETE FROM bill_non_payables WHERE id IN (${bnpAId}, ${bnpBId})`,
     sql`DELETE FROM claim_submissions WHERE claim_number LIKE ${TAG + "%"}`,
     sql`DELETE FROM insurance_bills WHERE id IN (${insBillAId}, ${insBillBId})`,
+    sql`DELETE FROM preauth_queries WHERE id IN (${preauthQueryAId}, ${preauthQueryBId})`,
     sql`DELETE FROM preauth_requests WHERE id IN (${preauthAId}, ${preauthBId},
       ${preauthA_approvedId}, ${preauthB_approvedId},
       ${preauthA_deniedId}, ${preauthB_deniedId})`,
@@ -1955,6 +1971,78 @@ describe("branch isolation: preauth requests (/preauth/requests)", () => {
     expect(tagged).not.toContain(`${TAG}-paB-app`);
     expect(tagged).not.toContain(`${TAG}-paB-den`);
     expect(tagged).not.toContain(`${TAG}-preA`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// Task #70: branch isolation for the pre-auth dashboard counters and the
+// "all open queries" list. Both endpoints used to aggregate across every
+// branch so a scoped billing user could see other branches' totals/queries.
+// ─────────────────────────────────────────────────────────────────────────
+
+describe("branch isolation: preauth dashboard (/preauth/dashboard)", () => {
+  it("counters are branch-scoped; org sees both branches' rows", async () => {
+    const ra = await get(`/api/preauth/dashboard`, aToken).expect(200);
+    const rb = await get(`/api/preauth/dashboard`, bToken).expect(200);
+    const rorg = await get(`/api/preauth/dashboard`, orgToken).expect(200);
+    // Branch A seed: 1 submitted (preA) + 1 approved (paA-app) + 1 denied (paA-den)
+    // pending_response counts 'submitted' + 'acknowledged' so == 1 here.
+    expect(Number(ra.body.total)).toBeGreaterThanOrEqual(3);
+    expect(Number(ra.body.submitted)).toBeGreaterThanOrEqual(1);
+    expect(Number(ra.body.approved)).toBeGreaterThanOrEqual(1);
+    expect(Number(ra.body.denied)).toBeGreaterThanOrEqual(1);
+    // org_admin sees strictly more than a branch user (both branches' rows).
+    expect(Number(rorg.body.total)).toBeGreaterThanOrEqual(
+      Number(ra.body.total) + Number(rb.body.total),
+    );
+    expect(Number(rorg.body.submitted)).toBeGreaterThanOrEqual(
+      Number(ra.body.submitted) + Number(rb.body.submitted),
+    );
+  });
+
+  it("?branch=B from branch A returns empty counters (no override outside scope)", async () => {
+    const r = await get(`/api/preauth/dashboard?branch=${branchBId}`, aToken).expect(200);
+    // All counter fields should be missing/zero because the override is
+    // ignored and we explicitly return {} when scope does not intersect.
+    expect(r.body.total === undefined || Number(r.body.total) === 0).toBe(true);
+    expect(r.body.submitted === undefined || Number(r.body.submitted) === 0).toBe(true);
+  });
+
+  it("org_admin can use ?branch=A to scope to one branch", async () => {
+    const rA = await get(`/api/preauth/dashboard?branch=${branchAId}`, orgToken).expect(200);
+    const rorg = await get(`/api/preauth/dashboard`, orgToken).expect(200);
+    expect(Number(rA.body.total)).toBeLessThanOrEqual(Number(rorg.body.total));
+    expect(Number(rA.body.total)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("branch isolation: preauth open queries (/preauth/all-open-queries)", () => {
+  it("list filters open queries by branch; org sees both", async () => {
+    const ra = await get(`/api/preauth/all-open-queries`, aToken).expect(200);
+    const rb = await get(`/api/preauth/all-open-queries`, bToken).expect(200);
+    const rorg = await get(`/api/preauth/all-open-queries`, orgToken).expect(200);
+    const ids = (rows: any[]) => rows.map((r: any) => Number(r.id));
+    expect(ids(ra.body)).toContain(preauthQueryAId);
+    expect(ids(ra.body)).not.toContain(preauthQueryBId);
+    expect(ids(rb.body)).toContain(preauthQueryBId);
+    expect(ids(rb.body)).not.toContain(preauthQueryAId);
+    expect(ids(rorg.body)).toEqual(
+      expect.arrayContaining([preauthQueryAId, preauthQueryBId]),
+    );
+  });
+
+  it("?branch=B from branch A returns no branch-B queries", async () => {
+    const r = await get(`/api/preauth/all-open-queries?branch=${branchBId}`, aToken).expect(200);
+    const ids = r.body.map((x: any) => Number(x.id));
+    expect(ids).not.toContain(preauthQueryBId);
+    expect(ids).not.toContain(preauthQueryAId);
+  });
+
+  it("org_admin can use ?branch=A to scope to one branch", async () => {
+    const r = await get(`/api/preauth/all-open-queries?branch=${branchAId}`, orgToken).expect(200);
+    const ids = r.body.map((x: any) => Number(x.id));
+    expect(ids).toContain(preauthQueryAId);
+    expect(ids).not.toContain(preauthQueryBId);
   });
 });
 

@@ -122,8 +122,23 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
   cancelled: [],
 };
 
-router.get("/preauth/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
+router.get("/preauth/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    // Branch isolation: scoped users only see their own branch's counts.
+    // Optional ?branch=<id> override only takes effect if it intersects scope.
+    const scope = resolveRequestBranchScope(req);
+    let branchClause = sql``;
+    const rawBranch = req.query.branch;
+    if (rawBranch !== undefined && rawBranch !== "" && rawBranch !== "all") {
+      const explicit = Number(rawBranch);
+      if (!Number.isFinite(explicit) || (scope !== null && !scope.includes(explicit))) {
+        return res.json({});
+      }
+      branchClause = sql`WHERE branch_id = ${explicit}`;
+    } else if (scope !== null) {
+      if (scope.length === 0) return res.json({});
+      branchClause = sql`WHERE branch_id = ANY(ARRAY[${sql.join(scope.map(n => sql`${n}`), sql`, `)}]::int[])`;
+    }
     const result = await db.execute(sql`
       SELECT
         count(*) FILTER (WHERE status = 'draft') as draft,
@@ -137,6 +152,7 @@ router.get("/preauth/dashboard", requireRbac("billing","billing_tpa",null,"view"
         count(*) as total,
         count(*) FILTER (WHERE tat_deadline IS NOT NULL AND tat_deadline < NOW() AND status NOT IN ('approved','denied','cancelled','partially_approved')) as overdue
       FROM preauth_requests
+      ${branchClause}
     `);
     res.json(result.rows[0] || {});
   } catch (e: any) { handleError(res, e); }
@@ -390,14 +406,29 @@ router.post("/preauth/approvals", requireRbac("billing","billing_tpa",null,"crea
   } catch (e: any) { handleError(res, e); }
 });
 
-router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
+router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    // Branch isolation: scoped users only see queries for their own branch's preauths.
+    // Optional ?branch=<id> override only takes effect if it intersects scope.
+    const scope = resolveRequestBranchScope(req);
+    let branchClause = sql``;
+    const rawBranch = req.query.branch;
+    if (rawBranch !== undefined && rawBranch !== "" && rawBranch !== "all") {
+      const explicit = Number(rawBranch);
+      if (!Number.isFinite(explicit) || (scope !== null && !scope.includes(explicit))) {
+        return res.json([]);
+      }
+      branchClause = sql`AND pr.branch_id = ${explicit}`;
+    } else if (scope !== null) {
+      if (scope.length === 0) return res.json([]);
+      branchClause = sql`AND pr.branch_id = ANY(ARRAY[${sql.join(scope.map(n => sql`${n}`), sql`, `)}]::int[])`;
+    }
     const result = await db.execute(sql`
       SELECT pq.*, pr.preauth_number, p.first_name || ' ' || p.last_name as patient_name
       FROM preauth_queries pq
       JOIN preauth_requests pr ON pq.preauth_id = pr.id
       LEFT JOIN patients p ON pr.patient_id = p.id
-      WHERE pq.status = 'pending'
+      WHERE pq.status = 'pending' ${branchClause}
       ORDER BY pq.query_date DESC
     `);
     res.json(result.rows);
