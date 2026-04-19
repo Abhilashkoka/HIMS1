@@ -13,6 +13,7 @@ import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
 import { getAdminAlertRoute } from "@/lib/admin-alert-routes";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const POLL_MS = 60_000;
@@ -119,10 +120,20 @@ export function NotificationBell() {
       if (prevSeen !== null) {
         for (const a of next) {
           if (!prevSeen.has(a.code)) {
+            const route = getAdminAlertRoute(a);
             toast({
               title: a.title,
               description: `Severity: ${a.severity}`,
               variant: a.severity === "critical" ? "destructive" : "default",
+              action: route ? (
+                <ToastAction
+                  altText={`Open ${a.title}`}
+                  onClick={() => navigate(route)}
+                  data-testid={`notification-toast-action-${a.code}`}
+                >
+                  View
+                </ToastAction>
+              ) : undefined,
             });
           }
         }
