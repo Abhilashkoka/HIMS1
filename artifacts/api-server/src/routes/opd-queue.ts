@@ -112,7 +112,7 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
     .where(and(
       sql`${opdQueueTable.checkInTime} >= ${today}`,
       sql`${opdQueueTable.checkInTime} <= ${todayEnd}`,
-      ...(branchId != null ? [eq(opdQueueTable.branchId, branchId)] : []),
+      eq(opdQueueTable.branchId, branchId),
     ));
 
   const tokenNumber = (maxToken?.max ?? 0) + 1;
@@ -126,7 +126,7 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
   }).returning();
 
   const [entry] = await db.insert(opdQueueTable).values({
-    branchId: branchId ?? undefined,
+    branchId,
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     caseId: newCase.id,
