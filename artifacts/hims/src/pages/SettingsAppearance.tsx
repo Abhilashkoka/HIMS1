@@ -7,8 +7,11 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAppearance } from "@/contexts/AppearanceContext";
 import { THEME_PRESETS, ThemeSpec, Mode, Density, SidebarVariant, Scope, isSafeImageDataUrl } from "@/lib/appearance";
-import { Sun, Moon, Monitor, Lock, Unlock, Upload, RotateCcw, Palette, Building2, User, Globe, Image as ImageIcon } from "lucide-react";
+import { Sun, Moon, Monitor, Lock, Unlock, Upload, RotateCcw, Palette, Building2, User, Globe, Image as ImageIcon, LayoutPanelTop, ShieldAlert } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { TAB_STYLES, TabStyleId, MODULE_CATALOG } from "@/lib/tab-styles";
+import { ModuleTabsView } from "@/components/ModuleTabs";
 
 const MODES: { id: Mode; label: string; icon: any }[] = [
   { id: "light", label: "Light", icon: Sun },
@@ -471,6 +474,8 @@ export default function SettingsAppearance() {
         </CardContent>
       </Card>
 
+      <ModuleTabStyleCard />
+
       <Card>
         <CardHeader>
           <CardTitle>Live Preview</CardTitle>
@@ -491,6 +496,171 @@ export default function SettingsAppearance() {
         </Button>
       </div>
     </div>
+  );
+}
+
+const TAB_PREVIEW: { id: string; label: string; group?: string }[] = [
+  { id: "dashboard", label: "Dashboard" },
+  { id: "list", label: "List" },
+  { id: "create", label: "Create" },
+  { id: "reports", label: "Reports", group: "secondary" },
+  { id: "settings", label: "Settings", group: "secondary" },
+];
+
+function ModuleTabStyleCard() {
+  const { spec, scope, patch, lockedBy } = useAppearance();
+  const { user } = useAuth();
+  const role = user?.role || "guest";
+  const isSuperAdmin = role === "super_admin";
+
+  // Only super_admin may finalize at organization scope; org_admin and below
+  // can still customize at branch / user scope.
+  const canEditHere =
+    scope === "organization"
+      ? isSuperAdmin
+      : !(scope === "user" && (lockedBy === "organization" || lockedBy === "branch")) &&
+        !(scope === "branch" && lockedBy === "organization");
+
+  const mode = spec.tabStyleMode || "global";
+  const globalStyle: TabStyleId = (spec.globalTabStyle as TabStyleId) || "underline";
+  const moduleStyles = spec.moduleTabStyles || {};
+  const [previewTab, setPreviewTab] = useState("dashboard");
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <LayoutPanelTop className="h-4 w-4" /> Module Tab Styles
+            </CardTitle>
+            <CardDescription>
+              Choose how each module's sub-tabs look. You can apply a single style across the
+              whole app or pick a different style per module.
+            </CardDescription>
+          </div>
+          {scope === "organization" && (
+            <span className={`text-xs flex items-center gap-1 px-2 py-1 rounded ${isSuperAdmin ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+              <ShieldAlert className="h-3 w-3" />
+              {isSuperAdmin ? "Super admin" : "Super admin only"}
+            </span>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="flex items-center justify-between rounded-md border p-3">
+          <div>
+            <p className="text-sm font-medium">Apply one style across all modules</p>
+            <p className="text-xs text-muted-foreground">
+              Turn off to choose a different style for each module.
+            </p>
+          </div>
+          <Switch
+            checked={mode === "global"}
+            disabled={!canEditHere}
+            onCheckedChange={(checked) =>
+              patch({ tabStyleMode: checked ? "global" : "per_module" })
+            }
+          />
+        </div>
+
+        {mode === "global" ? (
+          <div className="space-y-2">
+            <Label className="text-sm">Style for every module</Label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {TAB_STYLES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  disabled={!canEditHere}
+                  onClick={() => patch({ globalTabStyle: s.id })}
+                  className={`text-left rounded-md border p-3 transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                    globalStyle === s.id
+                      ? "border-primary ring-2 ring-primary/20 bg-primary/5"
+                      : "hover:border-primary/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-sm">{s.label}</span>
+                    {globalStyle === s.id && (
+                      <span className="text-[10px] uppercase tracking-wide text-primary font-semibold">Active</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{s.description}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <Label className="text-sm">Per-module styles</Label>
+            <p className="text-xs text-muted-foreground">
+              Modules left on "Use default" will inherit the global style:{" "}
+              <span className="font-medium text-foreground">
+                {TAB_STYLES.find((s) => s.id === globalStyle)?.label || globalStyle}
+              </span>.
+            </p>
+            <div className="rounded-md border divide-y">
+              {MODULE_CATALOG.map((m) => {
+                const current = moduleStyles[m.id];
+                return (
+                  <div key={m.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{m.label}</p>
+                      <p className="text-xs text-muted-foreground truncate">{m.description}</p>
+                    </div>
+                    <Select
+                      value={current ?? "__default"}
+                      disabled={!canEditHere}
+                      onValueChange={(v) => {
+                        const next = { ...moduleStyles };
+                        if (v === "__default") delete next[m.id];
+                        else next[m.id] = v as TabStyleId;
+                        patch({ moduleTabStyles: next });
+                      }}
+                    >
+                      <SelectTrigger className="w-[180px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__default">Use default ({globalStyle})</SelectItem>
+                        {TAB_STYLES.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            {s.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <Label className="text-sm">Live preview</Label>
+          <div className="rounded-md border overflow-hidden">
+            <ModuleTabsView
+              variant={mode === "global" ? globalStyle : (moduleStyles["opd"] || globalStyle)}
+              tabs={TAB_PREVIEW}
+              value={previewTab}
+              onChange={setPreviewTab}
+            />
+            <div className="p-4 text-sm text-muted-foreground bg-muted/20">
+              Selected: <span className="font-medium text-foreground">{previewTab}</span>
+            </div>
+          </div>
+        </div>
+
+        {!canEditHere && scope === "organization" && (
+          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">
+            Module tab styles at the organization scope can only be changed by the super admin of
+            the application.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

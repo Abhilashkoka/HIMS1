@@ -2,6 +2,7 @@ export type Mode = "light" | "dark" | "system";
 export type Density = "compact" | "comfortable" | "spacious";
 export type SidebarVariant = "light" | "dark" | "branded";
 export type Scope = "user" | "branch" | "organization";
+import type { TabStyleId, TabStyleMode } from "./tab-styles";
 
 export interface ThemeSpec {
   mode: Mode;
@@ -21,6 +22,12 @@ export interface ThemeSpec {
   showSidebarLogo: boolean;
   compactTabs: boolean;
   preset: string | null;
+  // Module tab styling. `tabStyleMode === "global"` applies `globalTabStyle`
+  // to every module; `"per_module"` consults `moduleTabStyles[moduleId]` with
+  // `globalTabStyle` as the fallback.
+  tabStyleMode: TabStyleMode;
+  globalTabStyle: TabStyleId;
+  moduleTabStyles: Record<string, TabStyleId>;
 }
 
 export const DEFAULT_THEME: ThemeSpec = {
@@ -41,6 +48,9 @@ export const DEFAULT_THEME: ThemeSpec = {
   showSidebarLogo: true,
   compactTabs: false,
   preset: "sky",
+  tabStyleMode: "global",
+  globalTabStyle: "underline",
+  moduleTabStyles: {},
 };
 
 export interface ThemePreset {

@@ -4,6 +4,7 @@ import OPDVisits from "./OPDVisits";
 import OPDDashboard from "./OPDDashboard";
 import OpdQueue from "./OpdQueue";
 import PatientRegistrationForm from "../components/PatientRegistrationForm";
+import { ModuleTabs } from "@/components/ModuleTabs";
 
 const OPDConsent = lazy(() => import("./OPDConsent"));
 const OPDCDSS = lazy(() => import("./OPDCDSS"));
@@ -66,27 +67,13 @@ export default function OPDModule() {
         <p className="text-sm text-gray-500 mt-1">Patient Master, Registration & Visits</p>
       </div>
 
-      <div className="border-b bg-white px-6 overflow-x-auto">
-        <div className="flex gap-0.5 min-w-max">
-          {tabs.map((t, i) => (
-            <span key={t.id} className="flex items-center">
-              {i > 0 && tabs[i - 1].group !== t.group && t.group === "ai" && (
-                <span className="mx-1 text-gray-300">|</span>
-              )}
-              <button
-                onClick={() => setMainTab(t.id)}
-                className={`px-3 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                  mainTab === t.id
-                    ? "border-blue-600 text-blue-600"
-                    : "border-transparent text-gray-500 hover:text-gray-700"
-                }`}
-              >
-                {t.label}
-              </button>
-            </span>
-          ))}
-        </div>
-      </div>
+      <ModuleTabs
+        moduleId="opd"
+        tabs={tabs.map((t) => ({ id: t.id, label: t.label, group: t.group }))}
+        value={mainTab}
+        onChange={(id) => setMainTab(id as MainTab)}
+        className="px-3"
+      />
 
       <div className="p-6">
         {mainTab === "dashboard" && (

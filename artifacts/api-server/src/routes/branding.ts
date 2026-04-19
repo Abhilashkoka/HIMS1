@@ -16,6 +16,9 @@ const HEX = /^#[0-9a-fA-F]{3,8}$/;
 const DATA_URL = /^data:image\/(png|jpeg|jpg|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);[a-zA-Z0-9;=,\-+/]*?,[A-Za-z0-9+/=\s]+$/;
 const MAX_DATA_URL = 700_000; // ~525 KB after base64 decode
 
+const TAB_STYLE_IDS = ["underline", "segmented", "boxed", "folder", "minimal"] as const;
+const MODULE_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
 const specSchema = z
   .object({
     mode: z.enum(["light", "dark", "system"]).optional(),
@@ -35,8 +38,22 @@ const specSchema = z
     showSidebarLogo: z.boolean().optional(),
     compactTabs: z.boolean().optional(),
     preset: z.string().max(40).nullable().optional(),
+    tabStyleMode: z.enum(["global", "per_module"]).optional(),
+    globalTabStyle: z.enum(TAB_STYLE_IDS).optional(),
+    moduleTabStyles: z
+      .record(z.string().regex(MODULE_ID_RE), z.enum(TAB_STYLE_IDS))
+      .refine((r) => Object.keys(r).length <= 64, { message: "Too many module styles" })
+      .optional(),
   })
   .strict();
+
+// Module tab styling at the organization scope is reserved for super_admin so
+// only the platform-level admin can finalize the cross-tenant default look.
+// org_admin / branch_admin can still customize at branch / user scope.
+const TAB_STYLE_KEYS = ["tabStyleMode", "globalTabStyle", "moduleTabStyles"] as const;
+function specTouchesTabStyles(spec: Record<string, unknown>): boolean {
+  return TAB_STYLE_KEYS.some((k) => k in spec);
+}
 
 function canEditScope(role: string, scope: Scope): boolean {
   if (role === "super_admin" || role === "org_admin") return true;
@@ -131,6 +148,13 @@ router.put("/branding", requireAuth, async (req, res) => {
     const role = req.user!.role;
     if (!canEditScope(role, scope)) {
       res.status(403).json({ error: "Not allowed to edit this scope" });
+      return;
+    }
+    // Module tab styles at organization scope are reserved for super_admin.
+    if (scope === "organization" && specTouchesTabStyles(cleanSpec) && role !== "super_admin") {
+      res.status(403).json({
+        error: "Only the super admin can change module tab styles at the organization scope",
+      });
       return;
     }
     const userId = req.user!.userId;
