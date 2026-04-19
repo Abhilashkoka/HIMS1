@@ -230,14 +230,19 @@ router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async 
     if (!role) { res.status(404).json({ error: "Role not found in this org" }); return; }
 
     // Normalize branch payload.
-    // - branchIds === null OR omitted with no branchId → all branches (legacy behavior)
-    // - branchIds = [] → no branches (effectively no scope; fall back to legacy branchId if given)
-    // - branchIds = [n,...] → explicit list
+    // - branchIds === null (explicit) OR omitted with no branchId → all branches (org-wide)
+    // - branchIds === [] → REJECTED (would be a footgun: empty list previously fell back to "all branches",
+    //   creating a privilege-escalation path where unchecking everything granted org-wide access).
+    // - branchIds = [n,...] → explicit allow list
     let normalizedBranchIds: number[] | null = null;
     let normalizedBranchId: number | null = null;
     if (Array.isArray(branchIds)) {
       const cleaned = branchIds.map(n => Number(n)).filter(n => Number.isFinite(n) && n > 0);
-      normalizedBranchIds = cleaned.length ? cleaned : null;
+      if (cleaned.length === 0) {
+        res.status(400).json({ error: "branchIds cannot be an empty array. Send null for org-wide scope, or include at least one branchId." });
+        return;
+      }
+      normalizedBranchIds = cleaned;
       // Also pin the single branchId for legacy callers if the list has one item.
       if (cleaned.length === 1) normalizedBranchId = cleaned[0];
     } else if (branchId != null) {

@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
@@ -54,11 +54,13 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     if (patientId) conditions.push(sql`pb.patient_id = ${patientId}`);
     if (billType && billType !== "all") conditions.push(sql`pb.bill_type = ${billType}`);
 
-    // Branch scope enforcement
+    // Branch scope enforcement.
+    // Legacy/unscoped rows where pb.branch_id IS NULL remain visible to everyone
+    // (these are pre-multi-branch records). Scoped users see those plus rows in their allowed branches.
     const scope = req.allowedBranchIds;
     if (scope !== undefined && scope !== null) {
-      if (scope.length === 0) conditions.push(sql`FALSE`);
-      else conditions.push(sql`pb.branch_id = ANY(${scope}::int[])`);
+      if (scope.length === 0) conditions.push(sql`pb.branch_id IS NULL`);
+      else conditions.push(sql`(pb.branch_id IS NULL OR pb.branch_id = ANY(${scope}::int[]))`);
     }
 
     const whereClause = sql.join(conditions, sql` AND `);
@@ -109,6 +111,7 @@ router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"),
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Bill not found" }); return; }
     const bill = result.rows[0] as any;
+    // Legacy bills with NULL branch_id are visible to all; scoped bills must match user scope.
     const scope = req.allowedBranchIds;
     if (scope !== undefined && scope !== null && bill.branch_id != null && !scope.includes(Number(bill.branch_id))) {
       res.status(403).json({ error: "Bill is in a branch outside your scope" }); return;
@@ -171,6 +174,12 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
       return;
     }
 
+    // Determine the branch this bill belongs to and verify the caller may write to it.
+    const billBranchId: number | null = req.body.branchId != null
+      ? Number(req.body.branchId)
+      : (req.user?.branchId ?? null);
+    if (!assertBranchAllowed(req, res, billBranchId, { allowNull: true })) return;
+
     let subtotal = 0;
     let totalDiscount = 0;
     let totalTaxable = 0;
@@ -212,7 +221,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     const conc = Number(concessionAmount) || 0;
     const finalNet = Math.round((totalNet - conc) * 100) / 100;
 
-    const billNumber = await generateBillNumber(req.user?.branchId || undefined);
+    const billNumber = await generateBillNumber(billBranchId || undefined);
 
     const result = await db.execute(sql`
       INSERT INTO patient_bills (
@@ -220,7 +229,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
         items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
         net_amount, amount_paid, balance_due, payment_status,
         insurance_profile_id, tpa_id, created_by, is_draft,
-        concession_reason, concession_status, referral_partner_id
+        concession_reason, concession_status, referral_partner_id, branch_id
       ) VALUES (
         ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
         ${billType}, ${patientCategory || "general"},
@@ -237,7 +246,8 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
         ${req.user?.userId || null}, ${isDraft || false},
         ${concessionReason || null},
         ${conc > 0 ? "pending" : null},
-        ${referralPartnerId || null}
+        ${referralPartnerId || null},
+        ${billBranchId}
       ) RETURNING *
     `);
 
