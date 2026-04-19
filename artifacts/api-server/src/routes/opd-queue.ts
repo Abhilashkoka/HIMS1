@@ -95,6 +95,10 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
 
   const bodyBranchId = (req.body && (req.body.branch_id ?? req.body.branchId)) ?? null;
   const branchId = getUserBranchId(req, bodyBranchId);
+  if (branchId == null) {
+    res.status(400).json({ error: "branch_id is required" });
+    return;
+  }
   if (!assertBranchAllowed(req, res, branchId)) return;
 
   const today = new Date();
