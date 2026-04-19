@@ -76,8 +76,16 @@ router.get("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"view"), 
   if (params.data.status) conditions.push(eq(ipdAdmissionsTable.status, params.data.status));
   // Branch scoping: filter admissions to wards in the user's allowed branches.
   // Org/super admins (allowedBranchIds === null) see all branches.
-  const branchClause = branchScopeWhere(wardsTable.branchId, req.allowedBranchIds ?? null);
-  if (branchClause) conditions.push(branchClause);
+  // Bedless admissions (no bed/ward) fall back to ipd_admissions.branch_id so
+  // branch-scoped users still see admissions created without a bed by admins.
+  const allowedBranches = req.allowedBranchIds ?? null;
+  if (allowedBranches !== null) {
+    if (allowedBranches.length === 0) {
+      conditions.push(sql`FALSE`);
+    } else {
+      conditions.push(sql`COALESCE(${wardsTable.branchId}, ipd_admissions.branch_id) = ANY(ARRAY[${sql.join(allowedBranches.map(id => sql`${id}`), sql`, `)}]::int[])`);
+    }
+  }
 
   const baseQuery = db
     .select({
@@ -194,7 +202,7 @@ router.get("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"view
       bedId: ipdAdmissionsTable.bedId,
       bedNumber: bedsTable.bedNumber,
       wardName: wardsTable.name,
-      branchId: wardsTable.branchId,
+      branchId: sql<number | null>`COALESCE(${wardsTable.branchId}, ipd_admissions.branch_id)`,
       admissionDate: ipdAdmissionsTable.admissionDate,
       dischargeDate: ipdAdmissionsTable.dischargeDate,
       diagnosis: ipdAdmissionsTable.diagnosis,
@@ -239,7 +247,11 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
 
   // Branch scope: load admission with its branch (via bed -> ward) and gate.
   const [existingAdm] = await db
-    .select({ id: ipdAdmissionsTable.id, bedId: ipdAdmissionsTable.bedId, branchId: wardsTable.branchId })
+    .select({
+      id: ipdAdmissionsTable.id,
+      bedId: ipdAdmissionsTable.bedId,
+      branchId: sql<number | null>`COALESCE(${wardsTable.branchId}, ipd_admissions.branch_id)`,
+    })
     .from(ipdAdmissionsTable)
     .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
     .leftJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))

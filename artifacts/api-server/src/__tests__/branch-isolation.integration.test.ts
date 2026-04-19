@@ -1920,6 +1920,34 @@ describe("branch isolation: IPD admissions (/api/ipd/admissions)", () => {
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
   });
+
+  // Task #66: bedless admissions (created by admins without a bed) carry their
+  // branch via ipd_admissions.branch_id only — the bed/ward join is null so
+  // the route falls back to that column for scoping. Without the fallback,
+  // branch-scoped users lose all visibility on these rows.
+  it("branch users see bedless admissions in their own branch via branch_id fallback", async () => {
+    const ra = await get(`/api/ipd/admissions`, aToken).expect(200);
+    const rb = await get(`/api/ipd/admissions`, bToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(admA_admittedId);
+    expect(ids(ra.body)).not.toContain(admB_admittedId);
+    expect(ids(rb.body)).toContain(admB_admittedId);
+    expect(ids(rb.body)).not.toContain(admA_admittedId);
+  });
+
+  it("branch A user can fetch a bedless branch A admission by id", async () => {
+    const own = await get(`/api/ipd/admissions/${admA_admittedId}`, aToken);
+    expect(own.status).toBe(200);
+    const cross = await get(`/api/ipd/admissions/${admB_admittedId}`, aToken);
+    expect(cross.status).toBe(403);
+  });
+
+  it("branch A user can PATCH a bedless branch A admission", async () => {
+    const own = await patch(`/api/ipd/admissions/${admA_admittedId}`, aToken, { notes: TAG + "-bedless-own" });
+    expect(own.status).toBe(200);
+    const cross = await patch(`/api/ipd/admissions/${admB_admittedId}`, aToken, { notes: TAG + "-bedless-cross" });
+    expect(cross.status).toBe(403);
+  });
 });
 
 describe("branch isolation: operation theater bookings (/api/ot/bookings)", () => {
