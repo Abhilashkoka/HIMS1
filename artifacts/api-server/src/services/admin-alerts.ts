@@ -1,5 +1,8 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import emitter from "../realtime/realtimeEmitter";
+
+export const ADMIN_ALERTS_CHANNEL = "admin_alerts";
 
 /**
  * Lightweight in-app alert center for org/super admins.
@@ -68,15 +71,26 @@ export async function upsertAdminAlert(input: AdminAlertInput): Promise<void> {
         ELSE NOW()
       END
   `);
+  emitter.emitChange(ADMIN_ALERTS_CHANNEL, {
+    action: "upsert",
+    code: input.code,
+    severity,
+  });
 }
 
 export async function resolveAdminAlert(code: string): Promise<void> {
   await ensureTable();
-  await db.execute(sql`
+  const r = await db.execute(sql`
     UPDATE admin_alerts
        SET status = 'resolved', resolved_at = NOW()
      WHERE code = ${code} AND status = 'active'
   `);
+  if ((r.rowCount ?? 0) > 0) {
+    emitter.emitChange(ADMIN_ALERTS_CHANNEL, {
+      action: "resolve",
+      code,
+    });
+  }
 }
 
 export interface AdminAlertRow {

@@ -15,6 +15,8 @@ import { getAdminAlertRoute } from "@/lib/admin-alert-routes";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const POLL_MS = 60_000;
+const SSE_RETRY_BASE_MS = 5_000;
+const SSE_RETRY_MAX_MS = 60_000;
 
 interface AdminAlert {
   code: string;
@@ -86,7 +88,7 @@ function PayloadPreview({ payload }: { payload: Record<string, unknown> }) {
 }
 
 export function NotificationBell() {
-  const { hasRole, isAuthenticated } = useAuth();
+  const { hasRole, isAuthenticated, accessToken } = useAuth();
   const isAdmin = isAuthenticated && hasRole("org_admin", "super_admin");
 
   const [alerts, setAlerts] = useState<AdminAlert[]>([]);
@@ -131,14 +133,76 @@ export function NotificationBell() {
       return;
     }
     void load();
-    const id = window.setInterval(() => void load(), POLL_MS);
     const onFocus = () => void load();
     window.addEventListener("focus", onFocus);
-    return () => {
-      window.clearInterval(id);
-      window.removeEventListener("focus", onFocus);
+
+    // Realtime push: subscribe to the admin-alerts SSE stream so the bell
+    // updates within seconds instead of waiting for the polling interval.
+    let es: EventSource | null = null;
+    let retryTimer: number | null = null;
+    let retries = 0;
+    let pollTimer: number | null = null;
+    let cancelled = false;
+
+    const startPolling = () => {
+      if (pollTimer !== null) return;
+      pollTimer = window.setInterval(() => void load(), POLL_MS);
     };
-  }, [isAdmin, load]);
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const connect = () => {
+      if (cancelled) return;
+      if (!accessToken) {
+        startPolling();
+        return;
+      }
+      try {
+        const url = `${API}/notifications/admin-alerts/stream?token=${encodeURIComponent(accessToken)}`;
+        es = new EventSource(url);
+      } catch {
+        startPolling();
+        return;
+      }
+
+      es.addEventListener("ready", () => {
+        retries = 0;
+        stopPolling();
+      });
+      es.addEventListener("admin_alert_change", () => {
+        void load();
+      });
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        startPolling();
+        if (cancelled) return;
+        retries += 1;
+        const delay = Math.min(
+          SSE_RETRY_BASE_MS * Math.pow(2, retries - 1),
+          SSE_RETRY_MAX_MS,
+        );
+        retryTimer = window.setTimeout(connect, delay);
+      };
+    };
+
+    // Polling acts as the safety net while/if SSE is unavailable.
+    startPolling();
+    connect();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      stopPolling();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      es?.close();
+      es = null;
+    };
+  }, [isAdmin, load, accessToken]);
 
   const dismiss = async (code: string) => {
     setDismissing(prev => ({ ...prev, [code]: true }));

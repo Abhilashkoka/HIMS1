@@ -35,6 +35,48 @@ export function verifyToken(token: string): AuthPayload {
   return jwt.verify(token, JWT_SECRET) as AuthPayload;
 }
 
+export type AuthenticateTokenResult =
+  | { ok: true; payload: AuthPayload }
+  | { ok: false; status: number; error: string; code?: string };
+
+/**
+ * Verifies a JWT and enforces the same active-session + inactivity-timeout
+ * checks as `requireAuth`. Used by transports that cannot run Express
+ * middleware directly (e.g., SSE endpoints that authenticate via a query
+ * token because EventSource cannot send headers).
+ */
+export async function authenticateToken(token: string): Promise<AuthenticateTokenResult> {
+  let payload: AuthPayload;
+  try {
+    payload = verifyToken(token);
+  } catch (err: any) {
+    if (err?.name === "TokenExpiredError") {
+      return { ok: false, status: 401, error: "Token expired", code: "TOKEN_EXPIRED" };
+    }
+    return { ok: false, status: 401, error: "Invalid token" };
+  }
+
+  const [session] = await db.select().from(authSessionsTable)
+    .where(and(
+      eq(authSessionsTable.id, payload.sessionId),
+      eq(authSessionsTable.isActive, true),
+    )).limit(1);
+
+  if (!session) {
+    return { ok: false, status: 401, error: "Session expired or invalid" };
+  }
+
+  const inactiveFor = Date.now() - new Date(session.lastActiveAt).getTime();
+  if (inactiveFor > SESSION_TIMEOUT_MS) {
+    await db.update(authSessionsTable).set({ isActive: false }).where(eq(authSessionsTable.id, session.id));
+    return { ok: false, status: 401, error: "Session timed out due to inactivity" };
+  }
+
+  await db.update(authSessionsTable).set({ lastActiveAt: new Date() }).where(eq(authSessionsTable.id, session.id));
+
+  return { ok: true, payload };
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -43,37 +85,15 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   const token = authHeader.slice(7);
-  try {
-    const payload = verifyToken(token);
-    const [session] = await db.select().from(authSessionsTable)
-      .where(and(
-        eq(authSessionsTable.id, payload.sessionId),
-        eq(authSessionsTable.isActive, true),
-      )).limit(1);
-
-    if (!session) {
-      res.status(401).json({ error: "Session expired or invalid" });
-      return;
-    }
-
-    const inactiveFor = Date.now() - new Date(session.lastActiveAt).getTime();
-    if (inactiveFor > SESSION_TIMEOUT_MS) {
-      await db.update(authSessionsTable).set({ isActive: false }).where(eq(authSessionsTable.id, session.id));
-      res.status(401).json({ error: "Session timed out due to inactivity" });
-      return;
-    }
-
-    await db.update(authSessionsTable).set({ lastActiveAt: new Date() }).where(eq(authSessionsTable.id, session.id));
-
-    req.user = payload;
-    next();
-  } catch (err: any) {
-    if (err.name === "TokenExpiredError") {
-      res.status(401).json({ error: "Token expired", code: "TOKEN_EXPIRED" });
-      return;
-    }
-    res.status(401).json({ error: "Invalid token" });
+  const result = await authenticateToken(token);
+  if (!result.ok) {
+    const body: { error: string; code?: string } = { error: result.error };
+    if (result.code) body.code = result.code;
+    res.status(result.status).json(body);
+    return;
   }
+  req.user = result.payload;
+  next();
 }
 
 export function requireRole(...allowedRoles: UserRole[]) {

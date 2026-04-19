@@ -1,14 +1,79 @@
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { authenticateToken, requireAuth, requireRole } from "../middleware/auth";
 import {
+  ADMIN_ALERTS_CHANNEL,
   listActiveAdminAlerts,
   resolveAdminAlert,
 } from "../services/admin-alerts";
 import { publishUnassignedOtRoomsAlert } from "../services/ot-branch-bootstrap";
+import emitter from "../realtime/realtimeEmitter";
 
 const router = Router();
+
+// SSE stream so the admin notification bell updates instantly when alerts are
+// raised or resolved, instead of waiting for the once-a-minute REST poll.
+// Token comes via query param because EventSource cannot send headers.
+router.get("/notifications/admin-alerts/stream", async (req: Request, res: Response) => {
+  const token =
+    (req.query.token as string) ||
+    req.headers.authorization?.replace("Bearer ", "");
+  if (!token) {
+    res.status(401).json({ error: "Auth required" });
+    return;
+  }
+
+  // Reuse the same DB-backed session validation that requireAuth performs
+  // (active session + inactivity timeout), since EventSource cannot send
+  // headers and so cannot use the requireAuth middleware directly.
+  const auth = await authenticateToken(token);
+  if (!auth.ok) {
+    const body: { error: string; code?: string } = { error: auth.error };
+    if (auth.code) body.code = auth.code;
+    res.status(auth.status).json(body);
+    return;
+  }
+
+  const role = auth.payload.role;
+  if (role !== "org_admin" && role !== "super_admin") {
+    res.status(403).json({ error: "Insufficient permissions" });
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  const send = (eventName: string, data: unknown) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${eventName}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  send("ready", { ts: Date.now() });
+
+  const handler = (payload: Record<string, unknown>) => {
+    send("admin_alert_change", payload);
+  };
+  emitter.on(ADMIN_ALERTS_CHANNEL, handler);
+
+  const heartbeat = setInterval(() => {
+    if (res.writableEnded) {
+      clearInterval(heartbeat);
+      return;
+    }
+    res.write(`: heartbeat ${Date.now()}\n\n`);
+  }, 30000);
+
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    emitter.off(ADMIN_ALERTS_CHANNEL, handler);
+    if (!res.writableEnded) res.end();
+  });
+});
 
 router.get("/notifications/vapid-public-key", (_req: Request, res: Response) => {
   const key = process.env["VAPID_PUBLIC_KEY"];
