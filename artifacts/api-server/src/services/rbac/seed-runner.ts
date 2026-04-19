@@ -189,6 +189,13 @@ export async function bootstrapRbac() {
     await ensureRbacTables();
     const summary = await runRbacSeed(1);
     console.log("[RBAC] Seed complete:", summary);
+    try {
+      const { seedDemoUserRoles } = await import("./demo-user-roles");
+      const demoSummary = await seedDemoUserRoles(1);
+      console.log("[RBAC] Demo user-role assignments:", demoSummary);
+    } catch (e) {
+      console.error("[RBAC] Demo user-role seed failed (non-fatal):", e);
+    }
     return summary;
   } catch (e) {
     // Log AND rethrow so downstream chains (e.g. autoRegisterRbac) don't run

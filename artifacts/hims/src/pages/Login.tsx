@@ -154,8 +154,12 @@ export default function Login() {
             <p className="text-xs text-muted-foreground text-center mb-3">{t("auth.demoCredentials")}</p>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Admin</p>
+                <p className="font-medium">Admin (All Branches)</p>
                 <p className="text-muted-foreground">admin / admin123</p>
+              </div>
+              <div className="bg-emerald-50 rounded p-2 border border-emerald-200">
+                <p className="font-medium text-emerald-800">Branch Admin · North Wing</p>
+                <p className="text-emerald-700">branch.admin / admin123</p>
               </div>
               <div className="bg-gray-50 rounded p-2">
                 <p className="font-medium">Doctor</p>
