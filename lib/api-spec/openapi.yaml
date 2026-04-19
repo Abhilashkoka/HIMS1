@@ -6510,6 +6510,10 @@ components:
           type:
           - integer
           - 'null'
+        branchName:
+          type:
+          - string
+          - 'null'
         createdAt:
           type: string
           format: date-time

@@ -6,11 +6,18 @@ import {
   useListOtBookings,
   useCreateOtBooking,
   useUpdateOtBooking,
+  useCreateOtRoom,
   useUpdateOtRoom,
   useListPatients,
   useListDoctors,
   getListOtRoomsQueryKey,
   getListOtBookingsQueryKey,
+} from "@workspace/api-client-react";
+import type {
+  OtRoom,
+  OtBooking,
+  OtRoomStatus,
+  UpdateOtBookingBodyStatus,
 } from "@workspace/api-client-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
@@ -26,6 +33,7 @@ import {
   DollarSign,
   ShieldCheck,
   Building2,
+  Pencil,
 } from "lucide-react";
 
 const API = "/api";
@@ -170,24 +178,45 @@ export default function OperationTheater() {
   const [activeTab, setActiveTab] = useState("rooms");
   const [showBookingDialog, setShowBookingDialog] = useState(false);
   const [selectedRoom, setSelectedRoom] = useState<number | null>(null);
-  const [selectedBooking, setSelectedBooking] = useState<any>(null);
+  const [selectedBooking, setSelectedBooking] = useState<OtBooking | null>(null);
   const [showOperationForm, setShowOperationForm] = useState(false);
   const [bookingForm, setBookingForm] = useState(initialBookingForm);
   const [operationForm, setOperationForm] = useState(initialOperationForm);
   const [patientSearch, setPatientSearch] = useState("");
+  const [showRoomDialog, setShowRoomDialog] = useState(false);
+  const [editingRoom, setEditingRoom] = useState<OtRoom | null>(null);
+  const [roomForm, setRoomForm] = useState<{ name: string; roomNumber: string; status: OtRoomStatus; equipment: string; notes: string; branchId: string }>({ name: "", roomNumber: "", status: "available", equipment: "", notes: "", branchId: "" });
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { user, allowedBranches } = useAuth();
+  const { user, allowedBranches, hasRole } = useAuth();
   const isOrgAdmin = user?.role === "org_admin" || user?.role === "super_admin";
+  const canManageRooms = hasRole("org_admin", "branch_admin");
 
   const { data: rooms, isLoading: roomsLoading } = useListOtRooms();
   const { data: bookings, isLoading: bookingsLoading } = useListOtBookings();
   const { data: patients } = useListPatients({ search: patientSearch });
   const { data: doctors } = useListDoctors();
 
+  type BranchOption = { id: number; name: string };
+  const { data: branches = [] } = useQuery<BranchOption[]>({
+    queryKey: ["ot-branches-list"],
+    enabled: canManageRooms && showRoomDialog,
+    queryFn: async () => {
+      const r = await authFetch(`${API}/admin/branches`, { headers: otHeaders() });
+      if (!r.ok) return [];
+      return r.json();
+    },
+  });
+
+  const branchLabel = (room: { branchId?: number | null; branchName?: string | null } | null | undefined) => {
+    if (!room || room.branchId == null) return "All branches";
+    return room.branchName || `Branch #${room.branchId}`;
+  };
+
   const createBooking = useCreateOtBooking();
   const updateBooking = useUpdateOtBooking();
+  const createRoom = useCreateOtRoom();
   const updateRoom = useUpdateOtRoom();
 
   const branchNameById = new Map<number, string>(
@@ -216,6 +245,56 @@ export default function OperationTheater() {
         },
       },
     );
+  };
+
+  const openCreateRoom = () => {
+    setEditingRoom(null);
+    setRoomForm({ name: "", roomNumber: "", status: "available", equipment: "", notes: "", branchId: "" });
+    setShowRoomDialog(true);
+  };
+
+  const openEditRoom = (room: OtRoom) => {
+    setEditingRoom(room);
+    setRoomForm({
+      name: room.name || "",
+      roomNumber: room.roomNumber || "",
+      status: room.status || "available",
+      equipment: room.equipment || "",
+      notes: room.notes || "",
+      branchId: room.branchId != null ? String(room.branchId) : "",
+    });
+    setShowRoomDialog(true);
+  };
+
+  const handleSaveRoom = () => {
+    if (!roomForm.name.trim() || !roomForm.roomNumber.trim()) {
+      toast({ title: "Missing fields", description: "Room name and number are required.", variant: "destructive" });
+      return;
+    }
+    const data = {
+      name: roomForm.name.trim(),
+      roomNumber: roomForm.roomNumber.trim(),
+      status: roomForm.status,
+      equipment: roomForm.equipment.trim() || null,
+      notes: roomForm.notes.trim() || null,
+      branchId: roomForm.branchId ? Number(roomForm.branchId) : null,
+    };
+    const onDone = () => {
+      queryClient.invalidateQueries({ queryKey: getListOtRoomsQueryKey() });
+      setShowRoomDialog(false);
+      setEditingRoom(null);
+      toast({ title: editingRoom ? "OT room updated" : "OT room created" });
+    };
+    const onErr = (error: unknown) => {
+      const err = error as { response?: { data?: { error?: string } }; message?: string };
+      const msg = err?.response?.data?.error || err?.message || "Failed to save room";
+      toast({ title: "Save failed", description: msg, variant: "destructive" });
+    };
+    if (editingRoom) {
+      updateRoom.mutate({ id: editingRoom.id, data }, { onSuccess: onDone, onError: onErr });
+    } else {
+      createRoom.mutate({ data }, { onSuccess: onDone, onError: onErr });
+    }
   };
 
   const handleRoomSelect = (roomId: number) => {
@@ -291,7 +370,7 @@ export default function OperationTheater() {
 
   const handleUpdateStatus = (bookingId: number, status: string) => {
     updateBooking.mutate(
-      { id: bookingId, data: { status: status as any } },
+      { id: bookingId, data: { status: status as UpdateOtBookingBodyStatus } },
       {
         onSuccess: (data) => {
           queryClient.invalidateQueries({ queryKey: getListOtRoomsQueryKey() });
@@ -300,7 +379,7 @@ export default function OperationTheater() {
             setSelectedBooking(null);
             setActiveTab("bookings");
           } else {
-            setSelectedBooking({ ...selectedBooking, ...data, status });
+            setSelectedBooking({ ...selectedBooking, ...data, status: status as UpdateOtBookingBodyStatus });
           }
           toast({ title: "Status updated", description: `Booking status changed to ${status.replace(/_/g, " ")}.` });
         },
@@ -360,6 +439,8 @@ export default function OperationTheater() {
             <h1 className="text-2xl font-bold">OT Booking Details</h1>
             <p className="text-muted-foreground text-sm">
               {selectedBooking.otRoomName} ({selectedBooking.otRoomNumber})
+              {" — "}
+              {branchLabel(rooms?.find((r) => r.id === selectedBooking.otRoomId))}
               {selectedBooking.caseNumber ? ` | Case: ${selectedBooking.caseNumber}` : ""}
             </p>
           </div>
@@ -512,6 +593,13 @@ export default function OperationTheater() {
         </TabsList>
 
         <TabsContent value="rooms" className="space-y-4">
+          {canManageRooms && (
+            <div className="flex justify-end">
+              <Button size="sm" variant="outline" onClick={openCreateRoom} data-testid="ot-room-add">
+                <Plus className="h-4 w-4 mr-1" /> Add OT Room
+              </Button>
+            </div>
+          )}
           {isOrgAdmin && unassignedRooms.length > 0 && (
             <Card className="border-amber-300 bg-amber-50" data-testid="ot-unassigned-banner">
               <CardContent className="py-3 flex items-center justify-between gap-4">
@@ -563,20 +651,36 @@ export default function OperationTheater() {
                   </CardHeader>
                   <CardContent>
                     <p className="font-medium text-sm">{room.name}</p>
-                    <div className="mt-2 flex items-center gap-1 text-xs">
-                      <Building2 className="h-3 w-3" />
+                    <div className="flex items-center justify-between mt-2 gap-2">
                       {room.branchId == null ? (
                         <Badge
                           variant="outline"
-                          className="border-amber-300 bg-amber-50 text-amber-800 font-normal"
+                          className="border-amber-300 bg-amber-50 text-amber-800 font-normal text-xs flex items-center gap-1"
                           data-testid={`ot-room-${room.id}-no-branch`}
                         >
+                          <Building2 className="h-3 w-3" />
                           No branch — org-wide
                         </Badge>
                       ) : (
-                        <span className="text-muted-foreground">
-                          {branchNameById.get(room.branchId) || `Branch #${room.branchId}`}
-                        </span>
+                        <Badge
+                          variant="outline"
+                          className="text-xs flex items-center gap-1"
+                          data-testid={`ot-room-${room.id}-branch`}
+                        >
+                          <Building2 className="h-3 w-3" />
+                          {branchNameById.get(room.branchId) || branchLabel(room)}
+                        </Badge>
+                      )}
+                      {canManageRooms && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          onClick={(e) => { e.stopPropagation(); openEditRoom(room); }}
+                          data-testid={`ot-room-${room.id}-edit`}
+                        >
+                          <Pencil className="h-3 w-3 mr-1" /> Edit
+                        </Button>
                       )}
                     </div>
                     {room.equipment && (
@@ -628,7 +732,9 @@ export default function OperationTheater() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {bookings.map((booking) => (
+                    {bookings.map((booking) => {
+                      const bookingRoom = rooms?.find((r) => r.id === booking.otRoomId);
+                      return (
                       <TableRow
                         key={booking.id}
                         className="cursor-pointer hover:bg-muted/50"
@@ -636,14 +742,21 @@ export default function OperationTheater() {
                         data-testid={`ot-booking-${booking.id}`}
                       >
                         <TableCell>{format(new Date(booking.operationDate), "MMM d, yyyy")}</TableCell>
-                        <TableCell>{booking.otRoomNumber}</TableCell>
+                        <TableCell>
+                          <div>{booking.otRoomNumber}</div>
+                          <div className="text-xs text-muted-foreground flex items-center gap-1">
+                            <Building2 className="h-3 w-3" />
+                            {branchLabel(bookingRoom)}
+                          </div>
+                        </TableCell>
                         <TableCell className="font-medium">{booking.patientName}</TableCell>
                         <TableCell>Dr. {booking.doctorName}</TableCell>
                         <TableCell>{booking.operationCategory}</TableCell>
                         <TableCell>{booking.startTime || "--"} - {booking.endTime || "--"}</TableCell>
                         <TableCell>{getBookingStatusBadge(booking.status)}</TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               )}
@@ -746,6 +859,73 @@ export default function OperationTheater() {
           </DialogContent>
         </Dialog>
       )}
+
+      <Dialog open={showRoomDialog && canManageRooms} onOpenChange={setShowRoomDialog}>
+        <DialogContent className="max-w-lg" aria-describedby="room-dialog-desc">
+          <DialogHeader>
+            <DialogTitle>{editingRoom ? "Edit OT Room" : "Add OT Room"}</DialogTitle>
+            <p id="room-dialog-desc" className="text-sm text-muted-foreground">Configure the operating theater and assign it to a branch.</p>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Room Number *</Label>
+                <Input value={roomForm.roomNumber} onChange={(e) => setRoomForm({ ...roomForm, roomNumber: e.target.value })} placeholder="OT-1" data-testid="ot-room-form-number" />
+              </div>
+              <div className="space-y-2">
+                <Label>Room Name *</Label>
+                <Input value={roomForm.name} onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })} placeholder="Main OT" data-testid="ot-room-form-name" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Branch</Label>
+                <Select
+                  value={roomForm.branchId === "" ? "__none__" : roomForm.branchId}
+                  onValueChange={(v) => setRoomForm({ ...roomForm, branchId: v === "__none__" ? "" : v })}
+                >
+                  <SelectTrigger data-testid="ot-room-form-branch"><SelectValue placeholder="Select branch" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">All branches (org-wide)</SelectItem>
+                    {branches.map((b: any) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Status</Label>
+                <Select value={roomForm.status} onValueChange={(v) => setRoomForm({ ...roomForm, status: v as OtRoomStatus })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="available">Available</SelectItem>
+                    <SelectItem value="blocked">Blocked</SelectItem>
+                    <SelectItem value="maintenance">Maintenance</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>Equipment</Label>
+              <Textarea value={roomForm.equipment} onChange={(e) => setRoomForm({ ...roomForm, equipment: e.target.value })} rows={2} />
+            </div>
+            <div className="space-y-2">
+              <Label>Notes</Label>
+              <Textarea value={roomForm.notes} onChange={(e) => setRoomForm({ ...roomForm, notes: e.target.value })} rows={2} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowRoomDialog(false)}>Cancel</Button>
+              <Button
+                onClick={handleSaveRoom}
+                disabled={createRoom.isPending || updateRoom.isPending}
+                data-testid="ot-room-form-save"
+              >
+                {createRoom.isPending || updateRoom.isPending ? "Saving..." : editingRoom ? "Update Room" : "Create Room"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -772,7 +952,7 @@ function BookingForm({
 }: {
   form: typeof initialBookingForm;
   setForm: (f: typeof initialBookingForm) => void;
-  rooms: any[];
+  rooms: OtRoom[];
   patients: any[];
   doctors: any[];
   patientSearch: string;
@@ -780,6 +960,10 @@ function BookingForm({
   onSubmit: () => void;
   isPending: boolean;
 }) {
+  const branchLabel = (room: OtRoom) => {
+    if (room.branchId == null) return "All branches";
+    return room.branchName || `Branch #${room.branchId}`;
+  };
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-3 gap-4">
@@ -813,10 +997,13 @@ function BookingForm({
         <div className="space-y-2">
           <Label>OT Room *</Label>
           <Select value={form.otRoomId ? String(form.otRoomId) : ""} onValueChange={(v) => setForm({ ...form, otRoomId: Number(v) })}>
-            <SelectTrigger><SelectValue placeholder="Select OT Room" /></SelectTrigger>
+            <SelectTrigger data-testid="ot-booking-room-select"><SelectValue placeholder="Select OT Room" /></SelectTrigger>
             <SelectContent>
               {rooms.filter((r) => r.status === "available").map((room) => (
-                <SelectItem key={room.id} value={String(room.id)}>{room.roomNumber} - {room.name}</SelectItem>
+                <SelectItem key={room.id} value={String(room.id)}>
+                  {room.roomNumber} - {room.name}
+                  <span className="ml-2 text-xs text-muted-foreground">({branchLabel(room)})</span>
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>

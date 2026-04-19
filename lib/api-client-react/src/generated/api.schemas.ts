@@ -1574,6 +1574,8 @@ export interface OtRoom {
   notes?: string | null;
   /** @nullable */
   branchId?: number | null;
+  /** @nullable */
+  branchName?: string | null;
   createdAt: string;
 }
 

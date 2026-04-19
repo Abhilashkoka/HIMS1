@@ -2403,6 +2403,7 @@ export const ListOtRoomsResponseItem = zod.object({
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
   branchId: zod.number().nullish(),
+  branchName: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
 export const ListOtRoomsResponse = zod.array(ListOtRoomsResponseItem);
@@ -2434,6 +2435,7 @@ export const GetOtRoomResponse = zod.object({
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
   branchId: zod.number().nullish(),
+  branchName: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
 
@@ -2461,6 +2463,7 @@ export const UpdateOtRoomResponse = zod.object({
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
   branchId: zod.number().nullish(),
+  branchName: zod.string().nullish(),
   createdAt: zod.coerce.date(),
 });
 

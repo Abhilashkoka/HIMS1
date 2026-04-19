@@ -11,6 +11,7 @@ import {
   doctorsTable,
   casesTable,
   activityLogTable,
+  authBranchesTable,
 } from "@workspace/db/schema";
 import {
   ListOtRoomsQueryParams,
@@ -42,8 +43,19 @@ router.get("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"view"), async 
   if (branchClause) conditions.push(branchClause);
 
   const rooms = await db
-    .select()
+    .select({
+      id: otRoomsTable.id,
+      name: otRoomsTable.name,
+      roomNumber: otRoomsTable.roomNumber,
+      status: otRoomsTable.status,
+      equipment: otRoomsTable.equipment,
+      notes: otRoomsTable.notes,
+      branchId: otRoomsTable.branchId,
+      branchName: authBranchesTable.name,
+      createdAt: otRoomsTable.createdAt,
+    })
     .from(otRoomsTable)
+    .leftJoin(authBranchesTable, eq(otRoomsTable.branchId, authBranchesTable.id))
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(otRoomsTable.roomNumber);
 
@@ -58,8 +70,19 @@ router.get("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"view"), as
   }
 
   const [room] = await db
-    .select()
+    .select({
+      id: otRoomsTable.id,
+      name: otRoomsTable.name,
+      roomNumber: otRoomsTable.roomNumber,
+      status: otRoomsTable.status,
+      equipment: otRoomsTable.equipment,
+      notes: otRoomsTable.notes,
+      branchId: otRoomsTable.branchId,
+      branchName: authBranchesTable.name,
+      createdAt: otRoomsTable.createdAt,
+    })
     .from(otRoomsTable)
+    .leftJoin(authBranchesTable, eq(otRoomsTable.branchId, authBranchesTable.id))
     .where(eq(otRoomsTable.id, id));
 
   if (!room) {
@@ -101,17 +124,21 @@ router.post("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"create"), asy
     if (!assertBranchAllowed(req, res, branchId)) return;
   }
 
-  const [room] = await db
+  const [inserted] = await db
     .insert(otRoomsTable)
     .values({ ...body.data, branchId })
     .returning();
 
+  const [branch] = inserted.branchId != null
+    ? await db.select({ name: authBranchesTable.name }).from(authBranchesTable).where(eq(authBranchesTable.id, inserted.branchId))
+    : [undefined];
+
   await db.insert(activityLogTable).values({
     type: "ot_room_created",
-    description: `OT room ${room.name} (${room.roomNumber}) created`,
+    description: `OT room ${inserted.name} (${inserted.roomNumber}) created`,
   });
 
-  res.status(201).json(ListOtRoomsResponseItem.parse(room));
+  res.status(201).json(ListOtRoomsResponseItem.parse({ ...inserted, branchName: branch?.name ?? null }));
 });
 
 router.patch("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
@@ -154,18 +181,22 @@ router.patch("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"edit"), 
     }
   }
 
-  const [room] = await db
+  const [updated] = await db
     .update(otRoomsTable)
     .set(body.data)
     .where(eq(otRoomsTable.id, id))
     .returning();
 
-  if (!room) {
+  if (!updated) {
     res.status(404).json({ error: "OT room not found" });
     return;
   }
 
-  res.json(ListOtRoomsResponseItem.parse(room));
+  const [branch] = updated.branchId != null
+    ? await db.select({ name: authBranchesTable.name }).from(authBranchesTable).where(eq(authBranchesTable.id, updated.branchId))
+    : [undefined];
+
+  res.json(ListOtRoomsResponseItem.parse({ ...updated, branchName: branch?.name ?? null }));
 });
 
 router.get("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
