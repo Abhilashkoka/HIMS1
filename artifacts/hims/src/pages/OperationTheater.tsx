@@ -6,6 +6,7 @@ import {
   useListOtBookings,
   useCreateOtBooking,
   useUpdateOtBooking,
+  useUpdateOtRoom,
   useListPatients,
   useListDoctors,
   getListOtRoomsQueryKey,
@@ -13,6 +14,7 @@ import {
 } from "@workspace/api-client-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   Scissors,
   Plus,
@@ -23,6 +25,7 @@ import {
   ChevronLeft,
   DollarSign,
   ShieldCheck,
+  Building2,
 } from "lucide-react";
 
 const API = "/api";
@@ -175,6 +178,8 @@ export default function OperationTheater() {
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { user, allowedBranches } = useAuth();
+  const isOrgAdmin = user?.role === "org_admin" || user?.role === "super_admin";
 
   const { data: rooms, isLoading: roomsLoading } = useListOtRooms();
   const { data: bookings, isLoading: bookingsLoading } = useListOtBookings();
@@ -183,6 +188,35 @@ export default function OperationTheater() {
 
   const createBooking = useCreateOtBooking();
   const updateBooking = useUpdateOtBooking();
+  const updateRoom = useUpdateOtRoom();
+
+  const branchNameById = new Map<number, string>(
+    (allowedBranches || []).map((b) => [b.id, b.name]),
+  );
+  const unassignedRooms = (rooms || []).filter((r) => r.branchId == null);
+  const [showAssignBranchDialog, setShowAssignBranchDialog] = useState(false);
+  const [branchAssignments, setBranchAssignments] = useState<Record<number, number | "">>({});
+
+  const handleAssignBranch = (roomId: number, branchId: number) => {
+    updateRoom.mutate(
+      { id: roomId, data: { branchId } },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListOtRoomsQueryKey() });
+          setBranchAssignments((prev) => {
+            const next = { ...prev };
+            delete next[roomId];
+            return next;
+          });
+          toast({ title: "Branch assigned", description: "OT room is now scoped to the selected branch." });
+        },
+        onError: (error: any) => {
+          const msg = error?.response?.data?.error || error?.message || "Failed to assign branch";
+          toast({ title: "Assign failed", description: msg, variant: "destructive" });
+        },
+      },
+    );
+  };
 
   const handleRoomSelect = (roomId: number) => {
     const room = rooms?.find((r) => r.id === roomId);
@@ -478,6 +512,30 @@ export default function OperationTheater() {
         </TabsList>
 
         <TabsContent value="rooms" className="space-y-4">
+          {isOrgAdmin && unassignedRooms.length > 0 && (
+            <Card className="border-amber-300 bg-amber-50" data-testid="ot-unassigned-banner">
+              <CardContent className="py-3 flex items-center justify-between gap-4">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-5 w-5 text-amber-600 mt-0.5 shrink-0" />
+                  <div className="text-sm text-amber-900">
+                    <span className="font-semibold">
+                      {unassignedRooms.length} OT room{unassignedRooms.length === 1 ? "" : "s"} not assigned to a branch.
+                    </span>{" "}
+                    These rooms are visible to every branch and behave as org-wide. Assign each to a branch so it stays scoped correctly.
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-amber-400 text-amber-900 hover:bg-amber-100"
+                  onClick={() => setShowAssignBranchDialog(true)}
+                  data-testid="ot-assign-branch-open"
+                >
+                  Assign branches
+                </Button>
+              </CardContent>
+            </Card>
+          )}
           <div className="grid grid-cols-3 gap-4">
             {roomsLoading ? (
               Array.from({ length: 5 }).map((_, i) => (
@@ -505,6 +563,22 @@ export default function OperationTheater() {
                   </CardHeader>
                   <CardContent>
                     <p className="font-medium text-sm">{room.name}</p>
+                    <div className="mt-2 flex items-center gap-1 text-xs">
+                      <Building2 className="h-3 w-3" />
+                      {room.branchId == null ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-300 bg-amber-50 text-amber-800 font-normal"
+                          data-testid={`ot-room-${room.id}-no-branch`}
+                        >
+                          No branch — org-wide
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">
+                          {branchNameById.get(room.branchId) || `Branch #${room.branchId}`}
+                        </span>
+                      )}
+                    </div>
                     {room.equipment && (
                       <p className="text-xs text-muted-foreground mt-2 line-clamp-2">{room.equipment}</p>
                     )}
@@ -601,6 +675,77 @@ export default function OperationTheater() {
           />
         </DialogContent>
       </Dialog>
+
+      {isOrgAdmin && (
+        <Dialog open={showAssignBranchDialog} onOpenChange={setShowAssignBranchDialog}>
+          <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto" aria-describedby="assign-branch-desc">
+            <DialogHeader>
+              <DialogTitle>Assign branches to OT rooms</DialogTitle>
+              <p id="assign-branch-desc" className="text-sm text-muted-foreground">
+                These rooms could not be auto-assigned at startup (no bookings, or bookings spanning multiple branches). Pick the correct branch for each so it stops behaving as org-wide.
+              </p>
+            </DialogHeader>
+            {unassignedRooms.length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground text-sm">
+                <CheckCircle2 className="h-8 w-8 mx-auto mb-2 text-green-600" />
+                All OT rooms are assigned to a branch.
+              </div>
+            ) : (allowedBranches?.length ?? 0) === 0 ? (
+              <div className="text-center py-8 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md">
+                <AlertCircle className="h-6 w-6 mx-auto mb-2 text-amber-600" />
+                Branch list is still loading. Refresh in a moment, or check that branches are configured under Administration.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {unassignedRooms.map((room) => {
+                  const pending = branchAssignments[room.id] ?? "";
+                  return (
+                    <div
+                      key={room.id}
+                      className="flex items-center gap-3 border rounded-md p-3"
+                      data-testid={`ot-assign-row-${room.id}`}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm truncate">
+                          {room.roomNumber} — {room.name}
+                        </p>
+                        {room.equipment && (
+                          <p className="text-xs text-muted-foreground truncate">{room.equipment}</p>
+                        )}
+                      </div>
+                      <Select
+                        value={pending === "" ? undefined : String(pending)}
+                        onValueChange={(v) =>
+                          setBranchAssignments((prev) => ({ ...prev, [room.id]: Number(v) }))
+                        }
+                      >
+                        <SelectTrigger className="w-48" data-testid={`ot-assign-select-${room.id}`}>
+                          <SelectValue placeholder="Select branch" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {(allowedBranches || []).map((b) => (
+                            <SelectItem key={b.id} value={String(b.id)}>
+                              {b.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        size="sm"
+                        disabled={pending === "" || updateRoom.isPending}
+                        onClick={() => pending !== "" && handleAssignBranch(room.id, Number(pending))}
+                        data-testid={`ot-assign-save-${room.id}`}
+                      >
+                        Save
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
