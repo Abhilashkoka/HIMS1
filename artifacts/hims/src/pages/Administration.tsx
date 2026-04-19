@@ -15,7 +15,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
-  Check, X, ChevronRight,
+  Check, X, ChevronRight, Mail, Send,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -34,6 +34,7 @@ const tabs = [
   { value: "branches", label: "Branches", icon: <GitBranch className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "users", label: "Users", icon: <Users className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "departments", label: "Departments", icon: <Layers className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "alert-digest", label: "Alert Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
 ];
 
 const ORG_TYPES = [
@@ -617,6 +618,249 @@ function DepartmentsTab() {
   );
 }
 
+interface DigestSettings {
+  enabled: boolean;
+  frequency: "off" | "hourly" | "daily" | "weekly";
+  hourOfDay: number;
+  minuteOfHour: number;
+  dayOfWeek: number;
+  timezone: string;
+  lastSentAt: string | null;
+  lastPeriodId: string | null;
+  updatedAt: string | null;
+}
+
+const TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "America/Sao_Paulo",
+  "Europe/London",
+  "Europe/Berlin",
+  "Europe/Paris",
+  "Africa/Johannesburg",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+];
+
+const WEEKDAYS = [
+  { value: 0, label: "Sunday" },
+  { value: 1, label: "Monday" },
+  { value: 2, label: "Tuesday" },
+  { value: 3, label: "Wednesday" },
+  { value: 4, label: "Thursday" },
+  { value: 5, label: "Friday" },
+  { value: 6, label: "Saturday" },
+];
+
+function AlertDigestTab() {
+  const { data, isLoading, error } = useQuery<DigestSettings>({
+    queryKey: ["admin-alert-digest-settings"],
+    queryFn: async () => {
+      const r = await authFetch(`${API}/admin/alert-digest-settings`);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error("You don't have permission to view alert digest settings. Sign in as an org or super admin.");
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load settings (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    retry: false,
+  });
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Partial<DigestSettings>>({});
+
+  useEffect(() => {
+    if (data) setForm({});
+  }, [data]);
+
+  const merged: DigestSettings | null = useMemo(() => {
+    if (!data) return null;
+    return { ...data, ...form };
+  }, [data, form]);
+
+  const save = useMutation({
+    mutationFn: async (patch: Partial<DigestSettings>) => {
+      const r = await authFetch(`${API}/admin/alert-digest-settings`, {
+        method: "PATCH",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(patch),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Failed to save");
+      return r.json();
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-alert-digest-settings"] });
+      setForm({});
+      toast({ title: "Saved", description: "Alert digest settings updated." });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const sendNow = useMutation({
+    mutationFn: async () => {
+      const r = await authFetch(`${API}/admin/alert-digest-settings/send-now`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Send failed");
+      return r.json() as Promise<{ status: string; alertCount: number; recipientCount: number }>;
+    },
+    onSuccess: (r) => {
+      const desc = r.status === "sent"
+        ? `Sent to ${r.recipientCount} recipient(s); ${r.alertCount} alert(s).`
+        : `Skipped: ${r.status.replace(/^skipped_/, "").replace(/_/g, " ")}.`;
+      toast({ title: r.status === "sent" ? "Digest sent" : "Digest not sent", description: desc });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  if (isLoading) {
+    return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
+  }
+  if (error || !merged) {
+    return (
+      <Card data-testid="card-alert-digest-error">
+        <CardHeader>
+          <CardTitle>Admin Alert Email Digest</CardTitle>
+          <CardDescription className="text-destructive">
+            {error instanceof Error ? error.message : "Could not load alert digest settings."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  const handleSave = () => {
+    if (Object.keys(form).length === 0) {
+      toast({ title: "No changes", description: "Nothing to save." });
+      return;
+    }
+    save.mutate(form);
+  };
+
+  return (
+    <Card data-testid="card-alert-digest-settings">
+      <CardHeader>
+        <CardTitle>Admin Alert Email Digest</CardTitle>
+        <CardDescription>
+          Choose when (and how often) the active-alerts email is sent to org and super admins. Changes take effect within a minute without an API restart.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        <div className="flex items-center justify-between" data-testid="toggle-digest-enabled">
+          <div>
+            <p className="font-medium">Enable digest emails</p>
+            <p className="text-sm text-muted-foreground">When off, no scheduled digests are sent. You can still send a test below.</p>
+          </div>
+          <Switch
+            checked={merged.enabled}
+            onCheckedChange={(v) => setForm((p) => ({ ...p, enabled: v }))}
+            data-testid="switch-digest-enabled"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label>Frequency</Label>
+            <Select
+              value={merged.frequency}
+              onValueChange={(v) => setForm((p) => ({ ...p, frequency: v as DigestSettings["frequency"] }))}
+            >
+              <SelectTrigger data-testid="select-digest-frequency"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off (disabled)</SelectItem>
+                <SelectItem value="hourly">Hourly</SelectItem>
+                <SelectItem value="daily">Daily</SelectItem>
+                <SelectItem value="weekly">Weekly</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Hourly fires once per hour at the configured minute. Daily fires once a day at the configured time. Weekly fires on the configured weekday and time.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Timezone</Label>
+            <Select
+              value={merged.timezone}
+              onValueChange={(v) => setForm((p) => ({ ...p, timezone: v }))}
+            >
+              <SelectTrigger data-testid="select-digest-timezone"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {TIMEZONES.map((tz) => <SelectItem key={tz} value={tz}>{tz}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {merged.frequency !== "hourly" && (
+            <div className="space-y-2">
+              <Label>Hour of day (0–23)</Label>
+              <Input
+                type="number" min={0} max={23}
+                value={merged.hourOfDay}
+                onChange={(e) => setForm((p) => ({ ...p, hourOfDay: parseInt(e.target.value || "0", 10) }))}
+                data-testid="input-digest-hour"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <Label>Minute (0–59)</Label>
+            <Input
+              type="number" min={0} max={59}
+              value={merged.minuteOfHour}
+              onChange={(e) => setForm((p) => ({ ...p, minuteOfHour: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-digest-minute"
+            />
+          </div>
+
+          {merged.frequency === "weekly" && (
+            <div className="space-y-2">
+              <Label>Day of week</Label>
+              <Select
+                value={String(merged.dayOfWeek)}
+                onValueChange={(v) => setForm((p) => ({ ...p, dayOfWeek: parseInt(v, 10) }))}
+              >
+                <SelectTrigger data-testid="select-digest-weekday"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {WEEKDAYS.map((d) => <SelectItem key={d.value} value={String(d.value)}>{d.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Button
+            onClick={handleSave}
+            disabled={save.isPending || Object.keys(form).length === 0}
+            data-testid="button-save-digest"
+          >
+            {save.isPending ? "Saving..." : "Save settings"}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => sendNow.mutate()}
+            disabled={sendNow.isPending}
+            data-testid="button-send-digest-now"
+          >
+            <Send className="h-3.5 w-3.5 mr-1.5" />
+            {sendNow.isPending ? "Sending..." : "Send test now"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Administration() {
   const [activeTab, setActiveTab] = useState("org");
 
@@ -645,6 +889,7 @@ export default function Administration() {
       {activeTab === "branches" && <BranchesTab />}
       {activeTab === "users" && <UsersTab />}
       {activeTab === "departments" && <DepartmentsTab />}
+      {activeTab === "alert-digest" && <AlertDigestTab />}
     </div>
   );
 }

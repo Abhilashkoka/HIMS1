@@ -5,19 +5,33 @@ import {
   type AdminAlertRow,
 } from "./admin-alerts";
 import { isEmailConfigured, sendMail } from "./email";
+import {
+  computeDigestDueState as _computeDigestDueState,
+  isValidTimezone,
+  type DigestFrequency as _DigestFrequency,
+} from "./admin-alert-digest-schedule";
+
+export type DigestFrequency = _DigestFrequency;
+export const computeDigestDueState = _computeDigestDueState;
 
 /**
- * Daily digest emailer for active rows in `admin_alerts`.
+ * Admin alert email digest.
  *
- * - Recipients: org/super admin emails resolved from `auth_users`. We accept
- *   both the legacy `auth_users.role` text column (e.g. 'super_admin',
- *   'org_admin', 'hospital_admin', 'admin') and the RBAC `user_roles` table
- *   joined to `roles.role_key` so newer deployments still work.
- * - Idempotency: a small `admin_alert_digest_log` table records each
- *   (date, fingerprint) pair we send so a restart inside the same UTC day
- *   doesn't double-send. Fingerprint is a hash of the active alert codes so
- *   if alerts change mid-day we send a fresh digest.
- * - When there are no active alerts, no email is sent (per task brief).
+ * Cadence, timezone, target hour and on/off are now stored in the
+ * `admin_alert_digest_settings` table (single row, id=1) so admins can change
+ * them at runtime without an env var or restart. The env var
+ * `ADMIN_ALERT_DIGEST_HOUR_UTC` is still honoured as the seed value when the
+ * settings row is first created so existing deployments don't lose their
+ * configured hour.
+ *
+ * Recipients: org/super admin emails resolved from `auth_users` (legacy
+ * `auth_users.role` and RBAC `user_roles -> roles.role_key`).
+ *
+ * Idempotency: a `last_period_id` column on the settings row marks the most
+ * recent period (e.g. `2026-04-19`, `2026-04-19T13`, `2026-W16`) for which a
+ * digest was sent so a restart inside the same period doesn't double-send.
+ * The legacy `admin_alert_digest_log` table is still written to as an audit
+ * trail.
  */
 
 const ADMIN_ROLE_KEYS = [
@@ -27,7 +41,20 @@ const ADMIN_ROLE_KEYS = [
   "admin",
 ] as const;
 
+export interface DigestSettings {
+  enabled: boolean;
+  frequency: DigestFrequency;
+  hourOfDay: number; // 0-23
+  minuteOfHour: number; // 0-59
+  dayOfWeek: number; // 0=Sunday..6=Saturday (used when frequency=weekly)
+  timezone: string; // IANA timezone, e.g. "UTC", "Asia/Kolkata"
+  lastSentAt: string | null;
+  lastPeriodId: string | null;
+  updatedAt: string | null;
+}
+
 let logTableReady: Promise<void> | null = null;
+let settingsTableReady: Promise<void> | null = null;
 
 function ensureLogTable(): Promise<void> {
   if (!logTableReady) {
@@ -50,6 +77,172 @@ function ensureLogTable(): Promise<void> {
   return logTableReady;
 }
 
+function defaultHourFromEnv(): number {
+  const n = Number(process.env["ADMIN_ALERT_DIGEST_HOUR_UTC"]);
+  return Number.isFinite(n) && n >= 0 && n <= 23 ? Math.floor(n) : 13;
+}
+
+function ensureSettingsTable(): Promise<void> {
+  if (!settingsTableReady) {
+    settingsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS admin_alert_digest_settings (
+          id              INTEGER PRIMARY KEY DEFAULT 1,
+          enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+          frequency       TEXT NOT NULL DEFAULT 'daily',
+          hour_of_day     INTEGER NOT NULL DEFAULT 13,
+          minute_of_hour  INTEGER NOT NULL DEFAULT 0,
+          day_of_week     INTEGER NOT NULL DEFAULT 1,
+          timezone        TEXT NOT NULL DEFAULT 'UTC',
+          last_sent_at    TIMESTAMPTZ,
+          last_period_id  TEXT,
+          updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT admin_alert_digest_settings_singleton CHECK (id = 1)
+        )
+      `);
+      const seedHour = defaultHourFromEnv();
+      await db.execute(sql`
+        INSERT INTO admin_alert_digest_settings
+          (id, enabled, frequency, hour_of_day, minute_of_hour, day_of_week, timezone)
+        VALUES (1, TRUE, 'daily', ${seedHour}, 0, 1, 'UTC')
+        ON CONFLICT (id) DO NOTHING
+      `);
+    })().catch(err => {
+      settingsTableReady = null;
+      throw err;
+    });
+  }
+  return settingsTableReady;
+}
+
+interface SettingsRow {
+  enabled: boolean;
+  frequency: string;
+  hour_of_day: number;
+  minute_of_hour: number;
+  day_of_week: number;
+  timezone: string;
+  last_sent_at: string | Date | null;
+  last_period_id: string | null;
+  updated_at: string | Date | null;
+}
+
+function rowToSettings(row: SettingsRow): DigestSettings {
+  const freq = (["off", "hourly", "daily", "weekly"] as const).includes(
+    row.frequency as DigestFrequency,
+  )
+    ? (row.frequency as DigestFrequency)
+    : "daily";
+  return {
+    enabled: !!row.enabled,
+    frequency: freq,
+    hourOfDay: Math.max(0, Math.min(23, Number(row.hour_of_day) || 0)),
+    minuteOfHour: Math.max(0, Math.min(59, Number(row.minute_of_hour) || 0)),
+    dayOfWeek: Math.max(0, Math.min(6, Number(row.day_of_week) || 0)),
+    timezone: row.timezone || "UTC",
+    lastSentAt: row.last_sent_at
+      ? new Date(row.last_sent_at as string).toISOString()
+      : null,
+    lastPeriodId: row.last_period_id,
+    updatedAt: row.updated_at
+      ? new Date(row.updated_at as string).toISOString()
+      : null,
+  };
+}
+
+export async function getDigestSettings(): Promise<DigestSettings> {
+  await ensureSettingsTable();
+  const r = await db.execute(sql`
+    SELECT enabled, frequency, hour_of_day, minute_of_hour, day_of_week,
+           timezone, last_sent_at, last_period_id, updated_at
+      FROM admin_alert_digest_settings WHERE id = 1
+  `);
+  const row = r.rows[0] as unknown as SettingsRow | undefined;
+  if (!row) {
+    return {
+      enabled: true,
+      frequency: "daily",
+      hourOfDay: defaultHourFromEnv(),
+      minuteOfHour: 0,
+      dayOfWeek: 1,
+      timezone: "UTC",
+      lastSentAt: null,
+      lastPeriodId: null,
+      updatedAt: null,
+    };
+  }
+  return rowToSettings(row);
+}
+
+export interface DigestSettingsUpdate {
+  enabled?: boolean;
+  frequency?: DigestFrequency;
+  hourOfDay?: number;
+  minuteOfHour?: number;
+  dayOfWeek?: number;
+  timezone?: string;
+}
+
+export async function updateDigestSettings(
+  patch: DigestSettingsUpdate,
+): Promise<DigestSettings> {
+  await ensureSettingsTable();
+  const current = await getDigestSettings();
+
+  const next: DigestSettings = {
+    ...current,
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.frequency !== undefined ? { frequency: patch.frequency } : {}),
+    ...(patch.hourOfDay !== undefined ? { hourOfDay: patch.hourOfDay } : {}),
+    ...(patch.minuteOfHour !== undefined
+      ? { minuteOfHour: patch.minuteOfHour }
+      : {}),
+    ...(patch.dayOfWeek !== undefined ? { dayOfWeek: patch.dayOfWeek } : {}),
+    ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+  };
+
+  if (!["off", "hourly", "daily", "weekly"].includes(next.frequency)) {
+    throw new Error("Invalid frequency");
+  }
+  if (
+    !Number.isInteger(next.hourOfDay) ||
+    next.hourOfDay < 0 ||
+    next.hourOfDay > 23
+  ) {
+    throw new Error("hourOfDay must be an integer between 0 and 23");
+  }
+  if (
+    !Number.isInteger(next.minuteOfHour) ||
+    next.minuteOfHour < 0 ||
+    next.minuteOfHour > 59
+  ) {
+    throw new Error("minuteOfHour must be an integer between 0 and 59");
+  }
+  if (
+    !Number.isInteger(next.dayOfWeek) ||
+    next.dayOfWeek < 0 ||
+    next.dayOfWeek > 6
+  ) {
+    throw new Error("dayOfWeek must be an integer between 0 and 6");
+  }
+  if (!isValidTimezone(next.timezone)) {
+    throw new Error(`Unknown timezone: ${next.timezone}`);
+  }
+
+  await db.execute(sql`
+    UPDATE admin_alert_digest_settings
+       SET enabled = ${next.enabled},
+           frequency = ${next.frequency},
+           hour_of_day = ${next.hourOfDay},
+           minute_of_hour = ${next.minuteOfHour},
+           day_of_week = ${next.dayOfWeek},
+           timezone = ${next.timezone},
+           updated_at = NOW()
+     WHERE id = 1
+  `);
+  return await getDigestSettings();
+}
+
 async function getAdminEmails(): Promise<string[]> {
   const usersTbl = await db.execute(sql`
     SELECT 1 FROM information_schema.tables WHERE table_name='auth_users'
@@ -63,7 +256,6 @@ async function getAdminEmails(): Promise<string[]> {
 
   const emails = new Set<string>();
 
-  // Legacy: auth_users.role text column.
   const roleCol = await db.execute(sql`
     SELECT 1 FROM information_schema.columns
     WHERE table_name='auth_users' AND column_name='role'
@@ -81,7 +273,6 @@ async function getAdminEmails(): Promise<string[]> {
     }
   }
 
-  // RBAC: user_roles -> roles.role_key.
   const rolesTbl = await db.execute(sql`
     SELECT 1 FROM information_schema.tables WHERE table_name='roles'
   `);
@@ -165,13 +356,30 @@ export interface DigestRunResult {
     | "skipped_no_alerts"
     | "skipped_no_recipients"
     | "skipped_already_sent"
+    | "skipped_not_due"
     | "sent";
   alertCount: number;
   recipientCount: number;
 }
 
+async function recordSent(periodId: string | null, when: Date): Promise<void> {
+  await db.execute(sql`
+    UPDATE admin_alert_digest_settings
+       SET last_sent_at = ${when.toISOString()}::timestamptz,
+           last_period_id = ${periodId}
+     WHERE id = 1
+  `);
+}
+
+/**
+ * Run the digest. When `force` is true, idempotency checks (period-id and the
+ * legacy daily fingerprint) are bypassed — used by the "send test now" admin
+ * action and by the scheduled `cadence` flow which has already verified
+ * dueness.
+ */
 export async function runAdminAlertDigest(opts?: {
   force?: boolean;
+  cadence?: { periodId: string | null };
 }): Promise<DigestRunResult> {
   if (!isEmailConfigured()) {
     return { status: "skipped_disabled", alertCount: 0, recipientCount: 0 };
@@ -193,7 +401,7 @@ export async function runAdminAlertDigest(opts?: {
   const fingerprint = fingerprintAlerts(alerts);
   const today = new Date().toISOString().slice(0, 10);
 
-  if (!opts?.force) {
+  if (!opts?.force && !opts?.cadence) {
     const already = await db.execute(sql`
       SELECT 1 FROM admin_alert_digest_log
        WHERE digest_date = ${today}::date AND fingerprint = ${fingerprint}
@@ -223,6 +431,11 @@ export async function runAdminAlertDigest(opts?: {
     ON CONFLICT (digest_date, fingerprint) DO NOTHING
   `);
 
+  if (opts?.cadence !== undefined) {
+    await ensureSettingsTable();
+    await recordSent(opts.cadence.periodId, new Date());
+  }
+
   return {
     status: "sent",
     alertCount: alerts.length,
@@ -231,42 +444,58 @@ export async function runAdminAlertDigest(opts?: {
 }
 
 let schedulerStarted = false;
-const TICK_INTERVAL_MS = 60 * 60 * 1000; // hourly probe; sender enforces once-per-day
+// Tick every minute so we can honour hourly cadences and minute-precision
+// scheduling without depending on a cron subsystem. Each tick re-reads the
+// settings row so changes take effect within a minute, no restart required.
+const TICK_INTERVAL_MS = 60 * 1000;
 
-/**
- * Probe hourly so we always send the digest within ~1h of the configured
- * hour, even after restarts or clock drift, without depending on a cron
- * subsystem. The send itself is idempotent per (UTC date, alert set).
- */
+export async function tickAdminAlertDigest(now: Date = new Date()): Promise<DigestRunResult | null> {
+  await ensureSettingsTable();
+  const settings = await getDigestSettings();
+  const { due, periodId } = computeDigestDueState(settings, now);
+  if (!due) {
+    return null;
+  }
+  const r = await runAdminAlertDigest({ cadence: { periodId } });
+  // For "soft" skips (no alerts / no recipients) we still record the period
+  // so we don't try every minute. We do NOT record when email is unconfigured
+  // — that's a transient infra issue.
+  if (
+    r.status === "skipped_no_alerts" ||
+    r.status === "skipped_no_recipients"
+  ) {
+    await recordSent(periodId, now);
+  }
+  return r;
+}
+
 export function startAdminAlertDigestScheduler(): void {
   if (schedulerStarted) return;
   schedulerStarted = true;
 
-  const targetHourEnv = process.env["ADMIN_ALERT_DIGEST_HOUR_UTC"];
-  const targetHour = (() => {
-    const n = Number(targetHourEnv);
-    return Number.isFinite(n) && n >= 0 && n <= 23 ? Math.floor(n) : 13; // 13:00 UTC default
-  })();
-
   const tick = async () => {
-    const hour = new Date().getUTCHours();
-    if (hour < targetHour) return;
     try {
-      const r = await runAdminAlertDigest();
-      if (r.status === "sent") {
+      const r = await tickAdminAlertDigest();
+      if (r?.status === "sent") {
         console.log(
           `[Admin Alert Digest] Sent to ${r.recipientCount} recipient(s); ${r.alertCount} alert(s).`,
         );
-      } else if (r.status !== "skipped_already_sent" && r.status !== "skipped_no_alerts") {
-        console.log(`[Admin Alert Digest] ${r.status} (alerts=${r.alertCount}, recipients=${r.recipientCount})`);
+      } else if (
+        r &&
+        r.status !== "skipped_no_alerts" &&
+        r.status !== "skipped_already_sent"
+      ) {
+        console.log(
+          `[Admin Alert Digest] ${r.status} (alerts=${r.alertCount}, recipients=${r.recipientCount})`,
+        );
       }
     } catch (e) {
       console.error("[Admin Alert Digest] Run failed:", e);
     }
   };
 
-  // Run shortly after boot so a long-running app catches up if it crossed
-  // the trigger hour while down.
+  // First probe shortly after boot so a long-running app catches up if it
+  // crossed the trigger time while down.
   setTimeout(() => void tick(), 60 * 1000).unref?.();
   const t = setInterval(() => void tick(), TICK_INTERVAL_MS);
   if (typeof t.unref === "function") t.unref();

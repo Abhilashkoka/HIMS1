@@ -11,6 +11,12 @@ import {
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import {
+  getDigestSettings,
+  updateDigestSettings,
+  runAdminAlertDigest,
+  type DigestFrequency,
+} from "../services/admin-alert-digest";
 
 const router = Router();
 const auth: RequestHandler[] = [requireAuth, requireRbac("admin",null,null,"view")];
@@ -451,6 +457,57 @@ router.get("/admin/geo/hierarchy", ...auth, async (_req, res) => {
     const cities = await db.select().from(geoCitiesTable).orderBy(geoCitiesTable.name);
     const branches = await db.select().from(authBranchesTable).orderBy(authBranchesTable.name);
     res.json({ continents, countries, states, cities, branches });
+  } catch (err) { dbError(res, err); }
+});
+
+// ── Admin Alert Email Digest Settings ──
+// Restricted to org/super admins. The admin alert digest is org-wide infra
+// configuration so we don't scope it by branch.
+
+const adminOnly: RequestHandler[] = [
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+];
+
+router.get("/admin/alert-digest-settings", ...adminOnly, async (_req, res) => {
+  try {
+    const s = await getDigestSettings();
+    res.json(s);
+  } catch (err) { dbError(res, err); }
+});
+
+const digestUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  frequency: z.enum(["off", "hourly", "daily", "weekly"]).optional(),
+  hourOfDay: z.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.number().int().min(0).max(59).optional(),
+  dayOfWeek: z.number().int().min(0).max(6).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+}).strict();
+
+router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
+  const parsed = digestUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const updated = await updateDigestSettings(parsed.data as {
+      enabled?: boolean;
+      frequency?: DigestFrequency;
+      hourOfDay?: number;
+      minuteOfHour?: number;
+      dayOfWeek?: number;
+      timezone?: string;
+    });
+    res.json(updated);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Update failed";
+    res.status(400).json({ error: msg });
+  }
+});
+
+router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, res) => {
+  try {
+    const r = await runAdminAlertDigest({ force: true });
+    res.json(r);
   } catch (err) { dbError(res, err); }
 });
 
