@@ -37,6 +37,8 @@ let branchAId = 0;
 let branchBId = 0;
 let orgAdminUserId = 0;
 let orgAdminSessionId = 0;
+let superAdminUserId = 0;
+let superAdminSessionId = 0;
 let branchAUserId = 0;
 let branchAUserSessionId = 0;
 let branchBUserId = 0;
@@ -66,12 +68,20 @@ let labReportAId = 0;
 let labReportBId = 0;
 let preauthAId = 0;
 let preauthBId = 0;
+let opdQueueAId = 0;
+let opdQueueBId = 0;
+let clinicalProtocolId = 0;
+let riskScoreAId = 0;
+let riskScoreBId = 0;
+let protocolAdherenceAId = 0;
+let protocolAdherenceBId = 0;
 
 function tokenFor(userId: number, username: string, role: string, branchId: number | null, sessionId: number) {
   return jwt.sign({ userId, username, role, branchId, sessionId }, JWT_SECRET, { expiresIn: "1h" });
 }
 
 let orgToken = "";
+let superToken = "";
 let aToken = "";
 let bToken = "";
 
@@ -151,12 +161,15 @@ beforeAll(async () => {
   // ── Users + sessions ──────────────────────────────────────────────────
   orgAdminUserId = await insertUser(`${TAG}-org`, "org_admin", null);
   orgAdminSessionId = await insertSession(orgAdminUserId, null);
+  superAdminUserId = await insertUser(`${TAG}-super`, "super_admin", null);
+  superAdminSessionId = await insertSession(superAdminUserId, null);
   branchAUserId = await insertUser(`${TAG}-a`, "pharmacy_manager", branchAId);
   branchAUserSessionId = await insertSession(branchAUserId, branchAId);
   branchBUserId = await insertUser(`${TAG}-b`, "pharmacy_manager", branchBId);
   branchBUserSessionId = await insertSession(branchBUserId, branchBId);
 
   orgToken = tokenFor(orgAdminUserId, `${TAG}-org`, "org_admin", null, orgAdminSessionId);
+  superToken = tokenFor(superAdminUserId, `${TAG}-super`, "super_admin", null, superAdminSessionId);
   aToken = tokenFor(branchAUserId, `${TAG}-a`, "pharmacy_manager", branchAId, branchAUserSessionId);
   bToken = tokenFor(branchBUserId, `${TAG}-b`, "pharmacy_manager", branchBId, branchBUserSessionId);
 
@@ -318,12 +331,67 @@ beforeAll(async () => {
     VALUES (${patientBId}, ${doctorId}, ${TAG + "-labB"}, 'hematology') RETURNING id
   `);
   labReportBId = Number((labB.rows[0] as any).id);
+
+  // ── OPD queue entries (branch-scoped) ────────────────────────────────
+  const qa = await exec(sql`
+    INSERT INTO opd_queue (branch_id, patient_id, doctor_id, token_number, status, priority, chief_complaint)
+    VALUES (${branchAId}, ${patientAId}, ${doctorId}, 9001, 'waiting', 'normal', ${TAG + "-qA"}) RETURNING id
+  `);
+  opdQueueAId = Number((qa.rows[0] as any).id);
+  const qb = await exec(sql`
+    INSERT INTO opd_queue (branch_id, patient_id, doctor_id, token_number, status, priority, chief_complaint)
+    VALUES (${branchBId}, ${patientBId}, ${doctorId}, 9002, 'waiting', 'normal', ${TAG + "-qB"}) RETURNING id
+  `);
+  opdQueueBId = Number((qb.rows[0] as any).id);
+
+  // ── CDSS: clinical protocol + risk_scores + protocol_adherence_log ───
+  const cp = await exec(sql`
+    INSERT INTO clinical_protocols (protocol_code, protocol_name, specialty, trigger_keywords, protocol_steps, is_active)
+    VALUES (${TAG + "-proto"}, ${TAG + " Sepsis Bundle"}, 'general',
+            ${JSON.stringify(["sepsis", "fever"])}::jsonb,
+            ${JSON.stringify([{ id: 1, name: "Lactate" }])}::jsonb,
+            true) RETURNING id
+  `);
+  clinicalProtocolId = Number((cp.rows[0] as any).id);
+
+  const rsA = await exec(sql`
+    INSERT INTO risk_scores (visit_id, patient_id, score_type, score_value, score_interpretation, inputs_used, alert_triggered)
+    VALUES (${opdVisitAId}, ${patientAId}, ${TAG + "-news"}, 3, 'low', '{}'::jsonb, false) RETURNING id
+  `);
+  riskScoreAId = Number((rsA.rows[0] as any).id);
+  const rsB = await exec(sql`
+    INSERT INTO risk_scores (visit_id, patient_id, score_type, score_value, score_interpretation, inputs_used, alert_triggered)
+    VALUES (${opdVisitBId}, ${patientBId}, ${TAG + "-news"}, 5, 'medium', '{}'::jsonb, false) RETURNING id
+  `);
+  riskScoreBId = Number((rsB.rows[0] as any).id);
+
+  const paA = await exec(sql`
+    INSERT INTO protocol_adherence_log (visit_id, patient_id, protocol_id, steps_total, steps_completed, steps_missing,
+      missing_step_ids, override_reasons, adherence_percent, ai_diagnosis_suggestions, ai_suggestions_accepted)
+    VALUES (${opdVisitAId}, ${patientAId}, ${clinicalProtocolId}, 3, 2, 1,
+      '[]'::jsonb, '[]'::jsonb, 67, '{}'::jsonb, '{}'::jsonb) RETURNING id
+  `);
+  protocolAdherenceAId = Number((paA.rows[0] as any).id);
+  const paB = await exec(sql`
+    INSERT INTO protocol_adherence_log (visit_id, patient_id, protocol_id, steps_total, steps_completed, steps_missing,
+      missing_step_ids, override_reasons, adherence_percent, ai_diagnosis_suggestions, ai_suggestions_accepted)
+    VALUES (${opdVisitBId}, ${patientBId}, ${clinicalProtocolId}, 3, 1, 2,
+      '[]'::jsonb, '[]'::jsonb, 33, '{}'::jsonb, '{}'::jsonb) RETURNING id
+  `);
+  protocolAdherenceBId = Number((paB.rows[0] as any).id);
 }, 60000);
 
 afterAll(async () => {
   // Clean up everything tagged with TAG. Order matters for FKs.
   const cleanup = [
     sql`DELETE FROM preauth_requests WHERE id IN (${preauthAId}, ${preauthBId})`,
+    sql`DELETE FROM protocol_adherence_log WHERE id IN (${protocolAdherenceAId}, ${protocolAdherenceBId})`,
+    sql`DELETE FROM protocol_adherence_log WHERE visit_id IN (${opdVisitAId}, ${opdVisitBId})`,
+    sql`DELETE FROM risk_scores WHERE id IN (${riskScoreAId}, ${riskScoreBId})`,
+    sql`DELETE FROM risk_scores WHERE visit_id IN (${opdVisitAId}, ${opdVisitBId})`,
+    sql`DELETE FROM clinical_protocols WHERE id = ${clinicalProtocolId}`,
+    sql`DELETE FROM opd_queue WHERE id IN (${opdQueueAId}, ${opdQueueBId})`,
+    sql`DELETE FROM opd_queue WHERE branch_id IN (${branchAId}, ${branchBId})`,
     sql`DELETE FROM lab_reports WHERE id IN (${labReportAId}, ${labReportBId})`,
     sql`DELETE FROM dispense_items WHERE dispense_order_id IN (${dispenseAId}, ${dispenseBId})`,
     sql`DELETE FROM dispense_orders WHERE id IN (${dispenseAId}, ${dispenseBId})`,
@@ -340,8 +408,8 @@ afterAll(async () => {
     sql`DELETE FROM patients WHERE id IN (${patientAId}, ${patientBId})`,
     sql`DELETE FROM doctors WHERE last_name = ${TAG}`,
     sql`DELETE FROM departments WHERE name = ${TAG + "-dep"}`,
-    sql`DELETE FROM auth_sessions WHERE id IN (${orgAdminSessionId}, ${branchAUserSessionId}, ${branchBUserSessionId})`,
-    sql`DELETE FROM auth_users WHERE id IN (${orgAdminUserId}, ${branchAUserId}, ${branchBUserId})`,
+    sql`DELETE FROM auth_sessions WHERE id IN (${orgAdminSessionId}, ${superAdminSessionId}, ${branchAUserSessionId}, ${branchBUserSessionId})`,
+    sql`DELETE FROM auth_users WHERE id IN (${orgAdminUserId}, ${superAdminUserId}, ${branchAUserId}, ${branchBUserId})`,
     sql`DELETE FROM auth_branches WHERE id IN (${branchAId}, ${branchBId})`,
   ];
   for (const q of cleanup) {
@@ -638,5 +706,260 @@ describe("branch isolation: TPA reports (/tpa-reports/operational/preauth-pendin
     const ids = (r.body?.data ?? []).map((row: any) => Number(row.id));
     expect(ids).not.toContain(preauthBId);
     expect(ids).not.toContain(preauthAId);
+  });
+});
+
+describe("branch isolation: OPD queue (/opd/queue)", () => {
+  it("list filters by branch; org_admin sees both", async () => {
+    const ra = await get(`/api/opd/queue`, aToken).expect(200);
+    const rb = await get(`/api/opd/queue`, bToken).expect(200);
+    const rorg = await get(`/api/opd/queue`, orgToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(opdQueueAId);
+    expect(ids(ra.body)).not.toContain(opdQueueBId);
+    expect(ids(rb.body)).toContain(opdQueueBId);
+    expect(ids(rb.body)).not.toContain(opdQueueAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([opdQueueAId, opdQueueBId]));
+  });
+
+  it("queue stats are scoped to the user's branch; org_admin spans both", async () => {
+    const ra = await get(`/api/opd/queue/stats`, aToken).expect(200);
+    const rb = await get(`/api/opd/queue/stats`, bToken).expect(200);
+    const rorg = await get(`/api/opd/queue/stats`, orgToken).expect(200);
+    const aTotal = Number(ra.body?.totalToday ?? 0);
+    const bTotal = Number(rb.body?.totalToday ?? 0);
+    const orgTotal = Number(rorg.body?.totalToday ?? 0);
+    expect(aTotal).toBeGreaterThanOrEqual(1);
+    expect(bTotal).toBeGreaterThanOrEqual(1);
+    expect(orgTotal).toBeGreaterThanOrEqual(aTotal + bTotal);
+  });
+
+  it("branch A user PATCHing a branch B queue entry is rejected (403)", async () => {
+    const r = await patch(`/api/opd/queue/${opdQueueBId}`, aToken, { status: "cancelled" });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user DELETEing a branch B queue entry is rejected (403)", async () => {
+    const r = await request().delete(`/api/opd/queue/${opdQueueBId}`).set("Authorization", `Bearer ${aToken}`);
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user POST always tags the new queue entry with their own branch (never branch B)", async () => {
+    const r = await post(`/api/opd/queue`, aToken, {
+      patientId: patientAId,
+      doctorId,
+      priority: "normal",
+      chiefComplaint: TAG + "-spoof",
+      branch_id: branchBId, // attempt to spoof
+    });
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branchId ?? r.body.branch_id)).toBe(branchAId);
+    await exec(sql`DELETE FROM opd_queue WHERE id = ${Number(r.body.id)}`);
+  });
+
+  it("org_admin POST with branch_id=B creates the entry in branch B", async () => {
+    const r = await post(`/api/opd/queue`, orgToken, {
+      patientId: patientBId,
+      doctorId,
+      priority: "normal",
+      chiefComplaint: TAG + "-orgB",
+      branch_id: branchBId,
+    });
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branchId ?? r.body.branch_id)).toBe(branchBId);
+    await exec(sql`DELETE FROM opd_queue WHERE id = ${Number(r.body.id)}`);
+  });
+});
+
+describe("branch isolation: CDSS (/opd/cdss/*)", () => {
+  it("risk-scores for own visit returns rows; cross-branch visit is rejected (403); org_admin sees both", async () => {
+    const ra = await get(`/api/opd/cdss/risk-scores/${opdVisitAId}`, aToken).expect(200);
+    const aIds = ra.body.map((r: any) => Number(r.id));
+    expect(aIds).toContain(riskScoreAId);
+
+    const cross = await get(`/api/opd/cdss/risk-scores/${opdVisitBId}`, aToken);
+    expect(cross.status).toBe(403);
+
+    const rorgA = await get(`/api/opd/cdss/risk-scores/${opdVisitAId}`, orgToken).expect(200);
+    const rorgB = await get(`/api/opd/cdss/risk-scores/${opdVisitBId}`, orgToken).expect(200);
+    expect(rorgA.body.map((r: any) => Number(r.id))).toContain(riskScoreAId);
+    expect(rorgB.body.map((r: any) => Number(r.id))).toContain(riskScoreBId);
+  });
+
+  it("analyse-vitals for a cross-branch visit is rejected (403)", async () => {
+    const r = await post(`/api/opd/cdss/analyse-vitals`, aToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      vitals: { respiratory_rate: 18, spo2: 98, temperature: 37, bp_systolic: 120, pulse_rate: 80 },
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("analyse-vitals on own visit succeeds and writes a risk_score scoped to the visit", async () => {
+    const r = await post(`/api/opd/cdss/analyse-vitals`, aToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      vitals: { respiratory_rate: 30, spo2: 90, temperature: 39.5, bp_systolic: 85, pulse_rate: 135 },
+    });
+    expect(r.status).toBe(200);
+    expect(r.body).toHaveProperty("news");
+    // Cross-branch user (B) must not see the freshly-written rows for visit A.
+    const cross = await get(`/api/opd/cdss/risk-scores/${opdVisitAId}`, bToken);
+    expect(cross.status).toBe(403);
+    // Cleanup any rows we just inserted for visit A so other tests stay deterministic.
+    await exec(sql`DELETE FROM risk_scores WHERE visit_id = ${opdVisitAId} AND id <> ${riskScoreAId}`);
+  });
+
+  it("protocol-adherence for a cross-branch visit is rejected (403)", async () => {
+    const r = await post(`/api/opd/cdss/protocol-adherence`, aToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      protocol_id: clinicalProtocolId,
+      steps_total: 3,
+      steps_completed: 1,
+      steps_missing: 2,
+      missing_step_ids: [],
+      override_reasons: [],
+      ai_diagnosis_suggestions: {},
+      ai_suggestions_accepted: {},
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("protocol-adherence on own visit succeeds for branch user", async () => {
+    const r = await post(`/api/opd/cdss/protocol-adherence`, aToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      protocol_id: clinicalProtocolId,
+      steps_total: 4,
+      steps_completed: 4,
+      steps_missing: 0,
+      missing_step_ids: [],
+      override_reasons: [],
+      ai_diagnosis_suggestions: {},
+      ai_suggestions_accepted: {},
+    });
+    expect(r.status).toBe(200);
+    const newId = Number(r.body?.id);
+    if (newId) await exec(sql`DELETE FROM protocol_adherence_log WHERE id = ${newId}`);
+  });
+
+  it("clinical protocols catalogue is shared (all roles see active protocols)", async () => {
+    const ra = await get(`/api/opd/cdss/protocols`, aToken).expect(200);
+    const rb = await get(`/api/opd/cdss/protocols`, bToken).expect(200);
+    const rorg = await get(`/api/opd/cdss/protocols`, orgToken).expect(200);
+    const has = (rows: any[]) => rows.some(r => Number(r.id) === clinicalProtocolId);
+    // The protocol catalogue is org-wide (not branch-specific) and must be
+    // visible to branch-scoped users from either branch as well as org admin.
+    expect(has(ra.body)).toBe(true);
+    expect(has(rb.body)).toBe(true);
+    expect(has(rorg.body)).toBe(true);
+  });
+});
+
+describe("branch isolation: CDSS analyse-diagnosis (/opd/cdss/analyse-diagnosis)", () => {
+  it("cross-branch visit is rejected (403)", async () => {
+    const r = await post(`/api/opd/cdss/analyse-diagnosis`, aToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      diagnosis: "fever",
+      patient_context: {},
+      clinical_context: {},
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("own-branch visit succeeds for branch user (route swallows AI failures)", async () => {
+    const r = await post(`/api/opd/cdss/analyse-diagnosis`, aToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      diagnosis: "fever",
+      patient_context: {},
+      clinical_context: {},
+    });
+    expect(r.status).toBe(200);
+    // Catalogue match is branch-agnostic; the seeded protocol with the "fever"
+    // trigger keyword must be returned.
+    const ids = (r.body?.matching_protocols ?? []).map((p: any) => Number(p.id));
+    expect(ids).toContain(clinicalProtocolId);
+  });
+
+  it("org_admin can analyse a diagnosis on either branch's visit", async () => {
+    const ra = await post(`/api/opd/cdss/analyse-diagnosis`, orgToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      diagnosis: "fever",
+      patient_context: {},
+      clinical_context: {},
+    });
+    expect(ra.status).toBe(200);
+    const rb = await post(`/api/opd/cdss/analyse-diagnosis`, orgToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      diagnosis: "fever",
+      patient_context: {},
+      clinical_context: {},
+    });
+    expect(rb.status).toBe(200);
+  });
+});
+
+describe("branch isolation: super_admin parity for OPD queue + CDSS", () => {
+  it("super_admin sees both branches' OPD queue entries", async () => {
+    const r = await get(`/api/opd/queue`, superToken).expect(200);
+    const ids = (r.body || []).map((row: any) => Number(row.id));
+    expect(ids).toEqual(expect.arrayContaining([opdQueueAId, opdQueueBId]));
+  });
+
+  it("super_admin can fetch risk scores for visits in either branch", async () => {
+    const ra = await get(`/api/opd/cdss/risk-scores/${opdVisitAId}`, superToken).expect(200);
+    const rb = await get(`/api/opd/cdss/risk-scores/${opdVisitBId}`, superToken).expect(200);
+    expect(ra.body.map((r: any) => Number(r.id))).toContain(riskScoreAId);
+    expect(rb.body.map((r: any) => Number(r.id))).toContain(riskScoreBId);
+  });
+
+  it("super_admin can analyse-vitals for either branch's visit (and rows are scoped per visit)", async () => {
+    const ra = await post(`/api/opd/cdss/analyse-vitals`, superToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      vitals: { respiratory_rate: 18, spo2: 97, temperature: 37, bp_systolic: 120, pulse_rate: 80 },
+    });
+    expect(ra.status).toBe(200);
+    const rb = await post(`/api/opd/cdss/analyse-vitals`, superToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      vitals: { respiratory_rate: 19, spo2: 96, temperature: 37, bp_systolic: 118, pulse_rate: 82 },
+    });
+    expect(rb.status).toBe(200);
+    // Branch A user must still only see scores for visit A, not visit B,
+    // even after super_admin wrote rows on both visits.
+    const cross = await get(`/api/opd/cdss/risk-scores/${opdVisitBId}`, aToken);
+    expect(cross.status).toBe(403);
+    // Cleanup the super-admin-inserted rows so other tests stay deterministic.
+    await exec(sql`DELETE FROM risk_scores WHERE visit_id IN (${opdVisitAId}, ${opdVisitBId}) AND id NOT IN (${riskScoreAId}, ${riskScoreBId})`);
+  });
+
+  it("super_admin can write protocol-adherence on either branch's visit", async () => {
+    const ra = await post(`/api/opd/cdss/protocol-adherence`, superToken, {
+      visit_id: opdVisitAId,
+      patient_id: patientAId,
+      protocol_id: clinicalProtocolId,
+      steps_total: 4, steps_completed: 4, steps_missing: 0,
+      missing_step_ids: [], override_reasons: [],
+      ai_diagnosis_suggestions: {}, ai_suggestions_accepted: {},
+    });
+    expect(ra.status).toBe(200);
+    const rb = await post(`/api/opd/cdss/protocol-adherence`, superToken, {
+      visit_id: opdVisitBId,
+      patient_id: patientBId,
+      protocol_id: clinicalProtocolId,
+      steps_total: 4, steps_completed: 3, steps_missing: 1,
+      missing_step_ids: [], override_reasons: [],
+      ai_diagnosis_suggestions: {}, ai_suggestions_accepted: {},
+    });
+    expect(rb.status).toBe(200);
+    const idA = Number(ra.body?.id), idB = Number(rb.body?.id);
+    if (idA) await exec(sql`DELETE FROM protocol_adherence_log WHERE id = ${idA}`);
+    if (idB) await exec(sql`DELETE FROM protocol_adherence_log WHERE id = ${idB}`);
   });
 });
