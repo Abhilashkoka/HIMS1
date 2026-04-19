@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
 import { getAdminAlertRoute } from "@/lib/admin-alert-routes";
+import { useToast } from "@/hooks/use-toast";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const POLL_MS = 60_000;
@@ -98,6 +99,8 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const mounted = useRef(true);
   const [, navigate] = useLocation();
+  const { toast } = useToast();
+  const seenCodesRef = useRef<Set<string> | null>(null);
 
   const load = useCallback(async () => {
     if (!isAdmin) return;
@@ -111,7 +114,21 @@ export function NotificationBell() {
       }
       const data = await res.json();
       if (!mounted.current) return;
-      setAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+      const next: AdminAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+      const prevSeen = seenCodesRef.current;
+      if (prevSeen !== null) {
+        for (const a of next) {
+          if (!prevSeen.has(a.code)) {
+            toast({
+              title: a.title,
+              description: `Severity: ${a.severity}`,
+              variant: a.severity === "critical" ? "destructive" : "default",
+            });
+          }
+        }
+      }
+      seenCodesRef.current = new Set(next.map(a => a.code));
+      setAlerts(next);
     } catch (e) {
       if (!mounted.current) return;
       setError(e instanceof Error ? e.message : "Failed to load alerts");
@@ -130,6 +147,7 @@ export function NotificationBell() {
   useEffect(() => {
     if (!isAdmin) {
       setAlerts([]);
+      seenCodesRef.current = null;
       return;
     }
     void load();
