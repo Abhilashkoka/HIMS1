@@ -50,7 +50,7 @@ interface DigestLogResponse {
   entries: DigestLogEntry[];
 }
 
-function AlertDigestTab() {
+function AlertDigestLogTab() {
   const { data, isLoading, error } = useFetch<DigestLogResponse>(
     ["admin-alert-digest-log"],
     "/notifications/admin-alerts/digest-log",
@@ -1014,7 +1014,12 @@ export default function Administration() {
       {activeTab === "branches" && <BranchesTab />}
       {activeTab === "users" && <UsersTab />}
       {activeTab === "departments" && <DepartmentsTab />}
-      {activeTab === "alert-digest" && <AlertDigestTab />}
+      {activeTab === "alert-digest" && (
+        <div className="space-y-6">
+          <AlertDigestTab />
+          <AlertDigestLogTab />
+        </div>
+      )}
     </div>
   );
 }
