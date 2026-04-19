@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { useListDoctors, useListDepartments } from "@workspace/api-client-react";
 import { format } from "date-fns";
-import { Search, Plus, Phone, Mail, Award, Building2 } from "lucide-react";
+import { Search, Plus, Phone, Mail, Award, Building2, BadgeCheck, CalendarDays } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,9 +10,15 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from "@/components/ui/dialog";
+
+type DoctorRow = NonNullable<ReturnType<typeof useListDoctors>["data"]>[number];
 
 export default function Doctors() {
   const [searchTerm, setSearchTerm] = useState("");
+  const [profileDoctor, setProfileDoctor] = useState<DoctorRow | null>(null);
   const { data: doctors, isLoading } = useListDoctors();
   const { data: departments } = useListDepartments();
 
@@ -107,7 +113,12 @@ export default function Doctors() {
                   <Badge variant={doctor.isAvailable ? "default" : "secondary"} className={doctor.isAvailable ? "bg-success hover:bg-success/90" : ""}>
                     {doctor.isAvailable ? "Available" : "Unavailable"}
                   </Badge>
-                  <Button variant="outline" size="sm">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setProfileDoctor(doctor)}
+                    data-testid={`button-view-profile-${doctor.id}`}
+                  >
                     View Profile
                   </Button>
                 </div>
@@ -116,6 +127,79 @@ export default function Doctors() {
           ))
         )}
       </div>
+
+      <Dialog open={!!profileDoctor} onOpenChange={(open) => !open && setProfileDoctor(null)}>
+        <DialogContent className="max-w-lg">
+          {profileDoctor && (
+            <>
+              <DialogHeader>
+                <div className="flex items-center gap-4">
+                  <Avatar className="h-16 w-16 border-2 border-background">
+                    <AvatarImage src={`https://api.dicebear.com/7.x/initials/svg?seed=${profileDoctor.firstName} ${profileDoctor.lastName}`} />
+                    <AvatarFallback>{profileDoctor.firstName[0]}{profileDoctor.lastName[0]}</AvatarFallback>
+                  </Avatar>
+                  <div className="text-left">
+                    <DialogTitle className="text-xl">
+                      Dr. {profileDoctor.firstName} {profileDoctor.lastName}
+                    </DialogTitle>
+                    <DialogDescription className="font-medium text-primary">
+                      {profileDoctor.specialization}
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              <div className="space-y-3 py-2">
+                <div className="flex items-center gap-3 text-sm">
+                  <Building2 className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-muted-foreground w-32">Department</span>
+                  <span className="font-medium">{profileDoctor.departmentName || "Unassigned"}</span>
+                </div>
+                <div className="flex items-center gap-3 text-sm">
+                  <Phone className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-muted-foreground w-32">Phone</span>
+                  <span className="font-medium">{profileDoctor.phone || "—"}</span>
+                </div>
+                <div className="flex items-center gap-3 text-sm">
+                  <Mail className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-muted-foreground w-32">Email</span>
+                  <span className="font-medium">{profileDoctor.email || "—"}</span>
+                </div>
+                <div className="flex items-center gap-3 text-sm">
+                  <BadgeCheck className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-muted-foreground w-32">License No.</span>
+                  <span className="font-medium">{profileDoctor.licenseNumber || "—"}</span>
+                </div>
+                {profileDoctor.createdAt && (
+                  <div className="flex items-center gap-3 text-sm">
+                    <CalendarDays className="h-4 w-4 text-muted-foreground" />
+                    <span className="text-muted-foreground w-32">Joined</span>
+                    <span className="font-medium">
+                      {format(new Date(profileDoctor.createdAt), "PP")}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center gap-3 text-sm">
+                  <Award className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-muted-foreground w-32">Status</span>
+                  <Badge
+                    variant={profileDoctor.isAvailable ? "default" : "secondary"}
+                    className={profileDoctor.isAvailable ? "bg-success hover:bg-success/90" : ""}
+                  >
+                    {profileDoctor.isAvailable ? "Available" : "Unavailable"}
+                  </Badge>
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setProfileDoctor(null)} data-testid="button-close-profile">
+                  Close
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
