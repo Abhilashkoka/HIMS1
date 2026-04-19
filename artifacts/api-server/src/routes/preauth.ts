@@ -189,6 +189,9 @@ router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view")
 
 router.get("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    if (req.user?.role !== "doctor") {
+      if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.id))) return;
+    }
     const result = await db.execute(sql`
       SELECT pr.*, p.first_name || ' ' || p.last_name as patient_name,
         p.phone as patient_phone, p.date_of_birth as patient_dob, p.gender as patient_gender,
@@ -353,6 +356,7 @@ router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",
 
 router.get("/preauth/approvals/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_approvals WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -402,6 +406,7 @@ router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null
 
 router.get("/preauth/queries/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_queries WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY query_date DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -574,6 +579,11 @@ router.get("/preauth/admissions-lookup", requireRbac("billing","billing_tpa",nul
       LEFT JOIN doctors d ON ia.doctor_id = d.id
       WHERE ia.status = 'admitted'
     `];
+    const scope = resolveRequestBranchScope(req);
+    if (scope !== null) {
+      if (scope.length === 0) return res.json([]);
+      parts.push(sql`AND ia.branch_id = ANY(ARRAY[${sql.join(scope.map(n => sql`${n}`), sql`, `)}]::int[])`);
+    }
     if (search) parts.push(sql`AND (p.first_name ILIKE ${'%' + search + '%'} OR p.last_name ILIKE ${'%' + search + '%'} OR CAST(ia.id AS TEXT) = ${search})`);
     parts.push(sql`ORDER BY ia.admission_date DESC LIMIT 20`);
     const result = await db.execute(sql.join(parts, sql` `));

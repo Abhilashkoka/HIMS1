@@ -94,7 +94,7 @@ import { assertBranchAllowed } from "../middleware/require-permission";
 export async function assertEntityBranchAllowed(
   req: Request,
   res: Response,
-  table: "preauth_requests" | "insurance_bills" | "bill_non_payables" | "preauth_queries" | "preauth_documents" | "bill_items",
+  table: "preauth_requests" | "insurance_bills" | "bill_non_payables" | "preauth_queries" | "preauth_documents" | "bill_items" | "claim_submissions" | "claim_queries" | "claim_disputes" | "claim_settlements" | "claim_document_checklist",
   id: number | string,
   opts: { allowNull?: boolean } = { allowNull: false },
 ): Promise<boolean> {
@@ -107,8 +107,33 @@ export async function assertEntityBranchAllowed(
   switch (table) {
     case "preauth_requests":
     case "insurance_bills":
-    case "bill_non_payables": {
+    case "bill_non_payables":
+    case "claim_submissions": {
       const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id = ${numId}`));
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "claim_queries": {
+      const r = await db.execute(sql`SELECT cs.branch_id FROM claim_queries cq JOIN claim_submissions cs ON cq.claim_id = cs.id WHERE cq.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "claim_disputes": {
+      const r = await db.execute(sql`SELECT cs.branch_id FROM claim_disputes cd JOIN claim_submissions cs ON cd.claim_id = cs.id WHERE cd.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "claim_settlements": {
+      const r = await db.execute(sql`SELECT cs.branch_id FROM claim_settlements cst JOIN claim_submissions cs ON cst.claim_id = cs.id WHERE cst.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "claim_document_checklist": {
+      const r = await db.execute(sql`SELECT cs.branch_id FROM claim_document_checklist cdc JOIN claim_submissions cs ON cdc.claim_id = cs.id WHERE cdc.id = ${numId}`);
       if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
       branchId = (r.rows[0] as any).branch_id ?? null;
       break;

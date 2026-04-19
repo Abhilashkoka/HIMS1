@@ -1835,6 +1835,90 @@ describe("branch isolation: claims queries-open (/claims/queries-open)", () => {
   });
 });
 
+// ─── Detail-by-id and lookup endpoints (Task #64) ────────────────────────
+// Task #63 covered the list endpoints. These tests cover the matching
+// detail/by-id and admission-picker (lookup) endpoints to make sure a
+// scoped branch user cannot fetch another branch's record by guessing or
+// copying its ID.
+
+describe("branch isolation: claim detail by id (/claims/:id)", () => {
+  it("branch A user cannot fetch a branch B claim by id (403); own succeeds", async () => {
+    const cross = await get(`/api/claims/${csB_settledId}`, aToken);
+    expect([403, 404]).toContain(cross.status);
+    const own = await get(`/api/claims/${csA_settledId}`, aToken).expect(200);
+    expect(Number(own.body?.id)).toBe(csA_settledId);
+  });
+
+  it("org_admin can fetch a claim in either branch", async () => {
+    await get(`/api/claims/${csA_settledId}`, orgToken).expect(200);
+    await get(`/api/claims/${csB_settledId}`, orgToken).expect(200);
+  });
+
+  it("branch A user cannot list a branch B claim's checklist/queries/settlements/disputes", async () => {
+    expect([403, 404]).toContain((await get(`/api/claims/${csB_settledId}/checklist`, aToken)).status);
+    expect([403, 404]).toContain((await get(`/api/claims/${csB_rejectedId}/queries`, aToken)).status);
+    expect([403, 404]).toContain((await get(`/api/claims/${csB_settledId}/settlements`, aToken)).status);
+    expect([403, 404]).toContain((await get(`/api/claims/${csB_settledId}/disputes`, aToken)).status);
+    expect((await get(`/api/claims/${csA_rejectedId}/queries`, aToken)).status).toBe(200);
+  });
+
+  it("branch A user cannot respond to a branch B claim query", async () => {
+    const r = await request().put(`/api/claims/queries/${cqBId}/respond`)
+      .set("Authorization", `Bearer ${aToken}`)
+      .send({ responseText: TAG + "-cross" });
+    expect([403, 404]).toContain(r.status);
+  });
+});
+
+describe("branch isolation: claims lookup-options (/claims/lookup-options)", () => {
+  it("branch A user only sees branch A admissions; org sees both", async () => {
+    const ra = await get(`/api/claims/lookup-options`, aToken).expect(200);
+    const rb = await get(`/api/claims/lookup-options`, bToken).expect(200);
+    const rorg = await get(`/api/claims/lookup-options`, orgToken).expect(200);
+    const ids = (b: any) => (b.admissions ?? []).map((a: any) => Number(a.id));
+    expect(ids(ra.body)).toContain(admA_admittedId);
+    expect(ids(ra.body)).not.toContain(admB_admittedId);
+    expect(ids(rb.body)).toContain(admB_admittedId);
+    expect(ids(rb.body)).not.toContain(admA_admittedId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([admA_admittedId, admB_admittedId]));
+  });
+});
+
+describe("branch isolation: preauth detail by id (/preauth/requests/:id)", () => {
+  it("branch A user cannot fetch a branch B preauth request by id (403); own succeeds", async () => {
+    const cross = await get(`/api/preauth/requests/${preauthBId}`, aToken);
+    expect([403, 404]).toContain(cross.status);
+    const own = await get(`/api/preauth/requests/${preauthAId}`, aToken).expect(200);
+    expect(Number(own.body?.id)).toBe(preauthAId);
+  });
+
+  it("org_admin can fetch a preauth request in either branch", async () => {
+    await get(`/api/preauth/requests/${preauthAId}`, orgToken).expect(200);
+    await get(`/api/preauth/requests/${preauthBId}`, orgToken).expect(200);
+  });
+
+  it("branch A user cannot list a branch B preauth's approvals/queries/documents", async () => {
+    expect([403, 404]).toContain((await get(`/api/preauth/approvals/${preauthBId}`, aToken)).status);
+    expect([403, 404]).toContain((await get(`/api/preauth/queries/${preauthBId}`, aToken)).status);
+    expect([403, 404]).toContain((await get(`/api/preauth/documents/${preauthBId}`, aToken)).status);
+    expect((await get(`/api/preauth/approvals/${preauthAId}`, aToken)).status).toBe(200);
+  });
+});
+
+describe("branch isolation: preauth admissions-lookup (/preauth/admissions-lookup)", () => {
+  it("branch A user only sees branch A admitted patients; org sees both", async () => {
+    const ra = await get(`/api/preauth/admissions-lookup`, aToken).expect(200);
+    const rb = await get(`/api/preauth/admissions-lookup`, bToken).expect(200);
+    const rorg = await get(`/api/preauth/admissions-lookup`, orgToken).expect(200);
+    const ids = (rows: any[]) => rows.map((r: any) => Number(r.id));
+    expect(ids(ra.body)).toContain(admA_admittedId);
+    expect(ids(ra.body)).not.toContain(admB_admittedId);
+    expect(ids(rb.body)).toContain(admB_admittedId);
+    expect(ids(rb.body)).not.toContain(admA_admittedId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([admA_admittedId, admB_admittedId]));
+  });
+});
+
 describe("branch isolation: preauth requests (/preauth/requests)", () => {
   it("scopes preauth_requests by branch; org sees both", async () => {
     const ra = await get(`/api/preauth/requests`, aToken).expect(200);
