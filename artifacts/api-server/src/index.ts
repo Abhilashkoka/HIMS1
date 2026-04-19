@@ -10,6 +10,7 @@ import { seedCanteenInventory } from "./seed/canteen-seed";
 import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
+import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -28,6 +29,7 @@ seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
 bootstrapTpaBranchColumns().catch(e => console.error("[TPA Branch Bootstrap] Failed:", e));
+bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 
 const rawPort = process.env["PORT"];
 

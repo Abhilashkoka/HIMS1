@@ -3,7 +3,7 @@ import { requireRbac, assertBranchAllowed } from "../middleware/require-permissi
 import { Router } from "express";
 import { eq, and, desc, sql, gte, lte, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { resolveRequestBranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeWhereNullable } from "../lib/branch-scope";
 import {
   otRoomsTable,
   otBookingsTable,
@@ -32,16 +32,21 @@ router.get("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"view"), async 
     return;
   }
 
-  const query = db
+  // Branch scope: rooms tagged with a branch_id are visible only to users in
+  // that branch (org_admin/super_admin see all). Legacy rooms with NULL
+  // branch_id are treated as org-wide and remain visible to everyone.
+  const branchScope = resolveRequestBranchScope(req);
+  const conditions: any[] = [];
+  if (params.data.status) conditions.push(eq(otRoomsTable.status, params.data.status));
+  const branchClause = branchScopeWhereNullable(otRoomsTable.branchId, branchScope);
+  if (branchClause) conditions.push(branchClause);
+
+  const rooms = await db
     .select()
     .from(otRoomsTable)
+    .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(otRoomsTable.roomNumber);
 
-  if (params.data.status) {
-    query.where(eq(otRoomsTable.status, params.data.status));
-  }
-
-  const rooms = await query;
   res.json(rooms.map((r) => ListOtRoomsResponseItem.parse(r)));
 });
 
@@ -62,6 +67,10 @@ router.get("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"view"), as
     return;
   }
 
+  // Branch scope: room with a branch_id is restricted to that branch.
+  // Legacy rooms (NULL branch_id) remain accessible to everyone.
+  if (room.branchId != null && !assertBranchAllowed(req, res, room.branchId)) return;
+
   res.json(ListOtRoomsResponseItem.parse(room));
 });
 
@@ -72,9 +81,29 @@ router.post("/ot/rooms", requireAuth, requireRbac("ipd",null,null,"create"), asy
     return;
   }
 
+  // Branch enforcement on create. Branch-scoped users (anyone other than
+  // org_admin / super_admin) MUST tag the room with their own branch — null
+  // or foreign branch IDs are rejected so this endpoint cannot be used to
+  // re-introduce org-wide rooms after the schema has gained branch_id.
+  // org_admin / super_admin may explicitly leave branch_id null (legacy
+  // org-wide rooms) or set any branch.
+  const scope = resolveRequestBranchScope(req);
+  let branchId = body.data.branchId ?? null;
+  if (scope !== null) {
+    if (branchId == null) {
+      if (scope.length === 1) {
+        branchId = scope[0]!;
+      } else {
+        res.status(400).json({ error: "branchId is required" });
+        return;
+      }
+    }
+    if (!assertBranchAllowed(req, res, branchId)) return;
+  }
+
   const [room] = await db
     .insert(otRoomsTable)
-    .values(body.data)
+    .values({ ...body.data, branchId })
     .returning();
 
   await db.insert(activityLogTable).values({
@@ -96,6 +125,33 @@ router.patch("/ot/rooms/:id", requireAuth, requireRbac("ipd",null,null,"edit"), 
   if (!body.success) {
     res.status(400).json({ error: body.error.message });
     return;
+  }
+
+  // Load current room first so we can branch-check before mutating.
+  const [existing] = await db
+    .select()
+    .from(otRoomsTable)
+    .where(eq(otRoomsTable.id, id));
+  if (!existing) {
+    res.status(404).json({ error: "OT room not found" });
+    return;
+  }
+
+  // Branch authorization: branch-scoped users may only mutate rooms in
+  // their own branch. Legacy NULL-branch rooms are NOT mutable by scoped
+  // users (would otherwise let them re-tag a shared room into their branch
+  // or claim it). They also cannot reassign the room to a different branch.
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null) {
+    if (existing.branchId == null || !assertBranchAllowed(req, res, existing.branchId)) {
+      if (existing.branchId == null) {
+        res.status(403).json({ error: "Cannot mutate a non-branch-scoped OT room" });
+      }
+      return;
+    }
+    if (body.data.branchId !== undefined && !assertBranchAllowed(req, res, body.data.branchId ?? null)) {
+      return;
+    }
   }
 
   const [room] = await db
@@ -301,6 +357,18 @@ router.post("/ot/bookings", requireAuth, requireRbac("ipd",null,null,"create"), 
 
   if (!room) {
     res.status(404).json({ error: "OT room not found" });
+    return;
+  }
+
+  // Cross-branch booking guard: a room tagged with a branch can only be
+  // booked for patients registered to the same branch. Legacy rooms with
+  // NULL branch_id remain org-wide and skip this check.
+  if (
+    room.branchId != null &&
+    targetPatient.branchId != null &&
+    Number(room.branchId) !== Number(targetPatient.branchId)
+  ) {
+    res.status(403).json({ error: "OT room belongs to a different branch than the patient" });
     return;
   }
 

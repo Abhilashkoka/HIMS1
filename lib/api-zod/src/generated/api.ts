@@ -2402,6 +2402,7 @@ export const ListOtRoomsResponseItem = zod.object({
   status: zod.enum(["available", "blocked", "maintenance"]),
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
+  branchId: zod.number().nullish(),
   createdAt: zod.coerce.date(),
 });
 export const ListOtRoomsResponse = zod.array(ListOtRoomsResponseItem);
@@ -2415,6 +2416,7 @@ export const CreateOtRoomBody = zod.object({
   status: zod.enum(["available", "blocked", "maintenance"]).optional(),
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
+  branchId: zod.number().nullish(),
 });
 
 /**
@@ -2431,6 +2433,7 @@ export const GetOtRoomResponse = zod.object({
   status: zod.enum(["available", "blocked", "maintenance"]),
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
+  branchId: zod.number().nullish(),
   createdAt: zod.coerce.date(),
 });
 
@@ -2447,6 +2450,7 @@ export const UpdateOtRoomBody = zod.object({
   status: zod.enum(["available", "blocked", "maintenance"]).optional(),
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
+  branchId: zod.number().nullish(),
 });
 
 export const UpdateOtRoomResponse = zod.object({
@@ -2456,6 +2460,7 @@ export const UpdateOtRoomResponse = zod.object({
   status: zod.enum(["available", "blocked", "maintenance"]),
   equipment: zod.string().nullish(),
   notes: zod.string().nullish(),
+  branchId: zod.number().nullish(),
   createdAt: zod.coerce.date(),
 });
 

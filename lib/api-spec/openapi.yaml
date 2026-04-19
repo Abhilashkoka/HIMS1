@@ -6506,6 +6506,10 @@ components:
           type:
           - string
           - 'null'
+        branchId:
+          type:
+          - integer
+          - 'null'
         createdAt:
           type: string
           format: date-time
@@ -6536,6 +6540,10 @@ components:
           type:
           - string
           - 'null'
+        branchId:
+          type:
+          - integer
+          - 'null'
       required:
       - name
       - roomNumber
@@ -6559,6 +6567,10 @@ components:
         notes:
           type:
           - string
+          - 'null'
+        branchId:
+          type:
+          - integer
           - 'null'
     OtBooking:
       type: object

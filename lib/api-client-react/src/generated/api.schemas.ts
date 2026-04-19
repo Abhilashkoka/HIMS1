@@ -1572,6 +1572,8 @@ export interface OtRoom {
   equipment?: string | null;
   /** @nullable */
   notes?: string | null;
+  /** @nullable */
+  branchId?: number | null;
   createdAt: string;
 }
 
@@ -1592,6 +1594,8 @@ export interface CreateOtRoomBody {
   equipment?: string | null;
   /** @nullable */
   notes?: string | null;
+  /** @nullable */
+  branchId?: number | null;
 }
 
 export type UpdateOtRoomBodyStatus =
@@ -1611,6 +1615,8 @@ export interface UpdateOtRoomBody {
   equipment?: string | null;
   /** @nullable */
   notes?: string | null;
+  /** @nullable */
+  branchId?: number | null;
 }
 
 export type OtBookingStatus =

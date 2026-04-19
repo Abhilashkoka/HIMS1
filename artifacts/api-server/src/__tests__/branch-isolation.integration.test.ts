@@ -114,6 +114,8 @@ let isoBedBId = 0;
 let isoAdmAId = 0;
 let isoAdmBId = 0;
 let otRoomId = 0;
+let otRoomAId = 0;
+let otRoomBId = 0;
 let otBookingAId = 0;
 let otBookingBId = 0;
 
@@ -346,9 +348,11 @@ beforeAll(async () => {
   // Make sure the column exists; the bootstrap is idempotent and may not have
   // run in this test environment.
   const { bootstrapTpaBranchColumns } = await import("../services/tpa-branch-bootstrap");
+  const { bootstrapOtRoomBranchColumn } = await import("../services/ot-branch-bootstrap");
   const { ensurePreauthTables } = await import("../seed/tpa-seed");
   await ensurePreauthTables();
   await bootstrapTpaBranchColumns();
+  await bootstrapOtRoomBranchColumn();
 
   const preA = await exec(sql`
     INSERT INTO preauth_requests (preauth_number, patient_id, branch_id, status, admission_type)
@@ -456,13 +460,23 @@ beforeAll(async () => {
   `);
   isoAdmBId = Number((isoAdB.rows[0] as any).id);
 
-  // OT room is org-level (no branch column). Bookings are scoped via the
-  // booked patient's registration branch.
+  // OT rooms: legacy org-wide (no branch_id) plus per-branch tagged rooms
+  // for the cross-branch booking guard tests.
   const otR = await exec(sql`
     INSERT INTO ot_rooms (name, room_number, status)
     VALUES (${TAG + "-otRoom"}, ${TAG + "-r1"}, 'available') RETURNING id
   `);
   otRoomId = Number((otR.rows[0] as any).id);
+  const otRA = await exec(sql`
+    INSERT INTO ot_rooms (name, room_number, status, branch_id)
+    VALUES (${TAG + "-otRoomA"}, ${TAG + "-rA"}, 'available', ${branchAId}) RETURNING id
+  `);
+  otRoomAId = Number((otRA.rows[0] as any).id);
+  const otRB = await exec(sql`
+    INSERT INTO ot_rooms (name, room_number, status, branch_id)
+    VALUES (${TAG + "-otRoomB"}, ${TAG + "-rB"}, 'available', ${branchBId}) RETURNING id
+  `);
+  otRoomBId = Number((otRB.rows[0] as any).id);
   const otBA = await exec(sql`
     INSERT INTO ot_bookings (ot_room_id, patient_id, doctor_id, operation_category, description, operation_date, status)
     VALUES (${otRoomId}, ${patientAId}, ${doctorId}, ${TAG + "-catA"}, ${TAG + "-otBookA"}, NOW(), 'scheduled') RETURNING id
@@ -739,7 +753,8 @@ afterAll(async () => {
       ${preauthA_approvedId}, ${preauthB_approvedId},
       ${preauthA_deniedId}, ${preauthB_deniedId})`,
     sql`DELETE FROM ot_bookings WHERE id IN (${otBookingAId}, ${otBookingBId})`,
-    sql`DELETE FROM ot_rooms WHERE id = ${otRoomId}`,
+    sql`DELETE FROM ot_bookings WHERE ot_room_id IN (${otRoomAId}, ${otRoomBId})`,
+    sql`DELETE FROM ot_rooms WHERE id IN (${otRoomId}, ${otRoomAId}, ${otRoomBId})`,
     sql`DELETE FROM ipd_admissions WHERE id IN (${isoAdmAId}, ${isoAdmBId})`,
     sql`UPDATE beds SET patient_id = NULL WHERE id IN (${isoBedAId}, ${isoBedBId})`,
     sql`DELETE FROM beds WHERE id IN (${isoBedAId}, ${isoBedBId})`,
@@ -1947,6 +1962,97 @@ describe("branch isolation: IPD admissions (/api/ipd/admissions)", () => {
     expect(own.status).toBe(200);
     const cross = await patch(`/api/ipd/admissions/${admB_admittedId}`, aToken, { notes: TAG + "-bedless-cross" });
     expect(cross.status).toBe(403);
+  });
+});
+
+describe("branch isolation: operation theater rooms (/api/ot/rooms)", () => {
+  it("list shows only own-branch + legacy NULL-branch rooms; org/super see all", async () => {
+    const ra = await get(`/api/ot/rooms`, aToken).expect(200);
+    const rb = await get(`/api/ot/rooms`, bToken).expect(200);
+    const rorg = await get(`/api/ot/rooms`, orgToken).expect(200);
+    const rsup = await get(`/api/ot/rooms`, superToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId]));
+    expect(ids(ra.body)).not.toContain(otRoomBId);
+    expect(ids(rb.body)).toEqual(expect.arrayContaining([otRoomId, otRoomBId]));
+    expect(ids(rb.body)).not.toContain(otRoomAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId, otRoomBId]));
+    expect(ids(rsup.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId, otRoomBId]));
+  });
+
+  it("branch A user cannot fetch a branch B room by id (403); own + legacy succeed", async () => {
+    const cross = await get(`/api/ot/rooms/${otRoomBId}`, aToken);
+    expect(cross.status).toBe(403);
+    const own = await get(`/api/ot/rooms/${otRoomAId}`, aToken);
+    expect(own.status).toBe(200);
+    const legacy = await get(`/api/ot/rooms/${otRoomId}`, aToken);
+    expect(legacy.status).toBe(200);
+  });
+
+  it("branch A user POSTing a booking with a branch B room is rejected (403)", async () => {
+    const r = await post(`/api/ot/bookings`, aToken, {
+      otRoomId: otRoomBId,
+      patientId: patientAId,
+      doctorId,
+      operationCategory: TAG + "-room-cross-cat",
+      description: TAG + "-room-cross-book",
+      operationDate: new Date().toISOString(),
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user POSTing a booking with own-branch room + own patient succeeds", async () => {
+    const r = await post(`/api/ot/bookings`, aToken, {
+      otRoomId: otRoomAId,
+      patientId: patientAId,
+      doctorId,
+      operationCategory: TAG + "-room-own-cat",
+      description: TAG + "-room-own-book",
+      operationDate: new Date().toISOString(),
+    });
+    expect(r.status).toBe(201);
+    // Reset room status so downstream tests aren't affected.
+    await exec(sql`UPDATE ot_rooms SET status = 'available' WHERE id = ${otRoomAId}`);
+  });
+
+  it("branch A user POSTing a new room is forced into branch A", async () => {
+    // No branchId provided → server fills it from caller scope.
+    const r = await post(`/api/ot/rooms`, aToken, {
+      name: TAG + "-newRoomA",
+      roomNumber: TAG + "-nra",
+    });
+    expect(r.status).toBe(201);
+    expect(Number(r.body?.branchId)).toBe(branchAId);
+    await exec(sql`DELETE FROM ot_rooms WHERE id = ${Number(r.body.id)}`);
+  });
+
+  it("branch A user POSTing a new room with branch B id is rejected (403)", async () => {
+    const r = await post(`/api/ot/rooms`, aToken, {
+      name: TAG + "-spoofRoom",
+      roomNumber: TAG + "-spoof",
+      branchId: branchBId,
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCHing a branch B room is rejected (403)", async () => {
+    const r = await patch(`/api/ot/rooms/${otRoomBId}`, aToken, { notes: TAG + "-spoof" });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCHing a legacy NULL-branch room is rejected (403)", async () => {
+    const r = await patch(`/api/ot/rooms/${otRoomId}`, aToken, { notes: TAG + "-claim" });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCHing own room cannot reassign it to branch B (403)", async () => {
+    const r = await patch(`/api/ot/rooms/${otRoomAId}`, aToken, { branchId: branchBId });
+    expect(r.status).toBe(403);
+  });
+
+  it("branch A user PATCHing own room with allowed fields succeeds", async () => {
+    const r = await patch(`/api/ot/rooms/${otRoomAId}`, aToken, { notes: TAG + "-own-edit" });
+    expect(r.status).toBe(200);
   });
 });
 

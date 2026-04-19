@@ -15,4 +15,6 @@ export interface CreateOtRoomBody {
   equipment?: string | null;
   /** @nullable */
   notes?: string | null;
+  /** @nullable */
+  branchId?: number | null;
 }

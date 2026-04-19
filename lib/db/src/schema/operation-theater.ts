@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
 import { casesTable } from "./cases";
+import { authBranchesTable } from "./auth";
 
 export const otRoomsTable = pgTable("ot_rooms", {
   id: serial("id").primaryKey(),
@@ -12,6 +13,7 @@ export const otRoomsTable = pgTable("ot_rooms", {
   status: varchar("status", { length: 20 }).notNull().default("available"),
   equipment: text("equipment"),
   notes: text("notes"),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
