@@ -1,10 +1,21 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
+import { branchFilterRaw as branchFilter, resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+
+async function ensureVisitAllowed(req: Request, res: Response, visitId: any): Promise<boolean> {
+  if (visitId == null) {
+    res.status(400).json({ error: "visit_id is required" });
+    return false;
+  }
+  const r = await pool.query("SELECT branch_id FROM opd_visits WHERE id = $1", [visitId]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Visit not found" }); return false; }
+  return assertBranchAllowed(req, res, r.rows[0].branch_id);
+}
 
 function calculateNEWS(vitals: any) {
   let total = 0;
@@ -64,6 +75,7 @@ function calculateQSOFA(vitals: any) {
 router.post("/opd/cdss/analyse-vitals", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, vitals } = req.body;
+    if (!(await ensureVisitAllowed(req, res, visit_id))) return;
     const newsScore = calculateNEWS(vitals);
     const qSofaScore = calculateQSOFA(vitals);
 
@@ -97,6 +109,7 @@ router.post("/opd/cdss/analyse-vitals", requireAuth, requireRbac("opd",null,null
 router.post("/opd/cdss/analyse-diagnosis", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { visit_id, patient_id, diagnosis, patient_context, clinical_context } = req.body;
+    if (!(await ensureVisitAllowed(req, res, visit_id))) return;
     const userId = (req as any).user?.id;
 
     let aiDiagnosis: any = null;
@@ -176,8 +189,14 @@ router.post("/opd/cdss/analyse-diagnosis", requireAuth, requireRbac("opd",null,n
 
 router.get("/opd/cdss/risk-scores/:visitId", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await ensureVisitAllowed(req, res, req.params.visitId))) return;
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = branchScopeRawClause(scope, "v.branch_id");
     const { rows } = await pool.query(
-      "SELECT * FROM risk_scores WHERE visit_id = $1 ORDER BY calculated_at DESC",
+      `SELECT r.* FROM risk_scores r
+       JOIN opd_visits v ON r.visit_id = v.id
+       WHERE r.visit_id = $1 AND ${branchClause}
+       ORDER BY r.calculated_at DESC`,
       [req.params.visitId]
     );
     res.json(rows);
@@ -201,6 +220,7 @@ router.post("/opd/cdss/protocol-adherence", requireAuth, requireRbac("opd",null,
   try {
     const { visit_id, patient_id, protocol_id, steps_total, steps_completed, steps_missing,
             missing_step_ids, override_reasons, ai_diagnosis_suggestions, ai_suggestions_accepted } = req.body;
+    if (!(await ensureVisitAllowed(req, res, visit_id))) return;
     const adherence = steps_total > 0 ? Math.round((steps_completed / steps_total) * 100) : 0;
     const { rows } = await pool.query(`
       INSERT INTO protocol_adherence_log (visit_id, patient_id, protocol_id, steps_total, steps_completed, steps_missing,

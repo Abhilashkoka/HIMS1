@@ -7,6 +7,7 @@ import { casesTable } from "./cases";
 
 export const opdQueueTable = pgTable("opd_queue", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id"),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
   caseId: integer("case_id").references(() => casesTable.id),

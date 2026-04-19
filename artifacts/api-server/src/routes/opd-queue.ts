@@ -1,5 +1,5 @@
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { db, opdQueueTable, patientsTable, doctorsTable, activityLogTable, ipdAdmissionsTable, prescriptionsTable, labReportsTable, vitalsTable, casesTable } from "@workspace/db";
@@ -13,8 +13,18 @@ import {
   RemoveFromOpdQueueParams,
   GetQueueStatsResponse,
 } from "@workspace/api-zod";
+import { branchScopeWhere, resolveRequestBranchScope } from "../lib/branch-scope";
 
 const router: IRouter = Router();
+
+function getUserBranchId(req: any, fallback?: number | null): number | null {
+  const u = req.user;
+  if (!u) return null;
+  if (u.role === "org_admin" || u.role === "super_admin") {
+    return fallback ?? u.branchId ?? null;
+  }
+  return u.branchId ?? fallback ?? null;
+}
 
 router.get("/opd/queue", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListOpdQueueQueryParams.safeParse(req.query);
@@ -34,6 +44,10 @@ router.get("/opd/queue", requireAuth, requireRbac("opd",null,null,"view"), async
     conditions.push(sql`${opdQueueTable.checkInTime} >= ${dateStart}`);
     conditions.push(sql`${opdQueueTable.checkInTime} <= ${dateEnd}`);
   }
+
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhere(opdQueueTable.branchId, scope);
+  if (branchClause) conditions.push(branchClause);
 
   const query = db
     .select({
@@ -79,6 +93,10 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
     return;
   }
 
+  const bodyBranchId = (req.body && (req.body.branch_id ?? req.body.branchId)) ?? null;
+  const branchId = getUserBranchId(req, bodyBranchId);
+  if (!assertBranchAllowed(req, res, branchId)) return;
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayEnd = new Date();
@@ -89,7 +107,8 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
     .from(opdQueueTable)
     .where(and(
       sql`${opdQueueTable.checkInTime} >= ${today}`,
-      sql`${opdQueueTable.checkInTime} <= ${todayEnd}`
+      sql`${opdQueueTable.checkInTime} <= ${todayEnd}`,
+      ...(branchId != null ? [eq(opdQueueTable.branchId, branchId)] : []),
     ));
 
   const tokenNumber = (maxToken?.max ?? 0) + 1;
@@ -103,6 +122,7 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
   }).returning();
 
   const [entry] = await db.insert(opdQueueTable).values({
+    branchId: branchId ?? undefined,
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     caseId: newCase.id,
@@ -121,6 +141,14 @@ router.post("/opd/queue", requireAuth, requireRbac("opd",null,null,"create"), as
   res.status(201).json(entry);
 });
 
+async function loadQueueEntryForBranchCheck(id: number) {
+  const [row] = await db
+    .select({ id: opdQueueTable.id, branchId: opdQueueTable.branchId })
+    .from(opdQueueTable)
+    .where(eq(opdQueueTable.id, id));
+  return row;
+}
+
 router.patch("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdateQueueEntryParams.safeParse(req.params);
   if (!params.success) {
@@ -133,6 +161,10 @@ router.patch("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"edit"),
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  const existing = await loadQueueEntryForBranchCheck(params.data.id);
+  if (!existing) { res.status(404).json({ error: "Queue entry not found" }); return; }
+  if (!assertBranchAllowed(req, res, existing.branchId)) return;
 
   const updates: Record<string, unknown> = {};
   if (parsed.data.status) {
@@ -165,6 +197,10 @@ router.delete("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"void")
     return;
   }
 
+  const existing = await loadQueueEntryForBranchCheck(params.data.id);
+  if (!existing) { res.status(404).json({ error: "Queue entry not found" }); return; }
+  if (!assertBranchAllowed(req, res, existing.branchId)) return;
+
   const [entry] = await db.delete(opdQueueTable).where(eq(opdQueueTable.id, params.data.id)).returning();
   if (!entry) {
     res.status(404).json({ error: "Queue entry not found" });
@@ -174,15 +210,19 @@ router.delete("/opd/queue/:id", requireAuth, requireRbac("opd",null,null,"void")
   res.sendStatus(204);
 });
 
-router.get("/opd/queue/stats", requireAuth, requireRbac("opd",null,null,"view"), async (_req, res): Promise<void> => {
+router.get("/opd/queue/stats", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayEnd = new Date();
   todayEnd.setHours(23, 59, 59, 999);
 
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhere(opdQueueTable.branchId, scope);
+
   const todayCondition = and(
     sql`${opdQueueTable.checkInTime} >= ${today}`,
-    sql`${opdQueueTable.checkInTime} <= ${todayEnd}`
+    sql`${opdQueueTable.checkInTime} <= ${todayEnd}`,
+    ...(branchClause ? [branchClause] : []),
   );
 
   const [stats] = await db
@@ -215,6 +255,7 @@ router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",nul
   const [queueEntry] = await db
     .select({
       id: opdQueueTable.id,
+      branchId: opdQueueTable.branchId,
       patientId: opdQueueTable.patientId,
       doctorId: opdQueueTable.doctorId,
       chiefComplaint: opdQueueTable.chiefComplaint,
@@ -228,6 +269,8 @@ router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",nul
     res.status(404).json({ error: "Queue entry not found" });
     return;
   }
+
+  if (!assertBranchAllowed(req, res, queueEntry.branchId)) return;
 
   const { diagnosis, notes } = req.body || {};
 
