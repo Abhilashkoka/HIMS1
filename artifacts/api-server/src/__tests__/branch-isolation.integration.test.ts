@@ -338,17 +338,22 @@ function patch(path: string, token: string, body: any) {
   return request().patch(path).set("Authorization", `Bearer ${token}`).send(body);
 }
 
-describe("branch isolation: pharmacy inventory (pharmacy_stock via /pharmacy/inventory/stock)", () => {
+describe("branch isolation: inventory stock (inv_stock_balance via /inventory/stock)", () => {
   it("branch A user only sees branch A stock; branch B mirror; org_admin sees both", async () => {
-    const ra = await get(`/api/pharmacy/inventory/stock`, aToken).expect(200);
-    const rb = await get(`/api/pharmacy/inventory/stock`, bToken).expect(200);
-    const rorg = await get(`/api/pharmacy/inventory/stock`, orgToken).expect(200);
+    const ra = await get(`/api/inventory/stock`, aToken).expect(200);
+    const rb = await get(`/api/inventory/stock`, bToken).expect(200);
+    const rorg = await get(`/api/inventory/stock`, orgToken).expect(200);
     const ids = (rows: any[]) => rows.map(r => Number(r.id));
-    expect(ids(ra.body)).toContain(pharmStockAId);
-    expect(ids(ra.body)).not.toContain(pharmStockBId);
-    expect(ids(rb.body)).toContain(pharmStockBId);
-    expect(ids(rb.body)).not.toContain(pharmStockAId);
-    expect(ids(rorg.body)).toEqual(expect.arrayContaining([pharmStockAId, pharmStockBId]));
+    expect(ids(ra.body)).toContain(stockAId);
+    expect(ids(ra.body)).not.toContain(stockBId);
+    expect(ids(rb.body)).toContain(stockBId);
+    expect(ids(rb.body)).not.toContain(stockAId);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([stockAId, stockBId]));
+  });
+
+  it("unauthenticated requests are rejected", async () => {
+    const r = await request().get(`/api/inventory/stock`);
+    expect(r.status).toBe(401);
   });
 });
 

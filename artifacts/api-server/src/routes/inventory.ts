@@ -4,7 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed } from "../lib/branch-scope";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -1876,12 +1876,16 @@ router.get("/inventory/approved-pos-for-grn", async (_req, res) => {
 });
 
 // ─── Stock Balance ───
-router.get("/inventory/stock", async (req, res) => {
+router.get("/inventory/stock", requireAuth, attachBranchScope(), async (req, res) => {
   const search = req.query.search as string | undefined;
   const lowOnly = req.query.lowStock === "true";
   const expiringOnly = req.query.expiring === "true";
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
   const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
+  const scope = resolveRequestBranchScope(req);
+  if (branchId !== undefined && !isBranchAllowed(scope, branchId)) {
+    res.status(403).json({ error: "Branch not in your allowed scope" }); return;
+  }
   try {
     let q = db.select({
       balance: invStockBalanceTable,
@@ -1911,6 +1915,8 @@ router.get("/inventory/stock", async (req, res) => {
     ));
     if (branchId) conds.push(eq(invStockBalanceTable.branchId, branchId));
     if (itemId) conds.push(eq(invStockBalanceTable.itemId, itemId));
+    const scopeCond = branchScopeWhere(invStockBalanceTable.branchId, scope);
+    if (scopeCond) conds.push(scopeCond);
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map(r => ({
@@ -1922,10 +1928,16 @@ router.get("/inventory/stock", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/stock/summary", async (req, res) => {
+router.get("/inventory/stock/summary", requireAuth, attachBranchScope(), async (req, res) => {
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+  const scope = resolveRequestBranchScope(req);
+  if (branchId !== undefined && !isBranchAllowed(scope, branchId)) {
+    res.status(403).json({ error: "Branch not in your allowed scope" }); return;
+  }
   try {
-    const branchCond = branchId ? sql`AND sb.branch_id = ${branchId}` : sql``;
+    const branchCond = branchId
+      ? sql`AND sb.branch_id = ${branchId}`
+      : (scope === null ? sql`` : sql`AND ${sql.raw(branchScopeRawClause(scope, "sb.branch_id"))}`);
     const result = await db.execute(sql`
       SELECT 
         count(DISTINCT sb.item_id)::int as total_items,
@@ -1944,16 +1956,20 @@ router.get("/inventory/stock/summary", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/stock/item/:itemId", async (req, res) => {
+router.get("/inventory/stock/item/:itemId", requireAuth, attachBranchScope(), async (req, res) => {
   const itemId = validId(req.params.itemId);
   if (!itemId) { res.status(400).json({ error: "Invalid item ID" }); return; }
+  const scope = resolveRequestBranchScope(req);
   try {
+    const scopeCond = branchScopeWhere(invStockBalanceTable.branchId, scope);
+    const conds = [eq(invStockBalanceTable.itemId, itemId)];
+    if (scopeCond) conds.push(scopeCond);
     const balances = await db.select({
       balance: invStockBalanceTable,
       branchName: authBranchesTable.name,
     }).from(invStockBalanceTable)
       .leftJoin(authBranchesTable, eq(invStockBalanceTable.branchId, authBranchesTable.id))
-      .where(eq(invStockBalanceTable.itemId, itemId))
+      .where(and(...conds))
       .orderBy(invStockBalanceTable.expiryDate);
 
     const [item] = await db.select().from(invItemsTable).where(eq(invItemsTable.id, itemId));
@@ -1973,13 +1989,17 @@ router.get("/inventory/stock/item/:itemId", async (req, res) => {
 });
 
 // ─── Stock Ledger ───
-router.get("/inventory/stock-ledger", async (req, res) => {
+router.get("/inventory/stock-ledger", requireAuth, attachBranchScope(), async (req, res) => {
   const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
   const fromDate = req.query.from as string | undefined;
   const toDate = req.query.to as string | undefined;
   const txnType = req.query.type as string | undefined;
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
   const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
+  const scope = resolveRequestBranchScope(req);
+  if (branchId !== undefined && !isBranchAllowed(scope, branchId)) {
+    res.status(403).json({ error: "Branch not in your allowed scope" }); return;
+  }
   try {
     let q = db.select({
       ledger: invStockLedgerTable,
@@ -1998,6 +2018,8 @@ router.get("/inventory/stock-ledger", async (req, res) => {
     if (toDate) conds.push(lte(invStockLedgerTable.transactionDate, toDate));
     if (txnType && txnType !== "all") conds.push(eq(invStockLedgerTable.transactionType, txnType));
     if (branchId) conds.push(eq(invStockLedgerTable.branchId, branchId));
+    const ledgerScopeCond = branchScopeWhere(invStockLedgerTable.branchId, scope);
+    if (ledgerScopeCond) conds.push(ledgerScopeCond);
     if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map(r => ({ ...r.ledger, itemName: r.itemName, itemCode: r.itemCode, branchName: r.branchName })));
