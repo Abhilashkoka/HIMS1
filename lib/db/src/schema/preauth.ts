@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { patientsTable } from "./patients";
 import { doctorsTable } from "./doctors";
 import { ipdAdmissionsTable } from "./ipd";
+import { authBranchesTable } from "./auth";
 
 export const preauthRequestsTable = pgTable("preauth_requests", {
   id: serial("id").primaryKey(),
@@ -11,6 +12,7 @@ export const preauthRequestsTable = pgTable("preauth_requests", {
   admissionId: integer("admission_id").references(() => ipdAdmissionsTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").references(() => doctorsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   tpaId: integer("tpa_id"),
   policyNumber: varchar("policy_number", { length: 50 }),
   insuranceCardNumber: varchar("insurance_card_number", { length: 50 }),

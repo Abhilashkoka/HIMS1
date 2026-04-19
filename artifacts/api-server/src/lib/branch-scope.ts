@@ -78,3 +78,59 @@ export function isBranchAllowed(scope: BranchScope, branchId: number | null | un
   if (branchId == null) return false;
   return scope.includes(Number(branchId));
 }
+
+import { db } from "@workspace/db";
+import type { Response } from "express";
+import { assertBranchAllowed } from "../middleware/require-permission";
+
+/**
+ * Load `branch_id` for a record by primary key from `table` and apply
+ * `assertBranchAllowed`. Returns true if the caller may operate on it,
+ * otherwise sends a 403/404 response and returns false.
+ *
+ * Use immediately after entering a write handler that mutates a TPA-related
+ * row by ID, to prevent IDOR-style cross-branch writes.
+ */
+export async function assertEntityBranchAllowed(
+  req: Request,
+  res: Response,
+  table: "preauth_requests" | "insurance_bills" | "bill_non_payables" | "preauth_queries" | "preauth_documents" | "bill_items",
+  id: number | string,
+  opts: { allowNull?: boolean } = { allowNull: false },
+): Promise<boolean> {
+  const numId = Number(id);
+  if (!Number.isFinite(numId)) {
+    res.status(400).json({ error: "Invalid id" });
+    return false;
+  }
+  let branchId: number | null = null;
+  switch (table) {
+    case "preauth_requests":
+    case "insurance_bills":
+    case "bill_non_payables": {
+      const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id = ${numId}`));
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "preauth_queries": {
+      const r = await db.execute(sql`SELECT pr.branch_id FROM preauth_queries pq JOIN preauth_requests pr ON pq.preauth_id = pr.id WHERE pq.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "preauth_documents": {
+      const r = await db.execute(sql`SELECT pr.branch_id FROM preauth_documents pd JOIN preauth_requests pr ON pd.preauth_id = pr.id WHERE pd.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+    case "bill_items": {
+      const r = await db.execute(sql`SELECT ib.branch_id FROM insurance_bill_items bi JOIN insurance_bills ib ON bi.bill_id = ib.id WHERE bi.id = ${numId}`);
+      if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
+      branchId = (r.rows[0] as any).branch_id ?? null;
+      break;
+    }
+  }
+  return assertBranchAllowed(req, res, branchId, { allowNull: opts.allowNull ?? false });
+}

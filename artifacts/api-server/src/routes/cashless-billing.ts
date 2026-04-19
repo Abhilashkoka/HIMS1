@@ -2,7 +2,8 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { assertEntityBranchAllowed } from "../lib/branch-scope";
 import { logAuditTrail, runFraudDetectionEngine } from "../lib/audit-logger";
 
 const router = Router();
@@ -68,10 +69,19 @@ router.post("/cashless-billing/bills", requireRbac("billing","billing_tpa",null,
     if (!b.admission_id || !b.patient_id) return res.status(400).json({ error: "admission_id and patient_id required" });
     const seqResult = await db.execute(sql`SELECT nextval('insurance_bill_number_seq') as num`);
     const billNum = `INS-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
+
+    let billBranchId: number | null = b.branch_id ?? null;
+    if (billBranchId == null && b.admission_id) {
+      const ad = await db.execute(sql`SELECT branch_id FROM ipd_admissions WHERE id = ${b.admission_id}`);
+      billBranchId = (ad.rows[0] as any)?.branch_id ?? null;
+    }
+    if (billBranchId == null) billBranchId = (req as any).user?.branchId ?? null;
+    if (!assertBranchAllowed(req, res, billBranchId, { allowNull: false })) return;
+
     const result = await db.execute(sql`
-      INSERT INTO insurance_bills (admission_id, patient_id, bill_number, bill_type, billing_mode, status,
+      INSERT INTO insurance_bills (admission_id, patient_id, branch_id, bill_number, bill_type, billing_mode, status,
         preauth_id, insurance_profile_id, tpa_id, policy_number, approved_amount, created_by)
-      VALUES (${b.admission_id}, ${b.patient_id}, ${billNum}, ${b.bill_type || 'interim'},
+      VALUES (${b.admission_id}, ${b.patient_id}, ${billBranchId}, ${billNum}, ${b.bill_type || 'interim'},
         ${b.billing_mode || 'cashless'}, 'draft',
         ${b.preauth_id || null}, ${b.insurance_profile_id || null}, ${b.tpa_id || null},
         ${b.policy_number || null}, ${b.approved_amount || 0}, ${b.created_by || null})
@@ -95,8 +105,9 @@ router.patch("/cashless-billing/bills/:id/status", requireRbac("billing","billin
       queried: ["generated"],
       approved: ["settled"],
     };
-    const bill = await db.execute(sql`SELECT status FROM insurance_bills WHERE id = ${Number(id)}`);
+    const bill = await db.execute(sql`SELECT status, branch_id FROM insurance_bills WHERE id = ${Number(id)}`);
     if (!bill.rows[0]) return res.status(404).json({ error: "Bill not found" });
+    if (!assertBranchAllowed(req, res, (bill.rows[0] as any).branch_id ?? null, { allowNull: false })) return;
     const current = (bill.rows[0] as any).status;
     if (!validTransitions[current]?.includes(status)) {
       return res.status(400).json({ error: `Cannot transition from ${current} to ${status}` });
@@ -138,6 +149,7 @@ router.patch("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",
     const f = req.body;
     const oldBill = await db.execute(sql`SELECT * FROM insurance_bills WHERE id = ${Number(id)}`);
     if (!oldBill.rows[0]) return res.status(404).json({ error: "Bill not found" });
+    if (!assertBranchAllowed(req, res, (oldBill.rows[0] as any).branch_id ?? null, { allowNull: false })) return;
     const currentStatus = (oldBill.rows[0] as any).status;
     let amd: any = null;
     if (FINALIZED_STATUSES.includes(currentStatus)) {
@@ -214,6 +226,7 @@ router.post("/cashless-billing/items", requireRbac("billing","billing_tpa",null,
   try {
     const b = req.body;
     if (!b.bill_id || !b.item_name) return res.status(400).json({ error: "bill_id and item_name required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", b.bill_id))) return;
     await assertBillNotFinalized(Number(b.bill_id));
     const grossAmount = (b.quantity || 1) * (b.unit_rate || 0);
     const result = await db.execute(sql`
@@ -247,6 +260,7 @@ router.patch("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",
     const f = req.body;
     const oldItem = await db.execute(sql`SELECT * FROM insurance_bill_items WHERE id = ${Number(id)}`);
     const old = oldItem.rows[0] as any;
+    if (old && !(await assertEntityBranchAllowed(req, res, "insurance_bills", old.bill_id))) return;
     if (old) await assertBillNotFinalized(old.bill_id);
     const s: any[] = [];
     const fields = ['tpa_payable', 'patient_payable', 'copay_amount', 'is_excluded', 'exclusion_reason',
@@ -274,6 +288,7 @@ router.delete("/cashless-billing/items/:id", requireRbac("billing","billing_tpa"
   try {
     const item = await db.execute(sql`SELECT * FROM insurance_bill_items WHERE id = ${Number(req.params.id)}`);
     const deleted = item.rows[0] as any;
+    if (deleted && !(await assertEntityBranchAllowed(req, res, "insurance_bills", deleted.bill_id))) return;
     if (deleted) await assertBillNotFinalized(deleted.bill_id);
     await db.execute(sql`DELETE FROM insurance_bill_items WHERE id = ${Number(req.params.id)}`);
     if (deleted) {
@@ -288,6 +303,7 @@ router.post("/cashless-billing/auto-classify", requireRbac("billing","billing_tp
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
     await assertBillNotFinalized(Number(bill_id));
 
     const bill = await db.execute(sql`
@@ -403,9 +419,12 @@ router.post("/cashless-billing/auto-classify", requireRbac("billing","billing_tp
       `);
 
       if (isExcluded) {
+        const billBranch = await db.execute(sql`SELECT branch_id FROM insurance_bills WHERE id = ${bill_id}`);
+        const bnpBranchId = (billBranch.rows[0] as any)?.branch_id ?? null;
+        if (!assertBranchAllowed(req, res, bnpBranchId, { allowNull: false })) return;
         await db.execute(sql`
-          INSERT INTO bill_non_payables (bill_id, bill_item_id, admission_id, item_name, amount, reason, reason_category)
-          VALUES (${bill_id}, ${item.id}, ${admission_id}, ${item.item_name}, ${item.gross_amount},
+          INSERT INTO bill_non_payables (bill_id, bill_item_id, admission_id, branch_id, item_name, amount, reason, reason_category)
+          VALUES (${bill_id}, ${item.id}, ${admission_id}, ${bnpBranchId}, ${item.item_name}, ${item.gross_amount},
             ${exclusionReason || 'Excluded by TPA'}, 'exclusion')
           ON CONFLICT DO NOTHING
         `);
@@ -433,6 +452,7 @@ router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa"
 
     let billId: number;
     if (bill.rows[0]) {
+      if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", (bill.rows[0] as any).id))) return;
       await assertBillNotFinalized((bill.rows[0] as any).id);
     }
     if (!bill.rows[0]) {
@@ -445,10 +465,13 @@ router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa"
       const linkData: any = link.rows[0];
       const seqResult = await db.execute(sql`SELECT nextval('insurance_bill_number_seq') as num`);
       const billNum = `INS-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
+      const adRow = await db.execute(sql`SELECT branch_id FROM ipd_admissions WHERE id = ${admission_id}`);
+      const newBillBranchId = (adRow.rows[0] as any)?.branch_id ?? (req as any).user?.branchId ?? null;
+      if (!assertBranchAllowed(req, res, newBillBranchId, { allowNull: false })) return;
       const newBill = await db.execute(sql`
-        INSERT INTO insurance_bills (admission_id, patient_id, bill_number, bill_type, billing_mode, status,
+        INSERT INTO insurance_bills (admission_id, patient_id, branch_id, bill_number, bill_type, billing_mode, status,
           insurance_profile_id, tpa_id, policy_number)
-        VALUES (${admission_id}, ${patient_id}, ${billNum}, 'interim', 'cashless', 'draft',
+        VALUES (${admission_id}, ${patient_id}, ${newBillBranchId}, ${billNum}, 'interim', 'cashless', 'draft',
           ${linkData?.insurance_profile_id || null}, ${linkData?.tpa_id || null}, ${linkData?.policy_number || null})
         RETURNING *
       `);
@@ -486,6 +509,7 @@ router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa"
 
 router.get("/cashless-billing/packages/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", req.params.billId, { allowNull: false }))) return;
     const result = await db.execute(sql`
       SELECT pbg.*, 
         (SELECT json_agg(row_to_json(i)) FROM insurance_bill_items i WHERE i.package_group_id = pbg.id) as items
@@ -499,6 +523,7 @@ router.post("/cashless-billing/packages", requireRbac("billing","billing_tpa",nu
   try {
     const b = req.body;
     if (!b.bill_id || !b.package_name) return res.status(400).json({ error: "bill_id and package_name required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", b.bill_id, { allowNull: false }))) return;
     await assertBillNotFinalized(Number(b.bill_id));
     const result = await db.execute(sql`
       INSERT INTO package_billing_groups (bill_id, admission_id, package_code, package_name, procedure_rate_id,
@@ -521,6 +546,7 @@ router.post("/cashless-billing/packages/:id/assign-items", requireRbac("billing"
     const { item_ids } = req.body;
     if (!item_ids?.length) return res.status(400).json({ error: "item_ids required" });
     const pkg = await db.execute(sql`SELECT bill_id FROM package_billing_groups WHERE id = ${Number(id)}`);
+    if (pkg.rows[0] && !(await assertEntityBranchAllowed(req, res, "insurance_bills", (pkg.rows[0] as any).bill_id))) return;
     if (pkg.rows[0]) await assertBillNotFinalized((pkg.rows[0] as any).bill_id);
     for (const itemId of item_ids) {
       await db.execute(sql`
@@ -558,9 +584,12 @@ router.post("/cashless-billing/non-payables", requireRbac("billing","billing_tpa
     const b = req.body;
     if (!b.bill_id || !b.item_name || !b.reason) return res.status(400).json({ error: "bill_id, item_name, reason required" });
     await assertBillNotFinalized(Number(b.bill_id));
+    const billBranch = await db.execute(sql`SELECT branch_id FROM insurance_bills WHERE id = ${b.bill_id}`);
+    const bnpBranchId = (billBranch.rows[0] as any)?.branch_id ?? (req as any).user?.branchId ?? null;
+    if (!assertBranchAllowed(req, res, bnpBranchId, { allowNull: false })) return;
     const result = await db.execute(sql`
-      INSERT INTO bill_non_payables (bill_id, bill_item_id, admission_id, item_name, amount, reason, reason_category, tpa_rule_id)
-      VALUES (${b.bill_id}, ${b.bill_item_id || null}, ${b.admission_id}, ${b.item_name},
+      INSERT INTO bill_non_payables (bill_id, bill_item_id, admission_id, branch_id, item_name, amount, reason, reason_category, tpa_rule_id)
+      VALUES (${b.bill_id}, ${b.bill_item_id || null}, ${b.admission_id}, ${bnpBranchId}, ${b.item_name},
         ${b.amount || 0}, ${b.reason}, ${b.reason_category || 'exclusion'}, ${b.tpa_rule_id || null})
       RETURNING *
     `);
@@ -573,6 +602,7 @@ router.post("/cashless-billing/non-payables", requireRbac("billing","billing_tpa
 
 router.patch("/cashless-billing/non-payables/:id/dispute", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "bill_non_payables", req.params.id))) return;
     const { is_disputed, dispute_notes } = req.body;
     const npCheck = await db.execute(sql`SELECT bill_id FROM bill_non_payables WHERE id = ${Number(req.params.id)}`);
     if (npCheck.rows[0]) await assertBillNotFinalized((npCheck.rows[0] as any).bill_id);
@@ -592,6 +622,7 @@ router.post("/cashless-billing/room-rent-check", requireRbac("billing","billing_
   try {
     const { bill_id, admission_id } = req.body;
     if (!bill_id || !admission_id) return res.status(400).json({ error: "bill_id and admission_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
     await assertBillNotFinalized(Number(bill_id));
 
     const bill = await db.execute(sql`
@@ -656,6 +687,7 @@ router.post("/cashless-billing/cghs-check", requireRbac("billing","billing_tpa",
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
 
     const bill = await db.execute(sql`
       SELECT ib.*, pip.government_scheme_id, pip.room_entitlement
@@ -717,6 +749,7 @@ router.post("/cashless-billing/pmjay-check", requireRbac("billing","billing_tpa"
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
 
     const bill = await db.execute(sql`
       SELECT ib.*, pip.government_scheme_id
@@ -767,6 +800,7 @@ router.post("/cashless-billing/generate-interim", requireRbac("billing","billing
   try {
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
     await recalculateBillTotals(bill_id);
     const oldBill = await db.execute(sql`SELECT status, bill_type FROM insurance_bills WHERE id = ${bill_id}`);
     const oldStatus = (oldBill.rows[0] as any)?.status;
@@ -783,6 +817,7 @@ router.post("/cashless-billing/generate-interim", requireRbac("billing","billing
 
 router.post("/cashless-billing/generate-final", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
+    if (req.body?.bill_id && !(await assertEntityBranchAllowed(req, res, "insurance_bills", req.body.bill_id))) return;
     const { bill_id } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
     await recalculateBillTotals(bill_id);
@@ -809,6 +844,7 @@ router.post("/cashless-billing/revise", requireRbac("billing","billing_tpa",null
   try {
     const { bill_id, revision_notes } = req.body;
     if (!bill_id) return res.status(400).json({ error: "bill_id required" });
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", bill_id))) return;
 
     const original = await db.execute(sql`SELECT * FROM insurance_bills WHERE id = ${bill_id}`);
     if (!original.rows[0]) return res.status(404).json({ error: "Bill not found" });
@@ -817,12 +853,13 @@ router.post("/cashless-billing/revise", requireRbac("billing","billing_tpa",null
     const seqResult = await db.execute(sql`SELECT nextval('insurance_bill_number_seq') as num`);
     const billNum = `INS-${String((seqResult.rows[0] as any).num).padStart(6, '0')}`;
 
+    if (!assertBranchAllowed(req, res, orig.branch_id ?? null, { allowNull: false })) return;
     const newBill = await db.execute(sql`
-      INSERT INTO insurance_bills (admission_id, patient_id, bill_number, bill_type, billing_mode, status,
+      INSERT INTO insurance_bills (admission_id, patient_id, branch_id, bill_number, bill_type, billing_mode, status,
         version, parent_bill_id, preauth_id, insurance_profile_id, tpa_id, policy_number, approved_amount,
         total_billed_amount, tpa_payable_amount, patient_payable_amount, copay_amount, excluded_amount,
         room_upgrade_amount, package_savings_amount, notes, created_by)
-      VALUES (${orig.admission_id}, ${orig.patient_id}, ${billNum}, ${orig.bill_type}, ${orig.billing_mode}, 'draft',
+      VALUES (${orig.admission_id}, ${orig.patient_id}, ${orig.branch_id ?? null}, ${billNum}, ${orig.bill_type}, ${orig.billing_mode}, 'draft',
         ${(orig.version || 1) + 1}, ${bill_id}, ${orig.preauth_id}, ${orig.insurance_profile_id},
         ${orig.tpa_id}, ${orig.policy_number}, ${orig.approved_amount},
         ${orig.total_billed_amount}, ${orig.tpa_payable_amount}, ${orig.patient_payable_amount},

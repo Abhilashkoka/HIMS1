@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, type BranchScope } from "../lib/branch-scope";
 
 const router = Router();
 
@@ -14,23 +15,59 @@ interface ParsedFilters {
   tpaId?: number;
   scheme?: string;
   branch?: string;
+  branchScope: BranchScope;
   page: number;
   limit: number;
   offset: number;
 }
 
-function parseFilters(query: any): ParsedFilters {
+function parseFilters(req: Request): ParsedFilters {
+  const query = req.query;
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(500, Math.max(1, Number(query.limit) || 50));
   const offset = (page - 1) * limit;
+  const branchScope = resolveRequestBranchScope(req);
+  let branch = query.branch ? String(query.branch) : undefined;
   return {
     dateFrom: query.dateFrom ? String(query.dateFrom) : undefined,
     dateTo: query.dateTo ? String(query.dateTo) : undefined,
     tpaId: query.tpaId ? Number(query.tpaId) : undefined,
     scheme: query.scheme ? String(query.scheme) : undefined,
-    branch: query.branch ? String(query.branch) : undefined,
+    branch,
+    branchScope,
     page, limit, offset
   };
+}
+
+/**
+ * Build a branch-scope SQL clause for an aliased table whose own branch_id column
+ * should be checked. Honours the requester's allowed branches and an optional
+ * explicit ?branch=<id> filter (which must intersect the scope to take effect).
+ */
+function branchScopeCond(f: ParsedFilters, alias: string, opts: { allowNull?: boolean; column?: string } = {}) {
+  const col = sql`${sql.identifier(alias)}.${sql.identifier(opts.column || "branch_id")}`;
+  const scope = f.branchScope;
+  let allowed: number[] | null = null;
+  if (scope === null) {
+    allowed = null;
+  } else if (scope.length === 0) {
+    return sql`FALSE`;
+  } else {
+    allowed = scope;
+  }
+
+  if (f.branch) {
+    const explicit = Number(f.branch);
+    if (!Number.isFinite(explicit)) return sql`FALSE`;
+    if (allowed !== null && !allowed.includes(explicit)) return sql`FALSE`;
+    return sql`${col} = ${explicit}`;
+  }
+
+  if (allowed === null) return sql`TRUE`;
+  if (opts.allowNull) {
+    return sql`(${col} IS NULL OR ${col} = ANY(ARRAY[${sql.join(allowed.map(id => sql`${id}`), sql`, `)}]::int[]))`;
+  }
+  return sql`${col} = ANY(ARRAY[${sql.join(allowed.map(id => sql`${id}`), sql`, `)}]::int[])`;
 }
 
 function claimWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any) {
@@ -39,7 +76,7 @@ function claimWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere:
   if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
   if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
   if (f.scheme) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("submission_type")} = ${f.scheme}`;
-  if (f.branch) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("claim_number")} LIKE ${`%/${f.branch}/%`}`;
+  w = sql`${w} AND ${branchScopeCond(f, alias, { allowNull: false })}`;
   return w;
 }
 
@@ -48,7 +85,7 @@ function preauthWhere(f: ParsedFilters, alias: string, dateCol: string, baseWher
   if (f.dateFrom) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} >= ${f.dateFrom}::date`;
   if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
   if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
-  if (f.branch) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("preauth_number")} LIKE ${`%/${f.branch}/%`}`;
+  w = sql`${w} AND ${branchScopeCond(f, alias, { allowNull: false })}`;
   return w;
 }
 
@@ -57,9 +94,7 @@ function billWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: 
   if (f.dateFrom) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} >= ${f.dateFrom}::date`;
   if (f.dateTo) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier(dateCol)} <= ${f.dateTo}::date`;
   if (f.tpaId) w = sql`${w} AND ${sql.identifier(alias)}.${sql.identifier("tpa_id")} = ${f.tpaId}`;
-  if (f.branch && opts?.preauthAlias) {
-    w = sql`${w} AND EXISTS (SELECT 1 FROM preauth_requests _bpr WHERE _bpr.id = ${sql.identifier(alias)}.${sql.identifier("preauth_id")} AND _bpr.preauth_number LIKE ${`%/${f.branch}/%`})`;
-  }
+  w = sql`${w} AND ${branchScopeCond(f, alias, { allowNull: false })}`;
   if (f.scheme && opts?.claimAlias) {
     w = sql`${w} AND EXISTS (SELECT 1 FROM claim_submissions _bcs WHERE _bcs.admission_id = ${sql.identifier(alias)}.${sql.identifier("admission_id")} AND _bcs.submission_type = ${f.scheme})`;
   }
@@ -72,7 +107,7 @@ function paginatedResponse(data: any[], total: number, f: ParsedFilters) {
 
 router.get("/tpa-reports/operational/preauth-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = preauthWhere(f, "pr", "created_at", sql`WHERE pr.status IN ('submitted','acknowledged','query_raised')`);
 
     const [data, countResult] = await Promise.all([
@@ -99,7 +134,7 @@ router.get("/tpa-reports/operational/preauth-pending", requireRbac("billing","bi
 
 router.get("/tpa-reports/operational/preauth-tat", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = preauthWhere(f, "pr", "submitted_at", sql`WHERE pr.submitted_at IS NOT NULL AND pr.status IN ('approved','partially_approved','denied')`);
 
     const [summary, breachList] = await Promise.all([
@@ -144,27 +179,27 @@ router.get("/tpa-reports/operational/preauth-tat", requireRbac("billing","billin
 
 router.get("/tpa-reports/operational/query-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
     let claimQWhere = sql`WHERE cq.status IN ('open','overdue')`;
     if (f.tpaId) claimQWhere = sql`${claimQWhere} AND cs.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) claimQWhere = sql`${claimQWhere} AND cq.query_received_at >= ${f.dateFrom}::date`;
     if (f.dateTo) claimQWhere = sql`${claimQWhere} AND cq.query_received_at <= ${f.dateTo}::date`;
     if (f.scheme) claimQWhere = sql`${claimQWhere} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) claimQWhere = sql`${claimQWhere} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    claimQWhere = sql`${claimQWhere} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
 
     let preauthQWhere = sql`WHERE pq.status = 'pending'`;
     if (f.tpaId) preauthQWhere = sql`${preauthQWhere} AND pr.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) preauthQWhere = sql`${preauthQWhere} AND pq.query_date >= ${f.dateFrom}::date`;
     if (f.dateTo) preauthQWhere = sql`${preauthQWhere} AND pq.query_date <= ${f.dateTo}::date`;
-    if (f.branch) preauthQWhere = sql`${preauthQWhere} AND pr.preauth_number LIKE ${`%/${f.branch}/%`}`;
+    preauthQWhere = sql`${preauthQWhere} AND ${branchScopeCond(f, "pr", { allowNull: false })}`;
 
     let workloadWhere = sql`WHERE cq.status IN ('open','overdue')`;
     if (f.tpaId) workloadWhere = sql`${workloadWhere} AND cs.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) workloadWhere = sql`${workloadWhere} AND cq.query_received_at >= ${f.dateFrom}::date`;
     if (f.dateTo) workloadWhere = sql`${workloadWhere} AND cq.query_received_at <= ${f.dateTo}::date`;
     if (f.scheme) workloadWhere = sql`${workloadWhere} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) workloadWhere = sql`${workloadWhere} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    workloadWhere = sql`${workloadWhere} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
 
     const [claimQueries, preauthQueries, workloadByUser] = await Promise.all([
       db.execute(sql`
@@ -217,13 +252,13 @@ router.get("/tpa-reports/operational/query-pending", requireRbac("billing","bill
 
 router.get("/tpa-reports/operational/active-insurance-admissions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
     let where = sql`WHERE ia.status = 'admitted' AND ib.id IS NOT NULL`;
     if (f.tpaId) where = sql`${where} AND ib.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) where = sql`${where} AND ia.admission_date >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND ia.admission_date <= ${f.dateTo}::date`;
-    if (f.branch) where = sql`${where} AND pr.preauth_number LIKE ${`%/${f.branch}/%`}`;
+    where = sql`${where} AND ${branchScopeCond(f, "pr", { allowNull: false })}`;
     if (f.scheme) where = sql`${where} AND EXISTS (SELECT 1 FROM claim_submissions _cs WHERE _cs.admission_id = ia.id AND _cs.submission_type = ${f.scheme})`;
 
     const [data, countResult] = await Promise.all([
@@ -262,13 +297,15 @@ router.get("/tpa-reports/operational/active-insurance-admissions", requireRbac("
 
 router.get("/tpa-reports/operational/discharge-pending", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
     let where = sql`WHERE ia.status = 'discharged' AND (cs.id IS NULL OR cs.status IN ('draft','submitted','query_raised'))`;
     if (f.tpaId) where = sql`${where} AND ib.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) where = sql`${where} AND ia.discharge_date >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND ia.discharge_date <= ${f.dateTo}::date`;
-    if (f.branch) where = sql`${where} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    // Scope on the admission's branch (always present) so rows with no
+    // claim_submission yet (cs.id IS NULL) are still returned to scoped users.
+    where = sql`${where} AND ${branchScopeCond(f, "ia", { allowNull: false })}`;
     if (f.scheme) where = sql`${where} AND cs.submission_type = ${f.scheme}`;
 
     const [data, countResult] = await Promise.all([
@@ -303,7 +340,7 @@ router.get("/tpa-reports/operational/discharge-pending", requireRbac("billing","
 
 router.get("/tpa-reports/financial/outstanding-aging", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
     const result = await db.execute(sql`
       SELECT t.id as tpa_id, t.tpa_name,
@@ -325,7 +362,7 @@ router.get("/tpa-reports/financial/outstanding-aging", requireRbac("billing","bi
         ${f.dateFrom ? sql`AND cs.created_at >= ${f.dateFrom}::date` : sql``}
         ${f.dateTo ? sql`AND cs.created_at <= ${f.dateTo}::date` : sql``}
         ${f.scheme ? sql`AND cs.submission_type = ${f.scheme}` : sql``}
-        ${f.branch ? sql`AND cs.claim_number LIKE ${`%/${f.branch}/%`}` : sql``}
+        AND ${branchScopeCond(f, "cs", { allowNull: false })}
       WHERE t.status = 'active'
       ${f.tpaId ? sql`AND t.id = ${f.tpaId}` : sql``}
       GROUP BY t.id, t.tpa_name
@@ -339,7 +376,7 @@ router.get("/tpa-reports/financial/outstanding-aging", requireRbac("billing","bi
 router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { tpaId } = req.params;
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const bucket = req.query.bucket as string;
 
     let bucketCondition = sql`1=1`;
@@ -355,7 +392,7 @@ router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", requireRbac
     if (f.dateFrom) where = sql`${where} AND cs.created_at >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND cs.created_at <= ${f.dateTo}::date`;
     if (f.scheme) where = sql`${where} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) where = sql`${where} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    where = sql`${where} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
 
     const [data, countResult] = await Promise.all([
       db.execute(sql`
@@ -378,7 +415,7 @@ router.get("/tpa-reports/financial/outstanding-aging/:tpaId/claims", requireRbac
 
 router.get("/tpa-reports/financial/settlement-stats", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
 
     const [byTpa, monthlyTrend] = await Promise.all([
@@ -425,7 +462,7 @@ router.get("/tpa-reports/financial/settlement-stats", requireRbac("billing","bil
 
 router.get("/tpa-reports/financial/deduction-analysis", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = billWhere(f, "ib", "created_at", sql`WHERE 1=1`, { preauthAlias: "ib", claimAlias: "ib" });
 
     const [summary, byReason, byTpa] = await Promise.all([
@@ -477,7 +514,7 @@ router.get("/tpa-reports/financial/deduction-analysis", requireRbac("billing","b
 
 router.get("/tpa-reports/financial/copay-collection", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = billWhere(f, "ib", "created_at", sql`WHERE ib.copay_amount > 0`, { preauthAlias: "ib", claimAlias: "ib" });
 
     const [summary, byTpa] = await Promise.all([
@@ -514,7 +551,7 @@ router.get("/tpa-reports/financial/copay-collection", requireRbac("billing","bil
 
 router.get("/tpa-reports/financial/scheme-revenue", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
 
     const [byScheme, monthlyTrend] = await Promise.all([
@@ -548,15 +585,25 @@ router.get("/tpa-reports/financial/scheme-revenue", requireRbac("billing","billi
 
 router.get("/tpa-reports/financial/corporate-outstanding", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
-    let where = sql`WHERE ca.is_active = true`;
-    if (f.branch) where = sql`${where} AND ca.company_name ILIKE ${`%${f.branch}%`}`;
+    // Corporate accounts are org-level (no branch_id). Restrict the per-claim
+    // bucket sums to the caller's branch scope so multi-branch hospitals don't
+    // see receivables raised by sibling branches.
+    const claimBranch = branchScopeCond(f, "cs", { allowNull: false });
+
+    let where = sql`WHERE ca.is_active = true AND ${branchScopeCond(f, "ca", { allowNull: true })}`;
     if (f.tpaId) where = sql`${where} AND ca.tpa_id = ${f.tpaId}`;
+    // For branch-scoped users, the org-level outstanding balance fields can leak
+    // sibling-branch totals; substitute the bucket-sum (which IS branch-scoped)
+    // when the caller does not have visibility across all branches.
+    const useScopedOutstanding = f.branchScope !== null;
 
     const result = await db.execute(sql`
       SELECT ca.id, ca.company_name, ca.credit_limit,
-        COALESCE(ca.current_outstanding, 0) as outstanding_balance,
+        ${useScopedOutstanding
+          ? sql`COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type='corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND ${claimBranch}), 0)`
+          : sql`COALESCE(ca.current_outstanding, 0)`} as outstanding_balance,
         ca.payment_cycle_days,
         CASE WHEN COALESCE(ca.current_outstanding, 0) > COALESCE(ca.credit_limit, 0) AND ca.credit_limit > 0
           THEN true ELSE false END as credit_limit_breached,
@@ -566,11 +613,11 @@ router.get("/tpa-reports/financial/corporate-outstanding", requireRbac("billing"
           WHEN COALESCE(ca.current_outstanding, 0) <= COALESCE(ca.credit_limit, 0) * 0.8 THEN 'medium'
           ELSE 'high'
         END as risk_level,
-        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '30 days'), 0) as bucket_0_30,
-        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '60 days' AND cs.created_at < NOW() - INTERVAL '30 days'), 0) as bucket_31_60,
-        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '90 days' AND cs.created_at < NOW() - INTERVAL '60 days'), 0) as bucket_61_90,
-        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '180 days' AND cs.created_at < NOW() - INTERVAL '90 days'), 0) as bucket_91_180,
-        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at < NOW() - INTERVAL '180 days'), 0) as bucket_above_180
+        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '30 days' AND ${claimBranch}), 0) as bucket_0_30,
+        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '60 days' AND cs.created_at < NOW() - INTERVAL '30 days' AND ${claimBranch}), 0) as bucket_31_60,
+        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '90 days' AND cs.created_at < NOW() - INTERVAL '60 days' AND ${claimBranch}), 0) as bucket_61_90,
+        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at >= NOW() - INTERVAL '180 days' AND cs.created_at < NOW() - INTERVAL '90 days' AND ${claimBranch}), 0) as bucket_91_180,
+        COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type = 'corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND cs.created_at < NOW() - INTERVAL '180 days' AND ${claimBranch}), 0) as bucket_above_180
       FROM corporate_accounts ca
       ${where}
       ORDER BY outstanding_balance DESC
@@ -582,9 +629,22 @@ router.get("/tpa-reports/financial/corporate-outstanding", requireRbac("billing"
 
 router.get("/tpa-reports/financial/monthly-reconciliation", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
-    let where = sql`WHERE 1=1`;
+    // tpa_monthly_reconciliation is org-level. Branch users only see months where
+    // at least one of their branch's claims contributed to that TPA in that period.
+    const branchClause = f.branchScope === null
+      ? sql`TRUE`
+      : f.branchScope.length === 0
+        ? sql`FALSE`
+        : sql`EXISTS (
+            SELECT 1 FROM claim_submissions _cs
+            WHERE _cs.tpa_id = r.tpa_id
+              AND date_trunc('month', _cs.created_at) = make_date(r.reconciliation_year, r.reconciliation_month, 1)
+              AND (_cs.branch_id IS NULL OR _cs.branch_id = ANY(ARRAY[${sql.join(f.branchScope.map(id => sql`${id}`), sql`, `)}]::int[]))
+          )`;
+
+    let where = sql`WHERE ${branchClause}`;
     if (f.tpaId) where = sql`${where} AND r.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) {
       const fromDate = new Date(f.dateFrom);
@@ -610,7 +670,7 @@ router.get("/tpa-reports/financial/monthly-reconciliation", requireRbac("billing
 
 router.get("/tpa-reports/performance/denial-rate", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE cs.status IN ('settled','rejected')`);
 
     const [byTpa, topReasons, monthlyTrend] = await Promise.all([
@@ -635,7 +695,7 @@ router.get("/tpa-reports/performance/denial-rate", requireRbac("billing","billin
           COALESCE(sum(bnp.amount), 0) as total_amount
         FROM bill_non_payables bnp
         JOIN insurance_bills ib ON bnp.bill_id = ib.id
-        WHERE 1=1
+        WHERE ${branchScopeCond(f, "bnp", { allowNull: false })}
         ${f.tpaId ? sql`AND ib.tpa_id = ${f.tpaId}` : sql``}
         ${f.dateFrom ? sql`AND bnp.created_at >= ${f.dateFrom}::date` : sql``}
         ${f.dateTo ? sql`AND bnp.created_at <= ${f.dateTo}::date` : sql``}
@@ -667,7 +727,7 @@ router.get("/tpa-reports/performance/denial-rate", requireRbac("billing","billin
 
 router.get("/tpa-reports/performance/query-rate", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = claimWhere(f, "cs", "created_at", sql`WHERE 1=1`);
 
     const [byTpa, frequentReasons, monthlyTrend] = await Promise.all([
@@ -722,7 +782,7 @@ router.get("/tpa-reports/performance/query-rate", requireRbac("billing","billing
 
 router.get("/tpa-reports/performance/preauth-outcome", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = preauthWhere(f, "pr", "created_at", sql`WHERE pr.status IN ('approved','partially_approved','denied')`);
 
     const [byTpa, denialReasons, monthlyTrend] = await Promise.all([
@@ -770,7 +830,7 @@ router.get("/tpa-reports/performance/preauth-outcome", requireRbac("billing","bi
 
 router.get("/tpa-reports/performance/claim-tat", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const where = claimWhere(f, "cs", "submission_date", sql`WHERE cs.status = 'settled' AND cs.submission_date IS NOT NULL`);
 
     const [byTpa, monthlyTrend] = await Promise.all([
@@ -813,16 +873,16 @@ router.get("/tpa-reports/performance/claim-tat", requireRbac("billing","billing_
 
 router.get("/tpa-reports/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
 
     let csFilter = sql`1=1`;
     if (f.tpaId) csFilter = sql`${csFilter} AND cs.tpa_id = ${f.tpaId}`;
     if (f.scheme) csFilter = sql`${csFilter} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) csFilter = sql`${csFilter} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    csFilter = sql`${csFilter} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
 
     let prFilter = sql`1=1`;
     if (f.tpaId) prFilter = sql`${prFilter} AND pr.tpa_id = ${f.tpaId}`;
-    if (f.branch) prFilter = sql`${prFilter} AND pr.preauth_number LIKE ${`%/${f.branch}/%`}`;
+    prFilter = sql`${prFilter} AND ${branchScopeCond(f, "pr", { allowNull: false })}`;
 
     const hasDateRange = !!(f.dateFrom && f.dateTo);
     const monthStart = hasDateRange ? sql`${f.dateFrom}::date` : sql`date_trunc('month', CURRENT_DATE)`;
@@ -1026,7 +1086,7 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
     if (f.dateFrom) where = sql`${where} AND cq.query_received_at >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND cq.query_received_at <= ${f.dateTo}::date`;
     if (f.scheme) where = sql`${where} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) where = sql`${where} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    where = sql`${where} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
     return {
       query: sql`
         SELECT cq.id, cs.claim_number, cq.query_text, cq.query_type, cq.query_received_at,
@@ -1048,7 +1108,7 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
     if (f.tpaId) where = sql`${where} AND ib.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) where = sql`${where} AND ia.admission_date >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND ia.admission_date <= ${f.dateTo}::date`;
-    if (f.branch) where = sql`${where} AND pr.preauth_number LIKE ${`%/${f.branch}/%`}`;
+    where = sql`${where} AND ${branchScopeCond(f, "pr", { allowNull: false })}`;
     return {
       query: sql`
         SELECT DISTINCT ON (ia.id) ia.id as admission_id, ia.admission_date, ia.diagnosis,
@@ -1071,7 +1131,9 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
     if (f.tpaId) where = sql`${where} AND ib.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) where = sql`${where} AND ia.discharge_date >= ${f.dateFrom}::date`;
     if (f.dateTo) where = sql`${where} AND ia.discharge_date <= ${f.dateTo}::date`;
-    if (f.branch) where = sql`${where} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    // Scope on the admission's branch so no-claim rows (cs.id IS NULL) are
+    // still visible to scoped users.
+    where = sql`${where} AND ${branchScopeCond(f, "ia", { allowNull: false })}`;
     return {
       query: sql`
         SELECT DISTINCT ON (ia.id) ia.id as admission_id, ia.admission_date, ia.discharge_date, ia.diagnosis,
@@ -1093,7 +1155,7 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
     let where = sql`WHERE cs.status NOT IN ('settled','rejected','closed')`;
     if (f.tpaId) where = sql`${where} AND cs.tpa_id = ${f.tpaId}`;
     if (f.scheme) where = sql`${where} AND cs.submission_type = ${f.scheme}`;
-    if (f.branch) where = sql`${where} AND cs.claim_number LIKE ${`%/${f.branch}/%`}`;
+    where = sql`${where} AND ${branchScopeCond(f, "cs", { allowNull: false })}`;
     return {
       query: sql`
         SELECT cs.claim_number, cs.claim_amount, cs.status, cs.created_at, cs.submission_date,
@@ -1177,22 +1239,43 @@ const REPORT_QUERIES: Record<string, (f: ParsedFilters) => any> = {
       headers: ["Claim Number","Scheme","Claim Amount","Status","Patient Name","TPA Name","Created At"]
     };
   },
-  "corporate-outstanding": (_f) => {
+  "corporate-outstanding": (f) => {
+    const claimBranch = branchScopeCond(f, "cs", { allowNull: false });
+    const useScopedOutstanding = f.branchScope !== null;
     return {
       query: sql`
-        SELECT ca.company_name, ca.credit_limit, COALESCE(ca.current_outstanding, 0) as outstanding_balance,
+        SELECT ca.company_name, ca.credit_limit,
+          ${useScopedOutstanding
+            ? sql`COALESCE((SELECT sum(cs.claim_amount) FROM claim_submissions cs WHERE cs.submission_type='corporate' AND cs.tpa_claim_reference = ca.id::text AND cs.status NOT IN ('settled','rejected','closed') AND ${claimBranch}), 0)`
+            : sql`COALESCE(ca.current_outstanding, 0)`} as outstanding_balance,
           ca.payment_cycle_days,
           CASE WHEN COALESCE(ca.current_outstanding, 0) > COALESCE(ca.credit_limit, 0) AND ca.credit_limit > 0
             THEN 'YES' ELSE 'NO' END as credit_limit_breached
         FROM corporate_accounts ca
         WHERE ca.is_active = true
+          AND ${branchScopeCond(f, "ca", { allowNull: true })}
         ORDER BY outstanding_balance DESC
       `,
       headers: ["Company Name","Credit Limit","Outstanding Balance","Payment Cycle Days","Credit Limit Breached"]
     };
   },
   "monthly-reconciliation": (f) => {
+    // Reconciliation rows are org-level by TPA; restrict to rows that have at
+    // least one claim_submission visible to the caller's branch scope.
+    // Org/super admin (branchScope === null) sees the full reconciliation
+    // dataset; branch-scoped users only see (TPA, year, month) triples that
+    // have at least one claim_submission visible to their branch scope.
     let where = sql`WHERE 1=1`;
+    if (f.branchScope !== null) {
+      const cb = branchScopeCond(f, "cs2", { allowNull: false });
+      where = sql`WHERE EXISTS (
+        SELECT 1 FROM claim_submissions cs2
+        WHERE cs2.tpa_id = r.tpa_id
+          AND EXTRACT(YEAR FROM cs2.created_at) = r.reconciliation_year
+          AND EXTRACT(MONTH FROM cs2.created_at) = r.reconciliation_month
+          AND ${cb}
+      )`;
+    }
     if (f.tpaId) where = sql`${where} AND r.tpa_id = ${f.tpaId}`;
     if (f.dateFrom) {
       const fd = new Date(f.dateFrom);
@@ -1295,7 +1378,7 @@ router.get("/tpa-reports/export/csv", requireRbac("billing","billing_tpa",null,"
       return;
     }
 
-    const f = parseFilters(req.query);
+    const f = parseFilters(req);
     const { query, headers } = REPORT_QUERIES[reportName](f);
     const result = await db.execute(query);
 
@@ -1322,17 +1405,23 @@ router.get("/tpa-reports/export/csv", requireRbac("billing","billing_tpa",null,"
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-router.get("/tpa-reports/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
+router.get("/tpa-reports/lookup-options", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const branchClause =
+      scope === null
+        ? sql`TRUE`
+        : scope.length === 0
+        ? sql`FALSE`
+        : sql`id = ANY(ARRAY[${sql.join(scope.map(id => sql`${id}`), sql`, `)}]::int[])`;
     const [tpas, schemes, branches] = await Promise.all([
       db.execute(sql`SELECT id, tpa_name FROM tpa_master WHERE status = 'active' ORDER BY tpa_name`),
       db.execute(sql`SELECT DISTINCT submission_type as scheme FROM claim_submissions WHERE submission_type IS NOT NULL ORDER BY submission_type`),
       db.execute(sql`
-        SELECT DISTINCT
-          substring(preauth_number FROM '/[0-9]{4}/([^/]+)/') as branch_code
-        FROM preauth_requests
-        WHERE preauth_number IS NOT NULL
-        ORDER BY branch_code
+        SELECT id, code as branch_code, name as branch_name
+        FROM auth_branches
+        WHERE is_active = TRUE AND ${branchClause}
+        ORDER BY name
       `)
     ]);
     res.json({ tpas: tpas.rows, schemes: schemes.rows, branches: branches.rows });

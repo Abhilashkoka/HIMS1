@@ -2,7 +2,8 @@ import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { assertEntityBranchAllowed } from "../lib/branch-scope";
 import { logAuditTrail } from "../lib/audit-logger";
 
 const router = Router();
@@ -23,6 +24,7 @@ router.post("/preauth/ensure-tables", requireRbac("billing","billing_tpa",null,"
         admission_id INTEGER REFERENCES ipd_admissions(id),
         patient_id INTEGER NOT NULL REFERENCES patients(id),
         doctor_id INTEGER REFERENCES doctors(id),
+        branch_id INTEGER REFERENCES auth_branches(id),
         tpa_id INTEGER,
         policy_number VARCHAR(50),
         insurance_card_number VARCHAR(50),
@@ -218,14 +220,22 @@ router.post("/preauth/requests", requireRbac("billing","billing_tpa",null,"creat
       notes: "Pre-auth request created"
     }];
 
+    let branchId: number | null = b.branch_id ?? null;
+    if (branchId == null && b.admission_id) {
+      const ad = await db.execute(sql`SELECT branch_id FROM ipd_admissions WHERE id = ${b.admission_id}`);
+      branchId = (ad.rows[0] as any)?.branch_id ?? null;
+    }
+    if (branchId == null) branchId = (req as any).user?.branchId ?? null;
+    if (!assertBranchAllowed(req, res, branchId, { allowNull: false })) return;
+
     const result = await db.execute(sql`
-      INSERT INTO preauth_requests (preauth_number, admission_id, patient_id, doctor_id, tpa_id,
+      INSERT INTO preauth_requests (preauth_number, admission_id, patient_id, doctor_id, branch_id, tpa_id,
         policy_number, insurance_card_number, request_type, admission_type, status,
         diagnosis_codes, procedures, estimated_cost, room_type, room_charges_per_day, expected_los,
         documents_checklist, submission_mode, notes, status_log, parent_preauth_id,
         tat_deadline)
       VALUES (${preauthNumber}, ${b.admission_id || null}, ${b.patient_id}, ${b.doctor_id || null},
-        ${b.tpa_id || null}, ${b.policy_number || null}, ${b.insurance_card_number || null},
+        ${branchId}, ${b.tpa_id || null}, ${b.policy_number || null}, ${b.insurance_card_number || null},
         ${b.request_type || 'initial'}, ${b.admission_type || 'planned'}, ${b.status || 'draft'},
         ${JSON.stringify(b.diagnosis_codes || [])}, ${JSON.stringify(b.procedures || [])},
         ${b.estimated_cost || 0}, ${b.room_type || null}, ${b.room_charges_per_day || 0},
@@ -248,6 +258,7 @@ router.patch("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"
     const oldPreauth = await db.execute(sql`SELECT * FROM preauth_requests WHERE id = ${Number(id)}`);
     if (!oldPreauth.rows[0]) return res.status(404).json({ error: "Pre-auth not found" });
     const oldData: any = oldPreauth.rows[0];
+    if (!assertBranchAllowed(req, res, oldData.branch_id ?? null, { allowNull: false })) return;
     const s: any[] = [];
 
     const fields = ['admission_id', 'patient_id', 'doctor_id', 'tpa_id', 'policy_number',
@@ -290,6 +301,7 @@ router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",
 
     const existing = await db.execute(sql`SELECT * FROM preauth_requests WHERE id = ${Number(id)}`);
     if (!existing.rows[0]) return res.status(404).json({ error: "Not found" });
+    if (!assertBranchAllowed(req, res, (existing.rows[0] as any).branch_id ?? null, { allowNull: false })) return;
 
     const currentStatus = (existing.rows[0] as any).status;
     const allowed = VALID_TRANSITIONS[currentStatus] || [];
@@ -336,6 +348,7 @@ router.post("/preauth/approvals", requireRbac("billing","billing_tpa",null,"crea
   try {
     const b = req.body;
     if (!b.preauth_id || !b.approved_amount) return res.status(400).json({ error: "preauth_id and approved_amount required" });
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", b.preauth_id))) return;
     const result = await db.execute(sql`
       INSERT INTO preauth_approvals (preauth_id, approval_type, approved_amount, approved_items,
         approval_number, approval_letter_url, valid_from, valid_to, remarks, recorded_by)
@@ -384,6 +397,7 @@ router.post("/preauth/queries", requireRbac("billing","billing_tpa",null,"create
   try {
     const b = req.body;
     if (!b.preauth_id || !b.query_text) return res.status(400).json({ error: "preauth_id and query_text required" });
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", b.preauth_id))) return;
     const result = await db.execute(sql`
       INSERT INTO preauth_queries (preauth_id, query_text, query_from, response_deadline, status)
       VALUES (${b.preauth_id}, ${b.query_text}, ${b.query_from || 'tpa'},
@@ -403,6 +417,7 @@ router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa"
     const { id } = req.params;
     const { response_text, responded_by, attachments } = req.body;
     if (!response_text) return res.status(400).json({ error: "response_text required" });
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_queries", id))) return;
     const result = await db.execute(sql`
       UPDATE preauth_queries SET
         response_text = ${response_text},
@@ -429,6 +444,7 @@ router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa"
 
 router.get("/preauth/documents/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_documents WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -438,6 +454,7 @@ router.post("/preauth/documents", requireRbac("billing","billing_tpa",null,"crea
   try {
     const b = req.body;
     if (!b.preauth_id || !b.document_name) return res.status(400).json({ error: "preauth_id and document_name required" });
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", b.preauth_id))) return;
 
     let version = 1;
     if (b.replace_doc_id) {
@@ -463,6 +480,7 @@ router.post("/preauth/documents", requireRbac("billing","billing_tpa",null,"crea
 
 router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_documents", req.params.id))) return;
     const result = await db.execute(sql`
       UPDATE preauth_documents SET is_submitted_to_tpa = true, submitted_at = NOW()
       WHERE id = ${Number(req.params.id)} RETURNING *
@@ -478,6 +496,7 @@ router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","bil
 router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", id))) return;
     const preauth = await db.execute(sql`
       SELECT pr.*, t.preauth_email, t.tpa_name
       FROM preauth_requests pr
@@ -509,6 +528,7 @@ router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing
 router.post("/preauth/requests/:id/submit-portal", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", id))) return;
     const preauth = await db.execute(sql`
       SELECT pr.*, t.preauth_portal_url, t.tpa_name
       FROM preauth_requests pr
