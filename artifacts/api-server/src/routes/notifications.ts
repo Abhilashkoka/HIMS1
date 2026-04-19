@@ -1,7 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requireRole } from "../middleware/auth";
+import {
+  listActiveAdminAlerts,
+  resolveAdminAlert,
+} from "../services/admin-alerts";
+import { publishUnassignedOtRoomsAlert } from "../services/ot-branch-bootstrap";
 
 const router = Router();
 
@@ -48,6 +53,46 @@ router.post("/notifications/push-subscription", async (req: Request, res: Respon
     res.status(500).json({ error: err.message });
   }
 });
+
+// Admin alert center: lists active in-app alerts surfaced by background
+// services (e.g., OT rooms left without a branch after bootstrap). Restricted
+// to org/super admins so branch-scoped users don't see infra warnings.
+router.get(
+  "/notifications/admin-alerts",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const refresh = req.query.refresh === "1" || req.query.refresh === "true";
+      if (refresh) {
+        await publishUnassignedOtRoomsAlert().catch(() => undefined);
+      }
+      const alerts = await listActiveAdminAlerts();
+      res.json({ alerts });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+router.post(
+  "/notifications/admin-alerts/:code/dismiss",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.code ?? "");
+      if (!code) {
+        res.status(400).json({ error: "Alert code is required" });
+        return;
+      }
+      await resolveAdminAlert(code);
+      res.json({ message: "Alert dismissed" });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
 
 router.delete("/notifications/push-subscription", async (req: Request, res: Response) => {
   try {

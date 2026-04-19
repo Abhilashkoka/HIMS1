@@ -1,7 +1,74 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { upsertAdminAlert, resolveAdminAlert } from "./admin-alerts";
 
 type ExecResult = { rowCount?: number | null };
+
+export const UNASSIGNED_OT_ROOMS_ALERT_CODE = "ot_rooms_unassigned_branch";
+
+/**
+ * Inspect ot_rooms for any rows with NULL branch_id and either raise (or
+ * refresh) an admin alert listing them, or resolve a previously-raised
+ * alert when none remain. Safe to call repeatedly.
+ */
+export async function publishUnassignedOtRoomsAlert(): Promise<number> {
+  const otTbl = await db.execute(sql`
+    SELECT 1 FROM information_schema.tables WHERE table_name='ot_rooms'
+  `);
+  if (otTbl.rows.length === 0) return 0;
+  const branchCol = await db.execute(sql`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name='ot_rooms' AND column_name='branch_id'
+  `);
+  if (branchCol.rows.length === 0) {
+    await resolveAdminAlert(UNASSIGNED_OT_ROOMS_ALERT_CODE);
+    return 0;
+  }
+
+  const r = await db.execute(sql`
+    SELECT id, name FROM ot_rooms WHERE branch_id IS NULL ORDER BY id ASC
+  `);
+  const rooms = r.rows.map(row => {
+    const x = row as { id: number; name: string };
+    return { id: Number(x.id), name: String(x.name) };
+  });
+
+  if (rooms.length === 0) {
+    await resolveAdminAlert(UNASSIGNED_OT_ROOMS_ALERT_CODE);
+    return 0;
+  }
+
+  await upsertAdminAlert({
+    code: UNASSIGNED_OT_ROOMS_ALERT_CODE,
+    title: `${rooms.length} operating theater room(s) are not assigned to a branch`,
+    severity: "warning",
+    payload: {
+      count: rooms.length,
+      rooms,
+      remediationUrl: "/operation-theater/rooms",
+    },
+  });
+  return rooms.length;
+}
+
+let recurringStarted = false;
+const RECHECK_INTERVAL_MS = 30 * 60 * 1000;
+
+/**
+ * Re-check unassigned OT rooms every 30 minutes so the admin alert stays
+ * fresh (and gets cleared) without requiring a restart. Idempotent — only
+ * the first call schedules the interval.
+ */
+export function startUnassignedOtRoomsAlertScheduler(): void {
+  if (recurringStarted) return;
+  recurringStarted = true;
+  const tick = () =>
+    publishUnassignedOtRoomsAlert().catch(e =>
+      console.error("[OT Branch Bootstrap] Recurring alert check failed:", e),
+    );
+  const t = setInterval(tick, RECHECK_INTERVAL_MS);
+  if (typeof t.unref === "function") t.unref();
+}
 
 /**
  * Idempotent migration: ensure ot_rooms carries a branch_id column so
@@ -63,6 +130,13 @@ export async function bootstrapOtRoomBranchColumn(): Promise<void> {
   }
 
   console.log(`[OT Branch Bootstrap] Column ensured; backfilled ${updated} ot_rooms row(s).`);
+
+  // Surface remaining NULLs (or clear a stale alert) for admins, then keep
+  // checking on a recurring cadence so the alert stays accurate.
+  await publishUnassignedOtRoomsAlert().catch(e =>
+    console.error("[OT Branch Bootstrap] Initial alert publish failed:", e),
+  );
+  startUnassignedOtRoomsAlertScheduler();
 
   // Step 3: promote to NOT NULL once every row carries a branch. Skip on
   // multi-branch deployments that still have ambiguous rows so startup
