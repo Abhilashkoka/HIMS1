@@ -175,10 +175,23 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     }
 
     // Determine the branch this bill belongs to and verify the caller may write to it.
-    const billBranchId: number | null = req.body.branchId != null
+    // For branch-scoped users we MUST tag the bill with a concrete branch — null/legacy
+    // branch_id rows are visible to everyone, which would leak data across branches.
+    let billBranchId: number | null = req.body.branchId != null
       ? Number(req.body.branchId)
       : (req.user?.branchId ?? null);
-    if (!assertBranchAllowed(req, res, billBranchId, { allowNull: true })) return;
+    const scopeForWrite = req.allowedBranchIds;
+    const isOrgAdminWrite = req.user?.role === "super_admin" || req.user?.role === "org_admin";
+    if (!isOrgAdminWrite && billBranchId == null) {
+      // Default to the user's single allowed branch if they have exactly one.
+      if (Array.isArray(scopeForWrite) && scopeForWrite.length === 1) {
+        billBranchId = scopeForWrite[0];
+      } else {
+        res.status(403).json({ error: "branchId is required for branch-scoped users" });
+        return;
+      }
+    }
+    if (!assertBranchAllowed(req, res, billBranchId)) return;
 
     let subtotal = 0;
     let totalDiscount = 0;

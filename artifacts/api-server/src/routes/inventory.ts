@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, attachBranchScope } from "../middleware/require-permission";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -142,7 +142,7 @@ router.get("/inventory/dashboard", async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/dashboard/role", async (req, res) => {
+router.get("/inventory/dashboard/role", requireAuth, attachBranchScope(), async (req, res) => {
   const validRoles = ["org_admin", "branch_admin", "branch_manager", "store_keeper", "auditor"];
   const roleParam = (req.query.role as string) || "store_keeper";
   const role = validRoles.includes(roleParam) ? roleParam : "store_keeper";

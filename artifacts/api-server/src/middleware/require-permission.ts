@@ -4,6 +4,25 @@ import { isBranchAllowed, type BranchScope } from "../lib/branch-scope";
 
 const ORG_ID_DEFAULT = 1;
 
+/**
+ * Standalone middleware that ONLY populates req.allowedBranchIds without performing
+ * a permission check. Use on routes that need branch scope but don't map cleanly to
+ * a single rbac module/action.
+ */
+export function attachBranchScope() {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) { res.status(401).json({ error: "Authentication required" }); return; }
+    try {
+      const isOrgAdmin = req.user.role === "super_admin" || req.user.role === "org_admin";
+      req.allowedBranchIds = isOrgAdmin ? null : await getUserBranchScope(req.user.userId, ORG_ID_DEFAULT);
+      next();
+    } catch (e: any) {
+      console.error("[attachBranchScope] error:", e);
+      res.status(500).json({ error: "Branch scope load failed" });
+    }
+  };
+}
+
 declare global {
   namespace Express {
     interface Request {
@@ -88,14 +107,27 @@ export function assertBranchAllowed(
     ? (req.user.branchId ? [req.user.branchId] : null)
     : scope;
 
+  const writeAuditDeny = (reason: string) => {
+    logPermissionCheck({
+      userId: req.user!.userId, orgId: ORG_ID_DEFAULT, userName: req.user!.username, roleIds: [],
+      moduleKey: "branch_scope", screenKey: null, tabKey: null, actionKey: "write",
+      result: "denied", denyReason: reason,
+      ipAddress: req.ip, userAgent: req.headers["user-agent"] as string | undefined,
+      apiEndpoint: req.originalUrl, httpMethod: req.method,
+      branchId: typeof branchId === "number" ? branchId : null,
+    }).catch(() => {});
+  };
+
   if (branchId == null) {
     if (opts.allowNull) return true;
     if (effectiveScope === null) return true;
+    writeAuditDeny("missing_branch_for_scoped_user");
     res.status(403).json({ error: "branchId is required for users with branch-scoped roles" });
     return false;
   }
 
   if (isBranchAllowed(effectiveScope, branchId)) return true;
+  writeAuditDeny(`branch_${branchId}_not_in_scope`);
   res.status(403).json({
     error: "Access to this branch is not permitted",
     branchId,
