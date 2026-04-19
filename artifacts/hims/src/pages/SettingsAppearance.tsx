@@ -431,7 +431,8 @@ export default function SettingsAppearance() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                PNG / JPEG / SVG. Larger images are automatically resized to 256px.
+                PNG / JPEG / SVG · Recommended 256×256 px (square), under 400 KB.
+                Larger images are automatically resized to 256 px on the longest side.
                 {syncStatus === "saving" && <span className="ml-2 text-amber-600">Saving…</span>}
                 {syncStatus === "error" && <span className="ml-2 text-red-600">Save failed</span>}
                 {syncStatus === "idle" && <span className="ml-2 text-emerald-600">Saved</span>}
@@ -461,6 +462,10 @@ export default function SettingsAppearance() {
                   <Button variant="ghost" size="sm" onClick={() => guard(() => patch({ faviconDataUrl: null }))()}>Remove</Button>
                 )}
               </div>
+              <p className="text-xs text-muted-foreground">
+                PNG / ICO / SVG · Recommended 64×64 px (square), under 50 KB.
+                Larger images are automatically resized to 64 px.
+              </p>
             </div>
           </div>
         </CardContent>
