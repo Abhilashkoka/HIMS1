@@ -109,7 +109,7 @@ export async function assertEntityBranchAllowed(
     case "insurance_bills":
     case "bill_non_payables":
     case "claim_submissions": {
-      const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id = ${numId}`));
+      const r = await db.execute(sql`SELECT branch_id FROM ${sql.identifier(table)} WHERE id = ${numId}`);
       if (!r.rows[0]) { res.status(404).json({ error: "Not found" }); return false; }
       branchId = (r.rows[0] as any).branch_id ?? null;
       break;
