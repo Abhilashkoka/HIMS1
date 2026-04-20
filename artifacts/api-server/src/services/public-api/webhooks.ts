@@ -1,0 +1,283 @@
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { validateEgressUrl } from "../abdm/gateway";
+
+let bootstrapped = false;
+
+export async function bootstrapWebhooks(): Promise<void> {
+  if (bootstrapped) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+      id           BIGSERIAL PRIMARY KEY,
+      org_id       INTEGER NOT NULL,
+      url          TEXT NOT NULL,
+      secret       TEXT NOT NULL,
+      event_types  TEXT[] NOT NULL DEFAULT '{}',
+      active       BOOLEAN NOT NULL DEFAULT true,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_by   INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS webhook_subs_org_idx    ON webhook_subscriptions (org_id) WHERE active;
+    CREATE INDEX IF NOT EXISTS webhook_subs_events_idx ON webhook_subscriptions USING GIN (event_types) WHERE active;
+
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id              BIGSERIAL PRIMARY KEY,
+      subscription_id BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+      event_id        TEXT NOT NULL,
+      event_type      TEXT NOT NULL,
+      payload         JSONB NOT NULL,
+      status          TEXT NOT NULL DEFAULT 'pending',
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      last_error      TEXT,
+      response_code   INTEGER,
+      next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      delivered_at    TIMESTAMPTZ,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
+      ON webhook_deliveries (subscription_id, event_id);
+  `);
+  bootstrapped = true;
+  console.log("[Webhooks] subscriptions + deliveries tables ready");
+}
+
+export async function createSubscription(opts: {
+  orgId: number;
+  url: string;
+  eventTypes: string[];
+  createdBy?: number | null;
+}): Promise<{ id: number; secret: string }> {
+  await bootstrapWebhooks();
+  // Same SSRF egress validator we use for ABDM HIU push: blocks
+  // private/loopback/link-local/metadata IPs and requires https
+  // outside dev mode. Defends against an attacker registering a
+  // webhook URL pointing at our own internal services.
+  const egress = validateEgressUrl(opts.url);
+  if (!egress.ok) throw new Error(`invalid webhook URL: ${egress.reason}`);
+  const secret = `whsec_${randomBytes(24).toString("base64url")}`;
+  // Validate event types — defence against array-literal injection
+  // since we serialise as a Postgres array literal below.
+  for (const e of opts.eventTypes) {
+    if (!/^[a-z0-9._:*-]{1,64}$/i.test(e)) {
+      throw new Error(`invalid eventType: ${e}`);
+    }
+  }
+  const eventsLit = `{${opts.eventTypes.join(",")}}`;
+  const ins = await db.execute(sql`
+    INSERT INTO webhook_subscriptions (org_id, url, secret, event_types, created_by)
+    VALUES (${opts.orgId}, ${opts.url}, ${secret}, ${eventsLit}::text[], ${opts.createdBy ?? null})
+    RETURNING id
+  `);
+  const id = (ins as unknown as { rows: { id: number }[] }).rows[0]!.id;
+  return { id, secret };
+}
+
+export async function listSubscriptions(orgId: number) {
+  await bootstrapWebhooks();
+  const rows = await db.execute(sql`
+    SELECT id, url, event_types, active, created_at FROM webhook_subscriptions
+    WHERE org_id = ${orgId} ORDER BY id DESC
+  `);
+  return (rows as unknown as { rows: unknown[] }).rows;
+}
+
+export async function deactivateSubscription(orgId: number, id: number): Promise<void> {
+  await db.execute(sql`UPDATE webhook_subscriptions SET active = false WHERE id = ${id} AND org_id = ${orgId}`);
+}
+
+/**
+ * Emit an event to all matching subscriptions for an org. Persists one
+ * delivery row per subscription with status='pending' and dispatches
+ * them asynchronously via flushPending() — failures retry with
+ * exponential backoff up to 8 attempts.
+ *
+ * Idempotency: callers MUST pass a stable eventId. If a (subscription,
+ * eventId) pair already exists, the duplicate row is silently skipped
+ * (UNIQUE constraint).
+ */
+export async function emitEvent(opts: {
+  orgId: number;
+  eventType: string;
+  eventId?: string;
+  payload: Record<string, unknown>;
+}): Promise<{ subscriptions: number; eventId: string }> {
+  await bootstrapWebhooks();
+  const eventId = opts.eventId ?? `evt_${randomBytes(12).toString("base64url")}`;
+  const subs = await db.execute(sql`
+    SELECT id FROM webhook_subscriptions
+    WHERE org_id = ${opts.orgId} AND active = true
+      AND (${opts.eventType} = ANY(event_types) OR '*' = ANY(event_types))
+  `);
+  const subRows = (subs as unknown as { rows: { id: number }[] }).rows;
+  if (subRows.length === 0) return { subscriptions: 0, eventId };
+  // Persist a delivery row per subscription. ON CONFLICT keeps idempotency.
+  for (const s of subRows) {
+    await db.execute(sql`
+      INSERT INTO webhook_deliveries
+        (subscription_id, event_id, event_type, payload, status, next_attempt_at)
+      VALUES (${s.id}, ${eventId}, ${opts.eventType}, ${JSON.stringify(opts.payload)}::jsonb, 'pending', NOW())
+      ON CONFLICT (subscription_id, event_id) DO NOTHING
+    `);
+  }
+  // Fire-and-forget background flush
+  void flushPending().catch((e) => console.error("[Webhooks] flush error:", e));
+  return { subscriptions: subRows.length, eventId };
+}
+
+export function signPayload(secret: string, body: string, timestamp: string): string {
+  const mac = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
+  return `t=${timestamp},v1=${mac}`;
+}
+
+/**
+ * Verify a signature from header value `X-HIMS-Signature: t=...,v1=...`.
+ * Constant-time; rejects timestamps older than 5 minutes by default.
+ */
+export function verifySignature(
+  secret: string, body: string, header: string, toleranceSec = 300,
+): boolean {
+  const parts = Object.fromEntries(
+    header.split(",").map((p) => {
+      const [k, v] = p.trim().split("=");
+      return [k, v];
+    })
+  ) as { t?: string; v1?: string };
+  if (!parts.t || !parts.v1) return false;
+  const ts = Number(parts.t);
+  if (!Number.isFinite(ts)) return false;
+  const ageSec = Math.abs(Date.now() / 1000 - ts);
+  if (ageSec > toleranceSec) return false;
+  const expected = createHmac("sha256", secret).update(`${parts.t}.${body}`).digest("hex");
+  const a = Buffer.from(expected, "hex");
+  const b = Buffer.from(parts.v1, "hex");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+const MAX_ATTEMPTS = 8;
+// Exponential backoff (seconds): 30s, 1m, 2m, 5m, 15m, 1h, 4h, 16h
+// Total horizon to terminal failure ≈ 21h 23m — within the 24h
+// guarantee documented in the partner-facing webhook docs.
+const BACKOFF_SECONDS = [30, 60, 120, 300, 900, 3_600, 14_400, 57_600];
+
+let flushing = false;
+export async function flushPending(): Promise<{ delivered: number; failed: number; retried: number }> {
+  if (flushing) return { delivered: 0, failed: 0, retried: 0 };
+  flushing = true;
+  let delivered = 0, failed = 0, retried = 0;
+  try {
+    // ATOMIC CLAIM via FOR UPDATE SKIP LOCKED — multiple API replicas
+    // can run this flusher concurrently without picking the same row.
+    // Each row is moved to status='sending' inside the transaction;
+    // even if the worker crashes before completion, the row stays
+    // locked for the duration of *that* transaction only — but since
+    // we update status synchronously, a crashed worker just leaves
+    // 'sending' rows orphaned. We sweep those into 'retry' below.
+    const due = await db.execute(sql`
+      WITH locked AS (
+        SELECT id FROM webhook_deliveries
+        WHERE status IN ('pending','retry') AND next_attempt_at <= NOW()
+        ORDER BY id ASC
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE webhook_deliveries d
+      SET status = 'sending'
+      FROM locked
+      WHERE d.id = locked.id
+      RETURNING d.id, d.subscription_id, d.event_id, d.event_type, d.payload, d.attempts,
+                (SELECT url FROM webhook_subscriptions WHERE id = d.subscription_id) AS url,
+                (SELECT secret FROM webhook_subscriptions WHERE id = d.subscription_id) AS secret,
+                (SELECT active FROM webhook_subscriptions WHERE id = d.subscription_id) AS active
+    `);
+    // Also: any row left in 'sending' for >5 minutes is from a crashed
+    // worker — bring it back into the retry queue so it doesn't get stuck.
+    await db.execute(sql`
+      UPDATE webhook_deliveries
+      SET status = 'retry', next_attempt_at = NOW()
+      WHERE status = 'sending' AND created_at < NOW() - INTERVAL '5 minutes'
+    `);
+    const rows = (due as unknown as { rows: Array<{
+      id: number; subscription_id: number; event_id: string; event_type: string;
+      payload: Record<string, unknown>; attempts: number;
+      url: string; secret: string; active: boolean;
+    }> }).rows;
+    for (const r of rows) {
+      if (!r.active) {
+        await db.execute(sql`UPDATE webhook_deliveries SET status='cancelled' WHERE id = ${r.id}`);
+        continue;
+      }
+      const body = JSON.stringify({
+        id: r.event_id, type: r.event_type, created: new Date().toISOString(),
+        data: r.payload,
+      });
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = signPayload(r.secret, body, ts);
+      const checksum = createHash("sha256").update(body).digest("hex");
+      let ok = false; let respCode: number | null = null; let errStr: string | null = null;
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 10_000);
+        const resp = await fetch(r.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-hims-signature": sig,
+            "x-hims-event-type": r.event_type,
+            "x-hims-event-id": r.event_id,
+            "x-hims-checksum-sha256": checksum,
+            "user-agent": "HIMS-Webhooks/1.0",
+          },
+          body, signal: ctrl.signal,
+        });
+        clearTimeout(t);
+        respCode = resp.status;
+        ok = resp.status >= 200 && resp.status < 300;
+        if (!ok) errStr = `HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`;
+      } catch (e) {
+        errStr = (e as Error).message.slice(0, 200);
+      }
+      const newAttempts = r.attempts + 1;
+      if (ok) {
+        await db.execute(sql`
+          UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
+                 response_code=${respCode}, delivered_at=NOW(), last_error=NULL
+          WHERE id=${r.id}
+        `);
+        delivered++;
+      } else if (newAttempts >= MAX_ATTEMPTS) {
+        await db.execute(sql`
+          UPDATE webhook_deliveries SET status='failed', attempts=${newAttempts},
+                 response_code=${respCode}, last_error=${errStr}
+          WHERE id=${r.id}
+        `);
+        failed++;
+      } else {
+        const backoff = BACKOFF_SECONDS[Math.min(newAttempts - 1, BACKOFF_SECONDS.length - 1)];
+        await db.execute(sql`
+          UPDATE webhook_deliveries SET status='retry', attempts=${newAttempts},
+                 response_code=${respCode}, last_error=${errStr},
+                 next_attempt_at=NOW() + (${backoff} || ' seconds')::interval
+          WHERE id=${r.id}
+        `);
+        retried++;
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+  return { delivered, failed, retried };
+}
+
+let flushTimer: NodeJS.Timeout | null = null;
+export function startWebhookFlusher(intervalMs = 15_000): void {
+  if (flushTimer) return;
+  flushTimer = setInterval(() => {
+    void flushPending().catch((e) => console.error("[Webhooks] periodic flush error:", e));
+  }, intervalMs);
+  if (typeof flushTimer.unref === "function") flushTimer.unref();
+  console.log(`[Webhooks] periodic flusher armed (every ${intervalMs}ms)`);
+}

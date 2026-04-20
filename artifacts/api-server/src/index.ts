@@ -11,12 +11,14 @@ import { getCacheAdapter } from "./lib/cache";
 import { shutdownQueue } from "./lib/queue";
 import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
+import { startWebhookFlusher } from "./services/public-api/webhooks";
 
 assertSessionSecret();
 // Initialise the cache adapter early so the [Cache] line shows in boot logs.
 getCacheAdapter();
 initJobHandlers();
 startBackupScheduler();
+startWebhookFlusher();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";

@@ -1,0 +1,288 @@
+/**
+ * Public API + Webhooks (Phase 5)
+ *
+ * Two surfaces under one router:
+ *
+ * 1) Admin-facing management routes (require staff JWT):
+ *    /api/public-api/keys              POST/GET/DELETE — create/list/revoke
+ *    /api/public-api/webhooks          POST/GET/DELETE — subscriptions
+ *    /api/public-api/webhooks/deliveries GET           — recent delivery log
+ *    /api/public-api/webhooks/flush    POST            — force pending flush
+ *
+ * 2) Partner-facing v1 API (require X-Api-Key):
+ *    /api/v1/me                        introspection
+ *    /api/v1/patients                  list (paginated)
+ *    /api/v1/patients/:id              read
+ *    /api/v1/visits                    list by patientId or doctorId
+ *
+ * The partner API is intentionally read-only in this phase. Mutations
+ * stay on the staff surface where workflow + audit trail are richer.
+ */
+import { Router, type IRouter } from "express";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { requireAuth, requireRole } from "../middleware/auth";
+import { requireApiKey, requireScope } from "../middleware/api-key";
+import {
+  createApiKey, revokeApiKey, listApiKeys, bootstrapApiKeys,
+} from "../services/public-api/api-keys";
+import {
+  createSubscription, listSubscriptions, deactivateSubscription,
+  emitEvent, flushPending, bootstrapWebhooks,
+} from "../services/public-api/webhooks";
+
+const router: IRouter = Router();
+
+// Bootstrap tables at first import — best-effort; the per-call
+// helpers also bootstrap, so this just primes the boot path.
+void Promise.all([bootstrapApiKeys(), bootstrapWebhooks()]).catch((e) =>
+  console.error("[PublicAPI] bootstrap error:", e),
+);
+
+const orgIdOf = (req: Express.Request): number => {
+  const u = (req as { user?: { orgId?: number; org_id?: number } }).user;
+  return Number(u?.orgId ?? u?.org_id ?? 1);
+};
+const userIdOf = (req: Express.Request): number | null => {
+  const u = (req as { user?: { id?: number; userId?: number } }).user;
+  return Number(u?.id ?? u?.userId ?? null) || null;
+};
+
+// ── Admin: API key management ─────────────────────────────────────────────
+
+router.post(
+  "/public-api/keys",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const name = String(req.body?.name ?? "").slice(0, 100);
+    const scopesRaw = req.body?.scopes;
+    const scopes = Array.isArray(scopesRaw)
+      ? scopesRaw.map((s) => String(s)).filter((s) => /^[a-z0-9:_*-]+$/.test(s))
+      : [];
+    if (!name || scopes.length === 0) {
+      res.status(400).json({ error: "name and non-empty scopes[] required" });
+      return;
+    }
+    const created = await createApiKey({
+      orgId: orgIdOf(req), name, scopes, createdBy: userIdOf(req),
+    });
+    // fullKey is shown ONCE — caller must store it.
+    res.status(201).json(created);
+  }
+);
+
+router.get(
+  "/public-api/keys",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    res.json({ rows: await listApiKeys(orgIdOf(req)) });
+  }
+);
+
+router.delete(
+  "/public-api/keys/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const ok = await revokeApiKey(Number(req.params.id), orgIdOf(req));
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ ok: true });
+  }
+);
+
+// ── Admin: Webhook subscriptions ──────────────────────────────────────────
+
+router.post(
+  "/public-api/webhooks",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const url = String(req.body?.url ?? "");
+    const events = Array.isArray(req.body?.eventTypes) ? req.body.eventTypes.map(String) : [];
+    if (!url || events.length === 0) {
+      res.status(400).json({ error: "url and eventTypes[] required" });
+      return;
+    }
+    try {
+      const sub = await createSubscription({
+        orgId: orgIdOf(req), url, eventTypes: events, createdBy: userIdOf(req),
+      });
+      res.status(201).json(sub);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  }
+);
+
+router.get(
+  "/public-api/webhooks",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    res.json({ rows: await listSubscriptions(orgIdOf(req)) });
+  }
+);
+
+router.delete(
+  "/public-api/webhooks/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    await deactivateSubscription(orgIdOf(req), Number(req.params.id));
+    res.json({ ok: true });
+  }
+);
+
+router.get(
+  "/public-api/webhooks/deliveries",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 50, 500);
+    const orgId = orgIdOf(req);
+    const rows = await db.execute(sql`
+      SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
+             d.attempts, d.response_code, d.last_error,
+             d.next_attempt_at, d.delivered_at, d.created_at,
+             s.url
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+      WHERE s.org_id = ${orgId}
+      ORDER BY d.id DESC
+      LIMIT ${limit}
+    `);
+    res.json({ rows: (rows as unknown as { rows: unknown[] }).rows });
+  }
+);
+
+router.post(
+  "/public-api/webhooks/flush",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json(await flushPending());
+  }
+);
+
+// Operator helper: emit a synthetic test event (admin-only). Useful for
+// validating endpoint reachability + signature handling before going live.
+router.post(
+  "/public-api/webhooks/test",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const eventType = String(req.body?.eventType ?? "ping.test");
+    const payload = (req.body?.payload as Record<string, unknown>) ?? { hello: "world" };
+    const out = await emitEvent({ orgId: orgIdOf(req), eventType, payload });
+    res.json(out);
+  }
+);
+
+// ── Partner v1 (API key auth) ─────────────────────────────────────────────
+
+router.get("/v1/me", requireApiKey, (req, res) => {
+  res.json({
+    keyId: req.apiKey!.id,
+    orgId: req.apiKey!.orgId,
+    branchId: req.apiKey!.branchId,
+    scopes: req.apiKey!.scopes,
+  });
+});
+
+/**
+ * GET /api/v1/patients?limit=&cursor=
+ * Cursor is the last seen id (ascending). Returns up to `limit` rows
+ * + nextCursor when there's more. Aadhaar is NEVER returned.
+ *
+ * Tenant scoping: filtered by `patients.org_id = key.orgId`, and
+ * additionally by `registration_branch_id = key.branchId` when the
+ * key is branch-scoped. The org_id column is indexed (idx_patients_org_id).
+ */
+const orgScopeClause = (req: Express.Request) => {
+  const k = req.apiKey!;
+  return k.branchId != null
+    ? sql`AND p.org_id = ${k.orgId} AND p.registration_branch_id = ${k.branchId}`
+    : sql`AND p.org_id = ${k.orgId}`;
+};
+
+router.get(
+  "/v1/patients",
+  requireApiKey,
+  requireScope("patients:read"),
+  async (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const cursor = Number(req.query.cursor) || 0;
+    const scope = orgScopeClause(req);
+    const rows = await db.execute(sql`
+      SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
+             p.phone, p.email, p.blood_group, p.abha_id, p.status, p.created_at
+      FROM patients p
+      WHERE p.id > ${cursor} ${scope}
+      ORDER BY p.id ASC
+      LIMIT ${limit}
+    `);
+    const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;
+    const nextCursor = data.length === limit ? data[data.length - 1].id : null;
+    res.json({ data, nextCursor });
+  }
+);
+
+router.get(
+  "/v1/patients/:id",
+  requireApiKey,
+  requireScope("patients:read"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid id" }); return;
+    }
+    const scope = orgScopeClause(req);
+    const rows = await db.execute(sql`
+      SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
+             p.phone, p.email, p.address, p.blood_group, p.abha_id, p.status,
+             p.allergies, p.medical_history, p.created_at, p.updated_at
+      FROM patients p WHERE p.id = ${id} ${scope} LIMIT 1
+    `);
+    const row = (rows as unknown as { rows: unknown[] }).rows[0];
+    if (!row) { res.status(404).json({ error: "not_found" }); return; }
+    res.json(row);
+  }
+);
+
+router.get(
+  "/v1/visits",
+  requireApiKey,
+  requireScope("visits:read"),
+  async (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const cursor = Number(req.query.cursor) || 0;
+    const patientId = req.query.patientId ? Number(req.query.patientId) : null;
+    const doctorId  = req.query.doctorId  ? Number(req.query.doctorId)  : null;
+    const k = req.apiKey!;
+    // Visits inherit scope from their patient. We join + filter so a
+    // valid key can never see another tenant's data even if they
+    // brute-force IDs.
+    const branchFilter = k.branchId != null
+      ? sql`AND p.org_id = ${k.orgId} AND p.registration_branch_id = ${k.branchId}`
+      : sql`AND p.org_id = ${k.orgId}`;
+    const rows = await db.execute(sql`
+      SELECT v.id, v.patient_id, v.doctor_id, v.case_id, v.visit_date,
+             v.chief_complaint, v.diagnosis, v.status, v.created_at
+      FROM opd_visits v
+      JOIN patients p ON p.id = v.patient_id
+      WHERE v.id > ${cursor}
+        ${patientId ? sql`AND v.patient_id = ${patientId}` : sql``}
+        ${doctorId  ? sql`AND v.doctor_id  = ${doctorId}`  : sql``}
+        ${branchFilter}
+      ORDER BY v.id ASC
+      LIMIT ${limit}
+    `);
+    const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;
+    const nextCursor = data.length === limit ? data[data.length - 1].id : null;
+    res.json({ data, nextCursor });
+  }
+);
+
+export default router;
