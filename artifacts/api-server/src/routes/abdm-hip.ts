@@ -34,6 +34,7 @@ import { requireAuth, requireRole } from "../middleware/auth";
 import { verifyInboundAuth, getRecentGatewayCalls, postToGateway } from "../services/abdm/gateway";
 import { bootstrapAbdmHipTables } from "../services/abdm/hip-storage";
 import { enqueueAbdmHiDelivery } from "../services/jobs";
+import { appendLedger, verifyLedger, bootstrapConsentLedger } from "../services/abdm/consent-ledger";
 
 const router = Router();
 
@@ -263,6 +264,11 @@ interface ConsentNotification {
   };
 }
 
+// Bootstrap the immutable consent ledger on first import.
+void bootstrapConsentLedger().catch((e) =>
+  console.error("[ABDM-Ledger] bootstrap failed:", e)
+);
+
 router.post("/abdm/hip/consents/notify", async (req, res) => {
   if (!checkInbound(req, res)) return;
   const body = req.body as ConsentNotification;
@@ -324,6 +330,32 @@ router.post("/abdm/hip/consents/notify", async (req, res) => {
       revoked_at    = CASE WHEN EXCLUDED.status = 'REVOKED' THEN NOW() ELSE abdm_consent_artefacts.revoked_at END
   `);
 
+  // Append to immutable consent ledger BEFORE we ack the gateway. If
+  // ledger write fails we MUST refuse to ack — the gateway will retry,
+  // which is correct behaviour: better duplicate row in storage than
+  // a successful gateway ack with no audit trail.
+  try {
+    await appendLedger({
+      consentId: n.consentId,
+      eventType: `consent.${(n.status || "unknown").toLowerCase()}`,
+      payload: {
+        consentId: n.consentId,
+        status: n.status,
+        hiTypes: n.consentDetail?.hiTypes ?? [],
+        hiu: n.consentDetail?.hiu ?? null,
+        purpose: n.consentDetail?.purpose ?? null,
+        dateRange: n.consentDetail?.permission?.dateRange ?? null,
+        dataEraseAt: n.consentDetail?.permission?.dataEraseAt ?? null,
+        patient: n.consentDetail?.patient?.id ?? null,
+        requestId: body.requestId ?? null,
+      },
+    });
+  } catch (e) {
+    console.error("[ABDM-Ledger] consent append failed — returning 503:", e);
+    res.status(503).json({ status: "ledger_unavailable" });
+    return;
+  }
+
   res.status(202).json({ status: "accepted" });
 
   const correlationId = body.requestId ?? n.consentId;
@@ -377,6 +409,28 @@ router.post("/abdm/hip/health-information/request", async (req, res) => {
        'received')
     ON CONFLICT (transaction_id) DO NOTHING
   `);
+
+  // Mandatory ledger append — fail closed if it fails (gateway will
+  // retry; the data_requests row is idempotent on transaction_id).
+  try {
+    await appendLedger({
+      consentId,
+      eventType: "hi.request.received",
+      payload: {
+        txn,
+        requestedFrom: reqFrom,
+        requestedTo: reqTo,
+        hasKeyMaterial: !!body.hiRequest?.keyMaterial && Object.keys(body.hiRequest.keyMaterial).length > 0,
+        dataPushUrlHost: body.hiRequest?.dataPushUrl
+          ? (() => { try { return new URL(body.hiRequest!.dataPushUrl!).host; } catch { return null; } })()
+          : null,
+      },
+    });
+  } catch (e) {
+    console.error("[ABDM-Ledger] hi-request append failed — returning 503:", e);
+    res.status(503).json({ status: "ledger_unavailable" });
+    return;
+  }
 
   res.status(202).json({ status: "accepted", transactionId: txn });
 
@@ -432,6 +486,99 @@ router.get(
       dataRequests: (dataReqs as unknown as { rows: unknown[] }).rows,
       gatewayCalls: getRecentGatewayCalls(),
       gatewayConfigured: !!process.env.ABDM_GATEWAY_BASE_URL,
+    });
+  }
+);
+
+// ── Ledger admin & DPDP processing-notice ──────────────────────────────────
+
+router.get(
+  "/abdm/hip/admin/ledger",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const consentId = typeof req.query.consentId === "string" ? req.query.consentId : undefined;
+    const limit = Math.min(Number(req.query.limit) || 50, 500);
+    const rows = consentId
+      ? await db.execute(sql`
+          SELECT id, consent_id, event_type, prev_hash, hash, payload, actor, created_at
+          FROM abdm_consent_ledger WHERE consent_id = ${consentId}
+          ORDER BY id ASC LIMIT ${limit}
+        `)
+      : await db.execute(sql`
+          SELECT id, consent_id, event_type, prev_hash, hash, payload, actor, created_at
+          FROM abdm_consent_ledger ORDER BY id DESC LIMIT ${limit}
+        `);
+    res.json({
+      rows: (rows as unknown as { rows: unknown[] }).rows,
+      verify: await verifyLedger(consentId),
+    });
+  }
+);
+
+router.post(
+  "/abdm/hip/admin/ledger/verify",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const consentId = typeof req.body?.consentId === "string" ? req.body.consentId : undefined;
+    const result = await verifyLedger(consentId);
+    res.json(result);
+  }
+);
+
+/**
+ * DPDP processing notice for a single consent (right-to-know what was
+ * shared with whom). Returns the timeline reconstructed entirely from
+ * the immutable ledger so the answer is tamper-evident.
+ *
+ * Auth: any authenticated staff user (no PHI is exposed beyond
+ * already-known consent metadata).
+ */
+router.get(
+  "/abdm/hip/dpdp/processing-notice/:consentId",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const consentId = req.params.consentId;
+    const rows = await db.execute(sql`
+      SELECT event_type, payload, hash, created_at
+      FROM abdm_consent_ledger
+      WHERE consent_id = ${consentId}
+      ORDER BY id ASC
+    `);
+    const events = (rows as unknown as { rows: Array<{
+      event_type: string;
+      payload: Record<string, unknown>;
+      hash: string;
+      created_at: Date;
+    }> }).rows;
+    if (events.length === 0) {
+      res.status(404).json({ error: "no ledger entries for this consent" });
+      return;
+    }
+    // Reconstruct a human-readable summary
+    const consentEvent = events.find((e) => e.event_type.startsWith("consent."));
+    const deliveries = events.filter((e) => e.event_type === "hi.delivery.completed");
+    const failures = events.filter((e) => e.event_type === "hi.delivery.failed");
+    res.json({
+      consentId,
+      consent: consentEvent?.payload ?? null,
+      timeline: events.map((e) => ({
+        at: e.created_at,
+        event: e.event_type,
+        payload: e.payload,
+        hash: e.hash,
+      })),
+      summary: {
+        deliveriesCount: deliveries.length,
+        failuresCount: failures.length,
+        totalResourcesShared: deliveries.reduce(
+          (n, d) => n + Number((d.payload as Record<string, unknown>).resourceCount ?? 0),
+          0,
+        ),
+      },
+      ledgerVerification: await verifyLedger(consentId),
     });
   }
 );

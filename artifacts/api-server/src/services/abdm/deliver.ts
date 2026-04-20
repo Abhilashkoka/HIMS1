@@ -24,6 +24,8 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { buildConsentedBundle } from "./bundle-builder";
 import { postToGateway, validateEgressUrl } from "./gateway";
+import { encryptForHiu, type HiuKeyMaterial } from "./crypto";
+import { appendLedger } from "./consent-ledger";
 
 export interface DeliverHiPayload {
   transactionId: string;
@@ -204,10 +206,76 @@ export async function runHiDeliveryJob(payload: DeliverHiPayload): Promise<{ sta
     return { status: "failed", reason: urlCheck.reason };
   }
 
-  if (dataReq.key_material && Object.keys(dataReq.key_material).length > 0) {
-    console.warn(
-      `[ABDM-Deliver] keyMaterial provided for txn=${txn} but encryption is stubbed in batch 3c — sending plaintext JSON. Re-enable when ECDH/AES-GCM module lands.`
-    );
+  // Phase 4b — when the HIU has supplied keyMaterial, run the ABDM
+  // ECDH+HKDF+AES-GCM flow and ship a single encrypted entry with a
+  // sha256 checksum of the plaintext bundle. Caller without keyMaterial
+  // (e.g. local sink in dev) still gets plaintext for inspection.
+  const plaintext = JSON.stringify(built.bundle);
+  let body: Record<string, unknown>;
+  let encrypted = false;
+  const km = dataReq.key_material as HiuKeyMaterial | null;
+  const hasHiuKey = !!km && !!km.dhPublicKey?.keyValue && !!km.nonce;
+  if (hasHiuKey) {
+    try {
+      const enc = encryptForHiu(plaintext, km!);
+      encrypted = true;
+      body = {
+        pageNumber: 1,
+        pageCount: 1,
+        transactionId: txn,
+        entries: [
+          {
+            content: enc.ciphertextB64,
+            media: "application/fhir+json",
+            checksum: enc.checksumB64,
+            careContextReference: `consent:${dataReq.consent_id}`,
+          },
+        ],
+        keyMaterial: {
+          cryptoAlg: "ECDH",
+          curve: enc.curve,
+          dhPublicKey: {
+            expiry: new Date(Date.now() + 5 * 60_000).toISOString(),
+            parameters: "ephemeral P-256 uncompressed",
+            keyValue: enc.hipPublicKeyB64,
+          },
+          nonce: enc.hipNonceB64,
+        },
+      };
+    } catch (e) {
+      const msg = (e as Error).message;
+      await markFailed(dataReq.id, `crypto failed: ${msg}`);
+      await notifyGateway(dataReq.consent_id, txn, "FAILED", `crypto: ${msg}`);
+      await appendLedger({
+        consentId: dataReq.consent_id,
+        eventType: "hi.delivery.failed",
+        payload: { txn, reason: `crypto: ${msg}` },
+      });
+      return { status: "failed", reason: `crypto: ${msg}` };
+    }
+  } else {
+    // No HIU keyMaterial. Outside dev/sandbox we MUST refuse to ship
+    // PHI in the clear — confidentiality is the whole point of the
+    // ABDM ECDH handshake. ABDM_HIP_DEV_MODE=true (set automatically
+    // by the dev workflow) allows plaintext for local HIU stubs.
+    if (process.env.ABDM_HIP_DEV_MODE !== "true") {
+      const reason = "HIU did not provide keyMaterial; refusing plaintext push (fail-closed)";
+      await markFailed(dataReq.id, reason);
+      await notifyGateway(dataReq.consent_id, txn, "FAILED", "no keyMaterial");
+      await appendLedger({
+        consentId: dataReq.consent_id,
+        eventType: "hi.delivery.failed",
+        payload: { txn, reason },
+      });
+      return { status: "failed", reason };
+    }
+    body = {
+      pageNumber: 1,
+      pageCount: 1,
+      transactionId: txn,
+      entries: [{ content: plaintext, media: "application/fhir+json", checksum: "" }],
+      keyMaterial: null,
+    };
   }
 
   let pushResp: Response;
@@ -215,38 +283,55 @@ export async function runHiDeliveryJob(payload: DeliverHiPayload): Promise<{ sta
     pushResp = await fetch(pushUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pageNumber: 1,
-        pageCount: 1,
-        transactionId: txn,
-        entries: [{ content: built.bundle, media: "application/fhir+json", checksum: "" }],
-        keyMaterial: dataReq.key_material ?? null,
-      }),
+      body: JSON.stringify(body),
     });
   } catch (e) {
     // Network error → throw so the queue can retry.
     const msg = (e as Error).message;
     console.error(`[ABDM-Deliver] push to ${pushUrl} failed (will retry): ${msg}`);
+    await appendLedger({
+      consentId: dataReq.consent_id,
+      eventType: "hi.delivery.transient_error",
+      payload: { txn, reason: msg },
+    });
     throw e;
   }
 
   if (!pushResp.ok) {
-    const body = await pushResp.text().catch(() => "");
-    const reason = `HIU returned ${pushResp.status}: ${body.slice(0, 200)}`;
+    const respBody = await pushResp.text().catch(() => "");
+    const reason = `HIU returned ${pushResp.status}: ${respBody.slice(0, 200)}`;
     if (pushResp.status >= 500) {
       // Transient → retry
       throw new Error(reason);
     }
     await markFailed(dataReq.id, reason);
     await notifyGateway(dataReq.consent_id, txn, "FAILED", reason);
+    await appendLedger({
+      consentId: dataReq.consent_id,
+      eventType: "hi.delivery.failed",
+      payload: { txn, reason, status: pushResp.status },
+    });
     return { status: "failed", reason };
   }
 
   await markDelivered(dataReq.id, built.resourceCount);
   await notifyGateway(dataReq.consent_id, txn, "TRANSFERRED");
+  await appendLedger({
+    consentId: dataReq.consent_id,
+    eventType: "hi.delivery.completed",
+    payload: {
+      txn,
+      resourceCount: built.resourceCount,
+      encrypted,
+      skippedHiTypes: built.skippedHiTypes,
+      effectiveFrom: effectiveFrom?.toISOString() ?? null,
+      effectiveTo:   effectiveTo?.toISOString() ?? null,
+    },
+  });
   console.log(
-    `[ABDM-Deliver] txn=${txn} consent=${dataReq.consent_id} delivered ${built.resourceCount} resource(s) to ${pushUrl}` +
+    `[ABDM-Deliver] txn=${txn} consent=${dataReq.consent_id} delivered ${built.resourceCount} resource(s) to ${pushUrl} ` +
+      `(${encrypted ? "encrypted" : "plaintext"})` +
       (built.skippedHiTypes.length ? ` (skipped hi_types: ${built.skippedHiTypes.join(",")})` : "")
   );
-  return { status: "delivered", count: built.resourceCount };
+  return { status: "delivered", count: built.resourceCount, encrypted };
 }
