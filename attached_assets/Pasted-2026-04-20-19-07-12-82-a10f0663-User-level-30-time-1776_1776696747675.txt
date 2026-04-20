@@ -1,0 +1,84 @@
+2026-04-20 19:07:12.82
+a10f0663
+User
+{"level":30,"time":1776692232822,"pid":19,"hostname":"localhost","req":{"id":357,"method":"POST","url":"/api/auth/logout"},"res":{"statusCode":401},"responseTime":1,"msg":"request completed"}
+2026-04-20 19:52:31.39
+a10f0663
+User
+code: '42P01',
+2026-04-20 19:52:31.39
+a10f0663
+User
+query: 'select "id", "username", "password_hash", "full_name", "email", "phone", "role", "branch_id", "employee_id", "is_active", "last_login_at", "created_at", "updated_at" from "auth_users" where ("auth_users"."username" = $1 and "auth_users"."is_active" = $2) limit $3',
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/artifacts/api-server/src/routes/auth.ts:23:20) {
+2026-04-20 19:52:31.39
+a10f0663
+User
+internalQuery: undefined,
+2026-04-20 19:52:31.39
+a10f0663
+User
+position: '172',
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/node-postgres/session.ts:161:13)
+2026-04-20 19:52:31.39
+a10f0663
+User
+severity: 'ERROR',
+2026-04-20 19:52:31.39
+a10f0663
+User
+length: 110,
+2026-04-20 19:52:31.39
+a10f0663
+User
+params: admin,true,1
+2026-04-20 19:52:31.39
+a10f0663
+User
+at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/node-postgres/session.ts:154:19)
+2026-04-20 19:52:31.39
+a10f0663
+User
+_DrizzleQueryError: Failed query: select "id", "username", "password_hash", "full_name", "email", "phone", "role", "branch_id", "employee_id", "is_active", "last_login_at", "created_at", "updated_at" from "auth_users" where ("auth_users"."username" = $1 and "auth_users"."is_active" = $2) limit $3
+2026-04-20 19:52:31.39
+a10f0663
+User
+hint: undefined,
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/artifacts/api-server/src/routes/auth.ts:23:20) {
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async NodePgPreparedQuery.queryWithCache (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/pg-core/session.ts:71:12)
+2026-04-20 19:52:31.39
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/node-postgres/session.ts:154:19)
+2026-04-20 19:52:31.39
+a10f0663
+User
+params: [ 'admin', true, 1 ],
+2026-04-20 19:52:31.39
+a10f0663
+User
+detail: undefined,
+2026-04-20 19:52:31.39
+a10f0663
+User
+internalPosition: undefined,
+2026-04-20 19:52:31.39
+a10f0663
+User
+at NodePgPreparedQuery.queryWithCache (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/pg-core/session.ts:73:11)
