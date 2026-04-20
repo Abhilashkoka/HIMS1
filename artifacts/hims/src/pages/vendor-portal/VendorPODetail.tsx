@@ -57,10 +57,17 @@ export default function VendorPODetail() {
             </div>
             <p className="text-sm text-gray-500 mt-0.5">{po.hospital_name || "Hospital"}</p>
           </div>
-          {po.total_amount && (
+          {(po.grand_total || po.total_amount) && (
             <div className="text-right">
-              <p className="text-xs text-gray-500">Total Value</p>
-              <p className="text-lg font-bold text-gray-900">Rs {parseFloat(po.total_amount).toLocaleString()}</p>
+              <p className="text-xs text-gray-500">Grand Total {po.gst_amount ? "(incl. GST)" : ""}</p>
+              <p className="text-lg font-bold text-gray-900">
+                Rs {parseFloat(po.grand_total ?? po.total_amount).toLocaleString()}
+              </p>
+              {po.gst_amount && parseFloat(po.gst_amount) > 0 && (
+                <p className="text-[10px] text-gray-400 mt-0.5">
+                  Subtotal Rs {parseFloat(po.total_amount).toLocaleString()} + GST Rs {parseFloat(po.gst_amount).toLocaleString()}
+                </p>
+              )}
             </div>
           )}
         </div>

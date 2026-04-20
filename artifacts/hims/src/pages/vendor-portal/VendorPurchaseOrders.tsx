@@ -110,7 +110,9 @@ export default function VendorPurchaseOrders() {
                     <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
                       <span>Date: {po.po_date || po.created_at?.split("T")[0] || "-"}</span>
                       <span>Items: {po.line_items_count || po.lineItems?.length || "-"}</span>
-                      {po.total_amount && <span>Value: Rs {parseFloat(po.total_amount).toLocaleString()}</span>}
+                      {(po.grand_total || po.total_amount) && (
+                        <span>Value: Rs {parseFloat(po.grand_total ?? po.total_amount).toLocaleString()}</span>
+                      )}
                     </div>
                   </div>
                 </div>
