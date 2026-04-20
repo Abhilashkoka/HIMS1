@@ -19,7 +19,7 @@ vi.mock("../services/rbac/engine", async (importOriginal) => {
     hasPermission: vi.fn(async () => ({ allowed: true })),
     logPermissionCheck: vi.fn(async () => {}),
     getUserPermissionMap: vi.fn(async () => ({} as Record<string, boolean>)),
-    invalidateUserCache: vi.fn(() => {}),
-    invalidateAllCaches: vi.fn(() => {}),
+    invalidateUserCache: vi.fn(async () => {}),
+    invalidateAllCaches: vi.fn(async () => {}),
   };
 });

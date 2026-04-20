@@ -475,11 +475,12 @@ beforeAll(async () => {
   `);
   isoAdmBId = Number((isoAdB.rows[0] as any).id);
 
-  // OT rooms: legacy org-wide (no branch_id) plus per-branch tagged rooms
-  // for the cross-branch booking guard tests.
+  // OT rooms: per-branch tagged rooms for the cross-branch booking guard tests.
+  // (Note: ot_rooms.branch_id is NOT NULL since the OT branch-bootstrap rolled
+  // out — the previous "legacy org-wide" room concept no longer exists.)
   const otR = await exec(sql`
-    INSERT INTO ot_rooms (name, room_number, status)
-    VALUES (${TAG + "-otRoom"}, ${TAG + "-r1"}, 'available') RETURNING id
+    INSERT INTO ot_rooms (name, room_number, status, branch_id)
+    VALUES (${TAG + "-otRoom"}, ${TAG + "-r1"}, 'available', ${branchAId}) RETURNING id
   `);
   otRoomId = Number((otR.rows[0] as any).id);
   const otRA = await exec(sql`

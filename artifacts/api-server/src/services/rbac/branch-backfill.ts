@@ -56,7 +56,7 @@ export async function backfillUserRoleBranches(): Promise<BackfillResult> {
     else skippedAlreadyScoped++;
   }
 
-  if (updated > 0) invalidateAllCaches();
+  if (updated > 0) await invalidateAllCaches();
 
   return { scanned: rows.length, updated, skippedNoUserBranch, skippedAlreadyScoped };
 }

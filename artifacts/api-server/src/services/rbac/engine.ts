@@ -4,14 +4,18 @@ import {
   rbacRolesTable, rbacPermissionsTable, rbacUserRolesTable, rbacAuditLogsTable,
 } from "@workspace/db";
 import { and, eq, gte, isNull, or, inArray, desc } from "drizzle-orm";
+import { getCacheAdapter } from "../../lib/cache";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
-type CacheEntry<T> = { value: T; expiresAt: number };
-const permCache = new Map<string, CacheEntry<PermResult>>();
-const mapCache = new Map<string, CacheEntry<Record<string, boolean>>>();
-const userRolesCache = new Map<string, CacheEntry<{ roleId: number; branchId: number | null; branchIds: number[] | null }[]>>();
-const branchScopeCache = new Map<string, CacheEntry<number[] | null>>();
+// All cache keys live under these prefixes so per-user invalidation can be
+// implemented as a prefix-scan (works for both Memory and Redis adapters).
+const PERM_PREFIX = "rbac:perm";
+const PERMMAP_PREFIX = "rbac:permmap";
+const ROLES_PREFIX = "rbac:roles";
+const BSCOPE_PREFIX = "rbac:bscope";
+
+const cache = () => getCacheAdapter();
 
 export interface PermResult {
   allowed: boolean;
@@ -19,32 +23,31 @@ export interface PermResult {
   conditions: any | null;
 }
 
-function nowMs() { return Date.now(); }
-function setCache<T>(map: Map<string, CacheEntry<T>>, key: string, value: T) {
-  map.set(key, { value, expiresAt: nowMs() + CACHE_TTL_MS });
-}
-function getCache<T>(map: Map<string, CacheEntry<T>>, key: string): T | undefined {
-  const e = map.get(key);
-  if (!e) return undefined;
-  if (e.expiresAt < nowMs()) { map.delete(key); return undefined; }
-  return e.value;
-}
-
-export function invalidateUserCache(userId: number, orgId = 1) {
-  const prefixes = [`perm:${userId}:${orgId}:`, `permmap:${userId}:${orgId}`, `roles:${userId}:${orgId}`, `bscope:${userId}:${orgId}`];
-  for (const k of [...permCache.keys()]) if (k.startsWith(prefixes[0])) permCache.delete(k);
-  mapCache.delete(prefixes[1]);
-  userRolesCache.delete(prefixes[2]);
-  branchScopeCache.delete(prefixes[3]);
+export async function invalidateUserCache(userId: number, orgId = 1): Promise<void> {
+  const c = cache();
+  await Promise.all([
+    c.delByPrefix(`${PERM_PREFIX}:${userId}:${orgId}:`),
+    c.del(`${PERMMAP_PREFIX}:${userId}:${orgId}`),
+    c.del(`${ROLES_PREFIX}:${userId}:${orgId}`),
+    c.del(`${BSCOPE_PREFIX}:${userId}:${orgId}`),
+  ]);
 }
 
-export function invalidateAllCaches() {
-  permCache.clear(); mapCache.clear(); userRolesCache.clear(); branchScopeCache.clear();
+export async function invalidateAllCaches(): Promise<void> {
+  const c = cache();
+  await Promise.all([
+    c.delByPrefix(`${PERM_PREFIX}:`),
+    c.delByPrefix(`${PERMMAP_PREFIX}:`),
+    c.delByPrefix(`${ROLES_PREFIX}:`),
+    c.delByPrefix(`${BSCOPE_PREFIX}:`),
+  ]);
 }
 
-async function getActiveUserRoles(userId: number, orgId: number) {
-  const cacheKey = `roles:${userId}:${orgId}`;
-  const cached = getCache(userRolesCache, cacheKey);
+type ActiveUserRole = { roleId: number; branchId: number | null; branchIds: number[] | null };
+
+async function getActiveUserRoles(userId: number, orgId: number): Promise<ActiveUserRole[]> {
+  const cacheKey = `${ROLES_PREFIX}:${userId}:${orgId}`;
+  const cached = await cache().get<ActiveUserRole[]>(cacheKey);
   if (cached) return cached;
 
   const today = new Date().toISOString().slice(0, 10);
@@ -58,7 +61,7 @@ async function getActiveUserRoles(userId: number, orgId: number) {
     eq(rbacUserRolesTable.isActive, true),
     or(isNull(rbacUserRolesTable.validUntil), gte(rbacUserRolesTable.validUntil, today)),
   ));
-  setCache(userRolesCache, cacheKey, rows);
+  await cache().set(cacheKey, rows, CACHE_TTL_MS);
   return rows;
 }
 
@@ -72,20 +75,25 @@ async function getActiveUserRoles(userId: number, orgId: number) {
  *   - Else union of (branchIds[] ∪ {branchId}) across rows.
  *
  * Falls back to authUsersTable.branchId if the user has no rbac rows (legacy).
+ *
+ * NOTE on cache representation: `null` (all branches) is stored as the
+ * string sentinel "__ALL__" because Redis JSON-encodes/decodes `null` and we
+ * need to distinguish "cached: all branches" from "no cached value".
  */
+type CachedBranchScope = number[] | "__ALL__";
+
 export async function getUserBranchScope(userId: number, orgId = 1): Promise<number[] | null> {
-  const cacheKey = `bscope:${userId}:${orgId}`;
-  const cached = getCache(branchScopeCache, cacheKey);
-  if (cached !== undefined) return cached;
+  const cacheKey = `${BSCOPE_PREFIX}:${userId}:${orgId}`;
+  const cached = await cache().get<CachedBranchScope>(cacheKey);
+  if (cached !== undefined) return cached === "__ALL__" ? null : cached;
 
   const rows = await getActiveUserRoles(userId, orgId);
   if (!rows.length) {
-    // Legacy fallback — read auth_users.branch_id directly.
     const { authUsersTable } = await import("@workspace/db");
     const [u] = await db.select({ branchId: authUsersTable.branchId })
       .from(authUsersTable).where(eq(authUsersTable.id, userId)).limit(1);
     const scope: number[] | null = u?.branchId ? [u.branchId] : null;
-    setCache(branchScopeCache, cacheKey, scope);
+    await cache().set<CachedBranchScope>(cacheKey, scope === null ? "__ALL__" : scope, CACHE_TTL_MS);
     return scope;
   }
 
@@ -93,16 +101,15 @@ export async function getUserBranchScope(userId: number, orgId = 1): Promise<num
   for (const r of rows) {
     const ids = r.branchIds ?? null;
     const single = r.branchId;
-    // A row is "all branches" when both branchIds and branchId are NULL.
     if ((ids == null || ids.length === 0) && single == null) {
-      setCache(branchScopeCache, cacheKey, null);
+      await cache().set<CachedBranchScope>(cacheKey, "__ALL__", CACHE_TTL_MS);
       return null;
     }
     if (ids && ids.length) for (const b of ids) union.add(Number(b));
     if (single != null) union.add(Number(single));
   }
   const scope = [...union].sort((a, b) => a - b);
-  setCache(branchScopeCache, cacheKey, scope);
+  await cache().set<CachedBranchScope>(cacheKey, scope, CACHE_TTL_MS);
   return scope;
 }
 
@@ -125,14 +132,14 @@ export async function hasPermission(
   userId: number, orgId: number,
   moduleKey: string, screenKey: string | null, tabKey: string | null, actionKey: string,
 ): Promise<PermResult> {
-  const cacheKey = `perm:${userId}:${orgId}:${moduleKey}:${screenKey || ""}:${tabKey || ""}:${actionKey}`;
-  const cached = getCache(permCache, cacheKey);
+  const cacheKey = `${PERM_PREFIX}:${userId}:${orgId}:${moduleKey}:${screenKey || ""}:${tabKey || ""}:${actionKey}`;
+  const cached = await cache().get<PermResult>(cacheKey);
   if (cached) return cached;
 
   const userRoles = await getActiveUserRoles(userId, orgId);
   if (!userRoles.length) {
     const r: PermResult = { allowed: false, reason: "No roles assigned", conditions: null };
-    setCache(permCache, cacheKey, r); return r;
+    await cache().set(cacheKey, r, CACHE_TTL_MS); return r;
   }
   const allRoleIds = await resolveRoleChain(userRoles.map(u => u.roleId));
 
@@ -140,7 +147,7 @@ export async function hasPermission(
   const [actionRow] = await db.select().from(rbacActionsTable).where(eq(rbacActionsTable.actionKey, actionKey)).limit(1);
   if (!moduleRow || !actionRow) {
     const r: PermResult = { allowed: false, reason: "Unknown module or action", conditions: null };
-    setCache(permCache, cacheKey, r); return r;
+    await cache().set(cacheKey, r, CACHE_TTL_MS); return r;
   }
   let screenRow: { id: number } | undefined;
   if (screenKey) {
@@ -159,9 +166,8 @@ export async function hasPermission(
     eq(rbacPermissionsTable.actionId, actionRow.id),
   ));
 
-  // Filter to relevant rows
   const relevant = perms.filter(p => {
-    if (p.screenId == null && p.tabId == null) return true; // module-level
+    if (p.screenId == null && p.tabId == null) return true;
     if (screenRow && p.screenId === screenRow.id && p.tabId == null) return true;
     if (tabRow && p.tabId === tabRow.id) return true;
     return false;
@@ -175,20 +181,19 @@ export async function hasPermission(
     }
     result = { allowed: true, reason: "Permitted", conditions: p.conditions || null };
   }
-  setCache(permCache, cacheKey, result);
+  await cache().set(cacheKey, result, CACHE_TTL_MS);
   return result;
 }
 
 export async function getUserPermissionMap(userId: number, orgId = 1): Promise<Record<string, boolean>> {
-  const cacheKey = `permmap:${userId}:${orgId}`;
-  const cached = getCache(mapCache, cacheKey);
+  const cacheKey = `${PERMMAP_PREFIX}:${userId}:${orgId}`;
+  const cached = await cache().get<Record<string, boolean>>(cacheKey);
   if (cached) return cached;
 
   const userRoles = await getActiveUserRoles(userId, orgId);
-  if (!userRoles.length) { setCache(mapCache, cacheKey, {}); return {}; }
+  if (!userRoles.length) { await cache().set(cacheKey, {}, CACHE_TTL_MS); return {}; }
   const allRoleIds = await resolveRoleChain(userRoles.map(u => u.roleId));
 
-  // Bulk-load permissions for these roles
   const perms = await db.select().from(rbacPermissionsTable).where(inArray(rbacPermissionsTable.roleId, allRoleIds));
 
   const [modules, screens, tabs, actions] = await Promise.all([
@@ -203,10 +208,7 @@ export async function getUserPermissionMap(userId: number, orgId = 1): Promise<R
   const tabById = new Map(tabs.map(t => [t.id, t]));
   const actById = new Map(actions.map(a => [a.id, a]));
 
-  // We compute resolution per (module, screen?, tab?, action) cell where any permission exists.
-  // Build a map keyed at perm-row level.
   type Cell = { moduleKey: string; screenKey: string | null; tabKey: string | null; actionKey: string; isAllowed: boolean };
-  // Combine multiple role rows: any allow -> true unless any explicit deny -> false
   const merged = new Map<string, { allow: boolean; deny: boolean; cell: Cell }>();
   for (const p of perms) {
     const m = modById.get(p.moduleId); if (!m) continue;
@@ -223,13 +225,12 @@ export async function getUserPermissionMap(userId: number, orgId = 1): Promise<R
     merged.set(key, cur);
   }
 
-  // Build flat map. Tabs/screens fall back to module-level when not explicitly set.
   const flat: Record<string, boolean> = {};
   for (const [key, v] of merged) {
     flat[key] = v.deny ? false : v.allow;
   }
 
-  setCache(mapCache, cacheKey, flat);
+  await cache().set(cacheKey, flat, CACHE_TTL_MS);
   return flat;
 }
 
@@ -262,10 +263,9 @@ export async function getRecentAuditLogs(orgId: number, limit = 200) {
     .orderBy(desc(rbacAuditLogsTable.checkedAt)).limit(limit);
 }
 
-// Log admin RBAC mutations (create/update/delete role, permission write, role assignment, etc.)
 export async function logAdminMutation(opts: {
   orgId: number; userId: number; userName?: string;
-  actionKey: string; // e.g. "role_create" | "role_update" | "role_delete" | "permissions_write" | "user_role_assign" | "user_role_revoke"
+  actionKey: string;
   moduleKey?: string;
   resourceId?: string | number;
   ipAddress?: string; userAgent?: string; apiEndpoint?: string; httpMethod?: string;

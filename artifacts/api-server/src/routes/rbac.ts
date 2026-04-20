@@ -141,7 +141,7 @@ router.put("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, res) 
       isActive: isActive ?? existing.isActive,
       updatedBy: req.user!.userId, updatedAt: new Date(),
     }).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).returning();
-    invalidateAllCaches();
+    await invalidateAllCaches();
     await logAdminMutation({ ...auditCtx(req), actionKey: "role_update", resourceId: id, reason: existing.roleKey });
     res.json({ role });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -155,7 +155,7 @@ router.delete("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, re
     if (!existing) { res.status(404).json({ error: "Role not found" }); return; }
     if (existing.isSystemRole) { res.status(403).json({ error: "Cannot delete system role" }); return; }
     await db.delete(rbacRolesTable).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID)));
-    invalidateAllCaches();
+    await invalidateAllCaches();
     await logAdminMutation({ ...auditCtx(req), actionKey: "role_delete", resourceId: id, reason: existing.roleKey });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -196,7 +196,7 @@ router.put("/admin/rbac/roles/:id/permissions", requireAuth, requireAdmin, async
         }
       }
     });
-    invalidateAllCaches();
+    await invalidateAllCaches();
     await logAdminMutation({ ...auditCtx(req), actionKey: "permissions_write", resourceId: id, reason: `${role.roleKey} (${permissions.length} entries)` });
     res.json({ success: true, count: permissions.length });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -289,7 +289,7 @@ router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async 
         assignedBy: req.user!.userId, isActive: true,
       });
     }
-    invalidateUserCache(userId, ORG_ID);
+    await invalidateUserCache(userId, ORG_ID);
     const scopeDesc = normalizedBranchIds === null ? "all branches" : `branches=[${normalizedBranchIds.join(",")}]`;
     await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_assign", resourceId: userId, reason: `role=${role.roleKey} (${scopeDesc})` });
     res.json({ success: true });
@@ -303,7 +303,7 @@ router.delete("/admin/rbac/users/:userId/roles/:roleId", requireAuth, requireAdm
     await db.delete(rbacUserRolesTable).where(and(
       eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, ORG_ID),
     ));
-    invalidateUserCache(userId, ORG_ID);
+    await invalidateUserCache(userId, ORG_ID);
     await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_revoke", resourceId: userId, reason: `roleId=${roleId}` });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }

@@ -7,8 +7,13 @@ if (!process.env.DATABASE_URL) {
 
 export default defineConfig({
   schema: path.join(__dirname, "./src/schema/index.ts"),
+  out: path.join(__dirname, "./drizzle"),
   dialect: "postgresql",
   dbCredentials: {
     url: process.env.DATABASE_URL,
   },
+  // Most schema changes are additive; opt out of asking interactive prompts
+  // when running in CI/scripts.
+  strict: true,
+  verbose: true,
 });

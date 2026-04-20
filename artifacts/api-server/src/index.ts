@@ -1,9 +1,17 @@
+// Telemetry must be initialised BEFORE any instrumented module is imported
+// (HTTP, Express, pg) so the auto-instrumentations can patch their targets.
+import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
+initTelemetry();
+
 import { createServer } from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { assertSessionSecret } from "./lib/security";
+import { getCacheAdapter } from "./lib/cache";
 
 assertSessionSecret();
+// Initialise the cache adapter early so the [Cache] line shows in boot logs.
+getCacheAdapter();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
@@ -61,3 +69,18 @@ initSocketServer(httpServer);
 httpServer.listen(port, () => {
   logger.info({ port }, "Server listening");
 });
+
+// Graceful shutdown: flush telemetry spans + close cache connections so
+// orchestrators (k8s, Replit Deploy) can roll us cleanly.
+async function shutdown(signal: string) {
+  logger.info({ signal }, "Shutting down");
+  try {
+    httpServer.close();
+    await getCacheAdapter().close();
+    await shutdownTelemetry();
+  } finally {
+    process.exit(0);
+  }
+}
+process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.on("SIGINT", () => { void shutdown("SIGINT"); });
