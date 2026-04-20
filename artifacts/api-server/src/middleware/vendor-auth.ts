@@ -2,6 +2,9 @@ import { type Request, type Response, type NextFunction } from "express";
 import jwt from "jsonwebtoken";
 
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+if (JWT_SECRET === "fallback-dev-secret") {
+  console.warn("[SECURITY] vendor-auth using fallback JWT secret. Set SESSION_SECRET.");
+}
 
 export interface VendorAuthPayload {
   vendorUserId: number;

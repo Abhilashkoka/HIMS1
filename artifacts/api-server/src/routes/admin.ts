@@ -11,6 +11,8 @@ import {
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { validatePassword } from "../lib/security";
+import { passwordChangeLimiter } from "../middleware/rate-limit";
 import { provisionDefaultBedLayout } from "../services/ipd/provision-default-layout";
 import {
   getDigestSettings,
@@ -158,7 +160,7 @@ router.get("/admin/users", ...auth, async (_req, res) => {
 
 const userCreateSchema = z.object({
   username: z.string().min(3).max(100),
-  password: z.string().min(6),
+  password: z.string().min(1),
   fullName: z.string().min(1).max(200),
   email: z.string().max(200).optional(),
   phone: z.string().max(20).optional(),
@@ -178,10 +180,12 @@ const userUpdateSchema = z.object({
 router.post("/admin/users", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
   const parsed = userCreateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  const pw = validatePassword(parsed.data.password, parsed.data.username);
+  if (!pw.ok) { res.status(400).json({ error: "Password does not meet policy", details: pw.errors }); return; }
   try {
     const passwordHash = await bcrypt.hash(parsed.data.password, 10);
     const { password, ...rest } = parsed.data;
-    const [row] = await db.insert(authUsersTable).values({ ...rest, passwordHash }).returning();
+    const [row] = await db.insert(authUsersTable).values({ ...rest, passwordHash, passwordChangedAt: new Date() }).returning();
     res.status(201).json({ id: row.id, username: row.username, fullName: row.fullName, role: row.role });
   } catch (err: any) {
     if (err?.code === "23505") { res.status(409).json({ error: "Username already exists" }); return; }
@@ -201,14 +205,23 @@ router.patch("/admin/users/:id", requireAuth, requireRbac("admin",null,null,"edi
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/admin/users/:id/reset-password", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
+router.post("/admin/users/:id/reset-password", requireAuth, requireRbac("admin",null,null,"create"), passwordChangeLimiter, async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const body = z.object({ newPassword: z.string().min(6) }).safeParse(req.body);
-  if (!body.success) { res.status(400).json({ error: "Password must be at least 6 characters" }); return; }
+  const body = z.object({ newPassword: z.string().min(1) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: "New password is required" }); return; }
+  const [target] = await db.select().from(authUsersTable).where(eq(authUsersTable.id, id)).limit(1);
+  const pw = validatePassword(body.data.newPassword, target?.username);
+  if (!pw.ok) { res.status(400).json({ error: "Password does not meet policy", details: pw.errors }); return; }
   try {
     const passwordHash = await bcrypt.hash(body.data.newPassword, 10);
-    const [row] = await db.update(authUsersTable).set({ passwordHash, updatedAt: new Date() }).where(eq(authUsersTable.id, id)).returning();
+    const [row] = await db.update(authUsersTable).set({
+      passwordHash,
+      passwordChangedAt: new Date(),
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      updatedAt: new Date(),
+    }).where(eq(authUsersTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ message: "Password reset successfully" });
   } catch (err) { dbError(res, err); }

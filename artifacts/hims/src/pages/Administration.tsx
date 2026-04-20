@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
+import { PasswordPolicyHint, passwordMeetsPolicy } from "@/components/PasswordPolicyHint";
 import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
@@ -583,11 +584,12 @@ function UsersTab() {
                 <div className="space-y-2">
                   <Label>Password</Label>
                   <div className="relative">
-                    <Input type={showPassword ? "text" : "password"} value={form.password || ""} onChange={e => upd("password", e.target.value)} placeholder="Min 6 characters" />
+                    <Input type={showPassword ? "text" : "password"} value={form.password || ""} onChange={e => upd("password", e.target.value)} placeholder="Strong password" />
                     <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2" onClick={() => setShowPassword(!showPassword)}>
                       {showPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
                     </button>
                   </div>
+                  <PasswordPolicyHint password={form.password || ""} />
                 </div>
               </div>
             )}
@@ -638,15 +640,16 @@ function UsersTab() {
               <div className="space-y-2">
                 <Label>New Password</Label>
                 <div className="relative">
-                  <Input type={showPassword ? "text" : "password"} value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Min 6 characters" />
+                  <Input type={showPassword ? "text" : "password"} value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Strong password" />
                   <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2" onClick={() => setShowPassword(!showPassword)}>
                     {showPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
                   </button>
                 </div>
+                <PasswordPolicyHint password={newPassword} />
               </div>
               <div className="flex justify-end gap-2">
                 <Button variant="outline" onClick={() => setResetOpen(false)}>Cancel</Button>
-                <Button onClick={() => resetPasswordMut.mutate({ id: resetUser.id, newPassword })} disabled={resetPasswordMut.isPending || newPassword.length < 6}>
+                <Button onClick={() => resetPasswordMut.mutate({ id: resetUser.id, newPassword })} disabled={resetPasswordMut.isPending || !passwordMeetsPolicy(newPassword)}>
                   {resetPasswordMut.isPending ? "Resetting..." : "Reset Password"}
                 </Button>
               </div>

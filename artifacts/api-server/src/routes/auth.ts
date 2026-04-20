@@ -3,16 +3,18 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { db } from "@workspace/db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import {
   authUsersTable, authBranchesTable, authRefreshTokensTable, authSessionsTable,
   ROLES, ROLE_PERMISSIONS,
 } from "@workspace/db";
 import { generateAccessToken, generateRefreshToken, verifyToken, requireAuth } from "../middleware/auth";
+import { hashRefreshToken, isLocked, shouldLock, lockUntil, LOCKOUT_POLICY } from "../lib/security";
+import { loginLimiter } from "../middleware/rate-limit";
 
 const router = Router();
 
-router.post("/auth/login", async (req, res) => {
+router.post("/auth/login", loginLimiter, async (req, res) => {
   const body = z.object({
     username: z.string().min(1),
     password: z.string().min(1),
@@ -26,8 +28,41 @@ router.post("/auth/login", async (req, res) => {
 
     if (!user) { res.status(401).json({ error: "Invalid credentials" }); return; }
 
+    if (isLocked(user.lockedUntil)) {
+      const mins = Math.ceil((new Date(user.lockedUntil!).getTime() - Date.now()) / 60000);
+      res.status(423).json({ error: `Account locked. Try again in ${mins} minute(s).`, code: "ACCOUNT_LOCKED" });
+      return;
+    }
+
     const valid = await bcrypt.compare(body.data.password, user.passwordHash);
-    if (!valid) { res.status(401).json({ error: "Invalid credentials" }); return; }
+    if (!valid) {
+      // Atomic increment + conditional lock to avoid TOCTOU under concurrency.
+      const [updated] = await db.execute<{ failed_login_attempts: number; locked_until: Date | null }>(sql`
+        UPDATE auth_users
+           SET failed_login_attempts = CASE
+                 WHEN failed_login_attempts + 1 >= ${LOCKOUT_POLICY.maxAttempts} THEN 0
+                 ELSE failed_login_attempts + 1
+               END,
+               locked_until = CASE
+                 WHEN failed_login_attempts + 1 >= ${LOCKOUT_POLICY.maxAttempts}
+                   THEN NOW() + (${LOCKOUT_POLICY.lockMinutes} || ' minutes')::interval
+                 ELSE NULL
+               END
+         WHERE id = ${user.id}
+        RETURNING failed_login_attempts, locked_until
+      `).then(r => (r as any).rows ?? r);
+      if (updated?.locked_until) {
+        console.warn(`[SECURITY] Account locked: user=${user.username}`);
+        res.status(423).json({ error: `Account locked for ${LOCKOUT_POLICY.lockMinutes} minutes due to repeated failed logins.`, code: "ACCOUNT_LOCKED" });
+        return;
+      }
+      res.status(401).json({ error: "Invalid credentials" });
+      return;
+    }
+
+    if ((user.failedLoginAttempts ?? 0) > 0 || user.lockedUntil) {
+      await db.update(authUsersTable).set({ failedLoginAttempts: 0, lockedUntil: null }).where(eq(authUsersTable.id, user.id));
+    }
 
     let branchName: string | null = null;
     if (user.branchId) {
@@ -56,7 +91,7 @@ router.post("/auth/login", async (req, res) => {
 
     await db.insert(authRefreshTokensTable).values({
       userId: user.id,
-      token: refreshTokenValue,
+      token: hashRefreshToken(refreshTokenValue),
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
 
@@ -91,11 +126,16 @@ router.post("/auth/refresh", async (req, res) => {
   try {
     const payload = verifyToken(body.data.refreshToken);
 
-    const [stored] = await db.select().from(authRefreshTokensTable)
+    const tokenHash = hashRefreshToken(body.data.refreshToken);
+    // Atomically revoke the old token. If 0 rows returned, this token was
+    // already used (replay) or never existed -> reject.
+    const [stored] = await db.update(authRefreshTokensTable)
+      .set({ isRevoked: true })
       .where(and(
-        eq(authRefreshTokensTable.token, body.data.refreshToken),
+        eq(authRefreshTokensTable.token, tokenHash),
         eq(authRefreshTokensTable.isRevoked, false),
-      )).limit(1);
+      ))
+      .returning();
 
     if (!stored || new Date(stored.expiresAt) < new Date()) {
       res.status(401).json({ error: "Invalid or expired refresh token" });
@@ -121,8 +161,6 @@ router.post("/auth/refresh", async (req, res) => {
       }
     }
 
-    await db.update(authRefreshTokensTable).set({ isRevoked: true }).where(eq(authRefreshTokensTable.id, stored.id));
-
     const newAccessToken = generateAccessToken({
       userId: user.id,
       username: user.username,
@@ -134,7 +172,7 @@ router.post("/auth/refresh", async (req, res) => {
     const newRefreshToken = generateRefreshToken({ userId: user.id, sessionId: session.id });
     await db.insert(authRefreshTokensTable).values({
       userId: user.id,
-      token: newRefreshToken,
+      token: hashRefreshToken(newRefreshToken),
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
 

@@ -20,6 +20,8 @@ import {
   invGrnTable,
 } from "@workspace/db";
 import { requireVendorAuth, requireVendorRole, generateVendorToken, type VendorAuthPayload } from "../middleware/vendor-auth";
+import { isLocked, shouldLock, lockUntil, LOCKOUT_POLICY, validatePassword } from "../lib/security";
+import { loginLimiter, passwordChangeLimiter } from "../middleware/rate-limit";
 
 const router = Router();
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
@@ -27,7 +29,7 @@ const dbError = (res: any, err: any) => { console.error(err); res.status(500).js
 router.post("/vendor-portal/accept-invite", async (req, res) => {
   const body = z.object({
     token: z.string(),
-    password: z.string().min(8),
+    password: z.string(),
     name: z.string().optional(),
     phone: z.string().optional(),
   }).safeParse(req.body);
@@ -45,10 +47,14 @@ router.post("/vendor-portal/accept-invite", async (req, res) => {
       return;
     }
 
+    const pw = validatePassword(body.data.password, user.email);
+    if (!pw.ok) { res.status(400).json({ error: "Password does not meet policy", details: pw.errors }); return; }
+
     const passwordHash = await bcrypt.hash(body.data.password, 12);
     const [updated] = await db.update(invVendorPortalUsersTable)
       .set({
         passwordHash,
+        passwordChangedAt: new Date(),
         name: body.data.name || user.name,
         phone: body.data.phone || user.phone,
         isActive: true,
@@ -82,7 +88,7 @@ router.post("/vendor-portal/accept-invite", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/vendor-portal/login", async (req, res) => {
+router.post("/vendor-portal/login", loginLimiter, async (req, res) => {
   const body = z.object({
     email: z.string().email(),
     password: z.string(),
@@ -101,14 +107,39 @@ router.post("/vendor-portal/login", async (req, res) => {
       return;
     }
 
+    if (isLocked(user.lockedUntil)) {
+      const mins = Math.ceil((new Date(user.lockedUntil!).getTime() - Date.now()) / 60000);
+      res.status(423).json({ error: `Account locked. Try again in ${mins} minute(s).`, code: "ACCOUNT_LOCKED" });
+      return;
+    }
+
     const valid = await bcrypt.compare(body.data.password, user.passwordHash);
     if (!valid) {
+      const [updated] = await db.execute<{ locked_until: Date | null }>(sql`
+        UPDATE inv_vendor_portal_users
+           SET failed_login_attempts = CASE
+                 WHEN failed_login_attempts + 1 >= ${LOCKOUT_POLICY.maxAttempts} THEN 0
+                 ELSE failed_login_attempts + 1
+               END,
+               locked_until = CASE
+                 WHEN failed_login_attempts + 1 >= ${LOCKOUT_POLICY.maxAttempts}
+                   THEN NOW() + (${LOCKOUT_POLICY.lockMinutes} || ' minutes')::interval
+                 ELSE NULL
+               END
+         WHERE id = ${user.id}
+        RETURNING locked_until
+      `).then(r => (r as any).rows ?? r);
+      if (updated?.locked_until) {
+        console.warn(`[SECURITY] Vendor account locked: email=${user.email}`);
+        res.status(423).json({ error: `Account locked for ${LOCKOUT_POLICY.lockMinutes} minutes due to repeated failed logins.`, code: "ACCOUNT_LOCKED" });
+        return;
+      }
       res.status(401).json({ error: "Invalid credentials" });
       return;
     }
 
     await db.update(invVendorPortalUsersTable)
-      .set({ lastLoginAt: new Date() })
+      .set({ lastLoginAt: new Date(), failedLoginAttempts: 0, lockedUntil: null })
       .where(eq(invVendorPortalUsersTable.id, user.id));
 
     const [vendor] = await db.select().from(invVendorsTable).where(eq(invVendorsTable.id, user.vendorId)).limit(1);
@@ -774,12 +805,12 @@ router.get("/vendor-portal/profile", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.put("/vendor-portal/profile", async (req, res) => {
+router.put("/vendor-portal/profile", passwordChangeLimiter, async (req, res) => {
   const body = z.object({
     name: z.string().optional(),
     phone: z.string().optional(),
     currentPassword: z.string().optional(),
-    newPassword: z.string().min(8).optional(),
+    newPassword: z.string().optional(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
@@ -800,7 +831,11 @@ router.put("/vendor-portal/profile", async (req, res) => {
       const valid = await bcrypt.compare(body.data.currentPassword, user.passwordHash);
       if (!valid) { res.status(401).json({ error: "Current password incorrect" }); return; }
 
+      const pw = validatePassword(body.data.newPassword, user.email);
+      if (!pw.ok) { res.status(400).json({ error: "Password does not meet policy", details: pw.errors }); return; }
+
       updates.passwordHash = await bcrypt.hash(body.data.newPassword, 12);
+      updates.passwordChangedAt = new Date();
     }
 
     const [updated] = await db.update(invVendorPortalUsersTable)

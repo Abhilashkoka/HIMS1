@@ -1,6 +1,9 @@
 import { createServer } from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
+import { assertSessionSecret } from "./lib/security";
+
+assertSessionSecret();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
 import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";

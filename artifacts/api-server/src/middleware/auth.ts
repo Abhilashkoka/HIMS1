@@ -1,10 +1,14 @@
 import { type Request, type Response, type NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
 import { db } from "@workspace/db";
 import { authUsersTable, authSessionsTable, type UserRole, ROLE_PERMISSIONS } from "@workspace/db";
 import { eq, and, gte } from "drizzle-orm";
 
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+if (JWT_SECRET === "fallback-dev-secret") {
+  console.warn("[SECURITY] Using fallback JWT secret. Set SESSION_SECRET to a strong value.");
+}
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface AuthPayload {
@@ -28,7 +32,7 @@ export function generateAccessToken(payload: Omit<AuthPayload, "sessionId"> & { 
 }
 
 export function generateRefreshToken(payload: { userId: number; sessionId: number }): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
+  return jwt.sign({ ...payload, jti: crypto.randomUUID() }, JWT_SECRET, { expiresIn: "7d" });
 }
 
 export function verifyToken(token: string): AuthPayload {

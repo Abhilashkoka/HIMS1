@@ -24,6 +24,7 @@
     "date-fns": "^3.6.0",
     "drizzle-orm": "catalog:",
     "express": "^5",
+    "express-rate-limit": "^8.3.2",
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^8.0.5",
     "pdfkit": "^0.18.0",
