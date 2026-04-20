@@ -5,20 +5,22 @@ import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package } from "lucide-react";
+import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package, ShieldCheck } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { fetchPublicBranding } from "@/lib/branding-api";
 import { isSafeImageDataUrl } from "@/lib/appearance";
 
 export default function Login() {
   const { t } = useTranslation();
-  const { login } = useAuth();
+  const { login, loginWithMfa } = useAuth();
   const [, setLocation] = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const [brand, setBrand] = useState<{
     name?: string;
     tagline?: string;
@@ -63,9 +65,41 @@ export default function Login() {
     setLoading(true);
     const result = await login(username, password);
     setLoading(false);
+    if (result.mfaRequired && result.mfaToken) {
+      setMfaToken(result.mfaToken);
+      setMfaCode("");
+      return;
+    }
     if (!result.success) {
       setError(result.error || t("auth.loginFailed"));
     }
+  };
+
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaToken) return;
+    setError("");
+    setLoading(true);
+    const result = await loginWithMfa(mfaToken, mfaCode);
+    setLoading(false);
+    if (!result.success) {
+      const msg = result.error || "Verification failed";
+      // Auto-reset to password step if challenge is expired/invalid
+      if (/expire|invalid mfa token|invalid token|session/i.test(msg)) {
+        setMfaToken(null);
+        setMfaCode("");
+        setError(`${msg}. Please sign in again.`);
+        return;
+      }
+      setError(msg);
+    }
+  };
+
+  const cancelMfa = () => {
+    setMfaToken(null);
+    setMfaCode("");
+    setError("");
+    setPassword("");
   };
 
   return (
@@ -89,9 +123,46 @@ export default function Login() {
             <p className="text-sm text-muted-foreground mt-1">{brandTagline}</p>
           </div>
 
+          {mfaToken ? (
+            <form onSubmit={handleMfaSubmit} className="space-y-4">
+              <div className="flex flex-col items-center text-center gap-2 py-2">
+                <ShieldCheck className="h-10 w-10 text-primary" />
+                <h2 className="font-semibold">Two-factor authentication</h2>
+                <p className="text-sm text-muted-foreground">
+                  Enter the 6-digit code from your authenticator app, or one of your backup codes.
+                </p>
+              </div>
+              {error && (
+                <div role="alert" aria-live="assertive" className="flex items-center gap-2 p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                  {error}
+                </div>
+              )}
+              <div className="space-y-2">
+                <Label htmlFor="mfaCode">Verification code</Label>
+                <Input
+                  id="mfaCode"
+                  value={mfaCode}
+                  onChange={e => setMfaCode(e.target.value)}
+                  placeholder="123456 or XXXX-XXXX"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" className="flex-1" onClick={cancelMfa} disabled={loading}>
+                  Back
+                </Button>
+                <Button type="submit" className="flex-1" disabled={loading || mfaCode.length < 6}>
+                  {loading ? "Verifying..." : "Verify"}
+                </Button>
+              </div>
+            </form>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm">
+              <div role="alert" aria-live="assertive" className="flex items-center gap-2 p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 {error}
               </div>
@@ -149,6 +220,7 @@ export default function Login() {
               )}
             </Button>
           </form>
+          )}
 
           <div className="mt-6 pt-6 border-t">
             <p className="text-xs text-muted-foreground text-center mb-3">{t("auth.demoCredentials")}</p>

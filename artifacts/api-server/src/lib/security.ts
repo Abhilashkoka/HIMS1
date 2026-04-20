@@ -80,3 +80,46 @@ export function isLocked(lockedUntil: Date | string | null | undefined): boolean
   const d = typeof lockedUntil === "string" ? new Date(lockedUntil) : lockedUntil;
   return d.getTime() > Date.now();
 }
+
+/* ------------------------------------------------------------------ */
+/* MFA secret encryption (AES-256-GCM, key derived from SESSION_SECRET) */
+/* ------------------------------------------------------------------ */
+
+function mfaKey(): Buffer {
+  const secret = process.env.SESSION_SECRET || FALLBACK_SECRET;
+  return crypto.createHash("sha256").update(`mfa:${secret}`).digest();
+}
+
+export function encryptSecret(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", mfaKey(), iv);
+  const enc = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
+}
+
+export function decryptSecret(payload: string): string {
+  const parts = payload.split(".");
+  if (parts.length !== 4 || parts[0] !== "v1") throw new Error("Invalid encrypted payload");
+  const iv = Buffer.from(parts[1], "base64");
+  const tag = Buffer.from(parts[2], "base64");
+  const enc = Buffer.from(parts[3], "base64");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", mfaKey(), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+}
+
+export function hashBackupCode(code: string): string {
+  return crypto.createHash("sha256").update(code.replace(/\s+/g, "").toLowerCase()).digest("hex");
+}
+
+export function generateBackupCodes(count = 8): string[] {
+  // 10-char codes, formatted XXXX-XXXX (excludes 0/O/1/I to avoid confusion)
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from({ length: count }, () => {
+    const buf = crypto.randomBytes(8);
+    let s = "";
+    for (let i = 0; i < 8; i++) s += alphabet[buf[i] % alphabet.length];
+    return `${s.slice(0, 4)}-${s.slice(4)}`;
+  });
+}

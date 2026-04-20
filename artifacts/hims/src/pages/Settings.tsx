@@ -25,11 +25,13 @@ import {
   Users,
   Globe,
   ClipboardList,
+  ShieldCheck,
 } from "lucide-react";
 import SettingsOrganization from "./SettingsOrganization";
 import { lazy, Suspense } from "react";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
 const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
+const SettingsMfa = lazy(() => import("./SettingsMfa"));
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -96,6 +98,10 @@ export default function Settings() {
           <TabsTrigger value="appearance" className="text-xs" data-testid="tab-appearance">
             <Palette className="h-3.5 w-3.5 mr-1.5" />
             Appearance
+          </TabsTrigger>
+          <TabsTrigger value="security" className="text-xs" data-testid="tab-security">
+            <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
+            Security
           </TabsTrigger>
           <TabsTrigger value="patients" className="text-xs" data-testid="tab-patients">
             <Users className="h-3.5 w-3.5 mr-1.5" />
@@ -416,6 +422,12 @@ export default function Settings() {
               </Button>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="security">
+          <Suspense fallback={<div className="h-64 bg-muted animate-pulse rounded-lg" />}>
+            <SettingsMfa />
+          </Suspense>
         </TabsContent>
 
         <TabsContent value="appearance">

@@ -8,9 +8,18 @@ import {
   authUsersTable, authBranchesTable, authRefreshTokensTable, authSessionsTable,
   ROLES, ROLE_PERMISSIONS,
 } from "@workspace/db";
+import jwt from "jsonwebtoken";
+import { authenticator } from "@otplib/preset-default";
+import QRCode from "qrcode";
 import { generateAccessToken, generateRefreshToken, verifyToken, requireAuth } from "../middleware/auth";
-import { hashRefreshToken, isLocked, shouldLock, lockUntil, LOCKOUT_POLICY } from "../lib/security";
+import {
+  hashRefreshToken, isLocked, LOCKOUT_POLICY,
+  encryptSecret, decryptSecret, generateBackupCodes, hashBackupCode,
+} from "../lib/security";
 import { loginLimiter } from "../middleware/rate-limit";
+
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+authenticator.options = { window: 1 }; // accept ±30s drift
 
 const router = Router();
 
@@ -62,6 +71,17 @@ router.post("/auth/login", loginLimiter, async (req, res) => {
 
     if ((user.failedLoginAttempts ?? 0) > 0 || user.lockedUntil) {
       await db.update(authUsersTable).set({ failedLoginAttempts: 0, lockedUntil: null }).where(eq(authUsersTable.id, user.id));
+    }
+
+    // If MFA is enabled, return a short-lived challenge token instead of a full session.
+    if (user.mfaEnabled) {
+      const mfaToken = jwt.sign(
+        { userId: user.id, purpose: "mfa-challenge" },
+        JWT_SECRET,
+        { expiresIn: "5m" },
+      );
+      res.json({ mfaRequired: true, mfaToken });
+      return;
     }
 
     let branchName: string | null = null;
@@ -239,6 +259,195 @@ router.get("/auth/sessions", requireAuth, async (req, res) => {
       isCurrent: s.id === req.user!.sessionId,
     })));
   } catch (err) { console.error(err); res.status(500).json({ error: "Failed to fetch sessions" }); }
+});
+
+/* ------------------------------------------------------------------ */
+/* MFA (TOTP) — opt-in two-factor authentication                       */
+/* ------------------------------------------------------------------ */
+
+async function buildSessionResponse(user: typeof authUsersTable.$inferSelect, req: any) {
+  let branchName: string | null = null;
+  if (user.branchId) {
+    const [branch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, user.branchId)).limit(1);
+    branchName = branch?.name || null;
+  }
+  const [session] = await db.insert(authSessionsTable).values({
+    userId: user.id,
+    branchId: user.branchId,
+    ipAddress: (req.headers["x-forwarded-for"] as string)?.split(",")[0] || req.ip || null,
+    userAgent: req.headers["user-agent"] || null,
+    lastActiveAt: new Date(),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  }).returning();
+
+  const accessToken = generateAccessToken({
+    userId: user.id, username: user.username, role: user.role as any,
+    branchId: user.branchId, sessionId: session.id,
+  });
+  const refreshTokenValue = generateRefreshToken({ userId: user.id, sessionId: session.id });
+  await db.insert(authRefreshTokensTable).values({
+    userId: user.id,
+    token: hashRefreshToken(refreshTokenValue),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+  await db.update(authUsersTable).set({ lastLoginAt: new Date() }).where(eq(authUsersTable.id, user.id));
+
+  return {
+    accessToken,
+    refreshToken: refreshTokenValue,
+    user: {
+      id: user.id, username: user.username, fullName: user.fullName, email: user.email,
+      role: user.role, branchId: user.branchId, branchName,
+      permissions: ROLE_PERMISSIONS[user.role as keyof typeof ROLE_PERMISSIONS] || [],
+      mfaEnabled: user.mfaEnabled,
+    },
+    sessionId: session.id,
+  };
+}
+
+// Status: is MFA enabled for the current user?
+router.get("/auth/mfa/status", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  const [user] = await db.select().from(authUsersTable).where(eq(authUsersTable.id, req.user.userId)).limit(1);
+  if (!user) { res.status(404).json({ error: "Not found" }); return; }
+  res.json({
+    mfaEnabled: !!user.mfaEnabled,
+    mfaEnrolledAt: user.mfaEnrolledAt,
+    backupCodesRemaining: Array.isArray(user.mfaBackupCodes) ? user.mfaBackupCodes.length : 0,
+  });
+});
+
+// Step 1 — generate a pending secret + QR code (does NOT enable yet)
+router.post("/auth/mfa/setup", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  try {
+    const [user] = await db.select().from(authUsersTable).where(eq(authUsersTable.id, req.user.userId)).limit(1);
+    if (!user) { res.status(404).json({ error: "User not found" }); return; }
+    if (user.mfaEnabled) { res.status(400).json({ error: "MFA already enabled. Disable first to re-enrol." }); return; }
+
+    const secret = authenticator.generateSecret();
+    const issuer = process.env.MFA_ISSUER || "HIMS";
+    const label = user.email || user.username;
+    const otpauthUrl = authenticator.keyuri(label, issuer, secret);
+    const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
+
+    await db.update(authUsersTable)
+      .set({ mfaPendingSecret: encryptSecret(secret) })
+      .where(eq(authUsersTable.id, user.id));
+
+    res.json({ secret, otpauthUrl, qrDataUrl, issuer });
+  } catch (err) { console.error(err); res.status(500).json({ error: "MFA setup failed" }); }
+});
+
+// Step 2 — verify the TOTP code, persist secret, enable MFA, return backup codes
+router.post("/auth/mfa/enable", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  const body = z.object({ code: z.string().min(6).max(8) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: "6-digit code required" }); return; }
+
+  try {
+    const [user] = await db.select().from(authUsersTable).where(eq(authUsersTable.id, req.user.userId)).limit(1);
+    if (!user) { res.status(404).json({ error: "User not found" }); return; }
+    if (user.mfaEnabled) { res.status(400).json({ error: "MFA already enabled" }); return; }
+    if (!user.mfaPendingSecret) { res.status(400).json({ error: "No pending setup. Call /mfa/setup first." }); return; }
+
+    const secret = decryptSecret(user.mfaPendingSecret);
+    if (!authenticator.check(body.data.code, secret)) {
+      res.status(400).json({ error: "Invalid verification code" });
+      return;
+    }
+
+    const backupCodes = generateBackupCodes(8);
+    const hashedCodes = backupCodes.map(hashBackupCode);
+
+    await db.update(authUsersTable).set({
+      mfaEnabled: true,
+      mfaSecret: encryptSecret(secret),
+      mfaPendingSecret: null,
+      mfaBackupCodes: hashedCodes,
+      mfaEnrolledAt: new Date(),
+    }).where(eq(authUsersTable.id, user.id));
+
+    console.warn(`[SECURITY] MFA enabled for user=${user.username}`);
+    res.json({ ok: true, backupCodes, message: "Save these one-time backup codes somewhere safe — they will not be shown again." });
+  } catch (err) { console.error(err); res.status(500).json({ error: "MFA enable failed" }); }
+});
+
+// Disable MFA — requires current password + valid TOTP/backup code
+router.post("/auth/mfa/disable", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  const body = z.object({ password: z.string().min(1), code: z.string().min(6).max(10) }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: "Password and current code required" }); return; }
+
+  try {
+    const [user] = await db.select().from(authUsersTable).where(eq(authUsersTable.id, req.user.userId)).limit(1);
+    if (!user || !user.mfaEnabled || !user.mfaSecret) { res.status(400).json({ error: "MFA not enabled" }); return; }
+
+    const passOk = await bcrypt.compare(body.data.password, user.passwordHash);
+    if (!passOk) { res.status(401).json({ error: "Invalid password" }); return; }
+
+    const secret = decryptSecret(user.mfaSecret);
+    const codeOk = authenticator.check(body.data.code, secret) ||
+      (Array.isArray(user.mfaBackupCodes) && user.mfaBackupCodes.includes(hashBackupCode(body.data.code)));
+    if (!codeOk) { res.status(401).json({ error: "Invalid MFA code" }); return; }
+
+    await db.update(authUsersTable).set({
+      mfaEnabled: false,
+      mfaSecret: null,
+      mfaPendingSecret: null,
+      mfaBackupCodes: null,
+      mfaEnrolledAt: null,
+    }).where(eq(authUsersTable.id, user.id));
+
+    console.warn(`[SECURITY] MFA disabled for user=${user.username}`);
+    res.json({ ok: true });
+  } catch (err) { console.error(err); res.status(500).json({ error: "MFA disable failed" }); }
+});
+
+// Step 2 of login — exchange the mfaToken + TOTP/backup code for a real session
+router.post("/auth/mfa/login", loginLimiter, async (req, res) => {
+  const body = z.object({
+    mfaToken: z.string().min(1),
+    code: z.string().min(6).max(10),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: "mfaToken and code are required" }); return; }
+
+  try {
+    let payload: any;
+    try { payload = jwt.verify(body.data.mfaToken, JWT_SECRET); }
+    catch { res.status(401).json({ error: "Invalid or expired MFA challenge" }); return; }
+    if (payload?.purpose !== "mfa-challenge" || !payload.userId) {
+      res.status(401).json({ error: "Invalid MFA challenge" }); return;
+    }
+
+    const [user] = await db.select().from(authUsersTable)
+      .where(and(eq(authUsersTable.id, payload.userId), eq(authUsersTable.isActive, true)))
+      .limit(1);
+    if (!user || !user.mfaEnabled || !user.mfaSecret) {
+      res.status(401).json({ error: "MFA not configured" }); return;
+    }
+
+    const secret = decryptSecret(user.mfaSecret);
+    const submitted = body.data.code.trim();
+    const isTotp = authenticator.check(submitted, secret);
+    const backupHash = hashBackupCode(submitted);
+    const backupCodes = Array.isArray(user.mfaBackupCodes) ? user.mfaBackupCodes : [];
+    const isBackup = backupCodes.includes(backupHash);
+
+    if (!isTotp && !isBackup) {
+      res.status(401).json({ error: "Invalid verification code" });
+      return;
+    }
+
+    if (isBackup) {
+      const remaining = backupCodes.filter(c => c !== backupHash);
+      await db.update(authUsersTable).set({ mfaBackupCodes: remaining }).where(eq(authUsersTable.id, user.id));
+      console.warn(`[SECURITY] Backup code consumed for user=${user.username} (${remaining.length} left)`);
+    }
+
+    const out = await buildSessionResponse(user, req);
+    res.json(out);
+  } catch (err) { console.error(err); res.status(500).json({ error: "MFA login failed" }); }
 });
 
 router.get("/auth/branches", async (_req, res) => {

@@ -92,6 +92,11 @@ export const authUsersTable = pgTable("auth_users", {
   failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
   lockedUntil: timestamp("locked_until", { withTimezone: true }),
   passwordChangedAt: timestamp("password_changed_at", { withTimezone: true }),
+  mfaEnabled: boolean("mfa_enabled").notNull().default(false),
+  mfaSecret: text("mfa_secret"),
+  mfaPendingSecret: text("mfa_pending_secret"),
+  mfaBackupCodes: text("mfa_backup_codes").array(),
+  mfaEnrolledAt: timestamp("mfa_enrolled_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

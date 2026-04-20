@@ -1,5 +1,6 @@
 import express, { type Express } from "express";
-import cors from "cors";
+import cors, { type CorsOptions } from "cors";
+import helmet from "helmet";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -8,6 +9,38 @@ import { globalApiLimiter } from "./middleware/rate-limit";
 const app: Express = express();
 const trustProxy = process.env.TRUST_PROXY ?? "1";
 app.set("trust proxy", /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+
+// ---- Security headers (Helmet) ----
+// CSP is disabled here because the React SPA is served by the Vite dev server
+// (separate origin). The frontend build sets its own CSP via meta tag.
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+    hsts: process.env.NODE_ENV === "production"
+      ? { maxAge: 15552000, includeSubDomains: true }
+      : false,
+  }),
+);
+
+// ---- CORS allow-list ----
+// In dev, allow all (Replit/Vite proxies). In prod, use CORS_ORIGINS env
+// (comma-separated) to lock down to known frontends.
+const corsOriginsEnv = process.env.CORS_ORIGINS;
+const corsOptions: CorsOptions = corsOriginsEnv
+  ? {
+      origin: (origin, cb) => {
+        const allowed = corsOriginsEnv.split(",").map(s => s.trim()).filter(Boolean);
+        if (!origin) return cb(null, true); // server-to-server / curl
+        if (allowed.includes("*") || allowed.includes(origin)) return cb(null, true);
+        return cb(new Error(`CORS: origin ${origin} not allowed`));
+      },
+      credentials: true,
+    }
+  : { origin: true, credentials: true };
+app.use(cors(corsOptions));
 
 app.use(
   pinoHttp({
@@ -28,7 +61,6 @@ app.use(
     },
   }),
 );
-app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

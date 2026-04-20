@@ -35,7 +35,8 @@ const WRITE_ROLES: Record<string, string[]> = {
 };
 
 interface AuthContextType extends AuthState {
-  login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  login: (username: string, password: string) => Promise<{ success: boolean; error?: string; mfaRequired?: boolean; mfaToken?: string }>;
+  loginWithMfa: (mfaToken: string, code: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   hasPermission: (module: string) => boolean;
   hasRole: (...roles: string[]) => boolean;
@@ -221,6 +222,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { success: false, error: err.error || "Login failed" };
       }
       const data = await res.json();
+      if (data.mfaRequired) {
+        return { success: false, mfaRequired: true, mfaToken: data.mfaToken };
+      }
+      setStored(data.accessToken, data.refreshToken, data.user);
+      setState({
+        user: data.user,
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        isAuthenticated: true,
+        isLoading: false,
+      });
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || "Network error" };
+    }
+  };
+
+  const loginWithMfa = async (mfaToken: string, code: string) => {
+    try {
+      const res = await fetch(`${API}/auth/mfa/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mfaToken, code: code.trim() }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: "MFA verification failed" }));
+        return { success: false, error: err.error || "MFA verification failed" };
+      }
+      const data = await res.json();
       setStored(data.accessToken, data.refreshToken, data.user);
       setState({
         user: data.user,
@@ -255,7 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ ...state, login, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, allowedBranchIds, allowedBranches, refreshPermissions }}>
+    <AuthContext.Provider value={{ ...state, login, loginWithMfa, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, allowedBranchIds, allowedBranches, refreshPermissions }}>
       {children}
     </AuthContext.Provider>
   );
