@@ -104,7 +104,7 @@ export function decryptSecret(payload: string): string {
   const iv = Buffer.from(parts[1], "base64");
   const tag = Buffer.from(parts[2], "base64");
   const enc = Buffer.from(parts[3], "base64");
-  const decipher = crypto.createDecipheriv("aes-256-gcm", mfaKey(), iv);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", mfaKey(), iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
 }
