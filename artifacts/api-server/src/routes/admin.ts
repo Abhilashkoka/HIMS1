@@ -20,6 +20,7 @@ import {
   runAdminAlertDigest,
   type DigestFrequency,
 } from "../services/admin-alert-digest";
+import { getQueueAdapter } from "../lib/queue";
 
 const router = Router();
 const auth: RequestHandler[] = [requireAuth, requireRbac("admin",null,null,"view")];
@@ -531,6 +532,26 @@ router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, 
   try {
     const r = await runAdminAlertDigest({ force: true });
     res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+// ── Background Job Queue Stats (Phase 2 batch 2b) ──
+// Org/super admin only. Returns per-queue depth (waiting/active/completed/
+// failed/delayed) and the most-recent permanently-failed jobs so operators
+// can spot worker problems without shelling into Redis.
+
+router.get("/admin/queue/stats", ...adminOnly, async (_req, res) => {
+  try {
+    const q = getQueueAdapter();
+    const queues = q.listQueues();
+    const stats = await Promise.all(
+      queues.map(async (name) => ({ name, ...(await q.stats(name)) }))
+    );
+    res.json({
+      backend: q.kind,
+      queues: stats,
+      recentFailures: q.recentFailures(20),
+    });
   } catch (err) { dbError(res, err); }
 });
 

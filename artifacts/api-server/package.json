@@ -25,6 +25,7 @@
     "@workspace/db": "workspace:*",
     "@workspace/shared": "workspace:*",
     "bcryptjs": "^3.0.3",
+    "bullmq": "^5.74.1",
     "bwip-js": "^4.9.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2",

@@ -3,6 +3,7 @@ import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and, count, max, lte, gte, inArray } from "drizzle-orm";
 import { generateLabReportPdf } from "../services/labReportPdf";
+import { enqueueLabReportPdf } from "../services/jobs";
 import { db } from "@workspace/db";
 import {
   pathTestMasterTable,
@@ -1189,7 +1190,15 @@ router.patch("/pathology/results/:id/approve", requireAuth, requireRbac("lab",nu
 
   try { await createCriticalAlertForResult(id); } catch (e) { console.error("Critical alert creation failed:", e); }
 
-  try { await autoGenerateReport(result); } catch (e) { console.error("Auto report generation failed:", e); }
+  // Heavy work (PDF render + disk I/O + DB updates) runs out-of-band so the
+  // approving pathologist gets an immediate response. The handler in
+  // services/jobs/labReportPdfJob.ts re-fetches the result by id, so retries
+  // see the latest state.
+  enqueueLabReportPdf({
+    resultId: result.id,
+    approvedBy: result.approvedBy ?? undefined,
+    approvedAt: result.approvedAt ? new Date(result.approvedAt).toISOString() : undefined,
+  }).catch((e) => console.error("Enqueue lab-report PDF failed:", e));
 
   try {
     const [sample] = await db.select().from(pathSamplesTable).where(eq(pathSamplesTable.id, result.sampleId)).limit(1);

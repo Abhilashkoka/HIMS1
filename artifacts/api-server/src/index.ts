@@ -8,10 +8,13 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { assertSessionSecret } from "./lib/security";
 import { getCacheAdapter } from "./lib/cache";
+import { shutdownQueue } from "./lib/queue";
+import { initJobHandlers } from "./services/jobs";
 
 assertSessionSecret();
 // Initialise the cache adapter early so the [Cache] line shows in boot logs.
 getCacheAdapter();
+initJobHandlers();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
@@ -76,6 +79,7 @@ async function shutdown(signal: string) {
   logger.info({ signal }, "Shutting down");
   try {
     httpServer.close();
+    await shutdownQueue();
     await getCacheAdapter().close();
     await shutdownTelemetry();
   } finally {
