@@ -11,6 +11,7 @@
 import { getQueueAdapter, JOB_NAMES, type JobOptions } from "../../lib/queue";
 import { sendMail, type MailMessage } from "../email";
 import { runLabReportPdfJob, type LabReportPdfJobPayload } from "./labReportPdfJob";
+import { runHiDeliveryJob, type DeliverHiPayload } from "../abdm/deliver";
 
 let initialised = false;
 
@@ -40,6 +41,12 @@ export function initJobHandlers(): void {
     /* concurrency */ 2
   );
 
+  q.registerHandler<DeliverHiPayload>(
+    JOB_NAMES.ABDM_DELIVER_HI,
+    runHiDeliveryJob,
+    /* concurrency */ 2
+  );
+
   console.log(
     `[Jobs] Handlers registered: ${q.listQueues().join(", ")} (backend=${q.kind})`
   );
@@ -61,4 +68,11 @@ export async function enqueueLabReportPdf(
   opts?: JobOptions
 ): Promise<string> {
   return getQueueAdapter().enqueue(JOB_NAMES.PDF_LAB_REPORT, payload, opts);
+}
+
+export async function enqueueAbdmHiDelivery(
+  payload: DeliverHiPayload,
+  opts?: JobOptions
+): Promise<string> {
+  return getQueueAdapter().enqueue(JOB_NAMES.ABDM_DELIVER_HI, payload, opts);
 }

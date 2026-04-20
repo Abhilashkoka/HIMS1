@@ -448,4 +448,5 @@ export function __setQueueAdapter(adapter: QueueAdapter): void {
 export const JOB_NAMES = {
   EMAIL_SEND: "email:send",
   PDF_LAB_REPORT: "pdf:lab-report",
+  ABDM_DELIVER_HI: "abdm:deliver-hi",
 } as const;
