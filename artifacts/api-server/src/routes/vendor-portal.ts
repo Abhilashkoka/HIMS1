@@ -24,7 +24,7 @@ import { requireVendorAuth, requireVendorRole, generateVendorToken, type VendorA
 const router = Router();
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-router.post("/vendor-portal/accept-invite", requireAuth, async (req, res) => {
+router.post("/vendor-portal/accept-invite", async (req, res) => {
   const body = z.object({
     token: z.string(),
     password: z.string().min(8),
@@ -82,7 +82,7 @@ router.post("/vendor-portal/accept-invite", requireAuth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/vendor-portal/login", requireAuth, async (req, res) => {
+router.post("/vendor-portal/login", async (req, res) => {
   const body = z.object({
     email: z.string().email(),
     password: z.string(),
@@ -134,7 +134,7 @@ router.post("/vendor-portal/login", requireAuth, async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.post("/vendor-portal/forgot-password", requireAuth, async (req, res) => {
+router.post("/vendor-portal/forgot-password", async (req, res) => {
   const body = z.object({ email: z.string().email() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
