@@ -5623,7 +5623,7 @@ router.get("/inventory/par-levels/recommendations", async (req, res) => {
         WHERE (${sql.join(periodConds, sql` OR `)}) ${branchCond}
         GROUP BY ch.branch_id, ch.item_id
       ) mac ON mac.item_id = p.item_id AND mac.branch_id IS NOT DISTINCT FROM p.branch_id
-      WHERE p.revision_basis = 'manual' ${branchCond ? sql`AND p.branch_id = ${branchId}` : sql``}
+      WHERE p.revision_basis = 'manual' ${branchId ? sql`AND p.branch_id = ${branchId}` : sql``}
       ORDER BY i.name
     `);
 
