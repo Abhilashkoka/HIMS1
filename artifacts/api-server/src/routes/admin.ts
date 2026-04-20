@@ -21,6 +21,7 @@ import {
   type DigestFrequency,
 } from "../services/admin-alert-digest";
 import { getQueueAdapter } from "../lib/queue";
+import { runDatabaseBackup, listRecentBackups } from "../services/backup";
 
 const router = Router();
 const auth: RequestHandler[] = [requireAuth, requireRbac("admin",null,null,"view")];
@@ -539,6 +540,26 @@ router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, 
 // Org/super admin only. Returns per-queue depth (waiting/active/completed/
 // failed/delayed) and the most-recent permanently-failed jobs so operators
 // can spot worker problems without shelling into Redis.
+
+// ── Database Backups (Phase 2 batch 2c) ──
+// Org/super admin only. Trigger an on-demand pg_dump → App Storage backup
+// (e.g. before risky migrations) and inspect existing backups.
+
+router.post("/admin/backup/run", ...adminOnly, async (_req, res) => {
+  try {
+    const r = await runDatabaseBackup();
+    if (!r.success) { res.status(500).json(r); return; }
+    res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/backup/list", ...adminOnly, async (req, res) => {
+  try {
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 30)));
+    const items = await listRecentBackups(limit);
+    res.json({ items, count: items.length });
+  } catch (err) { dbError(res, err); }
+});
 
 router.get("/admin/queue/stats", ...adminOnly, async (_req, res) => {
   try {
