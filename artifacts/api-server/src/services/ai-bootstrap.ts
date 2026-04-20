@@ -185,7 +185,15 @@ export async function bootstrapAiTables(): Promise<void> {
         error_message TEXT,
         created_at TIMESTAMP DEFAULT NOW()
       );
+    `);
 
+    // Older deployments may have a slimmer ai_interaction_log table; ensure
+    // newer columns exist before creating dependent indexes.
+    await pool.query(`ALTER TABLE ai_interaction_log ADD COLUMN IF NOT EXISTS service VARCHAR(50) NOT NULL DEFAULT 'medgemma'`);
+    await pool.query(`ALTER TABLE ai_interaction_log ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'success'`);
+    await pool.query(`ALTER TABLE ai_interaction_log ADD COLUMN IF NOT EXISTS error_message TEXT`);
+
+    await pool.query(`
       CREATE INDEX IF NOT EXISTS idx_ai_log_module ON ai_interaction_log(module, task);
       CREATE INDEX IF NOT EXISTS idx_ai_log_patient ON ai_interaction_log(patient_id);
       CREATE INDEX IF NOT EXISTS idx_ai_log_org ON ai_interaction_log(org_id, branch_id);

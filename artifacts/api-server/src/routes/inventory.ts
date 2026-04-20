@@ -7580,6 +7580,14 @@ interface NarcoticForm1Row { item_id: number; item_name: string; item_code: stri
 
 (async () => {
   try {
+    // The narcotic_register table is provisioned lazily (Drizzle schema only).
+    // Guard FK + trigger setup so a fresh DB without the table does not
+    // produce a noisy boot error. Once the table is created, this block
+    // becomes effective on the next restart.
+    const narcExists = await db.execute(sql`SELECT to_regclass('public.narcotic_register') AS r`);
+    if (!(narcExists.rows[0] as { r: string | null })?.r) {
+      return;
+    }
     await db.execute(sql`
       DO $$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'narcotic_register_correction_ref_fk') THEN

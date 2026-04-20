@@ -9,6 +9,34 @@ const router = Router();
 
 (async () => {
   try {
+    // Ensure the append-only audit table exists before installing the
+    // immutability trigger. Mirrors lib/db/src/schema/fraud-audit.ts.
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS audit_trail_tpa (
+        id SERIAL PRIMARY KEY,
+        entity_type VARCHAR(30) NOT NULL,
+        entity_id INTEGER NOT NULL,
+        action VARCHAR(20) NOT NULL,
+        field_name VARCHAR(100),
+        old_value TEXT,
+        new_value TEXT,
+        change_reason TEXT,
+        bill_id INTEGER,
+        preauth_id INTEGER,
+        admission_id INTEGER,
+        patient_id INTEGER,
+        user_id INTEGER,
+        user_name VARCHAR(200),
+        ip_address VARCHAR(50),
+        session_id INTEGER,
+        metadata JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_audit_trail_tpa_entity ON audit_trail_tpa(entity_type, entity_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_audit_trail_tpa_user ON audit_trail_tpa(user_id, created_at)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_audit_trail_tpa_created ON audit_trail_tpa(created_at)`);
+
     await db.execute(sql`
       CREATE OR REPLACE FUNCTION prevent_audit_trail_mutation() RETURNS trigger AS $$
       BEGIN
@@ -25,6 +53,7 @@ const router = Router();
         BEFORE UPDATE OR DELETE ON audit_trail_tpa
         FOR EACH ROW EXECUTE FUNCTION prevent_audit_trail_mutation();
     `);
+    console.log("[Audit] audit_trail_tpa table + immutability trigger installed");
   } catch (e: any) {
     console.error("[CRITICAL] Failed to create audit immutability trigger:", e.message);
     console.error("[CRITICAL] audit_trail_tpa table may be mutable. Resolve before accepting audit data.");
