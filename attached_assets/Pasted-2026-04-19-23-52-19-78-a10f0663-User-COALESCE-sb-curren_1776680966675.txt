@@ -1,0 +1,98 @@
+2026-04-19 23:52:19.78
+a10f0663
+User
+' COALESCE(sb.current_qty, 0) as current_stock,\n' +
+2026-04-19 23:52:19.78
+a10f0663
+User
+ORDER BY i.name
+2026-04-19 23:52:19.78
+a10f0663
+User
+at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+2026-04-19 23:52:19.78
+a10f0663
+User
+' SELECT p.*, i.item_code, i.name as item_name, i.unit_of_measure,\n' +
+2026-04-19 23:52:19.78
+a10f0663
+User
+GROUP BY ch.branch_id, ch.item_id
+2026-04-19 23:52:19.78
+a10f0663
+User
+params: 3,2026,2,2026,1,2026
+2026-04-19 23:52:19.78
+a10f0663
+User
+query: '\n' +
+2026-04-19 23:52:19.78
+a10f0663
+User
+mac.avg_adc, mac.avg_monthly_qty
+2026-04-19 23:52:19.78
+a10f0663
+User
+' ORDER BY i.name\n' +
+2026-04-19 23:52:19.78
+a10f0663
+User
+FROM consumption_history ch
+2026-04-19 23:52:19.78
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/node-postgres/session.ts:149:14)
+2026-04-19 23:52:19.78
+a10f0663
+User
+AVG(ch.total_issued_qty) as avg_monthly_qty
+2026-04-19 23:52:19.78
+a10f0663
+User
+2026-04-19 23:52:19.78
+a10f0663
+User
+AVG(ch.avg_daily_consumption) as avg_adc,
+2026-04-19 23:52:19.78
+a10f0663
+User
+at async <anonymous> (/home/runner/workspace/artifacts/api-server/src/routes/inventory.ts:5578:18) {
+2026-04-19 23:52:19.78
+a10f0663
+User
+WHERE p.revision_basis = 'manual' AND p.branch_id =
+2026-04-19 23:52:19.78
+a10f0663
+User
+at async NodePgPreparedQuery.queryWithCache (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/pg-core/session.ts:71:12)
+2026-04-19 23:52:19.78
+a10f0663
+User
+' mac.avg_adc, mac.avg_monthly_qty\n' +
+2026-04-19 23:52:19.78
+a10f0663
+User
+) mac ON mac.item_id = p.item_id AND mac.branch_id IS NOT DISTINCT FROM p.branch_id
+2026-04-19 23:52:19.78
+a10f0663
+User
+at NodePgPreparedQuery.queryWithCache (/home/runner/workspace/node_modules/.pnpm/drizzle-orm@0.45.2_@types+pg@8.18.0_pg@8.20.0/node_modules/src/pg-core/session.ts:73:11)
+2026-04-19 23:52:19.78
+a10f0663
+User
+at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+2026-04-19 23:52:19.78
+a10f0663
+User
+_DrizzleQueryError: Failed query:
+2026-04-19 23:52:19.78
+a10f0663
+User
+WHERE ((ch.period_month = $1 AND ch.period_year = $2) OR (ch.period_month = $3 AND ch.period_year = $4) OR (ch.period_month = $5 AND ch.period_year = $6))
+2026-04-19 23:52:19.78
+a10f0663
+User
+SELECT ch.branch_id, ch.item_id,
+2026-04-19 23:52:30.75
+a10f0663
+User
