@@ -63,8 +63,8 @@ export function Layout({ children }: LayoutProps) {
         <div
           className={
             showHeader
-              ? "flex items-center h-12 lg:h-10 px-3 lg:px-4 border-b border-border bg-background flex-shrink-0"
-              : "lg:hidden flex items-center h-12 px-3 border-b border-border bg-background flex-shrink-0"
+              ? "flex items-center h-14 px-3 lg:px-4 border-b border-border bg-background flex-shrink-0"
+              : "lg:hidden flex items-center h-14 px-3 border-b border-border bg-background flex-shrink-0"
           }
         >
           <button
