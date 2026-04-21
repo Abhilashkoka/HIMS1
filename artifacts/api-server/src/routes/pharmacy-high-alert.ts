@@ -5,6 +5,7 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/high-alert", requireAuth, requirePharmacyAccess("high_alert"));
@@ -273,6 +274,8 @@ router.post("/pharmacy/high-alert/storage-log", requireAuth, requireRbac("pharma
   const parsed = storageLogSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
   const d = parsed.data;
+  const scope = resolveRequestBranchScope(req);
+  if (d.branch_id && !isBranchAllowed(scope, Number(d.branch_id))) { res.status(403).json({ error: "Branch not allowed" }); return; }
   try {
     const result = await db.execute(sql`
       INSERT INTO high_alert_storage_log (drug_master_id, branch_id, storage_location_id, verified_by, is_separately_stored, is_labeled, remarks)
@@ -286,9 +289,10 @@ router.post("/pharmacy/high-alert/storage-log", requireAuth, requireRbac("pharma
 router.get("/pharmacy/high-alert/storage-logs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
     const { drug_master_id, date, branch_id } = req.query;
-    let conditions = sql`1=1`;
+    const scope = resolveRequestBranchScope(req);
+    let conditions = sql`${sql.raw(branchScopeRawClause(scope, "sl.branch_id"))}`;
     if (drug_master_id) conditions = sql`${conditions} AND sl.drug_master_id = ${parseInt(drug_master_id as string)}`;
-    if (branch_id) conditions = sql`${conditions} AND sl.branch_id = ${parseInt(branch_id as string)}`;
+    if (branch_id && (scope === null || scope.includes(parseInt(branch_id as string)))) conditions = sql`${conditions} AND sl.branch_id = ${parseInt(branch_id as string)}`;
     if (date) conditions = sql`${conditions} AND sl.verified_at::date = ${date as string}::date`;
 
     const rows = await db.execute(sql`

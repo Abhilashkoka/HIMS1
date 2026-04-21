@@ -5,6 +5,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/crash-cart", requireAuth, requirePharmacyAccess("crash_cart"));
@@ -106,6 +107,8 @@ const DEFAULT_DRUG_LISTS: Record<string, { name: string; strength: string; form:
 
 router.get("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
+    const scope = resolveRequestBranchScope(_req);
+    const bc = branchScopeRawClause(scope, "cc.branch_id");
     const r = await db.execute(sql`
       SELECT cc.*,
         (SELECT COUNT(*) FROM crash_cart_drug_list WHERE cart_master_id = cc.id)::int AS drug_count,
@@ -114,6 +117,7 @@ router.get("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",nul
         (SELECT seal_number FROM crash_cart_seals WHERE cart_master_id = cc.id AND status = 'active' ORDER BY created_at DESC LIMIT 1) AS current_seal
       FROM crash_cart_masters cc
       WHERE cc.is_active = true
+        AND (cc.branch_id IS NULL OR ${sql.raw(bc)})
       ORDER BY cc.created_at DESC
     `);
     const carts = r.rows.map((c: any) => {
@@ -149,6 +153,8 @@ router.post("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",nu
   const p = cartCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
+  const scope = resolveRequestBranchScope(req);
+  if (d.branch_id && !isBranchAllowed(scope, Number(d.branch_id))) return res.status(403).json({ error: "Branch not allowed" });
   try {
     const numR = await db.execute(sql`SELECT COALESCE(MAX(id),0)+1 AS next FROM crash_cart_masters`);
     const code = `CC-${d.location_type}-${String(numR.rows[0].next).padStart(3, '0')}`;

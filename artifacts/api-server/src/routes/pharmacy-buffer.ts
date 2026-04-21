@@ -4,6 +4,7 @@ import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/buffer", requireAuth, requirePharmacyAccess("buffer"));
@@ -124,8 +125,10 @@ router.get("/pharmacy/buffer/compliance", requireAuth, requireRbac("pharmacy",nu
 router.get("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
     const status = _req.query.status as string || "all";
-    const parts = [sql`SELECT * FROM critical_drug_alerts`];
-    if (status !== "all") parts.push(sql`WHERE status = ${status}`);
+    const scope = resolveRequestBranchScope(_req);
+    const branchClause = branchScopeRawClause(scope, "branch_id");
+    const parts = [sql`SELECT * FROM critical_drug_alerts WHERE (branch_id IS NULL OR ${sql.raw(branchClause)})`];
+    if (status !== "all") parts.push(sql`AND status = ${status}`);
     parts.push(sql`ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 WHEN 'escalated' THEN 2 ELSE 3 END, triggered_at DESC`);
     const result = await db.execute(sql.join(parts, sql` `));
     res.json(result.rows);
@@ -135,6 +138,8 @@ router.get("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,n
 router.post("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { drug_master_id, drug_name, alert_type, current_doh, branch_id, notes } = req.body;
+    const scope = resolveRequestBranchScope(req);
+    if (branch_id && !isBranchAllowed(scope, Number(branch_id))) return res.status(403).json({ error: "Branch not allowed" });
     const result = await db.execute(sql`
       INSERT INTO critical_drug_alerts (drug_master_id, drug_name, alert_type, current_doh, branch_id, notes)
       VALUES (${drug_master_id || null}, ${drug_name || null}, ${alert_type}, ${current_doh || 0}, ${branch_id || null}, ${notes || null})
@@ -172,12 +177,15 @@ router.patch("/pharmacy/buffer/alerts/:id", requireAuth, requireRbac("pharmacy",
 
 router.get("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
   try {
+    const scope = resolveRequestBranchScope(_req);
+    const branchClause = branchScopeRawClause(scope, "a.branch_id");
     const result = await db.execute(sql`
       SELECT a.*, 
              (SELECT COUNT(*) FROM buffer_stock_items WHERE assessment_id = a.id) as item_count,
              (SELECT COUNT(*) FROM buffer_stock_items WHERE assessment_id = a.id AND compliance_status = 'compliant') as compliant_count,
              (SELECT COUNT(*) FROM buffer_stock_items WHERE assessment_id = a.id AND compliance_status = 'non_compliant') as non_compliant_count
       FROM buffer_stock_assessments a
+      WHERE (a.branch_id IS NULL OR ${sql.raw(branchClause)})
       ORDER BY a.assessment_date DESC, a.id DESC
     `);
     res.json(result.rows);
@@ -187,6 +195,8 @@ router.get("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",n
 router.post("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { branch_id, assessed_by, notes } = req.body;
+    const scope = resolveRequestBranchScope(req);
+    if (branch_id && !isBranchAllowed(scope, Number(branch_id))) return res.status(403).json({ error: "Branch not allowed" });
     const result = await db.execute(sql`
       INSERT INTO buffer_stock_assessments (branch_id, assessed_by, notes)
       VALUES (${branch_id || null}, ${assessed_by || null}, ${notes || null})

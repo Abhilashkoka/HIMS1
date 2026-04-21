@@ -11,6 +11,7 @@ import {
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchScopeWhere, isBranchAllowed } from "../lib/branch-scope";
 import { validatePassword } from "../lib/security";
 import { passwordChangeLimiter } from "../middleware/rate-limit";
 import { provisionDefaultBedLayout } from "../services/ipd/provision-default-layout";
@@ -140,7 +141,9 @@ router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"
 
 router.get("/admin/users", ...auth, async (_req, res) => {
   try {
-    const rows = await db.select({
+    const scope = resolveRequestBranchScope(_req);
+    const branchWhere = branchScopeWhere(authUsersTable.branchId, scope);
+    const q = db.select({
       id: authUsersTable.id,
       username: authUsersTable.username,
       fullName: authUsersTable.fullName,
@@ -154,8 +157,8 @@ router.get("/admin/users", ...auth, async (_req, res) => {
       createdAt: authUsersTable.createdAt,
       branchName: authBranchesTable.name,
     }).from(authUsersTable)
-      .leftJoin(authBranchesTable, eq(authUsersTable.branchId, authBranchesTable.id))
-      .orderBy(authUsersTable.id);
+      .leftJoin(authBranchesTable, eq(authUsersTable.branchId, authBranchesTable.id));
+    const rows = await (branchWhere ? q.where(branchWhere) : q).orderBy(authUsersTable.id);
     res.json(rows);
   } catch (err) { dbError(res, err); }
 });
@@ -184,6 +187,9 @@ router.post("/admin/users", requireAuth, requireRbac("admin",null,null,"create")
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   const pw = validatePassword(parsed.data.password, parsed.data.username);
   if (!pw.ok) { res.status(400).json({ error: "Password does not meet policy", details: pw.errors }); return; }
+  const scope = resolveRequestBranchScope(req);
+  if (parsed.data.branchId != null && !isBranchAllowed(scope, parsed.data.branchId)) { res.status(403).json({ error: "Branch not allowed" }); return; }
+  if (scope !== null && parsed.data.branchId == null) { res.status(403).json({ error: "Branch is required" }); return; }
   try {
     const passwordHash = await bcrypt.hash(parsed.data.password, 10);
     const { password, ...rest } = parsed.data;
@@ -200,6 +206,14 @@ router.patch("/admin/users/:id", requireAuth, requireRbac("admin",null,null,"edi
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = userUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null) {
+    const [target] = await db.select({ branchId: authUsersTable.branchId }).from(authUsersTable).where(eq(authUsersTable.id, id));
+    if (!target) { res.status(404).json({ error: "Not found" }); return; }
+    if (!isBranchAllowed(scope, target.branchId)) { res.status(403).json({ error: "User in another branch" }); return; }
+    if (parsed.data.branchId != null && !isBranchAllowed(scope, parsed.data.branchId)) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    if ("branchId" in parsed.data && parsed.data.branchId === null) { res.status(403).json({ error: "Cannot set user to org-wide (null branch)" }); return; }
+  }
   try {
     const [row] = await db.update(authUsersTable).set({ ...parsed.data, updatedAt: new Date() }).where(eq(authUsersTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }

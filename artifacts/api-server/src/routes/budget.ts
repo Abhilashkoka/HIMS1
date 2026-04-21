@@ -12,6 +12,17 @@ import {
   authBranchesTable,
   BUDGET_HEADS,
 } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhere, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+
+function effectiveBranchClause(req: any): string {
+  const scope = resolveRequestBranchScope(req);
+  const userBranch = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+  if (userBranch != null) {
+    if (!isBranchAllowed(scope, userBranch)) return "FALSE";
+    return `ba.branch_id = ${userBranch}`;
+  }
+  return branchScopeRawClause(scope, "ba.branch_id");
+}
 
 const router = Router();
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
@@ -29,8 +40,16 @@ router.get("/budget/allocations", requireAuth, requireRbac("finance",null,null,"
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
+    const scope = resolveRequestBranchScope(req);
     const conds: any[] = [eq(budgetAllocationsTable.financialYear, fy)];
-    if (branchId) conds.push(eq(budgetAllocationsTable.branchId, parseInt(branchId as string)));
+    if (branchId) {
+      const bId = parseInt(branchId as string);
+      if (!isBranchAllowed(scope, bId)) return res.json([]);
+      conds.push(eq(budgetAllocationsTable.branchId, bId));
+    } else {
+      const w = branchScopeWhere(budgetAllocationsTable.branchId, scope);
+      if (w) conds.push(w);
+    }
 
     const rows = await db.select({
       allocation: budgetAllocationsTable,
@@ -56,6 +75,8 @@ router.post("/budget/allocations", requireAuth, requireRbac("finance",null,null,
     approvedBy: z.string().optional(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const scope = resolveRequestBranchScope(req);
+  if (body.data.branchId != null && !isBranchAllowed(scope, body.data.branchId)) { res.status(403).json({ error: "Branch not allowed" }); return; }
   try {
     const [row] = await db.insert(budgetAllocationsTable).values(body.data).returning();
     res.status(201).json(row);
@@ -75,6 +96,18 @@ router.post("/budget/allocations/bulk", requireAuth, requireRbac("finance",null,
     })),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const scope = resolveRequestBranchScope(req);
+  for (const alloc of body.data.allocations) {
+    if (alloc.branchId != null && !isBranchAllowed(scope, alloc.branchId)) {
+      return res.status(403).json({ error: `Branch ${alloc.branchId} not allowed` });
+    }
+    if (alloc.id) {
+      const [existingRow] = await db.select({ branchId: budgetAllocationsTable.branchId }).from(budgetAllocationsTable).where(eq(budgetAllocationsTable.id, alloc.id));
+      if (existingRow && !isBranchAllowed(scope, existingRow.branchId)) {
+        return res.status(403).json({ error: `Allocation ${alloc.id} is in another branch` });
+      }
+    }
+  }
   try {
     const results = [];
     for (const alloc of body.data.allocations) {
@@ -168,9 +201,7 @@ router.get("/budget/gate-check", requireAuth, requireRbac("finance",null,null,"v
     const headConds = budgetHead
       ? sql`AND ba.budget_head = ${budgetHead as string}`
       : sql``;
-    const branchConds = branchId
-      ? sql`AND ba.branch_id = ${parseInt(branchId as string)}`
-      : sql``;
+    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
 
     const rows = await db.execute(sql`
       SELECT 
@@ -303,7 +334,7 @@ router.get("/budget/dashboard", requireAuth, requireRbac("finance",null,null,"vi
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = branchId ? sql`AND ba.branch_id = ${parseInt(branchId as string)}` : sql``;
+    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
 
     const gaugeData = await db.execute(sql`
       SELECT 
@@ -366,7 +397,7 @@ router.get("/budget/reports/budget-vs-actual", requireAuth, requireRbac("finance
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = branchId ? sql`AND ba.branch_id = ${parseInt(branchId as string)}` : sql``;
+    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
 
     const rows = await db.execute(sql`
       SELECT 
@@ -396,7 +427,7 @@ router.get("/budget/reports/over-budget", requireAuth, requireRbac("finance",nul
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = branchId ? sql`AND ba.branch_id = ${parseInt(branchId as string)}` : sql``;
+    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
 
     const rows = await db.execute(sql`
       SELECT 

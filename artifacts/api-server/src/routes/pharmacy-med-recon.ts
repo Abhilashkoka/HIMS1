@@ -5,6 +5,7 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed, patientInScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/med-reconciliation", requireAuth, requirePharmacyAccess("med_recon"));
@@ -310,6 +311,8 @@ router.get("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",n
     const tp = type ? (type as string) : null;
     const aId = validIntParam(admissionId);
     const pId = validIntParam(patientId);
+    const scope = resolveRequestBranchScope(req);
+    const bc = branchScopeRawClause(scope, "p.registration_branch_id");
     const result = await db.execute(sql`
       SELECT mr.*, p.first_name || ' ' || p.last_name AS patient_name, p.mrn,
         a.status AS admission_status, a.admission_date,
@@ -322,7 +325,8 @@ router.get("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",n
       JOIN ipd_admissions a ON a.id = mr.admission_id
       LEFT JOIN beds b ON b.id = a.bed_id
       LEFT JOIN wards w ON w.id = b.ward_id
-      WHERE (${st}::text IS NULL OR mr.status = ${st})
+      WHERE (p.registration_branch_id IS NULL OR ${sql.raw(bc)})
+        AND (${st}::text IS NULL OR mr.status = ${st})
         AND (${tp}::text IS NULL OR mr.reconciliation_type = ${tp})
         AND (${aId}::int IS NULL OR mr.admission_id = ${aId})
         AND (${pId}::int IS NULL OR mr.patient_id = ${pId})
@@ -381,6 +385,9 @@ router.post("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",
   if (!body.success) return res.status(400).json({ error: body.error.message });
   try {
     const d = body.data;
+    if (!(await patientInScope(req, res, d.patientId))) return;
+    const scope = resolveRequestBranchScope(req);
+    if (d.branchId && !isBranchAllowed(scope, d.branchId)) return res.status(403).json({ error: "Branch not allowed" });
     const result = await db.execute(sql`
       INSERT INTO medication_reconciliations (admission_id, patient_id, reconciliation_type, pharmacist_name, from_ward_id, to_ward_id, org_id, branch_id, notes)
       VALUES (${d.admissionId}, ${d.patientId}, ${d.reconciliationType || 'admission'}, ${d.pharmacistName || null},

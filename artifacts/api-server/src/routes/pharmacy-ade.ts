@@ -5,6 +5,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/ade", requireAuth, requirePharmacyAccess("ade"));
@@ -103,6 +104,8 @@ function maskAnonymous(rows: any[]): any[] {
 
 router.get("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
+    const scope = resolveRequestBranchScope(_req);
+    const bc = branchScopeRawClause(scope, "me.branch_id");
     const r = await db.execute(sql`
       SELECT me.*, 
         dm1.brand_name AS drug_involved_name,
@@ -110,6 +113,7 @@ router.get("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null
       FROM medication_errors me
       LEFT JOIN drug_master dm1 ON dm1.id = me.drug_involved_id
       LEFT JOIN drug_master dm2 ON dm2.id = me.drug_intended_id
+      WHERE (me.branch_id IS NULL OR ${sql.raw(bc)})
       ORDER BY me.created_at DESC
       LIMIT 200
     `);
@@ -139,6 +143,8 @@ router.post("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,nul
   const p = meCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
+  const scope = resolveRequestBranchScope(req);
+  if (d.branch_id && !isBranchAllowed(scope, Number(d.branch_id))) return res.status(403).json({ error: "Branch not allowed" });
   try {
     const numR = await db.execute(sql`SELECT COALESCE(MAX(id),0)+1 AS next FROM medication_errors`);
     const reportNum = `ME-${String(numR.rows[0].next).padStart(5, '0')}`;
@@ -206,10 +212,13 @@ router.post("/pharmacy/ade/errors/:id/submit", requireAuth, requireRbac("pharmac
 
 router.get("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
+    const scope = resolveRequestBranchScope(_req);
+    const bc = branchScopeRawClause(scope, "a.branch_id");
     const r = await db.execute(sql`
       SELECT a.*, dm.brand_name AS drug_name
       FROM ade_reports a
       LEFT JOIN drug_master dm ON dm.id = a.drug_master_id
+      WHERE (a.branch_id IS NULL OR ${sql.raw(bc)})
       ORDER BY a.created_at DESC
       LIMIT 200
     `);
@@ -236,6 +245,8 @@ router.post("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,nu
   const p = adeCreateSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
   const d = p.data;
+  const scope = resolveRequestBranchScope(req);
+  if ((d as any).branch_id && !isBranchAllowed(scope, Number((d as any).branch_id))) return res.status(403).json({ error: "Branch not allowed" });
   let naranjoScore: number | null = null;
   let causality: string | null = null;
   if (d.naranjo_answers) {

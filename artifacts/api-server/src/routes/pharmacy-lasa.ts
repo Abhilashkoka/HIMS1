@@ -5,6 +5,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/lasa", requireAuth, requirePharmacyAccess("lasa"));
@@ -334,10 +335,11 @@ router.get("/pharmacy/lasa/incidents", requireAuth, requireRbac("pharmacy",null,
   const incidentType = req.query.incidentType as string | undefined;
   const limit = Math.min(parseInt(req.query.limit as string) || 100, 500);
   try {
-    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const conds: any[] = [sql`(li.branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "li.branch_id"))})`];
     if (status) conds.push(sql`li.status = ${status}`);
     if (incidentType) conds.push(sql`li.incident_type = ${incidentType}`);
-    const where = conds.length > 0 ? sql`WHERE ${sql.join(conds, sql` AND `)}` : sql``;
+    const where = sql`WHERE ${sql.join(conds, sql` AND `)}`;
     const rows = await db.execute(sql`
       SELECT li.*, lp.drug_a_name as pair_drug_a, lp.drug_b_name as pair_drug_b,
         lp.risk_level as pair_risk_level
@@ -371,6 +373,8 @@ router.post("/pharmacy/lasa/incidents", requireAuth, requireRbac("pharmacy",null
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const d = body.data;
+    const scope = resolveRequestBranchScope(req);
+    if (d.branchId && !isBranchAllowed(scope, d.branchId)) { res.status(403).json({ error: "Branch not allowed" }); return; }
     const result = await db.execute(sql`
       INSERT INTO lasa_incidents (lasa_pair_id, incident_type, intended_drug_name, picked_drug_name,
         intended_drug_id, picked_drug_id, stage_caught, branch_id, reported_by,
