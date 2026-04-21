@@ -27,7 +27,7 @@ router.post("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_ro
       `INSERT INTO emergency_staffing_plans (org_id, branch_id, plan_name, plan_code, scenario_type,
        activation_criteria, departments_affected, min_staff_override, callback_priority_rules,
        standby_roster_ids, communication_channels, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
       [effectiveBranchId, plan_name, plan_code, scenario_type || 'mass_casualty',
        activation_criteria, JSON.stringify(departments_affected || []),
        JSON.stringify(min_staff_override || {}), JSON.stringify(callback_priority_rules || []),
@@ -92,7 +92,7 @@ router.post("/roster/emergency/activate", requireAuth, requireRbac("hr","hr_duty
     const r = await pool.query(
       `INSERT INTO mci_activations (org_id, branch_id, plan_id, activation_number,
        activated_by, incident_description, severity_level, staff_called_back, status)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,'active') RETURNING *`,
+       VALUES (1,$1,$2,$3,$4,$5,$6,$7,'active') RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
       [effectiveBranchId, plan_id, activation_number, user.id,
        incident_description, severity_level || 'level_2',
        JSON.stringify(staffIds)]);

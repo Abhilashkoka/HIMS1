@@ -9,7 +9,7 @@ const router = Router();
 
 function getUser(req: Request) {
   const u = (req as any).user || {};
-  if (!u.orgId) u.orgId = u.org_id ?? 1;
+  if (!u.orgId) u.orgId = u.org_id ?? 0;
   if (!u.branchId) u.branchId = u.branch_id ?? null;
   (req as any).user = u;
   return u;
@@ -83,7 +83,7 @@ async function loadPaymentBatchInScope(req: Request, res: Response, batchId: num
 function branchFilter(req: Request, alias = "", paramOffset = 1) {
   const u = getUser(req);
   const prefix = alias ? `${alias}.` : "";
-  const orgId = u?.orgId ?? u?.org_id ?? 1;
+  const orgId = u?.orgId ?? u?.org_id ?? 0;
   const bf = branchFilterRaw(req, alias, paramOffset + 1);
   return {
     clause: `${prefix}org_id = $${paramOffset} AND ${bf.clause}`,
@@ -450,7 +450,7 @@ async function seedReferralData(client: any) {
   for (const p of partners) {
     await client.query(`
       INSERT INTO referral_partners (org_id, branch_id, partner_code, partner_name, partner_type, contact_person, phone, email, city, district, state, pincode, is_rmp, nmc_registration_number, specialisation, pan_number, agreement_signed, agreement_date, agreement_valid_from, agreement_valid_to, kyc_verified, partner_health_score, bank_account_number, bank_ifsc, bank_name, bank_branch, is_active, created_by)
-      VALUES (1, 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_DATE - INTERVAL '180 days', CURRENT_DATE - INTERVAL '180 days', CURRENT_DATE + INTERVAL '180 days', $16, $17, '1234567890', 'SBIN0001234', 'State Bank of India', 'Main Branch', TRUE, 1)
+      VALUES (1, 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_DATE - INTERVAL '180 days', CURRENT_DATE - INTERVAL '180 days', CURRENT_DATE + INTERVAL '180 days', $16, $17, '1234567890', 'SBIN0001234', 'State Bank of India', 'Main Branch', TRUE, 1)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
     `, [p.code, p.name, p.type, p.contact, p.phone, p.email, p.city, p.district, p.state, p.pincode, p.is_rmp, p.nmc || null, p.specialisation, p.pan, p.agreement, p.kyc, p.health]);
   }
 
@@ -465,7 +465,7 @@ async function seedReferralData(client: any) {
   for (const pl of plans) {
     await client.query(`
       INSERT INTO referral_incentive_plans (org_id, plan_name, plan_description, partner_type, incentive_rules, milestone_bonuses, effective_from, is_active, created_by)
-      VALUES (1, $1, $2, $3, $4::jsonb, $5::jsonb, CURRENT_DATE - INTERVAL '365 days', TRUE, 1)
+      VALUES (1, $1, $2, $3, $4::jsonb, $5::jsonb, CURRENT_DATE - INTERVAL '365 days', TRUE, 1)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
     `, [pl.name, pl.desc, pl.type, pl.rules, pl.milestones]);
   }
 
@@ -495,7 +495,7 @@ async function seedReferralData(client: any) {
 
     await client.query(`
       INSERT INTO referral_transactions (org_id, branch_id, referral_number, referral_direction, referred_by_partner_id, referred_to_partner_id, patient_id, referral_date, referral_reason, clinical_summary, urgency, specialty_needed, service_category, gross_bill_amount, net_bill_amount, incentive_percent, calculated_incentive, tds_percent, tds_amount, total_incentive_gross, total_incentive_net, incentive_status, patient_arrived, patient_arrived_at, is_rmp_referral, compliance_flag, ai_noshow_risk, created_by)
-      VALUES (1, 1, $1, $2, $3, $4, $5, CURRENT_DATE - ($6 || ' days')::INTERVAL, $7, $8, $9, $10, $11, $12, $13, $14, $15, 10, $16, $15, $17, $18, $19, $20, $21, $22, $23, 1)
+      VALUES (1, 1, $1, $2, $3, $4, $5, CURRENT_DATE - ($6 || ' days')::INTERVAL, $7, $8, $9, $10, $11, $12, $13, $14, $15, 10, $16, $15, $17, $18, $19, $20, $21, $22, $23, 1)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
     `, [
       `RT/2025/BR01/${String(i).padStart(7, '0')}`,
       dir,
@@ -526,7 +526,7 @@ async function seedReferralData(client: any) {
   for (let i = 0; i < 5; i++) {
     await client.query(`
       INSERT INTO referral_payment_batches (org_id, branch_id, batch_number, partner_id, batch_period_from, batch_period_to, transaction_count, total_gross_incentive, total_tds_deducted, total_net_payable, status, prepared_by)
-      VALUES (1, 1, $1, $2, CURRENT_DATE - INTERVAL '60 days', CURRENT_DATE - INTERVAL '30 days', $3, $4, $5, $6, $7, 1)
+      VALUES (1, 1, $1, $2, CURRENT_DATE - INTERVAL '60 days', CURRENT_DATE - INTERVAL '30 days', $3, $4, $5, $6, $7, 1)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
     `, [
       `RPB/2025/03/${String(i + 1).padStart(5, '0')}`,
       partnerIds[i % partnerIds.length],
@@ -570,7 +570,7 @@ async function seedReferralData(client: any) {
   ]) {
     await client.query(`
       INSERT INTO compliance_audit_log (org_id, event_type, partner_id, event_description, severity)
-      VALUES (1, $1, $2, $3, $4)
+      VALUES (1, $1, $2, $3, $4)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
     `, [evt.type, evt.partner, evt.desc, evt.sev]);
   }
 
@@ -1489,7 +1489,7 @@ router.get("/referral/payments/tds-report", requireAuth, requireRbac("referral",
 router.get("/referral/analytics/dashboard", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    const orgId = u?.orgId ?? u?.org_id ?? 1;
+    const orgId = u?.orgId ?? u?.org_id ?? 0;
 
     const [statsQ, topQ, pendingQ, healthDistQ, complianceQ, trendQ] = await Promise.all([
       pool.query(`

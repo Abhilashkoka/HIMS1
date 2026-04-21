@@ -10,7 +10,7 @@ router.use(requireAuth);
 function getUser(req: Request) {
   const u = (req as any).user;
   if (!u || !u.userId) throw new Error("UNAUTHORIZED");
-  return { userId: u.userId, orgId: u.orgId ?? u.org_id ?? 1, role: u.role ?? "user" };
+  return { userId: u.userId, orgId: u.orgId ?? u.org_id ?? 0, role: u.role ?? "user" };
 }
 
 function safeError(res: Response, e: any) {

@@ -41,7 +41,7 @@ void Promise.all([bootstrapApiKeys(), bootstrapWebhooks()]).catch((e) =>
 
 const orgIdOf = (req: Express.Request): number => {
   const u = (req as { user?: { orgId?: number; org_id?: number } }).user;
-  return Number(u?.orgId ?? u?.org_id ?? 1);
+  return Number(u?.orgId ?? u?.org_id ?? 0);
 };
 const userIdOf = (req: Express.Request): number | null => {
   const u = (req as { user?: { id?: number; userId?: number } }).user;

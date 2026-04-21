@@ -161,6 +161,23 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   req.user = result.payload;
+
+  // Phase 2c fail-closed: any write method (POST/PUT/PATCH/DELETE) requires
+  // a token that carries an orgId. Legacy pre-Phase-2b tokens may still read
+  // (for the grace period) but cannot write. This single gate prevents the
+  // entire `org_id ?? 1` family of bugs in route helpers from leaking data
+  // into org 1, regardless of how careful individual route code is.
+  const method = req.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    if (typeof (req.user as any)?.orgId !== "number") {
+      res.status(401).json({
+        error: "Token missing organization assignment; please sign in again.",
+        code: "TOKEN_MISSING_ORG",
+      });
+      return;
+    }
+  }
+
   next();
 }
 

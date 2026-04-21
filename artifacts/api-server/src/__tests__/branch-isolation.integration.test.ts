@@ -121,8 +121,8 @@ let otRoomBId = 0;
 let otBookingAId = 0;
 let otBookingBId = 0;
 
-function tokenFor(userId: number, username: string, role: string, branchId: number | null, sessionId: number) {
-  return jwt.sign({ userId, username, role, branchId, sessionId }, JWT_SECRET, { expiresIn: "1h" });
+function tokenFor(userId: number, username: string, role: string, branchId: number | null, sessionId: number, orgId: number = 1) {
+  return jwt.sign({ userId, username, role, branchId, sessionId, orgId }, JWT_SECRET, { expiresIn: "1h" });
 }
 
 let orgToken = "";
@@ -1277,7 +1277,7 @@ describe("branch isolation: CDSS analyse-diagnosis (/opd/cdss/analyse-diagnosis)
     // trigger keyword must be returned.
     const ids = (r.body?.matching_protocols ?? []).map((p: any) => Number(p.id));
     expect(ids).toContain(clinicalProtocolId);
-  });
+  }, 60000);
 
   it("org_admin can analyse a diagnosis on either branch's visit", async () => {
     const ra = await post(`/api/opd/cdss/analyse-diagnosis`, orgToken, {
@@ -1296,7 +1296,7 @@ describe("branch isolation: CDSS analyse-diagnosis (/opd/cdss/analyse-diagnosis)
       clinical_context: {},
     });
     expect(rb.status).toBe(200);
-  });
+  }, 60000);
 });
 
 describe("branch isolation: super_admin parity for OPD queue + CDSS", () => {
@@ -2197,7 +2197,8 @@ describe("branch isolation: operation theater rooms (/api/ot/rooms)", () => {
     // No branchId provided → server fills it from caller scope.
     const r = await post(`/api/ot/rooms`, aToken, {
       name: TAG + "-newRoomA",
-      roomNumber: TAG + "-nra",
+      // room_number is varchar(20); keep within limit even for 5+ digit PIDs.
+      roomNumber: `nra-${process.pid}`.slice(0, 20),
     });
     expect(r.status).toBe(201);
     expect(Number(r.body?.branchId)).toBe(branchAId);

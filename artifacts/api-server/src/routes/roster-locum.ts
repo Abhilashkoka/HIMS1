@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId, getUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -16,10 +17,12 @@ router.get("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.post("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const { pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent } = req.body;
     const r = await pool.query(
-      `INSERT INTO locum_pool_types (org_id, pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent) VALUES (1,$1,$2,$3,$4,$5,$6) RETURNING *`,
-      [pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent]);
+      `INSERT INTO locum_pool_types (org_id, pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [orgId, pool_type, pool_name, billing_model, standard_hourly_rate, standard_shift_rate, markup_percent]);
     res.json(r.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -34,11 +37,13 @@ router.get("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_rost
 
 router.post("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const { agency_name, contact_person, phone, email, address, city, empanelment_date,
       specialities_supplied, sla_response_hours, standard_markup_percent, payment_terms_days } = req.body;
     const r = await pool.query(
-      `INSERT INTO locum_agencies (org_id, agency_name, contact_person, phone, email, address, city, empanelment_date, specialities_supplied, sla_response_hours, standard_markup_percent, payment_terms_days) VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [agency_name, contact_person, phone, email, address, city, empanelment_date,
+      `INSERT INTO locum_agencies (org_id, agency_name, contact_person, phone, email, address, city, empanelment_date, specialities_supplied, sla_response_hours, standard_markup_percent, payment_terms_days) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [orgId, agency_name, contact_person, phone, email, address, city, empanelment_date,
        JSON.stringify(specialities_supplied || []), sla_response_hours, standard_markup_percent, payment_terms_days]);
     res.json(r.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -73,10 +78,12 @@ router.get("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster"
 
 router.post("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const user = (req as any).user;
     const b = req.body;
 
-    const countR = await pool.query("SELECT COUNT(*) FROM locum_staff WHERE org_id = 1");
+    const countR = await pool.query("SELECT COUNT(*) FROM locum_staff WHERE org_id = $1", [orgId]);
     const num = parseInt(countR.rows[0].count) + 1;
     const locum_number = `LOC/${String(user.branchId || 1).padStart(2,'0')}/${String(num).padStart(4,'0')}`;
 
@@ -88,8 +95,8 @@ router.post("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster
         certification_ids, eligible_department_ids, eligible_branch_ids, eligible_shift_codes,
         availability_type, available_days, notice_required_hours, max_shifts_per_month,
         agreed_hourly_rate, agreed_shift_rate, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32) RETURNING *`,
-      [locum_number, b.pool_type_id, b.agency_id, b.first_name, b.last_name,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33) RETURNING *`,
+      [orgId, locum_number, b.pool_type_id, b.agency_id, b.first_name, b.last_name,
        b.date_of_birth, b.gender, b.phone, b.alternate_phone, b.email, b.address, b.city, b.state, b.pincode,
        b.role_type, b.grade, b.speciality, b.years_experience,
        b.registration_number, b.registration_body, b.registration_valid_upto,
@@ -178,6 +185,8 @@ router.get("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_rost
 
 router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const user = (req as any).user;
     const b = req.body;
     const scope = resolveRequestBranchScope(req);
@@ -185,7 +194,7 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
     if (branchId == null && Array.isArray(scope) && scope.length) branchId = scope[0];
     if (!assertBranchAllowed(req, res, branchId, { allowNull: false })) return;
 
-    const countR = await pool.query("SELECT COUNT(*) FROM locum_requests WHERE org_id = 1");
+    const countR = await pool.query("SELECT COUNT(*) FROM locum_requests WHERE org_id = $1", [orgId]);
     const num = parseInt(countR.rows[0].count) + 1;
     const yr = new Date().getFullYear();
     const request_number = `LRQ/${yr}/${String(branchId || 1).padStart(2,'0')}/${String(num).padStart(4,'0')}`;
@@ -197,8 +206,8 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
       `INSERT INTO locum_requests (org_id, branch_id, request_number, trigger_type, absent_staff_id,
        department_id, role_type, grade_minimum, certification_ids_required, shift_id, required_date,
        urgency, status, step1_internal_bank_sent_at, step1_response_deadline, escalation_level, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'sent_to_bank',NOW(),$12,1,$13) RETURNING *`,
-      [branchId, request_number, b.trigger_type, b.absent_staff_id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'sent_to_bank',NOW(),$13,1,$14) RETURNING *`,
+      [orgId, branchId, request_number, b.trigger_type, b.absent_staff_id,
        b.department_id, b.role_type, b.grade_minimum,
        JSON.stringify(b.certification_ids_required || []),
        b.shift_id, b.required_date, b.urgency || 'routine', deadline, user.id]);
@@ -207,8 +216,8 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
       await pool.query(
         `INSERT INTO open_shift_board (org_id, branch_id, shift_id, department_id, required_date,
          role_type_required, certification_ids_required, posted_by, expiry_at, broadcast_channels, status)
-         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,'["internal_bank"]','open')`,
-        [branchId, b.shift_id, b.department_id, b.required_date,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'["internal_bank"]','open')`,
+        [orgId, branchId, b.shift_id, b.department_id, b.required_date,
          b.role_type, JSON.stringify(b.certification_ids_required || []),
          user.id, deadline]);
     }

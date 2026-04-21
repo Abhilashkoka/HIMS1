@@ -8,7 +8,7 @@ const router: IRouter = Router();
 
 function getUser(req: any) {
   const u = (req as any).user;
-  return { userId: u?.id ?? u?.userId ?? 1, orgId: u?.orgId ?? u?.org_id ?? 1, branchId: u?.branchId ?? u?.branch_id ?? 1 };
+  return { userId: u?.id ?? u?.userId ?? 0, orgId: u?.orgId ?? u?.org_id ?? 0, branchId: u?.branchId ?? u?.branch_id ?? 0 };
 }
 
 function appendBranchClause(req: any, q: string, params: any[], col: string, idxRef: { i: number }): string {

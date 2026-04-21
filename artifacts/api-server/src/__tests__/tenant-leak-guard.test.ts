@@ -1,0 +1,165 @@
+/**
+ * Phase 2c CI guard: prevent regressions of the `org_id ?? 1` /
+ * hardcoded `VALUES (1, ...)` family of multi-tenant data-leak bugs in
+ * route handlers.
+ *
+ * If this test fails, you have either:
+ *  - reintroduced a forbidden pattern, or
+ *  - added a new write site that silently defaults org_id to 1.
+ *
+ * The fix in either case is to use `requireUserOrgId(req, res)` (from
+ * `lib/tenant-scope`) and pass that explicitly to the INSERT/UPDATE.
+ */
+
+import { describe, it, expect } from "vitest";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const ROUTES_DIR = resolve(__dirname, "..", "routes");
+
+function listRouteFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) out.push(...listRouteFiles(full));
+    else if (entry.endsWith(".ts") && !entry.endsWith(".d.ts")) out.push(full);
+  }
+  return out;
+}
+
+interface Finding {
+  file: string;
+  line: number;
+  text: string;
+  rule: string;
+}
+
+function scanFile(file: string): Finding[] {
+  const findings: Finding[] = [];
+  const raw = readFileSync(file, "utf8");
+  const lines = raw.split(/\r?\n/);
+
+  // Allow an explicit per-line escape hatch if there's a justified case:
+  //   // tenant-leak-guard:allow  reason here
+  const isAllowed = (line: string) => /tenant-leak-guard:allow/.test(line);
+  // Skip pure comment lines.
+  const isComment = (line: string) => /^\s*(\/\/|\*|\/\*)/.test(line);
+
+  // Per-line rules (Rules 1 & 2): nullish/template fallbacks.
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isAllowed(line) || isComment(line)) continue;
+
+    // Rule 1: `org_id ?? 1` or `orgId ?? 1` — silent fallback into org 1.
+    // (Allow `?? 0` / `?? null` — those produce empty result sets instead.)
+    if (/\b(org_id|orgId)\s*\?\?\s*1\b/.test(line)) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "org_id_nullish_one" });
+    }
+
+    // Rule 2: drizzle-style `${...org_id ?? 1}` interpolation.
+    if (/\$\{[^}]*\b(org_id|orgId)\s*\?\?\s*1\b[^}]*\}/.test(line)) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "org_id_template_one" });
+    }
+  }
+
+  // Multi-line rules: scan over normalized whole-file text. Many INSERT
+  // statements span 2-6 lines (column list on one line, VALUES on the next),
+  // so per-line scans miss them. We collapse whitespace and walk pattern
+  // matches, then map character offsets back to line numbers.
+  const normalized = raw.replace(/\s+/g, " ");
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "\n") lineStarts.push(i + 1);
+  }
+  const charToLine = (charIdx: number): number => {
+    // approximation: find the original char offset corresponding to the
+    // normalized offset by walking raw; cheap enough for a CI check.
+    let raw_i = 0, norm_i = 0;
+    while (raw_i < raw.length && norm_i < charIdx) {
+      if (/\s/.test(raw[raw_i]!)) {
+        // Skip run of whitespace in raw, count as 1 char in normalized.
+        while (raw_i < raw.length && /\s/.test(raw[raw_i]!)) raw_i++;
+        norm_i++;
+      } else {
+        raw_i++;
+        norm_i++;
+      }
+    }
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid]! <= raw_i) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+
+  // Allowance check: marker may live on any line within the matched span
+  // (start line .. end line + 1), since SQL template literals span multiple
+  // lines and the marker is usually adjacent to the offending literal.
+  const spanAllowed = (startLine: number, endLine: number): boolean => {
+    const lo = Math.max(0, startLine - 1);
+    const hi = Math.min(lines.length - 1, endLine);
+    for (let k = lo; k <= hi; k++) {
+      if (isAllowed(lines[k] ?? "")) return true;
+    }
+    return false;
+  };
+
+  // Rule 3: `INSERT INTO <tbl> (org_id, ...) VALUES (1, ...)` across lines.
+  const rule3 = /INSERT\s+INTO\s+\w+\s*\(\s*org_id\b[^)]*\)\s*VALUES\s*\(\s*1\s*,/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rule3.exec(normalized)) !== null) {
+    const startLine = charToLine(m.index);
+    const endLine = charToLine(m.index + m[0].length);
+    if (spanAllowed(startLine, endLine)) continue;
+    findings.push({
+      file,
+      line: startLine,
+      text: m[0].slice(0, 160),
+      rule: "hardcoded_org_id_one_multiline",
+    });
+  }
+
+  // Rule 4: `UPDATE <tbl> SET ... org_id = 1 ...` — hardcoded write to org 1.
+  const rule4 = /UPDATE\s+\w+\s+SET\s+[^;]*\borg_id\s*=\s*1\b/gi;
+  while ((m = rule4.exec(normalized)) !== null) {
+    const startLine = charToLine(m.index);
+    const endLine = charToLine(m.index + m[0].length);
+    if (spanAllowed(startLine, endLine)) continue;
+    findings.push({
+      file,
+      line: startLine,
+      text: m[0].slice(0, 160),
+      rule: "update_org_id_one",
+    });
+  }
+
+  return findings;
+}
+
+describe("tenant-leak guard (CI)", () => {
+  it("no route file may use `org_id ?? 1`, `orgId ?? 1`, or hardcoded `VALUES (1, ...)` for org_id", () => {
+    const files = listRouteFiles(ROUTES_DIR);
+    expect(files.length).toBeGreaterThan(0);
+
+    const allFindings: Finding[] = [];
+    for (const f of files) allFindings.push(...scanFile(f));
+
+    if (allFindings.length > 0) {
+      const grouped = allFindings
+        .map(
+          (f) =>
+            `  [${f.rule}] ${f.file.replace(ROUTES_DIR, "src/routes")}:${f.line}\n    ${f.text}`,
+        )
+        .join("\n");
+      throw new Error(
+        `Tenant-leak guard found ${allFindings.length} forbidden pattern(s):\n${grouped}\n\n` +
+          "Fix: replace with `const orgId = requireUserOrgId(req, res); if (orgId === null) return;` " +
+          "and pass `orgId` to the INSERT/UPDATE. Or, if intentional and safe, append " +
+          "`// tenant-leak-guard:allow <reason>` to the line.",
+      );
+    }
+  });
+});

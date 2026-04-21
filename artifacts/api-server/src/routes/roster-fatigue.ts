@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -41,6 +42,8 @@ router.get("/roster/fatigue/staff/:staffId", requireAuth, requireRbac("hr","hr_d
 });
 
 router.post("/roster/fatigue/calculate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
   try {
     const { date, staff_ids } = req.body;
     const targetDate = date || new Date().toISOString().split("T")[0];
@@ -113,9 +116,9 @@ router.post("/roster/fatigue/calculate", requireAuth, requireRbac("hr","hr_duty_
           consecutive_shifts_score, night_frequency_score, hours_last_7_days_score,
           hours_last_14_days_score, shift_intensity_score, rest_adequacy_score,
           days_since_adequate_rest_score, total_fatigue_score, fatigue_level)
-         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT DO NOTHING`,
-        [sid, targetDate, consecutiveScore, nightScore, hours7Score, hours14Score,
+        [orgId, sid, targetDate, consecutiveScore, nightScore, hours7Score, hours14Score,
          intensityScore, restScore, restDaysScore, Math.round(total * 10) / 10, level]);
 
       results.push({ staff_id: sid, total_fatigue_score: Math.round(total * 10) / 10, fatigue_level: level });
@@ -137,12 +140,14 @@ router.get("/roster/fatigue/intensity", requireAuth, requireRbac("hr","hr_duty_r
 
 router.post("/roster/fatigue/intensity", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const { department_id, shift_code, intensity_score, intensity_reason } = req.body;
     // SCOPE: org-wide master config
     const r = await pool.query(
       `INSERT INTO shift_intensity_master (org_id, department_id, shift_code, intensity_score, intensity_reason)
-       VALUES (1,$1,$2,$3,$4) RETURNING *`,
-      [department_id, shift_code, intensity_score, intensity_reason]);
+       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [orgId, department_id, shift_code, intensity_score, intensity_reason]);
     res.json(r.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -177,6 +182,8 @@ router.get("/roster/wellbeing/surveys", requireAuth, requireRbac("hr","hr_duty_r
 
 router.post("/roster/wellbeing/surveys", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const { staff_ids, survey_period } = req.body;
     const period = survey_period || new Date().toISOString().slice(0, 7);
     let created = 0;
@@ -186,8 +193,8 @@ router.post("/roster/wellbeing/surveys", requireAuth, requireRbac("hr","hr_duty_
       const sbBranch = (sp.rows[0] as any)?.branch_id ?? null;
       if (!assertBranchAllowed(req, res, sbBranch, { allowNull: true })) return;
       await pool.query(
-        `INSERT INTO wellbeing_surveys (org_id, staff_id, survey_period) VALUES (1,$1,$2) ON CONFLICT DO NOTHING`,
-        [sid, period]);
+        `INSERT INTO wellbeing_surveys (org_id, staff_id, survey_period) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+        [orgId, sid, period]);
       created++;
     }
     res.json({ sent: created, period });
@@ -235,6 +242,8 @@ router.get("/roster/burnout/register", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.post("/roster/burnout/evaluate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const bf = branchFilterRaw(req, "srp", 1, "branch_id");
     const staffResult = await pool.query(
       `SELECT srp.staff_id, srp.branch_id FROM staff_roster_profile srp WHERE srp.is_active = TRUE AND srp.org_id = 1 AND ${bf.clause}`, bf.params);
@@ -269,8 +278,8 @@ router.post("/roster/burnout/evaluate", requireAuth, requireRbac("hr","hr_duty_r
           `INSERT INTO burnout_risk_register (org_id, branch_id, staff_id, flagged_date,
            avg_fatigue_score_last_30_days, wellbeing_survey_score, swap_requests_initiated,
            risk_level, status)
-           VALUES (1,$1,$2,$3,$4,$5,$6,$7,'open')`,
-          [staff.branch_id, sid, today, avgFatigue, surveyScore, swapCount, riskLevel]);
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open')`,
+          [orgId, staff.branch_id, sid, today, avgFatigue, surveyScore, swapCount, riskLevel]);
         flagged++;
       }
     }
