@@ -2,12 +2,32 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
+import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
 function getUser(req: any) {
   const u = (req as any).user;
   return { userId: u?.id ?? u?.userId ?? 1, orgId: u?.orgId ?? u?.org_id ?? 1, branchId: u?.branchId ?? u?.branch_id ?? 1 };
+}
+
+function appendBranchClause(req: any, q: string, params: any[], col: string, idxRef: { i: number }): string {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return q;
+  if (scope.length === 0) return q + ` AND FALSE`;
+  const placeholders = scope.map(() => `$${idxRef.i++}`);
+  scope.forEach(b => params.push(b));
+  return q + ` AND ${col} = ANY(ARRAY[${placeholders.join(",")}]::int[])`;
+}
+
+async function ensureFinanceBranchAllowed(req: any, res: any, table: string, id: any): Promise<boolean> {
+  const r = await pool.query(`SELECT branch_id FROM ${table} WHERE id = $1`, [id]);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Not found" }); return false; }
+  if (!isBranchAllowed(resolveRequestBranchScope(req), r.rows[0].branch_id)) {
+    res.status(403).json({ error: "Forbidden: out of branch scope" });
+    return false;
+  }
+  return true;
 }
 
 async function bootstrapFinanceTables() {
@@ -820,12 +840,13 @@ router.get("/finance/journals", requireAuth, requireRbac("finance",null,null,"vi
     const { status, entry_type, from_date, to_date, page = '1', limit = '50' } = req.query;
     let q = `SELECT je.*, p.period_name FROM fin_journal_entries je LEFT JOIN fin_financial_periods p ON p.id = je.period_id WHERE je.org_id = $1`;
     const params: any[] = [orgId];
-    let idx = 2;
-    if (status) { q += ` AND je.status = $${idx++}`; params.push(status); }
-    if (entry_type) { q += ` AND je.entry_type = $${idx++}`; params.push(entry_type); }
-    if (from_date) { q += ` AND je.entry_date >= $${idx++}`; params.push(from_date); }
-    if (to_date) { q += ` AND je.entry_date <= $${idx++}`; params.push(to_date); }
-    q += ` ORDER BY je.entry_date DESC, je.id DESC LIMIT $${idx++} OFFSET $${idx++}`;
+    const idxRef = { i: 2 };
+    if (status) { q += ` AND je.status = $${idxRef.i++}`; params.push(status); }
+    if (entry_type) { q += ` AND je.entry_type = $${idxRef.i++}`; params.push(entry_type); }
+    if (from_date) { q += ` AND je.entry_date >= $${idxRef.i++}`; params.push(from_date); }
+    if (to_date) { q += ` AND je.entry_date <= $${idxRef.i++}`; params.push(to_date); }
+    q = appendBranchClause(req, q, params, "je.branch_id", idxRef);
+    q += ` ORDER BY je.entry_date DESC, je.id DESC LIMIT $${idxRef.i++} OFFSET $${idxRef.i++}`;
     params.push(parseInt(limit as string), (parseInt(page as string) - 1) * parseInt(limit as string));
     const result = await pool.query(q, params);
     res.json(result.rows);
@@ -838,6 +859,7 @@ router.get("/finance/journals/:id", requireAuth, requireRbac("finance",null,null
   try {
     const entry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
     if (entry.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), entry.rows[0].branch_id)) return res.status(403).json({ error: "Forbidden: out of branch scope" });
     const lines = await pool.query(
       `SELECT jl.*, a.account_code, a.account_name FROM fin_journal_lines jl JOIN fin_account_master a ON a.id = jl.account_id WHERE jl.journal_entry_id = $1 ORDER BY jl.line_number`,
       [req.params.id]
@@ -1354,9 +1376,10 @@ router.get("/finance/purchase-invoices", requireAuth, requireRbac("finance",null
     const { status, supplier_id } = req.query;
     let q = `SELECT pi.*, s.supplier_name FROM fin_purchase_invoices pi JOIN fin_suppliers s ON s.id = pi.supplier_id WHERE pi.org_id = $1 AND pi.deleted_at IS NULL`;
     const params: any[] = [orgId];
-    let idx = 2;
-    if (status) { q += ` AND pi.status = $${idx++}`; params.push(status); }
-    if (supplier_id) { q += ` AND pi.supplier_id = $${idx++}`; params.push(supplier_id); }
+    const idxRef = { i: 2 };
+    if (status) { q += ` AND pi.status = $${idxRef.i++}`; params.push(status); }
+    if (supplier_id) { q += ` AND pi.supplier_id = $${idxRef.i++}`; params.push(supplier_id); }
+    q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
     q += ` ORDER BY pi.invoice_date DESC`;
     const result = await pool.query(q, params);
     res.json(result.rows);
@@ -1395,6 +1418,7 @@ router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",nul
 router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
     const { userId } = getUser(req);
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_purchase_invoices", req.params.id))) return;
     const result = await pool.query(
       `UPDATE fin_purchase_invoices SET status='approved', approved_by=$1, approved_at=NOW(), updated_by=$1, updated_at=NOW() WHERE id=$2 AND status IN ('draft','pending_approval') RETURNING *`,
       [userId, req.params.id]
@@ -1414,10 +1438,12 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
 router.get("/finance/vendor-payments", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
-    const result = await pool.query(
-      `SELECT vp.*, s.supplier_name FROM fin_vendor_payments vp JOIN fin_suppliers s ON s.id = vp.supplier_id WHERE vp.org_id = $1 ORDER BY vp.payment_date DESC`,
-      [orgId]
-    );
+    let q = `SELECT vp.*, s.supplier_name FROM fin_vendor_payments vp JOIN fin_suppliers s ON s.id = vp.supplier_id WHERE vp.org_id = $1`;
+    const params: any[] = [orgId];
+    const idxRef = { i: 2 };
+    q = appendBranchClause(req, q, params, "vp.branch_id", idxRef);
+    q += ` ORDER BY vp.payment_date DESC`;
+    const result = await pool.query(q, params);
     res.json(result.rows);
   } catch (e: any) {
     res.status(500).json({ error: e.message });

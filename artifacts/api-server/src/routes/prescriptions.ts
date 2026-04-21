@@ -1,9 +1,10 @@
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
-import { eq, desc, sql, max, inArray } from "drizzle-orm";
+import { eq, desc, sql, max, inArray, and } from "drizzle-orm";
 import { db, prescriptionsTable, patientsTable, doctorsTable, activityLogTable } from "@workspace/db";
 import { pathOrdersTable, pathOrderTestsTable, pathTestMasterTable } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhere, patientInScope } from "../lib/branch-scope";
 import {
   ListPrescriptionsQueryParams,
   ListPrescriptionsResponse,
@@ -41,9 +42,11 @@ router.get("/prescriptions", requireAuth, requireRbac("opd",null,null,"view"), a
     return;
   }
 
-  let conditions = [];
+  let conditions: any[] = [];
   if (params.data.patientId) conditions.push(eq(prescriptionsTable.patientId, params.data.patientId));
   if (params.data.visitId) conditions.push(eq(prescriptionsTable.visitId, params.data.visitId));
+  const branchWhere = branchScopeWhere(patientsTable.registrationBranchId, resolveRequestBranchScope(req));
+  if (branchWhere) conditions.push(branchWhere);
 
   const baseQuery = db
     .select(prescriptionSelect)
@@ -53,7 +56,7 @@ router.get("/prescriptions", requireAuth, requireRbac("opd",null,null,"view"), a
     .orderBy(desc(prescriptionsTable.createdAt));
 
   const prescriptions = conditions.length > 0
-    ? await baseQuery.where(conditions[0])
+    ? await baseQuery.where(conditions.length === 1 ? conditions[0] : and(...conditions))
     : await baseQuery;
 
   res.json(prescriptions);
@@ -67,6 +70,7 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
   }
 
   try {
+    if (!(await patientInScope(req, res, parsed.data.patientId))) return;
     const { labReportsTable } = await import("@workspace/db");
 
     const result = await db.transaction(async (tx) => {
@@ -188,6 +192,8 @@ router.get("/prescriptions/:id", requireAuth, requireRbac("opd",null,null,"view"
     res.status(404).json({ error: "Prescription not found" });
     return;
   }
+
+  if (prescription.patientId != null && !(await patientInScope(req, res, prescription.patientId))) return;
 
   res.json(prescription);
 });
