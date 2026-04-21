@@ -35,21 +35,75 @@ interface Finding {
   rule: string;
 }
 
-function scanFile(file: string): Finding[] {
+/**
+ * Parse a line for a tenant-leak-guard allowance marker and decide whether
+ * it is still in effect today. Supported forms:
+ *
+ *   tenant-leak-guard:allow                        // permanent (discouraged)
+ *   tenant-leak-guard:allow <reason>               // permanent (discouraged)
+ *   tenant-leak-guard:allow-until-YYYYMMDD         // self-expires after date
+ *   tenant-leak-guard:allow-<id>-until-YYYYMMDD    // tagged + self-expires
+ *
+ * Returns:
+ *   - { kind: "none" }    — no marker on the line
+ *   - { kind: "active" }  — marker present and not yet expired
+ *   - { kind: "expired", expiredOn } — marker present but past expiry
+ */
+type AllowanceState =
+  | { kind: "none" }
+  | { kind: "active" }
+  | { kind: "expired"; expiredOn: string };
+
+export function parseAllowance(line: string, today: Date = new Date()): AllowanceState {
+  // Dated form: `allow-until-YYYYMMDD` or `allow-<id>-until-YYYYMMDD`
+  const dated = /tenant-leak-guard:allow(?:-[\w-]+?)?-until-(\d{4})(\d{2})(\d{2})\b/.exec(line);
+  if (dated) {
+    const [, y, m, d] = dated;
+    const expiry = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+    const todayUTC = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+    if (todayUTC > expiry.getTime()) {
+      return { kind: "expired", expiredOn: `${y}-${m}-${d}` };
+    }
+    return { kind: "active" };
+  }
+
+  // Plain form: `allow` (permanent)
+  if (/tenant-leak-guard:allow\b/.test(line)) {
+    return { kind: "active" };
+  }
+
+  return { kind: "none" };
+}
+
+function scanFile(file: string, today: Date = new Date()): Finding[] {
   const findings: Finding[] = [];
   const raw = readFileSync(file, "utf8");
   const lines = raw.split(/\r?\n/);
 
   // Allow an explicit per-line escape hatch if there's a justified case:
   //   // tenant-leak-guard:allow  reason here
-  const isAllowed = (line: string) => /tenant-leak-guard:allow/.test(line);
+  //   // tenant-leak-guard:allow-until-20260101  auto-expires after date
+  //   // tenant-leak-guard:allow-TCKT123-until-20260101
+  const isAllowed = (line: string) => parseAllowance(line, today).kind === "active";
+  const allowanceOn = (line: string) => parseAllowance(line, today);
   // Skip pure comment lines.
   const isComment = (line: string) => /^\s*(\/\/|\*|\/\*)/.test(line);
 
   // Per-line rules (Rules 1 & 2): nullish/template fallbacks.
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (isAllowed(line) || isComment(line)) continue;
+    const allowance = allowanceOn(line);
+    // Rule 6: expired dated allowance marker — flag even if no other rule fires,
+    // so stale escape hatches get reviewed.
+    if (allowance.kind === "expired") {
+      findings.push({
+        file,
+        line: i + 1,
+        text: line.trim(),
+        rule: `expired_allowance_${allowance.expiredOn}`,
+      });
+    }
+    if (allowance.kind === "active" || isComment(line)) continue;
 
     // Rule 1: `org_id ?? 1` or `orgId ?? 1` — silent fallback into org 1.
     // (Allow `?? 0` / `?? null` — those produce empty result sets instead.)
@@ -104,6 +158,8 @@ function scanFile(file: string): Finding[] {
   // Allowance check: marker may live on any line within the matched span
   // (start line .. end line + 1), since SQL template literals span multiple
   // lines and the marker is usually adjacent to the offending literal.
+  // An *expired* dated marker does NOT suppress the finding — the caller also
+  // emits a separate `expired_allowance_*` finding from the per-line loop.
   const spanAllowed = (startLine: number, endLine: number): boolean => {
     const lo = Math.max(0, startLine - 1);
     const hi = Math.min(lines.length - 1, endLine);
@@ -164,8 +220,46 @@ describe("tenant-leak guard (CI)", () => {
         `Tenant-leak guard found ${allFindings.length} forbidden pattern(s):\n${grouped}\n\n` +
           "Fix: replace with `const orgId = requireUserOrgId(req, res); if (orgId === null) return;` " +
           "and pass `orgId` to the INSERT/UPDATE. Or, if intentional and safe, append " +
-          "`// tenant-leak-guard:allow <reason>` to the line.",
+          "`// tenant-leak-guard:allow <reason>` to the line. For time-boxed exceptions " +
+          "use `// tenant-leak-guard:allow-until-YYYYMMDD` or " +
+          "`// tenant-leak-guard:allow-<id>-until-YYYYMMDD`; these self-expire.",
       );
     }
+  });
+});
+
+describe("tenant-leak guard: parseAllowance", () => {
+  const fixed = new Date(Date.UTC(2026, 3, 21)); // 2026-04-21 (today per session header)
+
+  it("returns none when no marker present", () => {
+    expect(parseAllowance("const x = 1;", fixed).kind).toBe("none");
+    expect(parseAllowance("// just a regular comment", fixed).kind).toBe("none");
+  });
+
+  it("treats bare `allow` as active (permanent)", () => {
+    expect(parseAllowance("// tenant-leak-guard:allow", fixed).kind).toBe("active");
+    expect(parseAllowance("/* tenant-leak-guard:allow seed-bootstrap */", fixed).kind).toBe("active");
+  });
+
+  it("treats `allow-until-YYYYMMDD` before expiry as active", () => {
+    expect(parseAllowance("// tenant-leak-guard:allow-until-20261231", fixed).kind).toBe("active");
+    expect(parseAllowance("// tenant-leak-guard:allow-until-20260421", fixed).kind).toBe("active"); // on-expiry = still active
+  });
+
+  it("treats `allow-until-YYYYMMDD` past expiry as expired", () => {
+    const r = parseAllowance("// tenant-leak-guard:allow-until-20260101", fixed);
+    expect(r.kind).toBe("expired");
+    if (r.kind === "expired") expect(r.expiredOn).toBe("2026-01-01");
+  });
+
+  it("supports `allow-<id>-until-YYYYMMDD` tagged form", () => {
+    expect(parseAllowance("/* tenant-leak-guard:allow-TCKT123-until-20261231 */", fixed).kind).toBe("active");
+    const r = parseAllowance("/* tenant-leak-guard:allow-TCKT123-until-20251231 */", fixed);
+    expect(r.kind).toBe("expired");
+    if (r.kind === "expired") expect(r.expiredOn).toBe("2025-12-31");
+  });
+
+  it("supports multi-segment ids like `allow-phase-2c-until-YYYYMMDD`", () => {
+    expect(parseAllowance("/* tenant-leak-guard:allow-phase-2c-until-20261231 */", fixed).kind).toBe("active");
   });
 });

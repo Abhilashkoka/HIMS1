@@ -71,6 +71,41 @@ async function assertFleetEntityAllowed(req: Request, res: Response, table: stri
   return true;
 }
 
+/**
+ * Child-resource scope helper for POSTs whose parent id comes from URL or body.
+ * Validates the caller has scope over the parent and returns the parent's
+ * branch_id so the child record can inherit it. On failure writes the HTTP
+ * response and returns `null` — the caller must `return` immediately.
+ *
+ * Unlike `assertFleetEntityAllowed`, this returns the parent's branch_id so
+ * child INSERTs can derive `branch_id` from the parent (authoritative) rather
+ * than from untrusted request body fields.
+ */
+async function loadFleetParentInScope(
+  req: Request,
+  res: Response,
+  table: string,
+  id: any,
+): Promise<{ branchId: number | null } | null> {
+  if (id === undefined || id === null || id === "") {
+    res.status(400).json({ error: "Missing parent id" });
+    return null;
+  }
+  const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]));
+  if (!r.rows.length) { res.status(404).json({ error: "Not found" }); return null; }
+  const bid = (r.rows[0] as any).branch_id;
+  const parentBranchId = bid == null ? null : Number(bid);
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null) {
+    if (scope.length === 0) { res.status(403).json({ error: "No branch access" }); return null; }
+    if (parentBranchId != null && !isBranchAllowed(scope, parentBranchId)) {
+      res.status(403).json({ error: "Resource in another branch" });
+      return null;
+    }
+  }
+  return { branchId: parentBranchId };
+}
+
 router.post("/fleet/ensure-tables", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (_req: Request, res: Response) => {
   try {
     await ensureFleetTables();
@@ -273,6 +308,8 @@ router.get("/fleet/vehicles/:vehicleId/equipment-checks", requireAuth, async (re
 
 router.post("/fleet/vehicles/:vehicleId/equipment-checks", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
+    const parent = await loadFleetParentInScope(req, res, "fleet_vehicles", req.params.vehicleId);
+    if (parent === null) return;
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_vehicle_equipment_checks (vehicle_id, check_type, items, overall_status, defects_noted, action_taken, checked_by) VALUES (${req.params.vehicleId}, ${b.check_type ?? "daily"}, ${JSON.stringify(b.items ?? [])}, ${b.overall_status ?? "ready"}, ${b.defects_noted ?? null}, ${b.action_taken ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
@@ -290,6 +327,8 @@ router.get("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, async (req: Reque
 
 router.post("/fleet/vehicles/:vehicleId/drug-kit", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
+    const parent = await loadFleetParentInScope(req, res, "fleet_vehicles", req.params.vehicleId);
+    if (parent === null) return;
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_drug_kit_inventory (vehicle_id, drug_name, generic_name, schedule, quantity_current, quantity_minimum, unit, expiry_date, batch_number, restocked_by, last_restocked_date) VALUES (${req.params.vehicleId}, ${b.drug_name}, ${b.generic_name ?? null}, ${b.schedule ?? "OTC"}, ${b.quantity_current ?? 0}, ${b.quantity_minimum ?? 1}, ${b.unit ?? "units"}, ${b.expiry_date ?? null}, ${b.batch_number ?? null}, ${req.user?.userId ?? null}, CURRENT_DATE) RETURNING *`);
     res.json(result.rows[0]);
@@ -484,6 +523,8 @@ router.put("/fleet/emergency-calls/:id/status", requireAuth, requireRbac("ambula
 
 router.post("/fleet/emergency-calls/:callId/vitals", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
+    const parent = await loadFleetParentInScope(req, res, "fleet_emergency_calls", req.params.callId);
+    if (parent === null) return;
     const b = req.body;
     const callId = req.params.callId;
     const seqRes = await db.execute(sql`SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq FROM fleet_pre_hospital_vitals WHERE call_id=${callId}`);
@@ -499,6 +540,8 @@ router.post("/fleet/emergency-calls/:callId/vitals", requireAuth, requireRbac("a
 
 router.post("/fleet/emergency-calls/:callId/interventions", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
+    const parent = await loadFleetParentInScope(req, res, "fleet_emergency_calls", req.params.callId);
+    if (parent === null) return;
     const b = req.body;
     const result = await db.execute(sql`INSERT INTO fleet_pre_hospital_interventions (call_id, intervention_type, details, performed_by, response) VALUES (${req.params.callId}, ${b.intervention_type}, ${b.details ?? null}, ${req.user?.userId ?? null}, ${b.response ?? "not_applicable"}) RETURNING *`);
     res.json(result.rows[0]);
@@ -1013,7 +1056,11 @@ router.get("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) 
 router.post("/fleet/fuel-logs", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    // Phase 2c: derive branch from the parent vehicle (authoritative), not
+    // from untrusted body field. Fails 403 if caller lacks scope over vehicle.
+    const parent = await loadFleetParentInScope(req, res, "fleet_vehicles", b.vehicle_id);
+    if (parent === null) return;
+    const branchId = parent.branchId ?? resolveWriteBranch(req, res, b.branch_id);
     if (branchId === null) return;
     b.branch_id = branchId;
     const lastFill = await db.execute(sql`SELECT odometer_at_fill FROM fleet_fuel_logs WHERE vehicle_id=${b.vehicle_id} ORDER BY log_date DESC, log_time DESC LIMIT 1`);
@@ -1085,7 +1132,9 @@ router.get("/fleet/maintenance", requireAuth, async (req: Request, res: Response
 router.post("/fleet/maintenance", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    const parent = await loadFleetParentInScope(req, res, "fleet_vehicles", b.vehicle_id);
+    if (parent === null) return;
+    const branchId = parent.branchId ?? resolveWriteBranch(req, res, b.branch_id);
     if (branchId === null) return;
     b.branch_id = branchId;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
@@ -1115,6 +1164,8 @@ router.get("/fleet/breakdowns", requireAuth, async (req: Request, res: Response)
 router.post("/fleet/breakdowns", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const parent = await loadFleetParentInScope(req, res, "fleet_vehicles", b.vehicle_id);
+    if (parent === null) return;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO fleet_breakdown_reports (org_id, vehicle_id, call_id, trip_id, breakdown_location, breakdown_lat, breakdown_lng, reported_by, breakdown_type, description) VALUES (${orgId}, ${b.vehicle_id}, ${b.call_id ?? null}, ${b.trip_id ?? null}, ${b.breakdown_location ?? null}, ${b.breakdown_lat ?? null}, ${b.breakdown_lng ?? null}, ${req.user?.userId ?? null}, ${b.breakdown_type ?? "other"}, ${b.description ?? null}) RETURNING *`);
     await db.execute(sql`UPDATE fleet_vehicles SET status='maintenance', grounded_reason='Breakdown reported' WHERE id=${b.vehicle_id}`);
