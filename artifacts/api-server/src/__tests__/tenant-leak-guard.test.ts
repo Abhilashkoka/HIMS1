@@ -61,6 +61,12 @@ function scanFile(file: string): Finding[] {
     if (/\$\{[^}]*\b(org_id|orgId)\s*\?\?\s*1\b[^}]*\}/.test(line)) {
       findings.push({ file, line: i + 1, text: line.trim(), rule: "org_id_template_one" });
     }
+
+    // Rule 5: `branch_id ?? 1` / `branchId ?? 1` — silent fallback into branch 1.
+    // Writes must use resolveWriteBranch (fail-closed); reads may use `?? null`.
+    if (/\b(branch_id|branchId)\s*\?\?\s*1\b/.test(line)) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "branch_id_nullish_one" });
+    }
   }
 
   // Multi-line rules: scan over normalized whole-file text. Many INSERT
@@ -140,7 +146,7 @@ function scanFile(file: string): Finding[] {
 }
 
 describe("tenant-leak guard (CI)", () => {
-  it("no route file may use `org_id ?? 1`, `orgId ?? 1`, or hardcoded `VALUES (1, ...)` for org_id", () => {
+  it("no route file may use `org_id ?? 1`, `orgId ?? 1`, `branch_id ?? 1`, or hardcoded `VALUES (1, ...)` for org_id", () => {
     const files = listRouteFiles(ROUTES_DIR);
     expect(files.length).toBeGreaterThan(0);
 

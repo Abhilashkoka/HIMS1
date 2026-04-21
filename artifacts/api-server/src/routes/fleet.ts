@@ -33,6 +33,33 @@ function assertBranchAllowed(req: Request, requested: any): { ok: boolean; branc
   return { ok: true, branchId: scope[0] };
 }
 
+/**
+ * Phase 2c fail-closed branch resolver for fleet write handlers.
+ * Combines assertBranchAllowed + fallback order (resolved scope → request body)
+ * and sends 400 if nothing can be resolved rather than silently defaulting
+ * to branch 1. Returns the numeric branchId on success, or null on failure
+ * (response already sent).
+ */
+function resolveWriteBranch(
+  req: Request,
+  res: Response,
+  requested: any,
+): number | null {
+  const ab = assertBranchAllowed(req, requested);
+  if (!ab.ok) {
+    res.status(403).json({ error: "Branch not allowed" });
+    return null;
+  }
+  const requestedNum =
+    requested != null && requested !== "" ? Number(requested) : null;
+  const resolved = ab.branchId ?? requestedNum;
+  if (resolved == null || !Number.isFinite(resolved)) {
+    res.status(400).json({ error: "branch_id required" });
+    return null;
+  }
+  return resolved;
+}
+
 async function assertFleetEntityAllowed(req: Request, res: Response, table: string, id: any): Promise<boolean> {
   const scope = resolveRequestBranchScope(req);
   if (scope === null) return true;
@@ -61,7 +88,7 @@ router.get("/fleet/config", requireAuth, async (req: Request, res: Response) => 
   try {
     const branchId = effectiveBranchId(req, req.query.branch_id ?? req.user?.branchId);
     if (branchId === -1) { res.status(403).json({ error: "Branch not allowed" }); return; }
-    const result = await db.execute(sql`SELECT * FROM fleet_config WHERE branch_id=${branchId ?? 1} LIMIT 1`);
+    const result = await db.execute(sql`SELECT * FROM fleet_config WHERE branch_id=${branchId ?? null} LIMIT 1`);
     res.json(result.rows[0] || null);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -69,16 +96,16 @@ router.get("/fleet/config", requireAuth, async (req: Request, res: Response) => 
 router.post("/fleet/config", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
-    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
-    const existing = await db.execute(sql`SELECT id FROM fleet_config WHERE branch_id=${b.branch_id ?? 1} LIMIT 1`);
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
+    const existing = await db.execute(sql`SELECT id FROM fleet_config WHERE branch_id=${branchId} LIMIT 1`);
     if (existing.rows.length > 0) {
       await db.execute(sql`UPDATE fleet_config SET fleet_manager_id=${b.fleet_manager_id ?? null}, control_room_phone=${b.control_room_phone ?? null}, emergency_dispatch_target_mins=${b.emergency_dispatch_target_mins ?? 3}, gps_offline_alert_mins=${b.gps_offline_alert_mins ?? 10}, fuel_low_threshold_percent=${b.fuel_low_threshold_percent ?? 25}, maintenance_due_km_alert=${b.maintenance_due_km_alert ?? 500}, maintenance_due_days_alert=${b.maintenance_due_days_alert ?? 30}, inter_branch_sharing_enabled=${b.inter_branch_sharing_enabled ?? false}, admin_booking_requires_approval=${b.admin_booking_requires_approval ?? true}, staff_transport_enabled=${b.staff_transport_enabled ?? false}, driver_app_gps_interval_seconds=${b.driver_app_gps_interval_seconds ?? 30} WHERE id=${existing.rows[0].id}`);
       res.json({ message: "Config updated" });
     } else {
       const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-      await db.execute(sql`INSERT INTO fleet_config (org_id, branch_id, fleet_manager_id, control_room_phone, emergency_dispatch_target_mins, inter_branch_sharing_enabled, admin_booking_requires_approval, staff_transport_enabled) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.fleet_manager_id ?? null}, ${b.control_room_phone ?? null}, ${b.emergency_dispatch_target_mins ?? 3}, ${b.inter_branch_sharing_enabled ?? false}, ${b.admin_booking_requires_approval ?? true}, ${b.staff_transport_enabled ?? false})`);
+      await db.execute(sql`INSERT INTO fleet_config (org_id, branch_id, fleet_manager_id, control_room_phone, emergency_dispatch_target_mins, inter_branch_sharing_enabled, admin_booking_requires_approval, staff_transport_enabled) VALUES (${orgId}, ${branchId}, ${b.fleet_manager_id ?? null}, ${b.control_room_phone ?? null}, ${b.emergency_dispatch_target_mins ?? 3}, ${b.inter_branch_sharing_enabled ?? false}, ${b.admin_booking_requires_approval ?? true}, ${b.staff_transport_enabled ?? false})`);
       res.json({ message: "Config created" });
     }
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -121,14 +148,14 @@ router.get("/fleet/vehicles/:id", requireAuth, async (req: Request, res: Respons
 router.post("/fleet/vehicles", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
-    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
-    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_vehicles WHERE branch_id=${b.branch_id ?? 1}`);
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_vehicles WHERE branch_id=${branchId}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
-    const vehicleNumber = `VEH/${b.branch_id ?? 1}/${num}`;
+    const vehicleNumber = `VEH/${branchId}/${num}`;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_vehicles (org_id, branch_id, vehicle_number, registration_number, vehicle_name, fleet_type, vehicle_type, make, model, year, color, chassis_number, engine_number, fuel_type, seating_capacity, stretcher_capacity, owning_branch_id, shared_across_branches, shared_with_branch_ids, equipment_list, insurance_policy_number, insurance_provider, insurance_valid_upto, fitness_certificate_number, fitness_valid_upto, puc_number, puc_valid_upto, permit_type, permit_number, permit_valid_upto, drug_license_number, drug_license_valid_upto, ais125_compliant, state_ems_empanelment, empanelment_108_102, current_odometer_km, service_interval_km, service_interval_days, status, created_by) VALUES (${orgId}, ${b.branch_id ?? 1}, ${vehicleNumber}, ${b.registration_number ?? null}, ${b.vehicle_name ?? null}, ${b.fleet_type ?? "medical"}, ${b.vehicle_type}, ${b.make ?? null}, ${b.model ?? null}, ${b.year ?? null}, ${b.color ?? null}, ${b.chassis_number ?? null}, ${b.engine_number ?? null}, ${b.fuel_type ?? "diesel"}, ${b.seating_capacity ?? 2}, ${b.stretcher_capacity ?? null}, ${b.owning_branch_id ?? b.branch_id ?? 1}, ${b.shared_across_branches ?? false}, ${b.shared_with_branch_ids ? JSON.stringify(b.shared_with_branch_ids) : null}, ${b.equipment_list ? JSON.stringify(b.equipment_list) : null}, ${b.insurance_policy_number ?? null}, ${b.insurance_provider ?? null}, ${b.insurance_valid_upto ?? null}, ${b.fitness_certificate_number ?? null}, ${b.fitness_valid_upto ?? null}, ${b.puc_number ?? null}, ${b.puc_valid_upto ?? null}, ${b.permit_type ?? null}, ${b.permit_number ?? null}, ${b.permit_valid_upto ?? null}, ${b.drug_license_number ?? null}, ${b.drug_license_valid_upto ?? null}, ${b.ais125_compliant ?? false}, ${b.state_ems_empanelment ?? false}, ${b.empanelment_108_102 ?? false}, ${b.current_odometer_km ?? 0}, ${b.service_interval_km ?? 5000}, ${b.service_interval_days ?? 90}, ${b.status ?? "available"}, ${req.user?.userId ?? null}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_vehicles (org_id, branch_id, vehicle_number, registration_number, vehicle_name, fleet_type, vehicle_type, make, model, year, color, chassis_number, engine_number, fuel_type, seating_capacity, stretcher_capacity, owning_branch_id, shared_across_branches, shared_with_branch_ids, equipment_list, insurance_policy_number, insurance_provider, insurance_valid_upto, fitness_certificate_number, fitness_valid_upto, puc_number, puc_valid_upto, permit_type, permit_number, permit_valid_upto, drug_license_number, drug_license_valid_upto, ais125_compliant, state_ems_empanelment, empanelment_108_102, current_odometer_km, service_interval_km, service_interval_days, status, created_by) VALUES (${orgId}, ${branchId}, ${vehicleNumber}, ${b.registration_number ?? null}, ${b.vehicle_name ?? null}, ${b.fleet_type ?? "medical"}, ${b.vehicle_type}, ${b.make ?? null}, ${b.model ?? null}, ${b.year ?? null}, ${b.color ?? null}, ${b.chassis_number ?? null}, ${b.engine_number ?? null}, ${b.fuel_type ?? "diesel"}, ${b.seating_capacity ?? 2}, ${b.stretcher_capacity ?? null}, ${b.owning_branch_id ?? b.branch_id}, ${b.shared_across_branches ?? false}, ${b.shared_with_branch_ids ? JSON.stringify(b.shared_with_branch_ids) : null}, ${b.equipment_list ? JSON.stringify(b.equipment_list) : null}, ${b.insurance_policy_number ?? null}, ${b.insurance_provider ?? null}, ${b.insurance_valid_upto ?? null}, ${b.fitness_certificate_number ?? null}, ${b.fitness_valid_upto ?? null}, ${b.puc_number ?? null}, ${b.puc_valid_upto ?? null}, ${b.permit_type ?? null}, ${b.permit_number ?? null}, ${b.permit_valid_upto ?? null}, ${b.drug_license_number ?? null}, ${b.drug_license_valid_upto ?? null}, ${b.ais125_compliant ?? false}, ${b.state_ems_empanelment ?? false}, ${b.empanelment_108_102 ?? false}, ${b.current_odometer_km ?? 0}, ${b.service_interval_km ?? 5000}, ${b.service_interval_days ?? 90}, ${b.status ?? "available"}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -168,14 +195,14 @@ router.get("/fleet/drivers", requireAuth, async (req: Request, res: Response) =>
 router.post("/fleet/drivers", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
-    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
-    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_drivers WHERE branch_id=${b.branch_id ?? 1}`);
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_drivers WHERE branch_id=${branchId}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
-    const driverNumber = `DRV/${b.branch_id ?? 1}/${num}`;
+    const driverNumber = `DRV/${branchId}/${num}`;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_drivers (org_id, branch_id, driver_number, employee_id, first_name, last_name, date_of_birth, gender, phone, alternate_phone, email, address, city, state, pincode, license_number, license_type, license_valid_upto, blood_group, emt_certified, defensive_driving_trained, emergency_driving_trained, assigned_branch_id, can_drive_vehicle_types, can_cross_branch, status, created_by) VALUES (${orgId}, ${b.branch_id ?? 1}, ${driverNumber}, ${b.employee_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.date_of_birth ?? null}, ${b.gender ?? null}, ${b.phone}, ${b.alternate_phone ?? null}, ${b.email ?? null}, ${b.address ?? null}, ${b.city ?? null}, ${b.state ?? null}, ${b.pincode ?? null}, ${b.license_number}, ${b.license_type ?? "HMV"}, ${b.license_valid_upto}, ${b.blood_group ?? null}, ${b.emt_certified ?? false}, ${b.defensive_driving_trained ?? false}, ${b.emergency_driving_trained ?? false}, ${b.assigned_branch_id ?? b.branch_id ?? 1}, ${b.can_drive_vehicle_types ? JSON.stringify(b.can_drive_vehicle_types) : "[]"}, ${b.can_cross_branch ?? false}, 'available', ${req.user?.userId ?? null}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_drivers (org_id, branch_id, driver_number, employee_id, first_name, last_name, date_of_birth, gender, phone, alternate_phone, email, address, city, state, pincode, license_number, license_type, license_valid_upto, blood_group, emt_certified, defensive_driving_trained, emergency_driving_trained, assigned_branch_id, can_drive_vehicle_types, can_cross_branch, status, created_by) VALUES (${orgId}, ${branchId}, ${driverNumber}, ${b.employee_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.date_of_birth ?? null}, ${b.gender ?? null}, ${b.phone}, ${b.alternate_phone ?? null}, ${b.email ?? null}, ${b.address ?? null}, ${b.city ?? null}, ${b.state ?? null}, ${b.pincode ?? null}, ${b.license_number}, ${b.license_type ?? "HMV"}, ${b.license_valid_upto}, ${b.blood_group ?? null}, ${b.emt_certified ?? false}, ${b.defensive_driving_trained ?? false}, ${b.emergency_driving_trained ?? false}, ${b.assigned_branch_id ?? b.branch_id}, ${b.can_drive_vehicle_types ? JSON.stringify(b.can_drive_vehicle_types) : "[]"}, ${b.can_cross_branch ?? false}, 'available', ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -216,11 +243,11 @@ router.get("/fleet/crew", requireAuth, async (req: Request, res: Response) => {
 router.post("/fleet/crew", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
-    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_crew_members (org_id, branch_id, user_id, first_name, last_name, crew_type, qualification, emt_level, certification_number, certification_valid_upto, assigned_branch_id, can_cross_branch, phone, created_by) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.user_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.crew_type}, ${b.qualification ?? null}, ${b.emt_level ?? null}, ${b.certification_number ?? null}, ${b.certification_valid_upto ?? null}, ${b.assigned_branch_id ?? 1}, ${b.can_cross_branch ?? false}, ${b.phone ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_crew_members (org_id, branch_id, user_id, first_name, last_name, crew_type, qualification, emt_level, certification_number, certification_valid_upto, assigned_branch_id, can_cross_branch, phone, created_by) VALUES (${orgId}, ${branchId}, ${b.user_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.crew_type}, ${b.qualification ?? null}, ${b.emt_level ?? null}, ${b.certification_number ?? null}, ${b.certification_valid_upto ?? null}, ${b.assigned_branch_id ?? b.branch_id}, ${b.can_cross_branch ?? false}, ${b.phone ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -324,10 +351,9 @@ router.get("/fleet/emergency-calls/:id", requireAuth, async (req: Request, res: 
 router.post("/fleet/emergency-calls", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
     const yr = new Date().getFullYear();
-    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_emergency_calls WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(6, "0");
     const callNumber = `CALL/${yr}/${branchId}/${num}`;
@@ -549,10 +575,9 @@ router.get("/fleet/transfers/:id", requireAuth, async (req: Request, res: Respon
 router.post("/fleet/transfers", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
     const yr = new Date().getFullYear();
-    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_transfer_requests WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const transferNumber = `TRF/${yr}/${branchId}/${num}`;
@@ -720,10 +745,9 @@ router.get("/fleet/transport-bookings/:id", requireAuth, async (req: Request, re
 router.post("/fleet/transport-bookings", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const ab = assertBranchAllowed(req, b.branch_id);
-    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
     const yr = new Date().getFullYear();
-    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_transport_bookings WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const bookingNumber = `PTA/${yr}/${branchId}/${num}`;
@@ -787,8 +811,9 @@ router.get("/fleet/mortuary-transport", requireAuth, async (req: Request, res: R
 router.post("/fleet/mortuary-transport", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_mortuary_transport WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const reqNumber = `DBV/${yr}/${branchId}/${num}`;
@@ -874,8 +899,9 @@ router.get("/fleet/admin-bookings", requireAuth, async (req: Request, res: Respo
 router.post("/fleet/admin-bookings", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_admin_bookings WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const bookingNumber = `AVB/${yr}/${branchId}/${num}`;
@@ -932,11 +958,14 @@ router.get("/fleet/staff-routes", requireAuth, async (req: Request, res: Respons
 router.post("/fleet/staff-routes", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_staff_transport_routes WHERE branch_id=${b.branch_id ?? 1}`);
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
+    const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_staff_transport_routes WHERE branch_id=${branchId}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(3, "0");
     const routeCode = `RT-${b.shift_type?.substring(0, 3).toUpperCase() || "MOR"}-${num}`;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_staff_transport_routes (org_id, branch_id, route_name, route_code, shift_type, departure_time, stops, total_distance_km, estimated_duration_mins, vehicle_id, driver_id, created_by) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.route_name}, ${routeCode}, ${b.shift_type ?? "morning"}, ${b.departure_time}, ${b.stops ? JSON.stringify(b.stops) : "[]"}, ${b.total_distance_km ?? null}, ${b.estimated_duration_mins ?? null}, ${b.vehicle_id ?? null}, ${b.driver_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_staff_transport_routes (org_id, branch_id, route_name, route_code, shift_type, departure_time, stops, total_distance_km, estimated_duration_mins, vehicle_id, driver_id, created_by) VALUES (${orgId}, ${branchId}, ${b.route_name}, ${routeCode}, ${b.shift_type ?? "morning"}, ${b.departure_time}, ${b.stops ? JSON.stringify(b.stops) : "[]"}, ${b.total_distance_km ?? null}, ${b.estimated_duration_mins ?? null}, ${b.vehicle_id ?? null}, ${b.driver_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -984,6 +1013,9 @@ router.get("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) 
 router.post("/fleet/fuel-logs", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
     const lastFill = await db.execute(sql`SELECT odometer_at_fill FROM fleet_fuel_logs WHERE vehicle_id=${b.vehicle_id} ORDER BY log_date DESC, log_time DESC LIMIT 1`);
     let kmSinceLastFill: number | null = null;
     let mileageKmpl: number | null = null;
@@ -1008,7 +1040,7 @@ router.post("/fleet/fuel-logs", requireAuth, requireRbac("ambulance","ambulance_
     if (parseInt((sameDayFill.rows[0] as any).cnt) > 0) { isAnomalous = true; if (!anomalyType) anomalyType = "multiple_fills_same_day"; }
 
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_fuel_logs (org_id, branch_id, vehicle_id, driver_id, fill_type, fuel_type, quantity_litres, kwh_charged, rate_per_litre, amount, odometer_at_fill, km_since_last_fill, mileage_kmpl, expected_mileage_kmpl, mileage_variance_percent, fill_station_name, fill_station_city, payment_mode, bill_number, fuel_card_number, is_anomalous, anomaly_type) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.vehicle_id}, ${b.driver_id ?? null}, ${b.fill_type ?? "full_tank"}, ${b.fuel_type ?? "diesel"}, ${b.quantity_litres ?? null}, ${b.kwh_charged ?? null}, ${b.rate_per_litre ?? null}, ${b.amount}, ${b.odometer_at_fill}, ${kmSinceLastFill}, ${mileageKmpl}, ${b.expected_mileage_kmpl ?? null}, ${mileageVariance}, ${b.fill_station_name ?? null}, ${b.fill_station_city ?? null}, ${b.payment_mode ?? "cash"}, ${b.bill_number ?? null}, ${b.fuel_card_number ?? null}, ${isAnomalous}, ${anomalyType}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_fuel_logs (org_id, branch_id, vehicle_id, driver_id, fill_type, fuel_type, quantity_litres, kwh_charged, rate_per_litre, amount, odometer_at_fill, km_since_last_fill, mileage_kmpl, expected_mileage_kmpl, mileage_variance_percent, fill_station_name, fill_station_city, payment_mode, bill_number, fuel_card_number, is_anomalous, anomaly_type) VALUES (${orgId}, ${branchId}, ${b.vehicle_id}, ${b.driver_id ?? null}, ${b.fill_type ?? "full_tank"}, ${b.fuel_type ?? "diesel"}, ${b.quantity_litres ?? null}, ${b.kwh_charged ?? null}, ${b.rate_per_litre ?? null}, ${b.amount}, ${b.odometer_at_fill}, ${kmSinceLastFill}, ${mileageKmpl}, ${b.expected_mileage_kmpl ?? null}, ${mileageVariance}, ${b.fill_station_name ?? null}, ${b.fill_station_city ?? null}, ${b.payment_mode ?? "cash"}, ${b.bill_number ?? null}, ${b.fuel_card_number ?? null}, ${isAnomalous}, ${anomalyType}) RETURNING *`);
 
     if (kmSinceLastFill === null || kmSinceLastFill > 0) {
       await db.execute(sql`UPDATE fleet_vehicles SET current_odometer_km=${b.odometer_at_fill} WHERE id=${b.vehicle_id}`);
@@ -1053,8 +1085,11 @@ router.get("/fleet/maintenance", requireAuth, async (req: Request, res: Response
 router.post("/fleet/maintenance", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_maintenance_records (org_id, branch_id, vehicle_id, record_type, scheduled_date, scheduled_km, actual_date, vendor_garage_name, vendor_address, work_description, parts_replaced, labour_cost, total_cost, invoice_number, odometer_at_service, next_service_km, next_service_date, vehicle_down_from, vehicle_available_from, downtime_days, recorded_by) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.vehicle_id}, ${b.record_type ?? "preventive"}, ${b.scheduled_date ?? null}, ${b.scheduled_km ?? null}, ${b.actual_date ?? null}, ${b.vendor_garage_name ?? null}, ${b.vendor_address ?? null}, ${b.work_description ?? null}, ${b.parts_replaced ? JSON.stringify(b.parts_replaced) : null}, ${b.labour_cost ?? 0}, ${b.total_cost ?? 0}, ${b.invoice_number ?? null}, ${b.odometer_at_service ?? null}, ${b.next_service_km ?? null}, ${b.next_service_date ?? null}, ${b.vehicle_down_from ?? null}, ${b.vehicle_available_from ?? null}, ${b.downtime_days ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_maintenance_records (org_id, branch_id, vehicle_id, record_type, scheduled_date, scheduled_km, actual_date, vendor_garage_name, vendor_address, work_description, parts_replaced, labour_cost, total_cost, invoice_number, odometer_at_service, next_service_km, next_service_date, vehicle_down_from, vehicle_available_from, downtime_days, recorded_by) VALUES (${orgId}, ${branchId}, ${b.vehicle_id}, ${b.record_type ?? "preventive"}, ${b.scheduled_date ?? null}, ${b.scheduled_km ?? null}, ${b.actual_date ?? null}, ${b.vendor_garage_name ?? null}, ${b.vendor_address ?? null}, ${b.work_description ?? null}, ${b.parts_replaced ? JSON.stringify(b.parts_replaced) : null}, ${b.labour_cost ?? 0}, ${b.total_cost ?? 0}, ${b.invoice_number ?? null}, ${b.odometer_at_service ?? null}, ${b.next_service_km ?? null}, ${b.next_service_date ?? null}, ${b.vehicle_down_from ?? null}, ${b.vehicle_available_from ?? null}, ${b.downtime_days ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
 
     if (b.next_service_date || b.next_service_km) {
       await db.execute(sql`UPDATE fleet_vehicles SET last_service_date=${b.actual_date ?? null}, next_service_due_date=${b.next_service_date ?? null}, next_service_due_km=${b.next_service_km ?? null}, current_odometer_km=COALESCE(${b.odometer_at_service ?? null}, current_odometer_km) WHERE id=${b.vehicle_id}`);
@@ -1118,8 +1153,11 @@ router.get("/fleet/rate-master", requireAuth, async (req: Request, res: Response
 router.post("/fleet/rate-master", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const result = await db.execute(sql`INSERT INTO fleet_rate_master (org_id, branch_id, service_type, vehicle_type, patient_category, billing_model, base_charge, per_km_rate, minimum_km, free_km, after_hours_surcharge_percent, after_hours_from, after_hours_to, is_gst_applicable, gst_rate) VALUES (${orgId}, ${b.branch_id ?? 1}, ${b.service_type}, ${b.vehicle_type ?? null}, ${b.patient_category ?? "general"}, ${b.billing_model ?? "flat_rate"}, ${b.base_charge ?? 0}, ${b.per_km_rate ?? null}, ${b.minimum_km ?? null}, ${b.free_km ?? null}, ${b.after_hours_surcharge_percent ?? 0}, ${b.after_hours_from ?? "22:00"}, ${b.after_hours_to ?? "06:00"}, ${b.is_gst_applicable ?? true}, ${b.gst_rate ?? 18}) RETURNING *`);
+    const result = await db.execute(sql`INSERT INTO fleet_rate_master (org_id, branch_id, service_type, vehicle_type, patient_category, billing_model, base_charge, per_km_rate, minimum_km, free_km, after_hours_surcharge_percent, after_hours_from, after_hours_to, is_gst_applicable, gst_rate) VALUES (${orgId}, ${branchId}, ${b.service_type}, ${b.vehicle_type ?? null}, ${b.patient_category ?? "general"}, ${b.billing_model ?? "flat_rate"}, ${b.base_charge ?? 0}, ${b.per_km_rate ?? null}, ${b.minimum_km ?? null}, ${b.free_km ?? null}, ${b.after_hours_surcharge_percent ?? 0}, ${b.after_hours_from ?? "22:00"}, ${b.after_hours_to ?? "06:00"}, ${b.is_gst_applicable ?? true}, ${b.gst_rate ?? 18}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1150,8 +1188,10 @@ router.get("/fleet/invoices", requireAuth, async (req: Request, res: Response) =
 router.post("/fleet/invoices", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const branchId = resolveWriteBranch(req, res, b.branch_id);
+    if (branchId === null) return;
+    b.branch_id = branchId;
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_invoices WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(6, "0");
     const invoiceNumber = `FINV/${yr}/${branchId}/${num}`;

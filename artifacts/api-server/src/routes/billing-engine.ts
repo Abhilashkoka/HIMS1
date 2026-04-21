@@ -287,15 +287,21 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
               `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num FROM referral_transactions`
             );
             const refNum = `REF/${new Date().getFullYear()}/${String(refNumRes.rows[0].next_num).padStart(6, '0')}`;
-            await pool.query(
-              `INSERT INTO referral_transactions 
-               (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
-                patient_id, visit_id, final_bill_id, referral_date, gross_bill_amount, net_bill_amount,
-                status, incentive_status, created_by)
-               VALUES ($1, 1, $2, 'incoming', $3, $4, $5, $6, CURRENT_DATE, $7, $8, 'completed', 'pending', $9)`,
-              [refNum, billBranchId ?? req.user?.branchId ?? 1, referralPartnerId, patientId, visitId || null,
-               createdBill.id, createdBill.net_amount, createdBill.net_amount, req.user?.userId || null]
-            );
+            const refOrgId = req.user?.orgId;
+            const refBranchId = billBranchId ?? req.user?.branchId ?? null;
+            if (refOrgId == null || refBranchId == null) {
+              console.warn("[Billing->Referral] Skipping referral_transactions insert: missing org_id/branch_id from auth context");
+            } else {
+              await pool.query(
+                `INSERT INTO referral_transactions 
+                 (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
+                  patient_id, visit_id, final_bill_id, referral_date, gross_bill_amount, net_bill_amount,
+                  status, incentive_status, created_by)
+                 VALUES ($1, $2, $3, 'incoming', $4, $5, $6, $7, CURRENT_DATE, $8, $9, 'completed', 'pending', $10)`,
+                [refNum, refOrgId, refBranchId, referralPartnerId, patientId, visitId || null,
+                 createdBill.id, createdBill.net_amount, createdBill.net_amount, req.user?.userId || null]
+              );
+            }
           }
         }
       } catch (refErr: any) {
