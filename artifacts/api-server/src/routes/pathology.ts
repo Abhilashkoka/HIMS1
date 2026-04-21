@@ -1727,12 +1727,26 @@ router.get("/pathology/analytics", requireAuth, requireRbac("lab",null,null,"vie
   });
 });
 
-router.get("/pathology/critical-alerts", requireAuth, requireRbac("lab",null,null,"view"), async (_req, res): Promise<void> => {
-  const alerts = await db
-    .select()
-    .from(pathCriticalAlertsTable)
-    .orderBy(desc(pathCriticalAlertsTable.sentAt));
-  res.json(alerts);
+router.get("/pathology/critical-alerts", requireAuth, requireRbac("lab",null,null,"view"), async (req, res): Promise<void> => {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) {
+    const alerts = await db
+      .select()
+      .from(pathCriticalAlertsTable)
+      .orderBy(desc(pathCriticalAlertsTable.sentAt));
+    res.json(alerts);
+    return;
+  }
+  // No branch_id on path_critical_alerts — scope via patient registration branch.
+  const ids = scope.length === 0 ? [-1] : scope;
+  const result = await db.execute(sql`
+    SELECT a.* FROM path_critical_alerts a
+    LEFT JOIN patients p ON p.id = a.patient_id
+    WHERE p.id IS NULL OR p.registration_branch_id IS NULL
+       OR p.registration_branch_id = ANY(ARRAY[${sql.join(ids.map(id => sql`${id}`), sql`, `)}]::int[])
+    ORDER BY a.sent_at DESC
+  `);
+  res.json(result.rows);
 });
 
 router.post("/pathology/critical-alerts", requireAuth, requireRbac("lab",null,null,"create"), async (req, res): Promise<void> => {

@@ -2,15 +2,45 @@ import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchFilterRaw, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
+
+async function loadBranchAndAssert(req: Request, res: Response, table: string, id: string | number): Promise<boolean> {
+  const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id = ${Number(id)}`));
+  if (!r.rows.length) { res.status(404).json({ error: "Not found" }); return false; }
+  return assertBranchAllowed(req, res, (r.rows[0] as any).branch_id, { allowNull: true });
+}
+
+/**
+ * Fail-closed branch resolver for roster writes.
+ * - scope === null (org/super admin): use bodyBranchId or user.branchId; null if neither resolves.
+ * - scoped users: bodyBranchId (if any) must be in scope; else fall back to user.branchId in scope; else first scope id.
+ * Returns null when no branch can be safely chosen — caller should send 403.
+ */
+function resolveWriteBranch(req: Request, bodyBranchId?: number | null): number | null {
+  const scope = resolveRequestBranchScope(req);
+  const userBranch = (req as any).user?.branchId ?? null;
+  if (scope === null) {
+    const v = bodyBranchId ?? userBranch ?? null;
+    return v ? Number(v) : null;
+  }
+  if (scope.length === 0) return null;
+  if (bodyBranchId != null) {
+    return isBranchAllowed(scope, Number(bodyBranchId)) ? Number(bodyBranchId) : null;
+  }
+  if (userBranch && isBranchAllowed(scope, userBranch)) return Number(userBranch);
+  return scope[0];
+}
 
 // ==================== ROSTER CONFIG ====================
 
 router.get("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const branchId = req.user?.branchId || 1;
+    const qBranch = req.query.branch_id ? Number(req.query.branch_id) : null;
+    const branchId = resolveWriteBranch(req, qBranch);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const result = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
     res.json(result.rows[0] || null);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -19,13 +49,14 @@ router.get("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null
 router.post("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = req.user?.branchId || 1;
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const existing = await db.execute(sql`SELECT id FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
     if (existing.rows.length > 0) {
       await db.execute(sql`UPDATE roster_config SET roster_admin_id=${b.roster_admin_id ?? null}, nursing_superintendent_id=${b.nursing_superintendent_id ?? null}, roster_period_type=${b.roster_period_type ?? 'monthly'}, publish_before_days=${b.publish_before_days ?? 7}, minimum_rest_hours=${b.minimum_rest_hours ?? 12}, max_consecutive_night_shifts=${b.max_consecutive_night_shifts ?? 3}, max_consecutive_weekends=${b.max_consecutive_weekends ?? 2}, max_consecutive_working_days=${b.max_consecutive_working_days ?? 7}, grace_period_minutes=${b.grace_period_minutes ?? 15}, absent_alert_after_minutes=${b.absent_alert_after_minutes ?? 30}, late_alert_after_minutes=${b.late_alert_after_minutes ?? 30}, swap_self_approve_hours=${b.swap_self_approve_hours ?? 24}, swap_supervisor_approve_hours=${b.swap_supervisor_approve_hours ?? 4}, preference_submission_days_before=${b.preference_submission_days_before ?? 10}, oncall_acknowledge_target_mins=${b.oncall_acknowledge_target_mins ?? 30}, oncall_arrive_target_mins=${b.oncall_arrive_target_mins ?? 45}, oncall_escalation_mins=${b.oncall_escalation_mins ?? 15}, night_shift_start_time=${b.night_shift_start_time ?? '22:00'}, night_shift_end_time=${b.night_shift_end_time ?? '06:00'}, weekend_days=${b.weekend_days ? JSON.stringify(b.weekend_days) : '[0,6]'}, payroll_feed_enabled=${b.payroll_feed_enabled ?? false}, payroll_feed_day=${b.payroll_feed_day ?? 1}, biometric_integration_enabled=${b.biometric_integration_enabled ?? false}, biometric_device_type=${b.biometric_device_type ?? null}, biometric_api_endpoint=${b.biometric_api_endpoint ?? null}, staff_app_enabled=${b.staff_app_enabled ?? true}, handover_module_enabled=${b.handover_module_enabled ?? true} WHERE id=${existing.rows[0].id}`);
       res.json({ message: "Config updated" });
     } else {
-      await db.execute(sql`INSERT INTO roster_config (org_id, branch_id, roster_admin_id, nursing_superintendent_id, roster_period_type, publish_before_days, minimum_rest_hours, max_consecutive_night_shifts, max_consecutive_weekends, max_consecutive_working_days, grace_period_minutes, night_shift_start_time, night_shift_end_time) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.roster_admin_id ?? null}, ${b.nursing_superintendent_id ?? null}, ${b.roster_period_type ?? 'monthly'}, ${b.publish_before_days ?? 7}, ${b.minimum_rest_hours ?? 12}, ${b.max_consecutive_night_shifts ?? 3}, ${b.max_consecutive_weekends ?? 2}, ${b.max_consecutive_working_days ?? 7}, ${b.grace_period_minutes ?? 15}, ${b.night_shift_start_time ?? '22:00'}, ${b.night_shift_end_time ?? '06:00'})`);
+      await db.execute(sql`INSERT INTO roster_config (org_id, branch_id, roster_admin_id, nursing_superintendent_id, roster_period_type, publish_before_days, minimum_rest_hours, max_consecutive_night_shifts, max_consecutive_weekends, max_consecutive_working_days, grace_period_minutes, night_shift_start_time, night_shift_end_time) VALUES (${b.org_id ?? req.user?.orgId ?? 1}, ${branchId}, ${b.roster_admin_id ?? null}, ${b.nursing_superintendent_id ?? null}, ${b.roster_period_type ?? 'monthly'}, ${b.publish_before_days ?? 7}, ${b.minimum_rest_hours ?? 12}, ${b.max_consecutive_night_shifts ?? 3}, ${b.max_consecutive_weekends ?? 2}, ${b.max_consecutive_working_days ?? 7}, ${b.grace_period_minutes ?? 15}, ${b.night_shift_start_time ?? '22:00'}, ${b.night_shift_end_time ?? '06:00'})`);
       res.json({ message: "Config created" });
     }
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -41,6 +72,9 @@ router.get("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",null
     let idx = 1;
     if (shift_type) { q += ` AND shift_type = $${idx++}`; params.push(shift_type); }
     if (is_active !== undefined) { q += ` AND is_active = $${idx++}`; params.push(is_active === "true"); }
+    const bf = branchFilterRaw(req, "", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY display_order, shift_code`;
     const result = await pool.query(q, params);
     res.json({ shifts: result.rows, total: result.rows.length });
@@ -51,6 +85,7 @@ router.get("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",
   try {
     const result = await db.execute(sql`SELECT * FROM shift_master WHERE id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
+    if (!assertBranchAllowed(req, res, (result.rows[0] as any).branch_id, { allowNull: true })) return;
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -58,13 +93,16 @@ router.get("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",
 router.post("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "shift_master", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE shift_master SET shift_code=COALESCE(${b.shift_code ?? null}, shift_code), shift_name=COALESCE(${b.shift_name ?? null}, shift_name), shift_type=COALESCE(${b.shift_type ?? null}, shift_type), start_time=COALESCE(${b.start_time ?? null}, start_time), end_time=COALESCE(${b.end_time ?? null}, end_time), duration_hours=COALESCE(${b.duration_hours ?? null}, duration_hours), crosses_midnight=COALESCE(${b.crosses_midnight ?? null}, crosses_midnight), is_night_shift=COALESCE(${b.is_night_shift ?? null}, is_night_shift), is_working_shift=COALESCE(${b.is_working_shift ?? null}, is_working_shift), is_leave_type=COALESCE(${b.is_leave_type ?? null}, is_leave_type), is_oncall=COALESCE(${b.is_oncall ?? null}, is_oncall), night_allowance_amount=COALESCE(${b.night_allowance_amount ?? null}, night_allowance_amount), weekend_allowance_amount=COALESCE(${b.weekend_allowance_amount ?? null}, weekend_allowance_amount), holiday_allowance_amount=COALESCE(${b.holiday_allowance_amount ?? null}, holiday_allowance_amount), oncall_standing_allowance=COALESCE(${b.oncall_standing_allowance ?? null}, oncall_standing_allowance), extra_duty_rate_per_hour=COALESCE(${b.extra_duty_rate_per_hour ?? null}, extra_duty_rate_per_hour), overtime_multiplier=COALESCE(${b.overtime_multiplier ?? null}, overtime_multiplier), color_code=COALESCE(${b.color_code ?? null}, color_code), display_order=COALESCE(${b.display_order ?? null}, display_order), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM shift_master WHERE id=${req.params.id}`);
@@ -81,7 +119,17 @@ router.get("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster"
     const params: any[] = [];
     let idx = 1;
     if (department_id) { q += ` AND dsc.department_id = $${idx++}`; params.push(department_id); }
-    if (branch_id) { q += ` AND dsc.branch_id = $${idx++}`; params.push(branch_id); }
+    if (branch_id) {
+      if (!isBranchAllowed(resolveRequestBranchScope(req), Number(branch_id))) {
+        res.status(403).json({ error: "Access denied to this branch" }); return;
+      }
+      q += ` AND dsc.branch_id = $${idx++}`; params.push(branch_id);
+    } else {
+      const bf = branchFilterRaw(req, "dsc", idx, "branch_id");
+      q += ` AND ${bf.clause}`;
+      params.push(...bf.params);
+      idx = bf.nextParam;
+    }
     q += ` ORDER BY dsc.department_id, sm.display_order`;
     const result = await pool.query(q, params);
     res.json({ configs: result.rows, total: result.rows.length });
@@ -91,13 +139,16 @@ router.get("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster"
 router.post("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/dept-config/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "department_shift_config", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE department_shift_config SET department_id=COALESCE(${b.department_id ?? null}, department_id), shift_id=COALESCE(${b.shift_id ?? null}, shift_id), minimum_staff=COALESCE(${b.minimum_staff ?? null}, minimum_staff), optimal_staff=COALESCE(${b.optimal_staff ?? null}, optimal_staff), maximum_staff=COALESCE(${b.maximum_staff ?? null}, maximum_staff), skill_mix_requirements=COALESCE(${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : null}, skill_mix_requirements), applies_to_days=COALESCE(${b.applies_to_days ? JSON.stringify(b.applies_to_days) : null}, applies_to_days), applies_to_weekends=COALESCE(${b.applies_to_weekends ?? null}, applies_to_weekends), applies_to_holidays=COALESCE(${b.applies_to_holidays ?? null}, applies_to_holidays), never_leave_unstaffed=COALESCE(${b.never_leave_unstaffed ?? null}, never_leave_unstaffed), require_senior_per_shift=COALESCE(${b.require_senior_per_shift ?? null}, require_senior_per_shift), senior_grade_minimum=COALESCE(${b.senior_grade_minimum ?? null}, senior_grade_minimum), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM department_shift_config WHERE id=${req.params.id}`);
@@ -124,9 +175,12 @@ router.post("/roster/certifications", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.put("/roster/certifications/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const orgId = (req as any).user?.orgId ?? 1;
+    const existing = await db.execute(sql`SELECT id FROM certification_master WHERE id=${req.params.id} AND org_id=${orgId}`);
+    if (!existing.rows.length) { res.status(404).json({ error: "Certification not found" }); return; }
     const b = req.body;
-    await db.execute(sql`UPDATE certification_master SET cert_code=COALESCE(${b.cert_code ?? null}, cert_code), cert_name=COALESCE(${b.cert_name ?? null}, cert_name), issuing_body=COALESCE(${b.issuing_body ?? null}, issuing_body), validity_years=COALESCE(${b.validity_years ?? null}, validity_years), department_ids=COALESCE(${b.department_ids ? JSON.stringify(b.department_ids) : null}, department_ids), mandatory_for_roles=COALESCE(${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : null}, mandatory_for_roles), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
-    const result = await db.execute(sql`SELECT * FROM certification_master WHERE id=${req.params.id}`);
+    await db.execute(sql`UPDATE certification_master SET cert_code=COALESCE(${b.cert_code ?? null}, cert_code), cert_name=COALESCE(${b.cert_name ?? null}, cert_name), issuing_body=COALESCE(${b.issuing_body ?? null}, issuing_body), validity_years=COALESCE(${b.validity_years ?? null}, validity_years), department_ids=COALESCE(${b.department_ids ? JSON.stringify(b.department_ids) : null}, department_ids), mandatory_for_roles=COALESCE(${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : null}, mandatory_for_roles), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id} AND org_id=${orgId}`);
+    const result = await db.execute(sql`SELECT * FROM certification_master WHERE id=${req.params.id} AND org_id=${orgId}`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -136,12 +190,15 @@ router.put("/roster/certifications/:id", requireAuth, requireRbac("hr","hr_duty_
 router.get("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { staff_id, cert_id, status } = req.query;
-    let q = `SELECT sc.*, cm.cert_code, cm.cert_name, cm.issuing_body, cm.validity_years, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id WHERE 1=1`;
+    let q = `SELECT sc.*, cm.cert_code, cm.cert_name, cm.issuing_body, cm.validity_years, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id LEFT JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
     if (staff_id) { q += ` AND sc.staff_id = $${idx++}`; params.push(staff_id); }
     if (cert_id) { q += ` AND sc.cert_id = $${idx++}`; params.push(cert_id); }
     if (status) { q += ` AND sc.status = $${idx++}`; params.push(status); }
+    const bf = branchFilterRaw(req, "srp", idx, "branch_id");
+    q += ` AND (srp.branch_id IS NULL OR ${bf.clause})`;
+    params.push(...bf.params);
     q += ` ORDER BY sc.expiry_date ASC NULLS LAST`;
     const result = await pool.query(q, params);
     res.json({ staffCertifications: result.rows, total: result.rows.length });
@@ -151,7 +208,12 @@ router.get("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_dut
 router.get("/roster/staff-certifications/expiring", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const days = req.query.days || 60;
-    const result = await db.execute(sql`SELECT sc.*, cm.cert_code, cm.cert_name, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + CAST(${days} || ' days' AS INTERVAL) ORDER BY sc.expiry_date ASC`);
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = branchScopeRawClause(scope, "srp.branch_id");
+    const result = await pool.query(
+      `SELECT sc.*, cm.cert_code, cm.cert_name, u.username AS staff_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id LEFT JOIN auth_users u ON u.id = sc.staff_id LEFT JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + ($1::text || ' days')::interval AND (srp.branch_id IS NULL OR ${branchClause}) ORDER BY sc.expiry_date ASC`,
+      [String(days)]
+    );
     res.json({ expiring: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -159,6 +221,9 @@ router.get("/roster/staff-certifications/expiring", requireAuth, requireRbac("hr
 router.post("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const profile = await db.execute(sql`SELECT branch_id FROM staff_roster_profile WHERE staff_id=${b.staff_id} LIMIT 1`);
+    const parentBranch = profile.rows[0] ? (profile.rows[0] as any).branch_id : null;
+    if (!assertBranchAllowed(req, res, parentBranch, { allowNull: true })) return;
     const result = await db.execute(sql`INSERT INTO staff_certifications (staff_id, cert_id, certificate_number, issued_date, expiry_date, document_url, verified_by, verified_at, status) VALUES (${b.staff_id}, ${b.cert_id}, ${b.certificate_number ?? null}, ${b.issued_date ?? null}, ${b.expiry_date ?? null}, ${b.document_url ?? null}, ${b.verified_by ?? null}, ${b.verified_at ?? null}, ${b.status ?? 'active'}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -166,6 +231,9 @@ router.post("/roster/staff-certifications", requireAuth, requireRbac("hr","hr_du
 
 router.put("/roster/staff-certifications/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const owner = await db.execute(sql`SELECT srp.branch_id FROM staff_certifications sc LEFT JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE sc.id=${req.params.id}`);
+    if (!owner.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (owner.rows[0] as any).branch_id, { allowNull: true })) return;
     const b = req.body;
     await db.execute(sql`UPDATE staff_certifications SET certificate_number=COALESCE(${b.certificate_number ?? null}, certificate_number), issued_date=COALESCE(${b.issued_date ?? null}, issued_date), expiry_date=COALESCE(${b.expiry_date ?? null}, expiry_date), document_url=COALESCE(${b.document_url ?? null}, document_url), verified_by=COALESCE(${b.verified_by ?? null}, verified_by), verified_at=COALESCE(${b.verified_at ?? null}, verified_at), status=COALESCE(${b.status ?? null}, status) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM staff_certifications WHERE id=${req.params.id}`);
@@ -182,7 +250,17 @@ router.get("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",nu
     const params: any[] = [];
     let idx = 1;
     if (year) { q += ` AND EXTRACT(YEAR FROM holiday_date) = $${idx++}`; params.push(year); }
-    if (branch_id) { q += ` AND branch_id = $${idx++}`; params.push(branch_id); }
+    if (branch_id) {
+      if (!isBranchAllowed(resolveRequestBranchScope(req), Number(branch_id))) {
+        res.status(403).json({ error: "Access denied to this branch" }); return;
+      }
+      q += ` AND branch_id = $${idx++}`; params.push(branch_id);
+    } else {
+      const bf = branchFilterRaw(req, "", idx, "branch_id");
+      q += ` AND ${bf.clause}`;
+      params.push(...bf.params);
+      idx = bf.nextParam;
+    }
     if (holiday_type) { q += ` AND holiday_type = $${idx++}`; params.push(holiday_type); }
     q += ` ORDER BY holiday_date`;
     const result = await pool.query(q, params);
@@ -193,13 +271,16 @@ router.get("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",nu
 router.post("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE holiday_calendar SET holiday_date=COALESCE(${b.holiday_date ?? null}, holiday_date), holiday_name=COALESCE(${b.holiday_name ?? null}, holiday_name), holiday_type=COALESCE(${b.holiday_type ?? null}, holiday_type), is_mandatory_off=COALESCE(${b.is_mandatory_off ?? null}, is_mandatory_off), applicable_departments=COALESCE(${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, applicable_departments) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM holiday_calendar WHERE id=${req.params.id}`);
@@ -209,6 +290,7 @@ router.put("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.delete("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", req.params.id))) return;
     await db.execute(sql`DELETE FROM holiday_calendar WHERE id=${req.params.id}`);
     res.json({ message: "Holiday deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -226,7 +308,17 @@ router.get("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_rost
     if (role_type) { q += ` AND srp.role_type = $${idx++}`; params.push(role_type); }
     if (employment_type) { q += ` AND srp.employment_type = $${idx++}`; params.push(employment_type); }
     if (is_active !== undefined) { q += ` AND srp.is_active = $${idx++}`; params.push(is_active === "true"); }
-    if (branch_id) { q += ` AND srp.branch_id = $${idx++}`; params.push(branch_id); }
+    if (branch_id) {
+      if (!isBranchAllowed(resolveRequestBranchScope(req), Number(branch_id))) {
+        res.status(403).json({ error: "Access denied to this branch" }); return;
+      }
+      q += ` AND srp.branch_id = $${idx++}`; params.push(branch_id);
+    } else {
+      const bf = branchFilterRaw(req, "srp", idx, "branch_id");
+      q += ` AND ${bf.clause}`;
+      params.push(...bf.params);
+      idx = bf.nextParam;
+    }
     q += ` ORDER BY srp.role_type, u.username`;
     const result = await pool.query(q, params);
     res.json({ profiles: result.rows, total: result.rows.length });
@@ -237,6 +329,7 @@ router.get("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_
   try {
     const result = await db.execute(sql`SELECT srp.*, u.username AS staff_name, u.email AS staff_email FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Profile not found" }); return; }
+    if (!assertBranchAllowed(req, res, (result.rows[0] as any).branch_id, { allowNull: true })) return;
     const certs = await db.execute(sql`SELECT sc.*, cm.cert_code, cm.cert_name FROM staff_certifications sc LEFT JOIN certification_master cm ON cm.id = sc.cert_id WHERE sc.staff_id = ${(result.rows[0] as any).staff_id}`);
     res.json({ ...result.rows[0], certifications: certs.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -245,13 +338,16 @@ router.get("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_
 router.post("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "staff_roster_profile", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE staff_roster_profile SET department_id=COALESCE(${b.department_id ?? null}, department_id), designation=COALESCE(${b.designation ?? null}, designation), grade=COALESCE(${b.grade ?? null}, grade), role_type=COALESCE(${b.role_type ?? null}, role_type), employment_type=COALESCE(${b.employment_type ?? null}, employment_type), eligible_shift_types=COALESCE(${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : null}, eligible_shift_types), max_shifts_per_week=COALESCE(${b.max_shifts_per_week ?? null}, max_shifts_per_week), max_hours_per_week=COALESCE(${b.max_hours_per_week ?? null}, max_hours_per_week), max_night_shifts_per_month=COALESCE(${b.max_night_shifts_per_month ?? null}, max_night_shifts_per_month), max_ot_hours_per_month=COALESCE(${b.max_ot_hours_per_month ?? null}, max_ot_hours_per_month), is_pregnant=COALESCE(${b.is_pregnant ?? null}, is_pregnant), expected_delivery_date=COALESCE(${b.expected_delivery_date ?? null}, expected_delivery_date), pregnancy_declared_at=COALESCE(${b.pregnancy_declared_at ?? null}, pregnancy_declared_at), light_duty_from=COALESCE(${b.light_duty_from ?? null}, light_duty_from), night_shift_restricted=COALESCE(${b.night_shift_restricted ?? null}, night_shift_restricted), night_shift_restriction_reason=COALESCE(${b.night_shift_restriction_reason ?? null}, night_shift_restriction_reason), can_be_cross_assigned=COALESCE(${b.can_be_cross_assigned ?? null}, can_be_cross_assigned), preferred_shift_type=COALESCE(${b.preferred_shift_type ?? null}, preferred_shift_type), preferred_off_days=COALESCE(${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}, preferred_off_days), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM staff_roster_profile WHERE id=${req.params.id}`);
@@ -263,8 +359,10 @@ router.put("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_
 
 router.get("/roster/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const branchId = req.query.branch_id || 1;
-    const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master GROUP BY shift_type`);
+    const qBranch = req.query.branch_id ? Number(req.query.branch_id) : null;
+    const branchId = resolveWriteBranch(req, qBranch);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master WHERE branch_id=${branchId} GROUP BY shift_type`);
     const profiles = await db.execute(sql`SELECT COUNT(*) AS total, role_type FROM staff_roster_profile WHERE is_active = true AND branch_id=${branchId} GROUP BY role_type`);
     const certs = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = 'expired') AS expired, COUNT(*) FILTER (WHERE status = 'active' AND expiry_date IS NOT NULL AND expiry_date <= CURRENT_DATE + INTERVAL '60 days') AS expiring_soon FROM staff_certifications`);
     const holidays = await db.execute(sql`SELECT COUNT(*) AS total FROM holiday_calendar WHERE holiday_date >= CURRENT_DATE AND EXTRACT(YEAR FROM holiday_date) = EXTRACT(YEAR FROM CURRENT_DATE)`);
@@ -305,6 +403,9 @@ router.get("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",nul
     let idx = 1;
     if (department_id) { q += ` AND rp.department_id = $${idx++}`; params.push(department_id); }
     if (status) { q += ` AND rp.status = $${idx++}`; params.push(status); }
+    const bf = branchFilterRaw(req, "rp", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY rp.period_from DESC`;
     const result = await pool.query(q, params);
     res.json({ periods: result.rows, total: result.rows.length });
@@ -315,6 +416,7 @@ router.get("/roster/periods/:id", requireAuth, requireRbac("hr","hr_duty_roster"
   try {
     const result = await db.execute(sql`SELECT rp.*, d.name AS department_name FROM roster_periods rp LEFT JOIN departments d ON d.id = rp.department_id WHERE rp.id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
+    if (!assertBranchAllowed(req, res, (result.rows[0] as any).branch_id, { allowNull: true })) return;
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -322,7 +424,8 @@ router.get("/roster/periods/:id", requireAuth, requireRbac("hr","hr_duty_roster"
 router.post("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = req.user?.branchId || 1;
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const periodCode = `RST/${branchId}/${new Date(b.period_from).toISOString().slice(0,7).replace("-","")}`;
     const result = await db.execute(sql`INSERT INTO roster_periods (org_id, branch_id, period_code, period_name, period_from, period_to, department_id, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${periodCode}, ${b.period_name}, ${b.period_from}, ${b.period_to}, ${b.department_id}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
@@ -336,6 +439,7 @@ router.put("/roster/periods/:id/status", requireAuth, requireRbac("hr","hr_duty_
     const period = await db.execute(sql`SELECT * FROM roster_periods WHERE id=${id}`);
     if (!period.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
     const p = period.rows[0] as any;
+    if (!assertBranchAllowed(req, res, p.branch_id, { allowNull: true })) return;
     if (p.is_locked && status !== 'closed') { res.status(400).json({ error: "Period is locked" }); return; }
 
     const updates: any = { status };
@@ -362,6 +466,9 @@ router.get("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster"
     if (staff_id) { q += ` AND ra.staff_id = $${idx++}`; params.push(staff_id); }
     if (date_from) { q += ` AND ra.assignment_date >= $${idx++}`; params.push(date_from); }
     if (date_to) { q += ` AND ra.assignment_date <= $${idx++}`; params.push(date_to); }
+    const bf = branchFilterRaw(req, "ra", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY ra.assignment_date, u.username`;
     const result = await pool.query(q, params);
     res.json({ assignments: result.rows, total: result.rows.length });
@@ -374,13 +481,21 @@ router.post("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster
     const period = await db.execute(sql`SELECT * FROM roster_periods WHERE id=${b.period_id}`);
     if (!period.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
     if ((period.rows[0] as any).is_locked) { res.status(400).json({ error: "Period is locked" }); return; }
-    const result = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_on_call, oncall_priority, conflict_override, conflict_override_reason, conflict_override_by, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.period_id}, ${b.staff_id}, ${b.department_id}, ${b.assignment_date}, ${b.shift_id}, ${b.assignment_type ?? 'manually_assigned'}, ${b.is_on_call ?? false}, ${b.oncall_priority ?? null}, ${b.conflict_override ?? false}, ${b.conflict_override_reason ?? null}, ${b.conflict_override_by ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const periodBranch = (period.rows[0] as any).branch_id ?? null;
+    if (!assertBranchAllowed(req, res, periodBranch, { allowNull: true })) return;
+    if (b.branch_id != null && periodBranch != null && Number(b.branch_id) !== Number(periodBranch)) {
+      return res.status(400).json({ error: "branch_id must match period branch" });
+    }
+    const branchId = periodBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_on_call, oncall_priority, conflict_override, conflict_override_reason, conflict_override_by, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.period_id}, ${b.staff_id}, ${b.department_id}, ${b.assignment_date}, ${b.shift_id}, ${b.assignment_type ?? 'manually_assigned'}, ${b.is_on_call ?? false}, ${b.oncall_priority ?? null}, ${b.conflict_override ?? false}, ${b.conflict_override_reason ?? null}, ${b.conflict_override_by ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "roster_assignments", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE roster_assignments SET shift_id=COALESCE(${b.shift_id ?? null}, shift_id), assignment_type=COALESCE(${b.assignment_type ?? null}, assignment_type), is_on_call=COALESCE(${b.is_on_call ?? null}, is_on_call), oncall_priority=COALESCE(${b.oncall_priority ?? null}, oncall_priority), conflict_override=COALESCE(${b.conflict_override ?? null}, conflict_override), conflict_override_reason=COALESCE(${b.conflict_override_reason ?? null}, conflict_override_reason), updated_at=NOW() WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT ra.*, sm.shift_code, sm.shift_name, sm.color_code FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.id=${req.params.id}`);
@@ -390,6 +505,7 @@ router.put("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.delete("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "roster_assignments", req.params.id))) return;
     await db.execute(sql`DELETE FROM roster_assignments WHERE id=${req.params.id}`);
     res.json({ message: "Assignment deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -400,12 +516,15 @@ router.delete("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_
 router.get("/roster/conflicts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, severity, status: conflictStatus } = req.query;
-    let q = `SELECT rc.*, sm.shift_code, sm.shift_name, u.username AS staff_name FROM roster_conflicts rc LEFT JOIN shift_master sm ON sm.id = rc.shift_id LEFT JOIN auth_users u ON u.id = rc.staff_id WHERE 1=1`;
+    let q = `SELECT rc.*, sm.shift_code, sm.shift_name, u.username AS staff_name FROM roster_conflicts rc LEFT JOIN shift_master sm ON sm.id = rc.shift_id LEFT JOIN auth_users u ON u.id = rc.staff_id LEFT JOIN roster_periods rp ON rp.id = rc.period_id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
     if (period_id) { q += ` AND rc.period_id = $${idx++}`; params.push(period_id); }
     if (severity) { q += ` AND rc.severity = $${idx++}`; params.push(severity); }
     if (conflictStatus) { q += ` AND rc.status = $${idx++}`; params.push(conflictStatus); }
+    const bf = branchFilterRaw(req, "rp", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY CASE rc.severity WHEN 'red' THEN 0 ELSE 1 END, rc.conflict_date`;
     const result = await pool.query(q, params);
     res.json({ conflicts: result.rows, total: result.rows.length });
@@ -414,6 +533,9 @@ router.get("/roster/conflicts", requireAuth, requireRbac("hr","hr_duty_roster",n
 
 router.put("/roster/conflicts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const owner = await db.execute(sql`SELECT rp.branch_id FROM roster_conflicts rc LEFT JOIN roster_periods rp ON rp.id = rc.period_id WHERE rc.id=${req.params.id}`);
+    if (!owner.rows.length) { res.status(404).json({ error: "Conflict not found" }); return; }
+    if (!assertBranchAllowed(req, res, (owner.rows[0] as any).branch_id, { allowNull: true })) return;
     const b = req.body;
     await db.execute(sql`UPDATE roster_conflicts SET status=${b.status}, resolved_by=${b.status === 'resolved' ? req.user?.userId ?? null : null}, resolved_at=${b.status === 'resolved' ? new Date() : null}, resolution_notes=${b.resolution_notes ?? null}, override_reason=${b.override_reason ?? null} WHERE id=${req.params.id}`);
     res.json({ message: "Conflict updated" });
@@ -425,11 +547,14 @@ router.put("/roster/conflicts/:id", requireAuth, requireRbac("hr","hr_duty_roste
 router.get("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { period_id, staff_id } = req.query;
-    let q = `SELECT sp.*, u.username AS staff_name FROM staff_preferences sp LEFT JOIN auth_users u ON u.id = sp.staff_id WHERE 1=1`;
+    let q = `SELECT sp.*, u.username AS staff_name FROM staff_preferences sp LEFT JOIN auth_users u ON u.id = sp.staff_id LEFT JOIN staff_roster_profile srp ON srp.staff_id = sp.staff_id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
     if (period_id) { q += ` AND sp.period_id = $${idx++}`; params.push(period_id); }
     if (staff_id) { q += ` AND sp.staff_id = $${idx++}`; params.push(staff_id); }
+    const bf = branchFilterRaw(req, "srp", idx, "branch_id");
+    q += ` AND (srp.branch_id IS NULL OR ${bf.clause})`;
+    params.push(...bf.params);
     q += ` ORDER BY sp.submitted_at DESC`;
     const result = await pool.query(q, params);
     res.json({ preferences: result.rows, total: result.rows.length });
@@ -440,6 +565,9 @@ router.post("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster
   try {
     const b = req.body;
     const staffId = b.staff_id || req.user?.userId;
+    const profile = await db.execute(sql`SELECT branch_id FROM staff_roster_profile WHERE staff_id=${staffId} LIMIT 1`);
+    const parentBranch = profile.rows[0] ? (profile.rows[0] as any).branch_id : null;
+    if (!assertBranchAllowed(req, res, parentBranch, { allowNull: true })) return;
     const existing = await db.execute(sql`SELECT id FROM staff_preferences WHERE staff_id=${staffId} AND period_id=${b.period_id}`);
     if (existing.rows.length) {
       await db.execute(sql`UPDATE staff_preferences SET preferred_off_dates=${b.preferred_off_dates ? JSON.stringify(b.preferred_off_dates) : null}, preferred_shift_type=${b.preferred_shift_type ?? null}, avoid_shift_type=${b.avoid_shift_type ?? null}, avoid_dates=${b.avoid_dates ? JSON.stringify(b.avoid_dates) : null}, special_request=${b.special_request ?? null}, submitted_at=NOW() WHERE id=${(existing.rows[0] as any).id}`);
@@ -460,9 +588,10 @@ router.post("/roster/generate/:periodId", requireAuth, requireRbac("hr","hr_duty
     const period = await db.execute(sql`SELECT * FROM roster_periods WHERE id=${periodId}`);
     if (!period.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
     const p = period.rows[0] as any;
+    if (!assertBranchAllowed(req, res, p.branch_id, { allowNull: true })) return;
     if (p.is_locked) { res.status(400).json({ error: "Period is locked" }); return; }
 
-    const staffResult = await db.execute(sql`SELECT srp.*, u.username AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.department_id=${p.department_id} AND srp.is_active=true`);
+    const staffResult = await db.execute(sql`SELECT srp.*, u.username AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.department_id=${p.department_id} AND srp.branch_id=${p.branch_id} AND srp.is_active=true`);
     const staff = staffResult.rows as any[];
     if (!staff.length) { res.status(400).json({ error: "No staff profiles found for this department" }); return; }
 
@@ -610,6 +739,9 @@ router.get("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null
     if (department_id) { q += ` AND oc.department_id = $${idx++}`; params.push(department_id); }
     if (date_from) { q += ` AND oc.oncall_date >= $${idx++}`; params.push(date_from); }
     if (date_to) { q += ` AND oc.oncall_date <= $${idx++}`; params.push(date_to); }
+    const bf = branchFilterRaw(req, "oc", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY oc.oncall_date`;
     const result = await pool.query(q, params);
     res.json({ rosters: result.rows, total: result.rows.length });
@@ -619,13 +751,16 @@ router.get("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null
 router.post("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", req.params.id))) return;
     const b = req.body;
     await db.execute(sql`UPDATE oncall_rosters SET first_oncall_staff_id=COALESCE(${b.first_oncall_staff_id ?? null}, first_oncall_staff_id), second_oncall_staff_id=COALESCE(${b.second_oncall_staff_id ?? null}, second_oncall_staff_id), third_oncall_staff_id=COALESCE(${b.third_oncall_staff_id ?? null}, third_oncall_staff_id), oncall_start_time=COALESCE(${b.oncall_start_time ?? null}, oncall_start_time), oncall_end_time=COALESCE(${b.oncall_end_time ?? null}, oncall_end_time), role_required=COALESCE(${b.role_required ?? null}, role_required), first_oncall_allowance=COALESCE(${b.first_oncall_allowance ?? null}, first_oncall_allowance), callout_allowance=COALESCE(${b.callout_allowance ?? null}, callout_allowance) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM oncall_rosters WHERE id=${req.params.id}`);
@@ -635,6 +770,7 @@ router.put("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",
 
 router.delete("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
+    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", req.params.id))) return;
     await db.execute(sql`DELETE FROM oncall_rosters WHERE id=${req.params.id}`);
     res.json({ message: "On-call roster deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -642,9 +778,10 @@ router.delete("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roste
 
 router.post("/roster/oncall/auto-generate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
-    const { department_id, date_from, date_to, role_required } = req.body;
+    const { department_id, date_from, date_to, role_required, branch_id } = req.body;
     if (!department_id || !date_from || !date_to) { res.status(400).json({ error: "department_id, date_from, date_to required" }); return; }
-    const branchId = req.user?.branchId || 1;
+    const branchId = resolveWriteBranch(req, branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const staffResult = await db.execute(sql`SELECT srp.staff_id, u.username AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.department_id=${department_id} AND srp.is_active=true AND srp.night_shift_restricted=false ORDER BY u.username`);
     const eligibleStaff = staffResult.rows as any[];
@@ -680,6 +817,9 @@ router.get("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",nu
     if (calloutStatus) { q += ` AND cc.status = $${idx++}`; params.push(calloutStatus); }
     if (date_from) { q += ` AND cc.callout_time >= $${idx++}`; params.push(date_from); }
     if (date_to) { q += ` AND cc.callout_time <= $${idx++}`; params.push(date_to); }
+    const bf = branchFilterRaw(req, "cc", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY cc.callout_time DESC`;
     const result = await pool.query(q, params);
     res.json({ callouts: result.rows, total: result.rows.length });
@@ -689,7 +829,16 @@ router.get("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",nu
 router.post("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
+    const oc = await db.execute(sql`SELECT branch_id FROM oncall_rosters WHERE id=${b.oncall_roster_id}`);
+    if (!oc.rows.length) { res.status(404).json({ error: "On-call roster not found" }); return; }
+    const ocBranch = (oc.rows[0] as any).branch_id ?? null;
+    if (!assertBranchAllowed(req, res, ocBranch, { allowNull: true })) return;
+    if (b.branch_id != null && ocBranch != null && Number(b.branch_id) !== Number(ocBranch)) {
+      return res.status(400).json({ error: "branch_id must match on-call roster branch" });
+    }
+    const branchId = ocBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -699,6 +848,7 @@ router.put("/roster/callouts/:id/acknowledge", requireAuth, requireRbac("hr","hr
     const callout = await db.execute(sql`SELECT cc.*, oc.first_oncall_staff_id, oc.second_oncall_staff_id, oc.third_oncall_staff_id FROM oncall_callouts cc LEFT JOIN oncall_rosters oc ON oc.id = cc.oncall_roster_id WHERE cc.id=${req.params.id}`);
     if (!callout.rows.length) { res.status(404).json({ error: "Callout not found" }); return; }
     const c = callout.rows[0] as any;
+    if (!assertBranchAllowed(req, res, c.branch_id, { allowNull: true })) return;
     const userId = req.user?.userId;
 
     if (userId === c.first_oncall_staff_id && !c.first_oncall_acknowledged) {
@@ -720,6 +870,7 @@ router.put("/roster/callouts/:id/arrive", requireAuth, requireRbac("hr","hr_duty
     const callout = await db.execute(sql`SELECT * FROM oncall_callouts WHERE id=${req.params.id}`);
     if (!callout.rows.length) { res.status(404).json({ error: "Callout not found" }); return; }
     const c = callout.rows[0] as any;
+    if (!assertBranchAllowed(req, res, c.branch_id, { allowNull: true })) return;
     const arrivalMins = c.callout_time ? ((Date.now() - new Date(c.callout_time).getTime()) / 60000).toFixed(1) : null;
     await db.execute(sql`UPDATE oncall_callouts SET finally_attended_by=${req.user?.userId ?? null}, attendance_time=NOW(), arrival_time_mins=${arrivalMins}, status='attending' WHERE id=${req.params.id}`);
     const updated = await db.execute(sql`SELECT * FROM oncall_callouts WHERE id=${req.params.id}`);
@@ -733,6 +884,7 @@ router.put("/roster/callouts/:id/complete", requireAuth, requireRbac("hr","hr_du
     const callout = await db.execute(sql`SELECT cc.*, oc.callout_allowance FROM oncall_callouts cc LEFT JOIN oncall_rosters oc ON oc.id = cc.oncall_roster_id WHERE cc.id=${req.params.id}`);
     if (!callout.rows.length) { res.status(404).json({ error: "Callout not found" }); return; }
     const c = callout.rows[0] as any;
+    if (!assertBranchAllowed(req, res, c.branch_id, { allowNull: true })) return;
     const responseMins = c.first_oncall_acknowledged_at && c.callout_time ? ((new Date(c.first_oncall_acknowledged_at).getTime() - new Date(c.callout_time).getTime()) / 60000).toFixed(1) : null;
     const arrivalMins = c.attendance_time && c.callout_time ? ((new Date(c.attendance_time).getTime() - new Date(c.callout_time).getTime()) / 60000).toFixed(1) : c.arrival_time_mins;
 
@@ -745,6 +897,7 @@ router.put("/roster/callouts/:id/complete", requireAuth, requireRbac("hr","hr_du
 router.put("/roster/callouts/:id/escalate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { level } = req.body;
+    if (!(await loadBranchAndAssert(req, res, "oncall_callouts", req.params.id))) return;
     if (level === 2) {
       await db.execute(sql`UPDATE oncall_callouts SET escalated_to_second=true, second_oncall_notified_at=NOW() WHERE id=${req.params.id}`);
     } else if (level === 3) {
@@ -767,6 +920,9 @@ router.get("/roster/oncall-report", requireAuth, requireRbac("hr","hr_duty_roste
     const params: any[] = [dateFrom, dateTo];
     let idx = 3;
     if (department_id) { q += ` AND oc.department_id = $${idx++}`; params.push(department_id); }
+    const bf = branchFilterRaw(req, "oc", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` GROUP BY u.id, u.username ORDER BY u.username`;
     const result = await pool.query(q, params);
     res.json({ report: result.rows, period: { from: dateFrom, to: dateTo } });
@@ -783,6 +939,9 @@ router.get("/roster/oncall/today", requireAuth, requireRbac("hr","hr_duty_roster
     const params: any[] = [today];
     let idx = 2;
     if (department_id) { q += ` AND oc.department_id = $${idx++}`; params.push(department_id); }
+    const bf = branchFilterRaw(req, "oc", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY d.name`;
     const result = await pool.query(q, params);
     res.json({ rosters: result.rows });
@@ -826,6 +985,9 @@ router.get("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null,
     let idx = 1;
     if (my === 'true') { q += ` AND (ss.requester_id = $${idx} OR ss.target_staff_id = $${idx})`; params.push(userId); idx++; }
     if (status) { q += ` AND ss.status = $${idx++}`; params.push(status); }
+    const bf = branchFilterRaw(req, "ss", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY ss.created_at DESC`;
     const result = await pool.query(q, params);
     res.json({ swaps: result.rows, total: result.rows.length });
@@ -834,8 +996,9 @@ router.get("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null,
 
 router.get("/roster/swaps/pending-approvals", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const result = await pool.query(
-      `SELECT ss.*, u1.username AS requester_name, u1.full_name AS requester_full_name, u2.username AS target_name, u2.full_name AS target_full_name, sm1.shift_code AS requester_shift_code, sm2.shift_code AS target_shift_code FROM shift_swap_requests ss LEFT JOIN auth_users u1 ON u1.id = ss.requester_id LEFT JOIN auth_users u2 ON u2.id = ss.target_staff_id LEFT JOIN shift_master sm1 ON sm1.id = ss.requester_shift_id LEFT JOIN shift_master sm2 ON sm2.id = ss.target_shift_id WHERE ss.status = 'pending_approval' ORDER BY ss.created_at`);
+    const bf = branchFilterRaw(req, "ss", 1, "branch_id");
+    const q = `SELECT ss.*, u1.username AS requester_name, u1.full_name AS requester_full_name, u2.username AS target_name, u2.full_name AS target_full_name, sm1.shift_code AS requester_shift_code, sm2.shift_code AS target_shift_code FROM shift_swap_requests ss LEFT JOIN auth_users u1 ON u1.id = ss.requester_id LEFT JOIN auth_users u2 ON u2.id = ss.target_staff_id LEFT JOIN shift_master sm1 ON sm1.id = ss.requester_shift_id LEFT JOIN shift_master sm2 ON sm2.id = ss.target_shift_id WHERE ss.status = 'pending_approval' AND ${bf.clause} ORDER BY ss.created_at`;
+    const result = await pool.query(q, bf.params);
     res.json({ swaps: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -844,7 +1007,6 @@ router.post("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null
   try {
     const b = req.body;
     const requesterId = req.user?.userId;
-    const branchId = req.user?.branchId || 1;
 
     const reqAssignment = await pool.query(
       `SELECT ra.*, sm.shift_code FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.staff_id = $1 AND ra.assignment_date = $2 LIMIT 1`, [requesterId, b.requester_date]);
@@ -853,6 +1015,22 @@ router.post("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null
 
     const reqA = reqAssignment.rows[0] as any;
     const tgtA = targetAssignment.rows[0] as any;
+    if (!reqA) return res.status(404).json({ error: "Requester assignment not found for given date" });
+    if (!tgtA) return res.status(404).json({ error: "Target assignment not found for given date" });
+
+    const reqBranch = reqA.branch_id ?? null;
+    const tgtBranch = tgtA.branch_id ?? null;
+    if (reqBranch != null && !assertBranchAllowed(req, res, reqBranch, { allowNull: true })) return;
+    if (tgtBranch != null && !assertBranchAllowed(req, res, tgtBranch, { allowNull: true })) return;
+    if (reqBranch != null && tgtBranch != null && Number(reqBranch) !== Number(tgtBranch)) {
+      return res.status(400).json({ error: "Cross-branch swaps are not allowed" });
+    }
+    const derivedBranch = reqBranch ?? tgtBranch ?? null;
+    if (b.branch_id != null && derivedBranch != null && Number(b.branch_id) !== Number(derivedBranch)) {
+      return res.status(400).json({ error: "branch_id must match assignment branch" });
+    }
+    const branchId = derivedBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const roleMatch = true;
     const certMatch = true;
@@ -887,6 +1065,7 @@ router.put("/roster/swaps/:id/respond", requireAuth, requireRbac("hr","hr_duty_r
     const swap = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
     if (!swap.rows.length) { res.status(404).json({ error: "Swap not found" }); return; }
     const s = swap.rows[0] as any;
+    if (!assertBranchAllowed(req, res, s.branch_id, { allowNull: true })) return;
     if (s.target_staff_id !== req.user?.userId) { res.status(403).json({ error: "Only the target staff can respond" }); return; }
     if (s.status !== 'pending_target') { res.status(400).json({ error: "Already responded" }); return; }
 
@@ -917,6 +1096,7 @@ router.put("/roster/swaps/:id/approve", requireAuth, requireRbac("hr","hr_duty_r
     const swap = await db.execute(sql`SELECT * FROM shift_swap_requests WHERE id=${id}`);
     if (!swap.rows.length) { res.status(404).json({ error: "Swap not found" }); return; }
     const s = swap.rows[0] as any;
+    if (!assertBranchAllowed(req, res, s.branch_id, { allowNull: true })) return;
     if (s.status !== 'pending_approval') { res.status(400).json({ error: "Not pending approval" }); return; }
 
     if (action === 'approve') {
@@ -943,6 +1123,9 @@ router.get("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster",
     let idx = 1;
     if (my === 'true') { q += ` AND ed.staff_id = $${idx++}`; params.push(userId); }
     if (status) { q += ` AND ed.status = $${idx++}`; params.push(status); }
+    const bf = branchFilterRaw(req, "ed", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY ed.created_at DESC`;
     const result = await pool.query(q, params);
     res.json({ requests: result.rows, total: result.rows.length });
@@ -958,6 +1141,9 @@ router.get("/roster/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster"
     const params: any[] = [];
     let idx = 1;
     if (department_id) { q += ` AND dsc.department_id = $${idx++}`; params.push(department_id); }
+    const bf = branchFilterRaw(req, "dsc", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY d.name, sm.display_order`;
     const configResult = await pool.query(q, params);
 
@@ -985,7 +1171,8 @@ router.post("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster"
   try {
     const b = req.body;
     const staffId = req.user?.userId;
-    const branchId = req.user?.branchId || 1;
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const configResult = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
     const config = (configResult.rows[0] as any) || { max_ot_hours_per_month: 40 };
@@ -1016,6 +1203,7 @@ router.put("/roster/extra-duty/:id/approve", requireAuth, requireRbac("hr","hr_d
     const ed = await db.execute(sql`SELECT * FROM extra_duty_requests WHERE id=${id}`);
     if (!ed.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
     const r = ed.rows[0] as any;
+    if (!assertBranchAllowed(req, res, r.branch_id, { allowNull: true })) return;
     if (r.status !== 'pending') { res.status(400).json({ error: "Not pending" }); return; }
 
     if (action === 'approve') {
@@ -1040,6 +1228,9 @@ router.get("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",nu
     let idx = 1;
     if (my === 'true') { q += ` AND co.staff_id = $${idx++}`; params.push(userId); }
     if (status) { q += ` AND co.status = $${idx++}`; params.push(status); }
+    const bf = branchFilterRaw(req, "co", idx, "branch_id");
+    q += ` AND ${bf.clause}`;
+    params.push(...bf.params);
     q += ` ORDER BY co.created_at DESC`;
     const result = await pool.query(q, params);
     res.json({ requests: result.rows, total: result.rows.length });
@@ -1050,7 +1241,8 @@ router.post("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",n
   try {
     const b = req.body;
     const staffId = req.user?.userId;
-    const branchId = req.user?.branchId || 1;
+    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const profile = await db.execute(sql`SELECT * FROM staff_roster_profile WHERE staff_id=${staffId}`);
     const p = profile.rows[0] as any;
@@ -1069,6 +1261,7 @@ router.put("/roster/comp-off/:id/approve", requireAuth, requireRbac("hr","hr_dut
     const co = await db.execute(sql`SELECT * FROM comp_off_requests WHERE id=${id}`);
     if (!co.rows.length) { res.status(404).json({ error: "Request not found" }); return; }
     const r = co.rows[0] as any;
+    if (!assertBranchAllowed(req, res, r.branch_id, { allowNull: true })) return;
     if (r.status !== 'pending') { res.status(400).json({ error: "Not pending" }); return; }
 
     if (action === 'approve') {
@@ -1100,9 +1293,13 @@ router.put("/roster/comp-off/:id/approve", requireAuth, requireRbac("hr","hr_dut
 // --- Pending Approvals (manager dashboard) ---
 router.get("/roster/pending-approvals", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const swaps = await pool.query(`SELECT COUNT(*) AS cnt FROM shift_swap_requests WHERE status = 'pending_approval'`);
-    const extraDuty = await pool.query(`SELECT COUNT(*) AS cnt FROM extra_duty_requests WHERE status = 'pending'`);
-    const compOff = await pool.query(`SELECT COUNT(*) AS cnt FROM comp_off_requests WHERE status = 'pending'`);
+    const scope = resolveRequestBranchScope(req);
+    const swapsClause = branchScopeRawClause(scope, "branch_id");
+    const edClause = branchScopeRawClause(scope, "branch_id");
+    const coClause = branchScopeRawClause(scope, "branch_id");
+    const swaps = await pool.query(`SELECT COUNT(*) AS cnt FROM shift_swap_requests WHERE status = 'pending_approval' AND ${swapsClause}`);
+    const extraDuty = await pool.query(`SELECT COUNT(*) AS cnt FROM extra_duty_requests WHERE status = 'pending' AND ${edClause}`);
+    const compOff = await pool.query(`SELECT COUNT(*) AS cnt FROM comp_off_requests WHERE status = 'pending' AND ${coClause}`);
     res.json({
       swaps: parseInt((swaps.rows[0] as any).cnt),
       extraDuty: parseInt((extraDuty.rows[0] as any).cnt),

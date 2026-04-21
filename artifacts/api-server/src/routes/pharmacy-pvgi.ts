@@ -1,3 +1,6 @@
+// SCOPE: org-wide — PvGI (PharmacoVigilance) ADR reports are submitted to the
+// national programme; tables have no branch_id. Patient-linked rows inherit
+// scope via patient_id FK where applicable.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";

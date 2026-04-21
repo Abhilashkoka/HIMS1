@@ -1,3 +1,5 @@
+// SCOPE: org-wide — formulary master (drug formulary, restriction policies) is
+// shared across all branches. RBAC controls write access.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";

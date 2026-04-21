@@ -1,3 +1,5 @@
+// SCOPE: per-user — push subscriptions are filtered by user_id; the
+// admin-alerts SSE stream is org-wide and gated by admin RBAC.
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";

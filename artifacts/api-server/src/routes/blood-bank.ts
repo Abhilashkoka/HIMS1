@@ -1,3 +1,5 @@
+// SCOPE: org-wide — blood-bank tables (donors, units, requests) have no branch_id
+// column and apply across the organization. Access is gated by RBAC only.
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";

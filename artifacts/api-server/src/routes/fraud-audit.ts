@@ -1,3 +1,5 @@
+// SCOPE: org-wide — fraud-audit endpoints expose org-level audit data restricted
+// to super_admin / org_admin via RBAC. No branch_id column; no scoping needed.
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";

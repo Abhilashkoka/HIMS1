@@ -1,3 +1,5 @@
+// SCOPE: org-wide — TPA / insurer master data (companies, plans, tariffs) is
+// org-level catalog. Per-claim/preauth scoping is enforced in tpa-integration.ts.
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";

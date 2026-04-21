@@ -1,9 +1,13 @@
+// SCOPE: parent — UDD orders/schedules/MAR have no branch_id but always carry an
+// admission_id (and patient_id). We scope writes via admissionInScope, which
+// resolves the admission's branch through ipd_admissions / patients.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { admissionInScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/udd", requireAuth, requirePharmacyAccess("udd"));
@@ -76,6 +80,8 @@ router.post("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,nul
     if (!admissionId || !patientId || !drugName || !dose || !frequency) {
       return res.status(400).json({ error: "admissionId, patientId, drugName, dose, and frequency are required" });
     }
+
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const effectiveFrequency = (orderType === 'PRN' || orderType === 'SOS') ? 'PRN' : frequency;
 
@@ -495,6 +501,8 @@ router.post("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"
     if (!orderId || !admissionId || !patientId || !drugName || !dose || !route || !scheduledDate || !scheduledTime || !status) {
       return res.status(400).json({ error: "Missing required fields" });
     }
+
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     if (["missed", "held", "refused"].includes(status)) {
       if (status === "missed" && !missedReason) return res.status(400).json({ error: "missedReason required for missed doses" });

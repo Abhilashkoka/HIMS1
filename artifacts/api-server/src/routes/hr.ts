@@ -1,3 +1,5 @@
+// SCOPE: org-wide — HR config (employees, leave types, holiday calendar, payroll)
+// is org-level. Underlying tables have no branch_id; access is RBAC-gated.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router } from "express";

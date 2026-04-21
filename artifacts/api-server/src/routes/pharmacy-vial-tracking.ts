@@ -1,3 +1,6 @@
+// SCOPE: org-wide — opened multi-dose vial / package tracking has no branch_id
+// or patient FK (linked_patient_name is free-text). Access is gated by
+// pharmacy RBAC.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";

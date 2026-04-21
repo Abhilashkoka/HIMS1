@@ -1,10 +1,11 @@
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/branches", requireAuth, requirePharmacyAccess("branches"));
@@ -15,8 +16,10 @@ const nextTransferNumber = async () => {
   return `PT-${String((r.rows[0] as any).n).padStart(6, '0')}`;
 };
 
-router.get("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const scopeClause = branchScopeRawClause(scope, "pb.branch_id");
     const rows = await db.execute(sql`
       SELECT pb.*,
         ab.name as branch_name, ab.code as branch_code,
@@ -28,6 +31,7 @@ router.get("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,"
       LEFT JOIN auth_branches ab ON pb.branch_id = ab.id
       LEFT JOIN auth_users u ON pb.responsible_pharmacist_id = u.id
       LEFT JOIN pharmacy_branches parent ON pb.parent_pharmacy_id = parent.id
+      WHERE ${sql.raw(scopeClause)}
       ORDER BY pb.pharmacy_type, pb.pharmacy_name
     `);
     res.json(rows.rows);
@@ -47,10 +51,12 @@ router.get("/pharmacy/branches/:id", requireAuth, requireRbac("pharmacy",null,nu
       LEFT JOIN auth_branches ab ON pb.branch_id = ab.id
       LEFT JOIN auth_users u ON pb.responsible_pharmacist_id = u.id
       LEFT JOIN pharmacy_branches parent ON pb.parent_pharmacy_id = parent.id
-      WHERE pb.id = ${parseInt(req.params.id)}
+      WHERE pb.id = ${id}
     `);
     if (rows.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
-    res.json(rows.rows[0]);
+    const row = rows.rows[0] as any;
+    if (!assertBranchAllowed(req, res, row.branch_id, { allowNull: true })) return;
+    res.json(row);
   } catch (err) { dbError(res, err); }
 });
 
@@ -70,10 +76,15 @@ router.post("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const d = body.data;
+    const scope = resolveRequestBranchScope(req);
+    let branchId = d.branch_id;
+    if (branchId == null && Array.isArray(scope) && scope.length > 0) branchId = scope[0];
+    if (branchId == null) branchId = 1;
+    if (!assertBranchAllowed(req, res, branchId, { allowNull: false })) return;
     const result = await db.execute(sql`
       INSERT INTO pharmacy_branches (branch_id, pharmacy_name, pharmacy_type, drug_license_number, license_valid_upto,
         responsible_pharmacist_id, operating_hours, is_24x7, prescription_routing, parent_pharmacy_id)
-      VALUES (${d.branch_id || 1}, ${d.pharmacy_name}, ${d.pharmacy_type},
+      VALUES (${branchId}, ${d.pharmacy_name}, ${d.pharmacy_type},
         ${d.drug_license_number || null}, ${d.license_valid_upto || null}::date,
         ${d.responsible_pharmacist_id || null}, ${JSON.stringify(d.operating_hours || {})}::jsonb,
         ${d.is_24x7}, ${'{' + d.prescription_routing.join(',') + '}'}::varchar[],
@@ -101,6 +112,9 @@ router.put("/pharmacy/branches/:id", requireAuth, requireRbac("pharmacy",null,nu
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const existing = await db.execute(sql`SELECT branch_id FROM pharmacy_branches WHERE id = ${id}`);
+    if (existing.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (existing.rows[0] as any).branch_id, { allowNull: true })) return;
     const d = body.data;
     const parts: ReturnType<typeof sql>[] = [];
     if (d.pharmacy_name !== undefined) parts.push(sql`pharmacy_name = ${d.pharmacy_name}`);
@@ -125,8 +139,10 @@ router.put("/pharmacy/branches/:id", requireAuth, requireRbac("pharmacy",null,nu
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/branches/network/overview", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/branches/network/overview", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const scopeClause = branchScopeRawClause(scope, "pb.branch_id");
     const branches = await db.execute(sql`
       SELECT pb.id, pb.pharmacy_name, pb.pharmacy_type, pb.is_24x7, pb.is_active,
         pb.drug_license_number, pb.license_valid_upto, pb.operating_hours,
@@ -141,7 +157,7 @@ router.get("/pharmacy/branches/network/overview", requireAuth, requireRbac("phar
       FROM pharmacy_branches pb
       LEFT JOIN auth_users u ON pb.responsible_pharmacist_id = u.id
       LEFT JOIN auth_branches ab ON pb.branch_id = ab.id
-      WHERE pb.is_active = true
+      WHERE pb.is_active = true AND ${sql.raw(scopeClause)}
       ORDER BY pb.pharmacy_type, pb.pharmacy_name
     `);
 
@@ -156,6 +172,7 @@ router.get("/pharmacy/branches/network/overview", requireAuth, requireRbac("phar
         SELECT SUM(ps.qty_available * ps.mrp) as val, SUM(ps.qty_available) as qty
         FROM pharmacy_stock ps WHERE ps.pharmacy_branch_id = pb.id AND ps.qty_available > 0
       ) stock ON true
+      WHERE ${sql.raw(scopeClause)}
     `);
 
     res.json({ branches: branches.rows, totals: totals.rows[0] });
@@ -166,6 +183,8 @@ router.get("/pharmacy/branches/stock/cross-lookup", requireAuth, requireRbac("ph
   const search = (req.query.q as string || '').trim();
   if (!search || search.length < 2) { res.json([]); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
+    const scopeClause = branchScopeRawClause(scope, "pb.branch_id");
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
         pb.id as pharmacy_branch_id, pb.pharmacy_name, pb.pharmacy_type,
@@ -177,6 +196,7 @@ router.get("/pharmacy/branches/stock/cross-lookup", requireAuth, requireRbac("ph
       LEFT JOIN rack_locations rl ON ps.rack_location_id = rl.id
       WHERE ps.qty_available > 0
         AND pb.is_active = true
+        AND ${sql.raw(scopeClause)}
         AND (dm.brand_name ILIKE ${'%' + search + '%'} OR dm.generic_name ILIKE ${'%' + search + '%'})
       ORDER BY dm.brand_name, pb.pharmacy_name, ps.expiry_date
     `);
@@ -184,8 +204,10 @@ router.get("/pharmacy/branches/stock/cross-lookup", requireAuth, requireRbac("ph
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/pharmacy/branches/stock/consolidated", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
+router.get("/pharmacy/branches/stock/consolidated", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const scopeClause = branchScopeRawClause(scope, "pb.branch_id");
     const rows = await db.execute(sql`
       SELECT dm.id as drug_id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form,
         COALESCE(SUM(ps.qty_available), 0) as total_qty,
@@ -198,7 +220,7 @@ router.get("/pharmacy/branches/stock/consolidated", requireAuth, requireRbac("ph
       FROM pharmacy_stock ps
       JOIN drug_master dm ON ps.drug_master_id = dm.id
       JOIN pharmacy_branches pb ON ps.pharmacy_branch_id = pb.id
-      WHERE ps.qty_available > 0 AND pb.is_active = true
+      WHERE ps.qty_available > 0 AND pb.is_active = true AND ${sql.raw(scopeClause)}
       GROUP BY dm.id, dm.brand_name, dm.generic_name, dm.strength, dm.dosage_form
       ORDER BY dm.brand_name
       LIMIT 200
@@ -211,12 +233,15 @@ router.get("/pharmacy/transfers", requireAuth, requireRbac("pharmacy",null,null,
   const status = req.query.status as string;
   const pharmacyId = req.query.pharmacy_id as string;
   try {
+    const scope = resolveRequestBranchScope(req);
     let cond = sql`1=1`;
     if (status) cond = sql`${cond} AND ipt.status = ${status}`;
     if (pharmacyId) {
       const pid = parseInt(pharmacyId);
       cond = sql`${cond} AND (ipt.from_pharmacy_id = ${pid} OR ipt.to_pharmacy_id = ${pid})`;
     }
+    const fromScope = branchScopeRawClause(scope, "fp.branch_id");
+    const toScope = branchScopeRawClause(scope, "tp.branch_id");
     const rows = await db.execute(sql`
       SELECT ipt.*,
         fp.pharmacy_name as from_pharmacy_name, fp.pharmacy_type as from_pharmacy_type,
@@ -224,7 +249,7 @@ router.get("/pharmacy/transfers", requireAuth, requireRbac("pharmacy",null,null,
       FROM inter_pharmacy_transfers ipt
       JOIN pharmacy_branches fp ON ipt.from_pharmacy_id = fp.id
       JOIN pharmacy_branches tp ON ipt.to_pharmacy_id = tp.id
-      WHERE ${cond}
+      WHERE ${cond} AND (${sql.raw(fromScope)} OR ${sql.raw(toScope)})
       ORDER BY ipt.created_at DESC
       LIMIT 100
     `);
@@ -253,6 +278,14 @@ router.post("/pharmacy/transfers", requireAuth, requireRbac("pharmacy",null,null
     if (d.from_pharmacy_id === d.to_pharmacy_id) {
       res.status(400).json({ error: "Source and destination must be different" }); return;
     }
+    const scope = resolveRequestBranchScope(req);
+    if (scope !== null) {
+      const phRows = await db.execute(sql`SELECT id, branch_id FROM pharmacy_branches WHERE id IN (${d.from_pharmacy_id}, ${d.to_pharmacy_id})`);
+      const fromRow = phRows.rows.find((r: any) => r.id === d.from_pharmacy_id) as any;
+      if (!fromRow || !isBranchAllowed(scope, fromRow.branch_id)) {
+        res.status(403).json({ error: "Source pharmacy not in your branch scope" }); return;
+      }
+    }
     const transferNum = await nextTransferNumber();
     const user = (req as any).user?.username || 'system';
     const result = await db.execute(sql`
@@ -264,9 +297,28 @@ router.post("/pharmacy/transfers", requireAuth, requireRbac("pharmacy",null,null
   } catch (err) { dbError(res, err); }
 });
 
+async function assertTransferInScope(req: any, res: any, transferId: number): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  const r = await db.execute(sql`
+    SELECT fp.branch_id AS from_b, tp.branch_id AS to_b
+    FROM inter_pharmacy_transfers ipt
+    JOIN pharmacy_branches fp ON ipt.from_pharmacy_id = fp.id
+    JOIN pharmacy_branches tp ON ipt.to_pharmacy_id = tp.id
+    WHERE ipt.id = ${transferId}
+  `);
+  if (r.rows.length === 0) { res.status(404).json({ error: "Transfer not found" }); return false; }
+  const row = r.rows[0] as any;
+  if (!isBranchAllowed(scope, row.from_b) && !isBranchAllowed(scope, row.to_b)) {
+    res.status(403).json({ error: "Transfer not in your branch scope" }); return false;
+  }
+  return true;
+}
+
 router.put("/pharmacy/transfers/:id/approve", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
   try {
     const result = await db.execute(sql`
@@ -281,6 +333,7 @@ router.put("/pharmacy/transfers/:id/approve", requireAuth, requireRbac("pharmacy
 router.put("/pharmacy/transfers/:id/reject", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
   const { reason } = req.body || {};
   try {
@@ -297,6 +350,7 @@ router.put("/pharmacy/transfers/:id/reject", requireAuth, requireRbac("pharmacy"
 router.put("/pharmacy/transfers/:id/dispatch", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
   try {
     await db.execute(sql`BEGIN`);
@@ -337,6 +391,7 @@ router.put("/pharmacy/transfers/:id/dispatch", requireAuth, requireRbac("pharmac
 router.put("/pharmacy/transfers/:id/receive", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
   try {
     await db.execute(sql`BEGIN`);
@@ -393,6 +448,7 @@ router.put("/pharmacy/transfers/:id/receive", requireAuth, requireRbac("pharmacy
   }
 });
 
+// SCOPE: org-wide (auth_users has no branch_id; pharmacist roster filtered elsewhere)
 router.get("/pharmacy/pharmacists", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
   try {
     const rows = await db.execute(sql`
@@ -404,6 +460,7 @@ router.get("/pharmacy/pharmacists", requireAuth, requireRbac("pharmacy",null,nul
   } catch (err) { dbError(res, err); }
 });
 
+// SCOPE: org-wide (narcotic_mobile_log table has no branch_id)
 router.post("/pharmacy/narcotic-log", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
   const body = z.object({
     drug_name: z.string(),

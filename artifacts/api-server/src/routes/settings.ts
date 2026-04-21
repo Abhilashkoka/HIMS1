@@ -1,3 +1,5 @@
+// SCOPE: org-wide — settings is a single-row org-level configuration table.
+// Restricted to admin role via RBAC; no branch dimension.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";

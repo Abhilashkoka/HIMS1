@@ -1,9 +1,12 @@
+// SCOPE: parent — ABDM ABHA links / e-prescriptions / consents are keyed by
+// patient_id. Writes are scoped via patientInScope; reads are RBAC-gated.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { patientInScope } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/abdm", requireAuth, requirePharmacyAccess("abdm"));
@@ -43,6 +46,7 @@ router.post("/pharmacy/abdm/patient-links", requireAuth, requireRbac("pharmacy",
   try {
     const { patient_id, abha_id, abha_address, consent_given, consent_expiry } = req.body;
     if (!patient_id || !abha_id) return res.status(400).json({ error: "patient_id and abha_id required" });
+    if (!(await patientInScope(req, res, patient_id))) return;
     const result = await db.execute(sql`
       INSERT INTO abdm_patient_links (patient_id, abha_id, abha_address, consent_given, consent_expiry, link_status)
       VALUES (${patient_id}, ${abha_id}, ${abha_address || null}, ${consent_given || false}, ${consent_expiry || null}, 'active')
@@ -88,6 +92,7 @@ router.post("/pharmacy/abdm/eprescriptions", requireAuth, requireRbac("pharmacy"
   try {
     const { source, eprescription_id, fhir_resource_id, prescription_content, patient_id, doctor_name, doctor_hpr_id, notes } = req.body;
     if (!source) return res.status(400).json({ error: "source required" });
+    if (patient_id && !(await patientInScope(req, res, patient_id))) return;
     const result = await db.execute(sql`
       INSERT INTO eprescriptions_received (source, eprescription_id, fhir_resource_id, prescription_content, patient_id, doctor_name, doctor_hpr_id, notes)
       VALUES (${source}, ${eprescription_id || null}, ${fhir_resource_id || null}, ${JSON.stringify(prescription_content || {})}, ${patient_id || null}, ${doctor_name || null}, ${doctor_hpr_id || null}, ${notes || null})
@@ -132,6 +137,7 @@ router.post("/pharmacy/abdm/consents", requireAuth, requireRbac("pharmacy",null,
   try {
     const { patient_id, purpose, hi_types, consent_id, valid_from, valid_to, notes } = req.body;
     if (!patient_id || !purpose) return res.status(400).json({ error: "patient_id and purpose required" });
+    if (!(await patientInScope(req, res, patient_id))) return;
     const result = await db.execute(sql`
       INSERT INTO consent_artefacts (patient_id, purpose, hi_types, consent_id, valid_from, valid_to, notes, status)
       VALUES (${patient_id}, ${purpose}, ${JSON.stringify(hi_types || [])}, ${consent_id || null}, ${valid_from || null}, ${valid_to || null}, ${notes || null}, 'requested')

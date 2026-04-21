@@ -1,3 +1,5 @@
+// SCOPE: org-wide — compounding worksheets/recipes are pharmacy-master data
+// without a branch_id column. Access is gated by pharmacy RBAC.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";

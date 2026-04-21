@@ -1,3 +1,5 @@
+// SCOPE: org-wide — government-scheme catalog (schemes, eligibility rules) is
+// shared across the organization. No branch_id; RBAC governs access.
 import { Router, Request, Response } from "express";
 import { db } from "@workspace/db";
 import { sql, SQL } from "drizzle-orm";

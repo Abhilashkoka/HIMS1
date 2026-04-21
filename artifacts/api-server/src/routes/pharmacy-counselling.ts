@@ -1,3 +1,5 @@
+// SCOPE: org-wide — counselling templates and session logs have no branch_id
+// column. Patient-keyed sessions inherit scope through their patient_id FK.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";

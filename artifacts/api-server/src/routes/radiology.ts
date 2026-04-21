@@ -802,16 +802,24 @@ router.get("/radiology/walkin/patient-search", requireAuth, requireRbac("radiolo
     const { q } = req.query;
     if (!q || String(q).length < 2) { res.json([]); return; }
     const search = `%${String(q)}%`;
+    const scopePS = resolveRequestBranchScope(req);
+    const branchClause = (scopePS === null)
+      ? sql`TRUE`
+      : (scopePS.length === 0
+          ? sql`FALSE`
+          : sql`(p.registration_branch_id IS NULL OR p.registration_branch_id = ANY(ARRAY[${sql.join(scopePS.map(b => sql`${b}`), sql`, `)}]::int[]))`);
     const result = await db.execute(sql`
       SELECT p.*, 
         wp.total_walkin_visits, wp.last_walkin_date, wp.preferred_report_delivery,
         (SELECT COUNT(*)::int FROM walkin_registrations wr WHERE wr.patient_id = p.id) as walkin_count
       FROM patients p
       LEFT JOIN walkin_patients wp ON wp.patient_id = p.id
-      WHERE p.phone ILIKE ${search}
+      WHERE ${branchClause} AND (
+        p.phone ILIKE ${search}
         OR (p.first_name || ' ' || p.last_name) ILIKE ${search}
         OR p.mrn ILIKE ${search}
         OR (p.aadhaar_number IS NOT NULL AND RIGHT(p.aadhaar_number, 4) = ${String(q)})
+      )
       ORDER BY p.created_at DESC LIMIT 20
     `);
     res.json(result.rows);
@@ -869,9 +877,14 @@ router.post("/radiology/walkin/quick-register", requireAuth, requireRbac("radiol
     const dob = date_of_birth || new Date().toISOString().slice(0, 10);
     const fullAddress = [address, city, pincode].filter(Boolean).join(", ");
 
+    const scopeQR = resolveRequestBranchScope(req);
+    const regBranchId: number | null = (scopeQR && scopeQR.length === 1)
+      ? scopeQR[0]
+      : ((req as any).user?.branchId ?? null);
+
     const result = await db.execute(sql`
-      INSERT INTO patients (mrn, first_name, last_name, date_of_birth, gender, phone, email, address, allergies, medical_history, emergency_contact, emergency_phone)
-      VALUES (${mrn}, ${first_name}, ${last_name}, ${dob}, ${gender}, ${phone}, ${email || null}, ${fullAddress || null}, ${allergies || null}, ${medical_history || null}, ${emergency_contact || null}, ${emergency_phone || null})
+      INSERT INTO patients (mrn, first_name, last_name, date_of_birth, gender, phone, email, address, allergies, medical_history, emergency_contact, emergency_phone, registration_branch_id)
+      VALUES (${mrn}, ${first_name}, ${last_name}, ${dob}, ${gender}, ${phone}, ${email || null}, ${fullAddress || null}, ${allergies || null}, ${medical_history || null}, ${emergency_contact || null}, ${emergency_phone || null}, ${regBranchId})
       RETURNING *
     `);
 
@@ -1150,8 +1163,14 @@ router.get("/radiology/orders", requireAuth, requireRbac("radiology",null,null,"
 });
 
 // Order stats (dashboard counts) - MUST be before /:id route
-router.get("/radiology/orders/stats/summary", requireAuth, requireRbac("radiology",null,null,"view"), async (_req: Request, res: Response): Promise<void> => {
+router.get("/radiology/orders/stats/summary", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
+    const scopeStats = resolveRequestBranchScope(req);
+    const branchWhere = (scopeStats === null)
+      ? sql`TRUE`
+      : (scopeStats.length === 0
+          ? sql`FALSE`
+          : sql`branch_id = ANY(ARRAY[${sql.join(scopeStats.map(b => sql`${b}`), sql`, `)}]::int[])`);
     const result = await db.execute(sql`
       SELECT
         COUNT(*) FILTER (WHERE status NOT IN ('cancelled','report_finalized','report_amended')) as active_orders,
@@ -1166,6 +1185,7 @@ router.get("/radiology/orders/stats/summary", requireAuth, requireRbac("radiolog
         COUNT(*) FILTER (WHERE urgency = 'emergency' OR urgency = 'STAT') as emergency,
         COUNT(*) FILTER (WHERE created_at::date = CURRENT_DATE) as today_orders
       FROM radiology_orders
+      WHERE ${branchWhere}
     `);
     res.json(result.rows[0]);
   } catch (err: any) {

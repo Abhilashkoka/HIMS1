@@ -2,17 +2,10 @@ import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
-
-function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
-  if (!req.user) return { clause: "", params: [] };
-  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
-  if (!req.user.branchId) return { clause: "", params: [] };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
-}
 
 router.get("/roster/compliance/violations", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
@@ -23,8 +16,10 @@ router.get("/roster/compliance/violations", requireAuth, requireRbac("hr","hr_du
       LEFT JOIN auth_users ru ON cv.resolved_by = ru.id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
-    const bw = branchWhere(req, "cv");
-    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
+    const bf = branchFilterRaw(req, "cv", idx, "branch_id");
+    query += ` AND ${bf.clause}`;
+    params.push(...bf.params);
+    idx = bf.nextParam;
     if (status) { query += ` AND cv.status = $${idx}`; params.push(status); idx++; }
     if (severity) { query += ` AND cv.severity = $${idx}`; params.push(severity); idx++; }
     if (violation_type) { query += ` AND cv.violation_type = $${idx}`; params.push(violation_type); idx++; }
@@ -43,6 +38,10 @@ router.put("/roster/compliance/violations/:id", requireAuth, requireRbac("hr","h
     const validActions = ['resolved', 'acknowledged', 'escalated'];
     if (!validActions.includes(action)) { res.status(400).json({ error: "Invalid action" }); return; }
 
+    const existing = await pool.query(`SELECT branch_id FROM compliance_violations WHERE id = $1`, [req.params.id]);
+    if (!existing.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (existing.rows[0] as any).branch_id ?? null, { allowNull: true })) return;
+
     const updates: string[] = [`status = $1`];
     const params: any[] = [action];
     let idx = 2;
@@ -60,15 +59,27 @@ router.put("/roster/compliance/violations/:id", requireAuth, requireRbac("hr","h
 
 router.post("/roster/compliance/run-checks", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
-    const { from_date, to_date, department_id } = req.body;
-    const branchId = req.user?.branchId || 1;
+    const { from_date, to_date, department_id, branch_id } = req.body;
+    const scope = resolveRequestBranchScope(req);
+    let branchId: number;
+    if (typeof branch_id === "number") {
+      if (!assertBranchAllowed(req, res, branch_id, { allowNull: false })) return;
+      branchId = branch_id;
+    } else if (scope === null) {
+      branchId = req.user?.branchId || 1;
+    } else if (scope.length > 0) {
+      branchId = scope[0];
+    } else {
+      res.status(403).json({ error: "No branch in scope" }); return;
+    }
     if (!from_date || !to_date) { res.status(400).json({ error: "from_date and to_date required" }); return; }
 
     const violations: any[] = [];
 
-    let staffQuery = `SELECT DISTINCT srp.staff_id, srp.department_id, srp.employment_type, srp.night_shift_restricted, u.full_name AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON srp.staff_id = u.id WHERE srp.is_active = TRUE`;
-    const staffParams: any[] = [];
-    if (department_id) { staffQuery += ` AND srp.department_id = $1`; staffParams.push(department_id); }
+    const bfStaff = branchFilterRaw(req, "srp", 1, "branch_id");
+    let staffQuery = `SELECT DISTINCT srp.staff_id, srp.department_id, srp.employment_type, srp.night_shift_restricted, u.full_name AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON srp.staff_id = u.id WHERE srp.is_active = TRUE AND ${bfStaff.clause}`;
+    const staffParams: any[] = [...bfStaff.params];
+    if (department_id) { staffQuery += ` AND srp.department_id = $${staffParams.length + 1}`; staffParams.push(department_id); }
     const staffList = await pool.query(staffQuery, staffParams);
 
     for (const staff of staffList.rows as any[]) {
@@ -186,26 +197,33 @@ router.get("/roster/compliance/report", requireAuth, requireRbac("hr","hr_duty_r
     const startDate = `${y}-${String(m).padStart(2, '0')}-01`;
     const endDate = new Date(Number(y), Number(m), 0).toISOString().split('T')[0];
 
+    const bf1 = branchFilterRaw(req, "", 3, "branch_id");
     const byType = await pool.query(
-      `SELECT violation_type, severity, COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 GROUP BY violation_type, severity ORDER BY cnt DESC`,
-      [startDate, endDate]
+      `SELECT violation_type, severity, COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND ${bf1.clause} GROUP BY violation_type, severity ORDER BY cnt DESC`,
+      [startDate, endDate, ...bf1.params]
     );
 
+    const bf2 = branchFilterRaw(req, "cv", 3, "branch_id");
     const byDept = await pool.query(
-      `SELECT cv.department_id, d.name AS department_name, COUNT(*) AS total, COUNT(*) FILTER (WHERE cv.status = 'resolved') AS resolved FROM compliance_violations cv LEFT JOIN departments d ON cv.department_id = d.id WHERE cv.violation_date BETWEEN $1 AND $2 GROUP BY cv.department_id, d.name`,
-      [startDate, endDate]
+      `SELECT cv.department_id, d.name AS department_name, COUNT(*) AS total, COUNT(*) FILTER (WHERE cv.status = 'resolved') AS resolved FROM compliance_violations cv LEFT JOIN departments d ON cv.department_id = d.id WHERE cv.violation_date BETWEEN $1 AND $2 AND ${bf2.clause} GROUP BY cv.department_id, d.name`,
+      [startDate, endDate, ...bf2.params]
     );
 
-    const totalViolations = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2`, [startDate, endDate]);
-    const resolvedViolations = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND status = 'resolved'`, [startDate, endDate]);
-    const criticalCount = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND severity = 'critical'`, [startDate, endDate]);
+    const bf3 = branchFilterRaw(req, "", 3, "branch_id");
+    const totalViolations = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND ${bf3.clause}`, [startDate, endDate, ...bf3.params]);
+    const bf4 = branchFilterRaw(req, "", 3, "branch_id");
+    const resolvedViolations = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND status = 'resolved' AND ${bf4.clause}`, [startDate, endDate, ...bf4.params]);
+    const bf5 = branchFilterRaw(req, "", 3, "branch_id");
+    const criticalCount = await pool.query(`SELECT COUNT(*) AS cnt FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND severity = 'critical' AND ${bf5.clause}`, [startDate, endDate, ...bf5.params]);
 
+    const bf6 = branchFilterRaw(req, "", 3, "branch_id");
     const weeklyOffCompliance = await pool.query(
-      `SELECT COUNT(DISTINCT staff_id) AS total_staff, COUNT(DISTINCT staff_id) FILTER (WHERE violation_type = 'weekly_off_missing') AS violating FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2`,
-      [startDate, endDate]
+      `SELECT COUNT(DISTINCT staff_id) AS total_staff, COUNT(DISTINCT staff_id) FILTER (WHERE violation_type = 'weekly_off_missing') AS violating FROM compliance_violations WHERE violation_date BETWEEN $1 AND $2 AND ${bf6.clause}`,
+      [startDate, endDate, ...bf6.params]
     );
 
-    const totalStaff = await pool.query(`SELECT COUNT(*) AS cnt FROM staff_roster_profile WHERE is_active = TRUE`);
+    const bf7 = branchFilterRaw(req, "", 1, "branch_id");
+    const totalStaff = await pool.query(`SELECT COUNT(*) AS cnt FROM staff_roster_profile WHERE is_active = TRUE AND ${bf7.clause}`, [...bf7.params]);
     const totalStaffCount = parseInt(totalStaff.rows[0]?.cnt || '1');
     const weeklyOffViolators = parseInt(weeklyOffCompliance.rows[0]?.violating || '0');
 
@@ -216,7 +234,7 @@ router.get("/roster/compliance/report", requireAuth, requireRbac("hr","hr_duty_r
         resolvedViolations: parseInt(resolvedViolations.rows[0]?.cnt || '0'),
         resolutionRate: totalViolations.rows[0]?.cnt > 0 ? Math.round(parseInt(resolvedViolations.rows[0]?.cnt || '0') / parseInt(totalViolations.rows[0]?.cnt || '1') * 100) : 100,
         criticalViolations: parseInt(criticalCount.rows[0]?.cnt || '0'),
-        weeklyOffComplianceRate: Math.round((totalStaffCount - weeklyOffViolators) / totalStaffCount * 100),
+        weeklyOffComplianceRate: Math.round((totalStaffCount - weeklyOffViolators) / Math.max(totalStaffCount, 1) * 100),
       },
       byType: byType.rows,
       byDepartment: byDept.rows,

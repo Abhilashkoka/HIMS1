@@ -2,17 +2,10 @@ import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
-
-function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
-  if (!req.user) return { clause: "", params: [] };
-  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
-  if (!req.user.branchId) return { clause: "", params: [] };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
-}
 
 router.get("/roster/payroll-feed", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
@@ -20,8 +13,10 @@ router.get("/roster/payroll-feed", requireAuth, requireRbac("hr","hr_duty_roster
     let query = `SELECT pf.*, u.full_name AS staff_name FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
-    const bw = branchWhere(req, "pf");
-    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
+    const bf = branchFilterRaw(req, "pf", idx, "branch_id");
+    query += ` AND ${bf.clause}`;
+    params.push(...bf.params);
+    idx = bf.nextParam;
     if (period_from) { query += ` AND pf.period_from = $${idx}`; params.push(period_from); idx++; }
     if (period_to) { query += ` AND pf.period_to = $${idx}`; params.push(period_to); idx++; }
     if (status) { query += ` AND pf.status = $${idx}`; params.push(status); idx++; }
@@ -39,9 +34,21 @@ router.get("/roster/payroll-feed", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.post("/roster/payroll-feed/generate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
-    const { period_from, period_to } = req.body;
+    const { period_from, period_to, branch_id } = req.body;
     if (!period_from || !period_to) { res.status(400).json({ error: "period_from and period_to required" }); return; }
-    const branchId = req.user?.branchId || 1;
+
+    const scope = resolveRequestBranchScope(req);
+    let branchId: number;
+    if (typeof branch_id === "number") {
+      if (!assertBranchAllowed(req, res, branch_id, { allowNull: false })) return;
+      branchId = branch_id;
+    } else if (scope === null) {
+      branchId = req.user?.branchId || 1;
+    } else if (scope.length > 0) {
+      branchId = scope[0];
+    } else {
+      res.status(403).json({ error: "No branch in scope" }); return;
+    }
 
     const config = await pool.query(`SELECT * FROM roster_config WHERE branch_id = $1 LIMIT 1`, [branchId]);
     const cfg = (config.rows[0] as any) || {};
@@ -54,7 +61,11 @@ router.post("/roster/payroll-feed/generate", requireAuth, requireRbac("hr","hr_d
     const lateDeductionPerInstance = parseFloat(cfg.late_deduction || '100');
     const absentDeductionPerDay = parseFloat(cfg.absent_deduction || '500');
 
-    const staffList = await pool.query(`SELECT DISTINCT staff_id FROM staff_roster_profile WHERE is_active = TRUE`);
+    // Only include staff in the chosen branch
+    const staffList = await pool.query(
+      `SELECT DISTINCT staff_id FROM staff_roster_profile WHERE is_active = TRUE AND branch_id = $1`,
+      [branchId]
+    );
     const generated: any[] = [];
 
     for (const s of staffList.rows as any[]) {
@@ -152,6 +163,10 @@ router.post("/roster/payroll-feed/generate", requireAuth, requireRbac("hr","hr_d
 
 router.put("/roster/payroll-feed/:id/finalize", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const existing = await pool.query(`SELECT branch_id FROM payroll_attendance_feed WHERE id = $1`, [req.params.id]);
+    if (!existing.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (existing.rows[0] as any).branch_id ?? null, { allowNull: true })) return;
+
     await pool.query(`UPDATE payroll_attendance_feed SET status = 'finalized' WHERE id = $1`, [req.params.id]);
     const updated = await pool.query(`SELECT * FROM payroll_attendance_feed WHERE id = $1`, [req.params.id]);
     res.json(updated.rows[0]);
@@ -161,8 +176,16 @@ router.put("/roster/payroll-feed/:id/finalize", requireAuth, requireRbac("hr","h
 router.post("/roster/payroll-feed/finalize-all", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const { period_from, period_to } = req.body;
-    await pool.query(`UPDATE payroll_attendance_feed SET status = 'finalized' WHERE period_from = $1 AND period_to = $2 AND status = 'draft'`, [period_from, period_to]);
-    const result = await pool.query(`SELECT COUNT(*) AS cnt FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2 AND status = 'finalized'`, [period_from, period_to]);
+    const bf = branchFilterRaw(req, "", 3, "branch_id");
+    await pool.query(
+      `UPDATE payroll_attendance_feed SET status = 'finalized' WHERE period_from = $1 AND period_to = $2 AND status = 'draft' AND ${bf.clause}`,
+      [period_from, period_to, ...bf.params]
+    );
+    const bf2 = branchFilterRaw(req, "", 3, "branch_id");
+    const result = await pool.query(
+      `SELECT COUNT(*) AS cnt FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2 AND status = 'finalized' AND ${bf2.clause}`,
+      [period_from, period_to, ...bf2.params]
+    );
     res.json({ finalized: parseInt(result.rows[0]?.cnt || '0') });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -171,11 +194,16 @@ router.post("/roster/payroll-feed/send", requireAuth, requireRbac("hr","hr_duty_
   try {
     const { period_from, period_to } = req.body;
     const refNum = `PAY-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${Date.now().toString(36).toUpperCase()}`;
+    const bf = branchFilterRaw(req, "", 4, "branch_id");
     await pool.query(
-      `UPDATE payroll_attendance_feed SET status = 'sent', sent_to_payroll = TRUE, sent_at = NOW(), payroll_reference_number = $1 WHERE period_from = $2 AND period_to = $3 AND status = 'finalized'`,
-      [refNum, period_from, period_to]
+      `UPDATE payroll_attendance_feed SET status = 'sent', sent_to_payroll = TRUE, sent_at = NOW(), payroll_reference_number = $1 WHERE period_from = $2 AND period_to = $3 AND status = 'finalized' AND ${bf.clause}`,
+      [refNum, period_from, period_to, ...bf.params]
     );
-    const result = await pool.query(`SELECT COUNT(*) AS cnt FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2 AND status = 'sent'`, [period_from, period_to]);
+    const bf2 = branchFilterRaw(req, "", 3, "branch_id");
+    const result = await pool.query(
+      `SELECT COUNT(*) AS cnt FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2 AND status = 'sent' AND ${bf2.clause}`,
+      [period_from, period_to, ...bf2.params]
+    );
     res.json({ sent: parseInt(result.rows[0]?.cnt || '0'), referenceNumber: refNum });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -185,19 +213,22 @@ router.get("/roster/payroll-feed/summary", requireAuth, requireRbac("hr","hr_dut
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }
 
+    const bf1 = branchFilterRaw(req, "", 3, "branch_id");
     const totals = await pool.query(
-      `SELECT COUNT(*) AS staff_count, SUM(total_hours_worked) AS total_hours, SUM(ot_hours_total) AS total_ot, SUM(gross_additional_earnings) AS total_earnings, SUM(gross_deductions) AS total_deductions, SUM(net_roster_component) AS net_total FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2`,
-      [period_from, period_to]
+      `SELECT COUNT(*) AS staff_count, SUM(total_hours_worked) AS total_hours, SUM(ot_hours_total) AS total_ot, SUM(gross_additional_earnings) AS total_earnings, SUM(gross_deductions) AS total_deductions, SUM(net_roster_component) AS net_total FROM payroll_attendance_feed WHERE period_from = $1 AND period_to = $2 AND ${bf1.clause}`,
+      [period_from, period_to, ...bf1.params]
     );
 
+    const bf2 = branchFilterRaw(req, "pf", 3, "branch_id");
     const exceptions = await pool.query(
-      `SELECT pf.*, u.full_name AS staff_name FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE pf.period_from = $1 AND pf.period_to = $2 AND (pf.ot_hours_total > 20 OR pf.total_absent_days > 3) ORDER BY pf.ot_hours_total DESC`,
-      [period_from, period_to]
+      `SELECT pf.*, u.full_name AS staff_name FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE pf.period_from = $1 AND pf.period_to = $2 AND (pf.ot_hours_total > 20 OR pf.total_absent_days > 3) AND ${bf2.clause} ORDER BY pf.ot_hours_total DESC`,
+      [period_from, period_to, ...bf2.params]
     );
 
+    const bf3 = branchFilterRaw(req, "cv", 3, "branch_id");
     const hasViolations = await pool.query(
-      `SELECT DISTINCT cv.staff_id, u.full_name AS staff_name, COUNT(*) AS violation_count FROM compliance_violations cv LEFT JOIN auth_users u ON cv.staff_id = u.id WHERE cv.violation_date BETWEEN $1 AND $2 AND cv.status = 'open' GROUP BY cv.staff_id, u.full_name`,
-      [period_from, period_to]
+      `SELECT DISTINCT cv.staff_id, u.full_name AS staff_name, COUNT(*) AS violation_count FROM compliance_violations cv LEFT JOIN auth_users u ON cv.staff_id = u.id WHERE cv.violation_date BETWEEN $1 AND $2 AND cv.status = 'open' AND ${bf3.clause} GROUP BY cv.staff_id, u.full_name`,
+      [period_from, period_to, ...bf3.params]
     );
 
     res.json({
@@ -213,9 +244,10 @@ router.get("/roster/payroll-feed/export", requireAuth, requireRbac("hr","hr_duty
     const { period_from, period_to } = req.query;
     if (!period_from || !period_to) { res.status(400).json({ error: "period required" }); return; }
 
+    const bf = branchFilterRaw(req, "pf", 3, "branch_id");
     const result = await pool.query(
-      `SELECT pf.*, u.full_name AS staff_name, u.username AS employee_code FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE pf.period_from = $1 AND pf.period_to = $2 ORDER BY u.full_name`,
-      [period_from, period_to]
+      `SELECT pf.*, u.full_name AS staff_name, u.username AS employee_code FROM payroll_attendance_feed pf LEFT JOIN auth_users u ON pf.staff_id = u.id WHERE pf.period_from = $1 AND pf.period_to = $2 AND ${bf.clause} ORDER BY u.full_name`,
+      [period_from, period_to, ...bf.params]
     );
 
     const headers = ['Employee Code', 'Staff Name', 'Period From', 'Period To', 'Scheduled Shifts', 'Present Shifts', 'Absent Days', 'Hours Worked', 'Night Shifts', 'Night Allowance', 'Weekend Shifts', 'Weekend Allowance', 'Holiday Shifts', 'Holiday Allowance', 'OT Hours', 'OT Amount', 'On-Call Days', 'On-Call Allowance', 'Callouts', 'Callout Allowance', 'Late Deduction', 'Absent Deduction', 'Gross Earnings', 'Gross Deductions', 'Net Component', 'Status'];

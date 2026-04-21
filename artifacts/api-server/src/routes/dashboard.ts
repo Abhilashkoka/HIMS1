@@ -81,7 +81,12 @@ router.get("/dashboard/recent-activity", requireAuth, requireRbac("dashboard",nu
   }
 
   const limit = params.data.limit ?? 20;
-  const activities = await db.select().from(activityLogTable).orderBy(desc(activityLogTable.timestamp)).limit(limit);
+  const scope = resolveRequestBranchScope(req);
+  // Allow legacy rows (NULL branch_id) through so historical activity remains visible.
+  const activityScope = branchScopeWhereNullable(activityLogTable.branchId, scope);
+  const query = db.select().from(activityLogTable);
+  const activities = await (activityScope ? query.where(activityScope) : query)
+    .orderBy(desc(activityLogTable.timestamp)).limit(limit);
   res.json(GetRecentActivityResponse.parse(activities));
 });
 

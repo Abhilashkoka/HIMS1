@@ -1,17 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
+import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 
-function branchFilter(req: Request, alias = "", paramOffset = 1): { clause: string; params: any[]; nextParam: number } {
-  const u = (req as any).user;
-  if (!u || u.role === "org_admin" || u.role === "super_admin") return { clause: "1=1", params: [], nextParam: paramOffset };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: `${col} = $${paramOffset}`, params: [u.branchId], nextParam: paramOffset + 1 };
-}
-
+// SCOPE: org-wide (locum_pool_types has no branch_id)
 router.get("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM locum_pool_types WHERE org_id = 1 ORDER BY pool_name");
@@ -29,6 +24,7 @@ router.post("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_r
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
+// SCOPE: org-wide (locum_agencies has no branch_id)
 router.get("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query("SELECT * FROM locum_agencies WHERE org_id = 1 ORDER BY agency_name");
@@ -63,6 +59,7 @@ router.put("/roster/locum/agencies/:id", requireAuth, requireRbac("hr","hr_duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
+// SCOPE: org-wide (locum_staff has no branch_id; eligible_branch_ids is JSON list)
 router.get("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const r = await pool.query(
@@ -158,14 +155,23 @@ router.put("/roster/locum/staff/:id/competency", requireAuth, requireRbac("hr","
 
 router.get("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilter(req, "lr");
+    const { branch_id } = req.query as any;
+    const bf = branchFilterRaw(req, "lr", 1);
+    const params: any[] = [...bf.params];
+    let extra = "";
+    if (branch_id) {
+      const scope = resolveRequestBranchScope(req);
+      if (!isBranchAllowed(scope, Number(branch_id))) { res.json([]); return; }
+      extra = ` AND lr.branch_id = $${bf.nextParam}`;
+      params.push(Number(branch_id));
+    }
     const r = await pool.query(
       `SELECT lr.*, d.name AS department_name, ls.first_name AS locum_name, ls.last_name AS locum_last_name,
        la.agency_name FROM locum_requests lr
        LEFT JOIN departments d ON lr.department_id = d.id
        LEFT JOIN locum_staff ls ON lr.assigned_locum_id = ls.id
        LEFT JOIN locum_agencies la ON lr.step2_agency_id = la.id
-       WHERE lr.org_id = 1 AND ${bf.clause} ORDER BY lr.created_at DESC`, bf.params);
+       WHERE lr.org_id = 1 AND ${bf.clause}${extra} ORDER BY lr.created_at DESC`, params);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -174,11 +180,15 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
   try {
     const user = (req as any).user;
     const b = req.body;
+    const scope = resolveRequestBranchScope(req);
+    let branchId: number | null = b.branch_id ?? user.branchId ?? null;
+    if (branchId == null && Array.isArray(scope) && scope.length) branchId = scope[0];
+    if (!assertBranchAllowed(req, res, branchId, { allowNull: false })) return;
 
     const countR = await pool.query("SELECT COUNT(*) FROM locum_requests WHERE org_id = 1");
     const num = parseInt(countR.rows[0].count) + 1;
     const yr = new Date().getFullYear();
-    const request_number = `LRQ/${yr}/${String(user.branchId || 1).padStart(2,'0')}/${String(num).padStart(4,'0')}`;
+    const request_number = `LRQ/${yr}/${String(branchId || 1).padStart(2,'0')}/${String(num).padStart(4,'0')}`;
 
     const deadline = new Date();
     deadline.setMinutes(deadline.getMinutes() + 30);
@@ -188,7 +198,7 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
        department_id, role_type, grade_minimum, certification_ids_required, shift_id, required_date,
        urgency, status, step1_internal_bank_sent_at, step1_response_deadline, escalation_level, created_by)
        VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'sent_to_bank',NOW(),$12,1,$13) RETURNING *`,
-      [b.branch_id || user.branchId, request_number, b.trigger_type, b.absent_staff_id,
+      [branchId, request_number, b.trigger_type, b.absent_staff_id,
        b.department_id, b.role_type, b.grade_minimum,
        JSON.stringify(b.certification_ids_required || []),
        b.shift_id, b.required_date, b.urgency || 'routine', deadline, user.id]);
@@ -198,7 +208,7 @@ router.post("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_ros
         `INSERT INTO open_shift_board (org_id, branch_id, shift_id, department_id, required_date,
          role_type_required, certification_ids_required, posted_by, expiry_at, broadcast_channels, status)
          VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,'["internal_bank"]','open')`,
-        [b.branch_id || user.branchId, b.shift_id, b.department_id, b.required_date,
+        [branchId, b.shift_id, b.department_id, b.required_date,
          b.role_type, JSON.stringify(b.certification_ids_required || []),
          user.id, deadline]);
     }
@@ -211,6 +221,10 @@ router.put("/roster/locum/requests/:id/assign", requireAuth, requireRbac("hr","h
   try {
     const user = (req as any).user;
     const { locum_id, shift_rate } = req.body;
+
+    const reqRow = await pool.query("SELECT branch_id FROM locum_requests WHERE id = $1", [req.params.id]);
+    if (!reqRow.rows[0]) return res.status(404).json({ error: "Request not found" });
+    if (!assertBranchAllowed(req, res, (reqRow.rows[0] as any).branch_id, { allowNull: true })) return;
 
     const locum = await pool.query("SELECT * FROM locum_staff WHERE id = $1", [locum_id]);
     if (!locum.rows[0]) return res.status(404).json({ error: "Locum not found" });
@@ -242,6 +256,7 @@ router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr",
     const reqRow = await pool.query("SELECT * FROM locum_requests WHERE id = $1", [req.params.id]);
     if (!reqRow.rows[0]) return res.status(404).json({ error: "Request not found" });
     const lr = reqRow.rows[0];
+    if (!assertBranchAllowed(req, res, (lr as any).branch_id, { allowNull: true })) return;
 
     const deadline = new Date();
     deadline.setMinutes(deadline.getMinutes() + 30);
@@ -270,6 +285,9 @@ router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr",
 
 router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const reqRow = await pool.query("SELECT branch_id FROM locum_requests WHERE id = $1", [req.params.id]);
+    if (!reqRow.rows[0]) return res.status(404).json({ error: "Request not found" });
+    if (!assertBranchAllowed(req, res, (reqRow.rows[0] as any).branch_id, { allowNull: true })) return;
     const r = await pool.query(
       `UPDATE locum_requests SET status = 'cancelled', unfilled_reason = $2 WHERE id = $1 RETURNING *`,
       [req.params.id, req.body.reason || "Cancelled"]);
@@ -279,21 +297,37 @@ router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","h
 
 router.get("/roster/locum/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilter(req, "osb");
+    const { branch_id } = req.query as any;
+    const bf = branchFilterRaw(req, "osb", 1);
+    const params: any[] = [...bf.params];
+    let extra = "";
+    if (branch_id) {
+      const scope = resolveRequestBranchScope(req);
+      if (!isBranchAllowed(scope, Number(branch_id))) { res.json([]); return; }
+      extra = ` AND osb.branch_id = $${bf.nextParam}`;
+      params.push(Number(branch_id));
+    }
     const r = await pool.query(
       `SELECT osb.*, d.name AS department_name, sm.shift_name
        FROM open_shift_board osb
        LEFT JOIN departments d ON osb.department_id = d.id
        LEFT JOIN shift_master sm ON osb.shift_id = sm.id
-       WHERE osb.org_id = 1 AND ${bf.clause} ORDER BY osb.required_date DESC`, bf.params);
+       WHERE osb.org_id = 1 AND ${bf.clause}${extra} ORDER BY osb.required_date DESC`, params);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
+// SCOPE: scoped via parent locum_request branch
 router.post("/roster/locum/ratings", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { locum_id, roster_assignment_id, rating, punctuality, clinical_competency, team_communication, comments, would_rebook } = req.body;
+    if (roster_assignment_id) {
+      const ra = await pool.query("SELECT branch_id FROM roster_assignments WHERE id = $1", [roster_assignment_id]);
+      if (ra.rows[0]) {
+        if (!assertBranchAllowed(req, res, (ra.rows[0] as any).branch_id, { allowNull: true })) return;
+      }
+    }
     const r = await pool.query(
       `INSERT INTO locum_shift_ratings (locum_id, roster_assignment_id, rated_by, rating, punctuality,
        clinical_competency, team_communication, comments, would_rebook)
@@ -315,11 +349,10 @@ router.post("/roster/locum/ratings", requireAuth, requireRbac("hr","hr_duty_rost
 router.get("/roster/locum/cost-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const { from_date, to_date } = req.query;
-    const bf = branchFilter(req, "lr");
-    const dateParams = [from_date || null, to_date || null];
-    const allParams = [...bf.params, ...dateParams];
+    const bf = branchFilterRaw(req, "lr", 1);
     const dp1 = bf.nextParam;
     const dp2 = bf.nextParam + 1;
+    const allParams = [...bf.params, from_date || null, to_date || null];
     const r = await pool.query(
       `SELECT lr.department_id, d.name AS department_name,
        COUNT(*) AS total_requests,

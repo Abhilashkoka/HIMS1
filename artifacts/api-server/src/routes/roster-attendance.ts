@@ -2,17 +2,10 @@ import { Router, type Request, type Response } from "express";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, appendBranchScope } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
+import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed, branchScopeRawClause } from "../lib/branch-scope";
 
 const router = Router();
-
-function branchWhere(req: any, alias?: string): { clause: string; params: any[] } {
-  if (!req.user) return { clause: "", params: [] };
-  if (req.user.role === "org_admin" || req.user.role === "super_admin") return { clause: "", params: [] };
-  if (!req.user.branchId) return { clause: "", params: [] };
-  const col = alias ? `${alias}.branch_id` : "branch_id";
-  return { clause: ` AND ${col} = `, params: [req.user.branchId] };
-}
 
 router.get("/roster/attendance", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
@@ -25,8 +18,10 @@ router.get("/roster/attendance", requireAuth, requireRbac("hr","hr_duty_roster",
       WHERE ar.attendance_date = $1`;
     const params: any[] = [targetDate];
     let idx = 2;
-    const bw = branchWhere(req, "ar");
-    if (bw.clause) { query += bw.clause + `$${idx}`; params.push(...bw.params); idx++; }
+    const bf = branchFilterRaw(req, "ar", idx, "branch_id");
+    query += ` AND ${bf.clause}`;
+    params.push(...bf.params);
+    idx = bf.nextParam;
     if (department_id) { query += ` AND ar.staff_id IN (SELECT staff_id FROM staff_roster_profile WHERE department_id = $${idx})`; params.push(department_id); idx++; }
     if (status) { query += ` AND ar.attendance_status = $${idx}`; params.push(status); idx++; }
     query += ` ORDER BY u.full_name`;
@@ -38,9 +33,11 @@ router.get("/roster/attendance", requireAuth, requireRbac("hr","hr_duty_roster",
 router.get("/roster/attendance/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
-    const bw = branchWhere(req);
-    const bClause = bw.clause ? bw.clause + '$2' : '';
-    const bParams = bw.params;
+    const bf = branchFilterRaw(req, "", 2, "branch_id");
+    const bfA = branchFilterRaw(req, "ar", 2, "branch_id");
+    const bClause = ` AND ${bf.clause}`;
+    const bClauseA = ` AND ${bfA.clause}`;
+    const bParams = bf.params;
 
     const present = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'present'${bClause}`, [today, ...bParams]);
     const absent = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND attendance_status = 'absent'${bClause}`, [today, ...bParams]);
@@ -49,9 +46,9 @@ router.get("/roster/attendance/dashboard", requireAuth, requireRbac("hr","hr_dut
     const ot = await pool.query(`SELECT COUNT(*) AS cnt FROM attendance_records WHERE attendance_date = $1 AND ot_hours > 0${bClause}`, [today, ...bParams]);
     const scheduled = await pool.query(`SELECT COUNT(*) AS cnt FROM roster_assignments WHERE assignment_date = $1${bClause}`, [today, ...bParams]);
 
-    const lateList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.attendance_status = 'late'${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} ORDER BY ar.late_by_mins DESC LIMIT 20`, [today, ...bParams]);
-    const absentList = await pool.query(`SELECT ar.*, u.full_name AS staff_name, arq.status AS replacement_status FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id LEFT JOIN absence_replacement_requests arq ON arq.absent_staff_id = ar.staff_id AND arq.absent_date = ar.attendance_date WHERE ar.attendance_date = $1 AND ar.attendance_status = 'absent'${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} LIMIT 20`, [today, ...bParams]);
-    const otList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.ot_hours > 0${bw.clause ? bw.clause.replace('branch_id', 'ar.branch_id') + '$2' : ''} ORDER BY ar.ot_hours DESC LIMIT 20`, [today, ...bParams]);
+    const lateList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.attendance_status = 'late'${bClauseA} ORDER BY ar.late_by_mins DESC LIMIT 20`, [today, ...bParams]);
+    const absentList = await pool.query(`SELECT ar.*, u.full_name AS staff_name, arq.status AS replacement_status FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id LEFT JOIN absence_replacement_requests arq ON arq.absent_staff_id = ar.staff_id AND arq.absent_date = ar.attendance_date WHERE ar.attendance_date = $1 AND ar.attendance_status = 'absent'${bClauseA} LIMIT 20`, [today, ...bParams]);
+    const otList = await pool.query(`SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.attendance_date = $1 AND ar.ot_hours > 0${bClauseA} ORDER BY ar.ot_hours DESC LIMIT 20`, [today, ...bParams]);
 
     res.json({
       date: today,
@@ -87,6 +84,9 @@ router.post("/roster/attendance/biometric-punch", requireAuth, async (req: Reque
       res.json({ raw_log: rawLog.rows[0], matched: false, message: "Staff not found for biometric ID" }); return;
     }
     const staffId = staffLookup.rows[0].id;
+    const profileLookup = await pool.query(`SELECT branch_id FROM staff_roster_profile WHERE staff_id = $1 LIMIT 1`, [staffId]);
+    const staffBranchId: number | null = profileLookup.rows[0]?.branch_id ?? null;
+    if (!assertBranchAllowed(req, res, staffBranchId, { allowNull: true })) return;
     await pool.query(`UPDATE biometric_raw_logs SET staff_id = $1 WHERE id = $2`, [staffId, rawLog.rows[0].id]);
 
     const punchDate = new Date(punch_time).toISOString().split('T')[0];
@@ -118,8 +118,8 @@ router.post("/roster/attendance/biometric-punch", requireAuth, async (req: Reque
         );
       } else {
         await pool.query(
-          `INSERT INTO attendance_records (staff_id, attendance_date, actual_checkin_time, checkin_method, biometric_device_id, late_by_mins, attendance_status, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id) VALUES ($1, $2, $3, 'biometric', $4, $5, $6, $7, $8, $9, $10)`,
-          [staffId, punchDate, punch_time, device_id, lateByMins, status, ra?.shift_id ?? null, scheduledCheckin, ra?.end_time ?? null, ra?.id ?? null]
+          `INSERT INTO attendance_records (staff_id, attendance_date, actual_checkin_time, checkin_method, biometric_device_id, late_by_mins, attendance_status, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id, branch_id) VALUES ($1, $2, $3, 'biometric', $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [staffId, punchDate, punch_time, device_id, lateByMins, status, ra?.shift_id ?? null, scheduledCheckin, ra?.end_time ?? null, ra?.id ?? null, ra?.branch_id ?? staffBranchId ?? null]
         );
       }
       await pool.query(`UPDATE biometric_raw_logs SET processed = TRUE, roster_assignment_id = $1 WHERE id = $2`, [ra?.id ?? null, rawLog.rows[0].id]);
@@ -169,6 +169,9 @@ router.post("/roster/attendance/app-checkin", requireAuth, async (req: Request, 
       [staffId, punchDate]
     );
     const ra = assignment.rows[0] as any;
+    const profileLookup = await pool.query(`SELECT branch_id FROM staff_roster_profile WHERE staff_id = $1 LIMIT 1`, [staffId]);
+    const staffBranchId: number | null = ra?.branch_id ?? profileLookup.rows[0]?.branch_id ?? null;
+    if (!assertBranchAllowed(req, res, staffBranchId, { allowNull: true })) return;
     const config = await pool.query(`SELECT * FROM roster_config LIMIT 1`);
     const gracePeriod = (config.rows[0] as any)?.grace_period_minutes || 15;
 
@@ -189,8 +192,8 @@ router.post("/roster/attendance/app-checkin", requireAuth, async (req: Request, 
       );
     } else {
       await pool.query(
-        `INSERT INTO attendance_records (staff_id, attendance_date, actual_checkin_time, checkin_method, gps_checkin_lat, gps_checkin_lng, late_by_mins, attendance_status, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id) VALUES ($1, $2, $3, 'app', $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [staffId, punchDate, punchTime, lat ?? null, lng ?? null, lateByMins, status, ra?.shift_id ?? null, ra?.start_time ?? null, ra?.end_time ?? null, ra?.id ?? null]
+        `INSERT INTO attendance_records (staff_id, attendance_date, actual_checkin_time, checkin_method, gps_checkin_lat, gps_checkin_lng, late_by_mins, attendance_status, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id, branch_id) VALUES ($1, $2, $3, 'app', $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [staffId, punchDate, punchTime, lat ?? null, lng ?? null, lateByMins, status, ra?.shift_id ?? null, ra?.start_time ?? null, ra?.end_time ?? null, ra?.id ?? null, staffBranchId]
       );
     }
     res.json({ success: true, status, lateByMins });
@@ -206,6 +209,7 @@ router.post("/roster/attendance/app-checkout", requireAuth, async (req: Request,
     const record = await pool.query(`SELECT * FROM attendance_records WHERE staff_id = $1 AND attendance_date = $2`, [staffId, punchDate]);
     if (!record.rows.length) { res.status(404).json({ error: "No check-in found for today" }); return; }
     const rec = record.rows[0] as any;
+    if (!assertBranchAllowed(req, res, rec.branch_id ?? null, { allowNull: true })) return;
     const checkoutTime = timestamp ? new Date(timestamp) : new Date();
     const checkinTime = rec.actual_checkin_time ? new Date(rec.actual_checkin_time) : null;
     const hoursWorked = checkinTime ? Math.round((checkoutTime.getTime() - checkinTime.getTime()) / 3600000 * 100) / 100 : null;
@@ -249,18 +253,25 @@ router.post("/roster/attendance/manual", requireAuth, requireRbac("hr","hr_duty_
       [b.staff_id, b.attendance_date]
     );
     const ra = assignment.rows[0] as any;
+    const profileLookup = await pool.query(`SELECT branch_id FROM staff_roster_profile WHERE staff_id = $1 LIMIT 1`, [b.staff_id]);
+    const scope = resolveRequestBranchScope(req);
+    let targetBranchId: number | null = (b.branch_id != null ? Number(b.branch_id) : null) ?? ra?.branch_id ?? profileLookup.rows[0]?.branch_id ?? null;
+    if (targetBranchId == null && Array.isArray(scope) && scope.length > 0) targetBranchId = scope[0];
+    if (!assertBranchAllowed(req, res, targetBranchId, { allowNull: false })) return;
 
-    const existing = await pool.query(`SELECT id FROM attendance_records WHERE staff_id = $1 AND attendance_date = $2`, [b.staff_id, b.attendance_date]);
+    const existing = await pool.query(`SELECT id, branch_id FROM attendance_records WHERE staff_id = $1 AND attendance_date = $2`, [b.staff_id, b.attendance_date]);
     if (existing.rows.length) {
+      const existingBranch = (existing.rows[0] as any).branch_id ?? null;
+      if (!assertBranchAllowed(req, res, existingBranch, { allowNull: true })) return;
       await pool.query(
-        `UPDATE attendance_records SET attendance_status = $1, actual_checkin_time = $2, actual_checkout_time = $3, checkin_method = 'manual', checkout_method = 'manual', actual_hours_worked = $4, absent_reason = $5, updated_at = NOW() WHERE id = $6`,
-        [b.status || 'present', b.checkin_time ?? null, b.checkout_time ?? null, b.hours_worked ?? null, b.reason, existing.rows[0].id]
+        `UPDATE attendance_records SET attendance_status = $1, actual_checkin_time = $2, actual_checkout_time = $3, checkin_method = 'manual', checkout_method = 'manual', actual_hours_worked = $4, absent_reason = $5, branch_id = COALESCE(branch_id, $6), updated_at = NOW() WHERE id = $7`,
+        [b.status || 'present', b.checkin_time ?? null, b.checkout_time ?? null, b.hours_worked ?? null, b.reason, targetBranchId, existing.rows[0].id]
       );
       res.json({ updated: true, id: existing.rows[0].id });
     } else {
       const result = await pool.query(
-        `INSERT INTO attendance_records (staff_id, attendance_date, attendance_status, actual_checkin_time, actual_checkout_time, checkin_method, checkout_method, actual_hours_worked, absent_reason, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id) VALUES ($1, $2, $3, $4, $5, 'manual', 'manual', $6, $7, $8, $9, $10, $11) RETURNING id`,
-        [b.staff_id, b.attendance_date, b.status || 'present', b.checkin_time ?? null, b.checkout_time ?? null, b.hours_worked ?? null, b.reason, ra?.shift_id ?? null, ra?.start_time ?? null, ra?.end_time ?? null, ra?.id ?? null]
+        `INSERT INTO attendance_records (staff_id, attendance_date, attendance_status, actual_checkin_time, actual_checkout_time, checkin_method, checkout_method, actual_hours_worked, absent_reason, scheduled_shift_id, scheduled_checkin, scheduled_checkout, roster_assignment_id, branch_id) VALUES ($1, $2, $3, $4, $5, 'manual', 'manual', $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+        [b.staff_id, b.attendance_date, b.status || 'present', b.checkin_time ?? null, b.checkout_time ?? null, b.hours_worked ?? null, b.reason, ra?.shift_id ?? null, ra?.start_time ?? null, ra?.end_time ?? null, ra?.id ?? null, targetBranchId]
       );
       res.json({ created: true, id: result.rows[0].id });
     }
@@ -278,6 +289,7 @@ router.post("/roster/attendance/:id/regularize", requireAuth, async (req: Reques
     if (!record.rows.length) { res.status(404).json({ error: "Record not found" }); return; }
     const rec = record.rows[0] as any;
     if (rec.staff_id !== staffId) { res.status(403).json({ error: "Can only regularize own records" }); return; }
+    if (!assertBranchAllowed(req, res, rec.branch_id ?? null, { allowNull: true })) return;
 
     await pool.query(
       `UPDATE attendance_records SET regularization_requested = TRUE, regularization_reason = $1, updated_at = NOW() WHERE id = $2`,
@@ -294,6 +306,7 @@ router.put("/roster/attendance/:id/regularize-approve", requireAuth, requireRbac
 
     const record = await pool.query(`SELECT * FROM attendance_records WHERE id = $1 AND regularization_requested = TRUE`, [id]);
     if (!record.rows.length) { res.status(404).json({ error: "No regularization request found" }); return; }
+    if (!assertBranchAllowed(req, res, (record.rows[0] as any).branch_id ?? null, { allowNull: true })) return;
 
     if (action === 'approve') {
       const updates: string[] = ['regularization_approved_by = $1', 'regularization_approved_at = NOW()', 'updated_at = NOW()'];
@@ -324,14 +337,15 @@ router.post("/roster/attendance/detect-absent", requireAuth, requireRbac("hr","h
     const config = await pool.query(`SELECT * FROM roster_config LIMIT 1`);
     const alertAfterMins = (config.rows[0] as any)?.absent_alert_after_minutes || 30;
 
+    const bf = branchFilterRaw(req, "ra", 2, "branch_id");
     const scheduled = await pool.query(
       `SELECT ra.*, sm.start_time, sm.shift_name, u.full_name AS staff_name, srp.department_id
        FROM roster_assignments ra
        LEFT JOIN shift_master sm ON ra.shift_id = sm.id
        LEFT JOIN auth_users u ON ra.staff_id = u.id
        LEFT JOIN staff_roster_profile srp ON srp.staff_id = ra.staff_id
-       WHERE ra.assignment_date = $1 AND ra.assignment_type NOT IN ('off','leave','comp_off','holiday')`,
-      [today]
+       WHERE ra.assignment_date = $1 AND ra.assignment_type NOT IN ('off','leave','comp_off','holiday') AND ${bf.clause}`,
+      [today, ...bf.params]
     );
 
     const absentees: any[] = [];
@@ -341,8 +355,8 @@ router.post("/roster/attendance/detect-absent", requireAuth, requireRbac("hr","h
         const existingAbsent = await pool.query(`SELECT id FROM attendance_records WHERE staff_id = $1 AND attendance_date = $2 AND attendance_status = 'absent'`, [s.staff_id, today]);
         if (!existingAbsent.rows.length) {
           await pool.query(
-            `INSERT INTO attendance_records (staff_id, attendance_date, attendance_status, scheduled_shift_id, scheduled_checkin, roster_assignment_id) VALUES ($1, $2, 'absent', $3, $4, $5)`,
-            [s.staff_id, today, s.shift_id, s.start_time, s.id]
+            `INSERT INTO attendance_records (staff_id, attendance_date, attendance_status, scheduled_shift_id, scheduled_checkin, roster_assignment_id, branch_id) VALUES ($1, $2, 'absent', $3, $4, $5, $6)`,
+            [s.staff_id, today, s.shift_id, s.start_time, s.id, s.branch_id ?? null]
           );
         }
 
@@ -369,9 +383,10 @@ router.get("/roster/attendance/replacements", requireAuth, requireRbac("hr","hr_
   try {
     const { date } = req.query;
     const targetDate = date || new Date().toISOString().split('T')[0];
+    const bf = branchFilterRaw(req, "arr", 2, "branch_id");
     const result = await pool.query(
-      `SELECT arr.*, u.full_name AS absent_staff_name, sm.shift_name FROM absence_replacement_requests arr LEFT JOIN auth_users u ON arr.absent_staff_id = u.id LEFT JOIN shift_master sm ON arr.shift_id = sm.id WHERE arr.absent_date = $1 ORDER BY arr.created_at DESC`,
-      [targetDate]
+      `SELECT arr.*, u.full_name AS absent_staff_name, sm.shift_name FROM absence_replacement_requests arr LEFT JOIN auth_users u ON arr.absent_staff_id = u.id LEFT JOIN shift_master sm ON arr.shift_id = sm.id WHERE arr.absent_date = $1 AND ${bf.clause} ORDER BY arr.created_at DESC`,
+      [targetDate, ...bf.params]
     );
     res.json({ requests: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -381,6 +396,9 @@ router.put("/roster/attendance/replacements/:id", requireAuth, requireRbac("hr",
   try {
     const { id } = req.params;
     const { replacement_staff_id, action } = req.body;
+    const existingReq = await pool.query(`SELECT branch_id FROM absence_replacement_requests WHERE id = $1`, [id]);
+    if (!existingReq.rows.length) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (existingReq.rows[0] as any).branch_id ?? null, { allowNull: true })) return;
     if (action === 'confirm' && replacement_staff_id) {
       const repl = await pool.query(`SELECT * FROM absence_replacement_requests WHERE id = $1`, [id]);
       if (!repl.rows.length) { res.status(404).json({ error: "Not found" }); return; }
@@ -421,9 +439,10 @@ router.get("/roster/attendance/staff-history/:staffId", requireAuth, requireRbac
     const startDate = `${y}-${String(m).padStart(2, '0')}-01`;
     const endDate = new Date(Number(y), Number(m), 0).toISOString().split('T')[0];
 
+    const bf = branchFilterRaw(req, "", 4, "branch_id");
     const records = await pool.query(
-      `SELECT * FROM attendance_records WHERE staff_id = $1 AND attendance_date BETWEEN $2 AND $3 ORDER BY attendance_date`,
-      [staffId, startDate, endDate]
+      `SELECT * FROM attendance_records WHERE staff_id = $1 AND attendance_date BETWEEN $2 AND $3 AND ${bf.clause} ORDER BY attendance_date`,
+      [staffId, startDate, endDate, ...bf.params]
     );
 
     const summary = { present: 0, absent: 0, late: 0, halfDay: 0, leftEarly: 0, onLeave: 0, holiday: 0, weeklyOff: 0, compOff: 0, totalHours: 0, otHours: 0 };
@@ -447,8 +466,14 @@ router.get("/roster/attendance/staff-history/:staffId", requireAuth, requireRbac
 
 router.get("/roster/attendance/biometric-status", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = branchScopeRawClause(scope, "srp.branch_id");
     const devices = await pool.query(
-      `SELECT device_id, device_location, MAX(punch_time) AS last_punch, COUNT(*) FILTER (WHERE processed = FALSE) AS unprocessed FROM biometric_raw_logs GROUP BY device_id, device_location ORDER BY last_punch DESC`
+      `SELECT brl.device_id, brl.device_location, MAX(brl.punch_time) AS last_punch, COUNT(*) FILTER (WHERE brl.processed = FALSE) AS unprocessed
+       FROM biometric_raw_logs brl
+       LEFT JOIN staff_roster_profile srp ON srp.staff_id = brl.staff_id
+       WHERE (brl.staff_id IS NULL OR ${branchClause})
+       GROUP BY brl.device_id, brl.device_location ORDER BY last_punch DESC`
     );
     res.json({ devices: devices.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -456,8 +481,10 @@ router.get("/roster/attendance/biometric-status", requireAuth, requireRbac("hr",
 
 router.get("/roster/attendance/regularization-pending", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const bf = branchFilterRaw(req, "ar", 1, "branch_id");
     const result = await pool.query(
-      `SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.regularization_requested = TRUE AND ar.regularization_approved_by IS NULL ORDER BY ar.attendance_date DESC`
+      `SELECT ar.*, u.full_name AS staff_name FROM attendance_records ar LEFT JOIN auth_users u ON ar.staff_id = u.id WHERE ar.regularization_requested = TRUE AND ar.regularization_approved_by IS NULL AND ${bf.clause} ORDER BY ar.attendance_date DESC`,
+      bf.params
     );
     res.json({ requests: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
