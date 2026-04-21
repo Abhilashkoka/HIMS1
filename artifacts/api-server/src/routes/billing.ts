@@ -3,16 +3,33 @@ import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, billsTable, patientsTable } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
 
 const router: IRouter = Router();
+
+// Helper: ensure caller may operate on records for a given patient.
+async function patientInScope(req: any, res: any, patientId: number): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  const [p] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, patientId));
+  if (!p) { res.status(404).json({ error: "Patient not found" }); return false; }
+  if (p.b == null) return true;
+  if (!isBranchAllowed(scope, p.b)) { res.status(403).json({ error: "Patient is in another branch" }); return false; }
+  return true;
+}
 
 router.get("/bills", requireAuth, requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
   const paymentStatus = req.query.paymentStatus as string | undefined;
 
-  let conditions = [];
+  const conditions: any[] = [];
   if (patientId) conditions.push(eq(billsTable.patientId, patientId));
   if (paymentStatus) conditions.push(eq(billsTable.paymentStatus, paymentStatus));
+
+  // Branch scope via patient join (bills has no branch_id)
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhereNullable(patientsTable.registrationBranchId, scope);
+  if (branchClause) conditions.push(branchClause);
 
   const baseQuery = db
     .select({
@@ -46,6 +63,8 @@ router.get("/bills", requireAuth, requireRbac("billing",null,null,"view"), async
 router.post("/bills", requireAuth, requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   const { patientId, billType, items, subtotal, discount, tax, totalAmount, paymentMode, paidAmount, notes } = req.body;
 
+  if (!patientId || !(await patientInScope(req, res, Number(patientId)))) return;
+
   const billCount = await db.select({ count: sql<number>`count(*)` }).from(billsTable);
   const billNumber = `BILL-${String((billCount[0]?.count || 0) + 1).padStart(5, "0")}`;
 
@@ -75,6 +94,7 @@ router.get("/bills/:id", requireAuth, requireRbac("billing",null,null,"view"), a
       id: billsTable.id,
       patientId: billsTable.patientId,
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
+      patientBranchId: patientsTable.registrationBranchId,
       billNumber: billsTable.billNumber,
       billType: billsTable.billType,
       items: billsTable.items,
@@ -97,7 +117,14 @@ router.get("/bills/:id", requireAuth, requireRbac("billing",null,null,"view"), a
     return;
   }
 
-  res.json(bill);
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null && bill.patientBranchId != null && !isBranchAllowed(scope, bill.patientBranchId)) {
+    res.status(404).json({ error: "Bill not found" });
+    return;
+  }
+
+  const { patientBranchId, ...out } = bill as any;
+  res.json(out);
 });
 
 export default router;

@@ -3,6 +3,7 @@ import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { db, appointmentsTable, patientsTable, doctorsTable, activityLogTable, opdQueueTable } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
 import { updateCheckupServiceByOrder } from "./health-checkup-billing";
 import {
   ListAppointmentsQueryParams,
@@ -22,10 +23,15 @@ router.get("/appointments", requireAuth, requireRbac("opd",null,null,"view"), as
     return;
   }
 
-  let conditions = [];
+  const conditions: any[] = [];
   if (params.data.doctorId) conditions.push(eq(appointmentsTable.doctorId, params.data.doctorId));
   if (params.data.patientId) conditions.push(eq(appointmentsTable.patientId, params.data.patientId));
   if (params.data.status) conditions.push(eq(appointmentsTable.status, params.data.status));
+
+  // Branch scope via the patient's registration branch (appointments has no branch_id column)
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhereNullable(patientsTable.registrationBranchId, scope);
+  if (branchClause) conditions.push(branchClause);
 
   const baseQuery = db
     .select({
@@ -48,11 +54,22 @@ router.get("/appointments", requireAuth, requireRbac("opd",null,null,"view"), as
     .orderBy(desc(appointmentsTable.appointmentDate));
 
   const appointments = conditions.length > 0
-    ? await baseQuery.where(conditions[0])
+    ? await baseQuery.where(conditions.length === 1 ? conditions[0] : and(...conditions))
     : await baseQuery;
 
   res.json(ListAppointmentsResponse.parse(appointments));
 });
+
+// Helper: ensure caller may operate on a given patient's records.
+async function patientInScope(req: any, res: any, patientId: number): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  const [p] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, patientId));
+  if (!p) { res.status(404).json({ error: "Patient not found" }); return false; }
+  if (p.b == null) return true;
+  if (!isBranchAllowed(scope, p.b)) { res.status(403).json({ error: "Patient is in another branch" }); return false; }
+  return true;
+}
 
 router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreateAppointmentBody.safeParse(req.body);
@@ -60,6 +77,8 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  if (!(await patientInScope(req, res, parsed.data.patientId))) return;
 
   const appointmentPriority = parsed.data.priority || "normal";
 
@@ -133,6 +152,11 @@ router.patch("/appointments/:id", requireAuth, requireRbac("opd",null,null,"edit
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  // Branch gate: load the appointment's patient and verify scope.
+  const [existing] = await db.select({ patientId: appointmentsTable.patientId }).from(appointmentsTable).where(eq(appointmentsTable.id, params.data.id));
+  if (!existing) { res.status(404).json({ error: "Appointment not found" }); return; }
+  if (!(await patientInScope(req, res, existing.patientId))) return;
 
   const updates: Record<string, unknown> = { ...parsed.data };
   if (parsed.data.appointmentDate) {

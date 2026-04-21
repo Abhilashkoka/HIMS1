@@ -3,6 +3,7 @@ import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, casesTable, patientsTable } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
 import {
   ListCasesQueryParams,
   ListCasesResponse,
@@ -29,13 +30,17 @@ router.get("/cases", requireAuth, requireRbac("ipd",null,null,"view"), async (re
     return;
   }
 
-  const conditions = [];
+  const conditions: any[] = [];
   if (params.data.patientId) {
     conditions.push(eq(casesTable.patientId, params.data.patientId));
   }
   if (params.data.status) {
     conditions.push(eq(casesTable.status, params.data.status));
   }
+  // Branch scope via patient join (cases has no branch_id)
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhereNullable(patientsTable.registrationBranchId, scope);
+  if (branchClause) conditions.push(branchClause);
 
   const cases = await db
     .select({
@@ -63,6 +68,14 @@ router.post("/cases", requireAuth, requireRbac("ipd",null,null,"create"), async 
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
     return;
+  }
+
+  // Branch scope: ensure caller can act on this patient
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null) {
+    const [p] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+    if (!p) { res.status(404).json({ error: "Patient not found" }); return; }
+    if (p.b != null && !isBranchAllowed(scope, p.b)) { res.status(403).json({ error: "Patient is in another branch" }); return; }
   }
 
   const [created] = await db
@@ -98,6 +111,7 @@ router.get("/cases/:id", requireAuth, requireRbac("ipd",null,null,"view"), async
       patientId: casesTable.patientId,
       patientName: sql<string>`concat(${patientsTable.firstName}, ' ', ${patientsTable.lastName})`,
       patientMrn: patientsTable.mrn,
+      patientBranchId: patientsTable.registrationBranchId,
       status: casesTable.status,
       type: casesTable.type,
       diagnosis: casesTable.diagnosis,
@@ -113,7 +127,14 @@ router.get("/cases/:id", requireAuth, requireRbac("ipd",null,null,"view"), async
     return;
   }
 
-  res.json(GetCaseResponse.parse(c));
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null && c.patientBranchId != null && !isBranchAllowed(scope, c.patientBranchId)) {
+    res.status(404).json({ error: "Case not found" });
+    return;
+  }
+
+  const { patientBranchId, ...out } = c as any;
+  res.json(GetCaseResponse.parse(out));
 });
 
 router.patch("/cases/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
@@ -127,6 +148,18 @@ router.patch("/cases/:id", requireAuth, requireRbac("ipd",null,null,"edit"), asy
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
     return;
+  }
+
+  // Branch gate: load existing case's patient and verify scope.
+  const scope = resolveRequestBranchScope(req);
+  if (scope !== null) {
+    const [existing] = await db
+      .select({ b: patientsTable.registrationBranchId })
+      .from(casesTable)
+      .leftJoin(patientsTable, eq(casesTable.patientId, patientsTable.id))
+      .where(eq(casesTable.id, params.data.id));
+    if (!existing) { res.status(404).json({ error: "Case not found" }); return; }
+    if (existing.b != null && !isBranchAllowed(scope, existing.b)) { res.status(404).json({ error: "Case not found" }); return; }
   }
 
   const [updated] = await db

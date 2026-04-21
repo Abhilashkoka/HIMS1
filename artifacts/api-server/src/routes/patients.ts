@@ -1,8 +1,9 @@
 import { requireAuth } from "../middleware/auth";
-import { requireRbac } from "../middleware/require-permission";
+import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
-import { eq, ilike, or, desc } from "drizzle-orm";
+import { eq, ilike, or, desc, and, type SQL } from "drizzle-orm";
 import { db, patientsTable, vitalsTable, opdVisitsTable, prescriptionsTable, labReportsTable, ipdAdmissionsTable } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
 import {
   ListPatientsQueryParams,
   ListPatientsResponse,
@@ -37,18 +38,21 @@ router.get("/patients", requireAuth, requireRbac("opd",null,null,"view"), async 
   }
 
   const { search, limit, offset } = params.data;
-  let query = db.select().from(patientsTable).orderBy(desc(patientsTable.createdAt)).$dynamic();
-
-  if (search) {
-    query = query.where(
-      or(
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhereNullable(patientsTable.registrationBranchId, scope);
+  const searchClause = search
+    ? or(
         ilike(patientsTable.firstName, `%${search}%`),
         ilike(patientsTable.lastName, `%${search}%`),
         ilike(patientsTable.mrn, `%${search}%`),
         ilike(patientsTable.phone, `%${search}%`)
       )
-    );
-  }
+    : undefined;
+  const where = branchClause && searchClause
+    ? and(branchClause, searchClause)
+    : (branchClause ?? searchClause);
+  let query = db.select().from(patientsTable).orderBy(desc(patientsTable.createdAt)).$dynamic();
+  if (where) query = query.where(where as SQL);
 
   const patients = await query.limit(limit ?? 50).offset(offset ?? 0);
   const genderMap: Record<string, string> = { M: "male", F: "female", O: "other" };
@@ -60,6 +64,21 @@ router.get("/patients", requireAuth, requireRbac("opd",null,null,"view"), async 
   res.json(parsed.success ? parsed.data : mapped);
 });
 
+// Helper: load a patient and verify the caller's branch scope. Returns the
+// patient row or sends 404 (to avoid leaking existence) and returns null.
+async function loadPatientInScope(req: any, res: any, id: number) {
+  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, id));
+  if (!patient) { res.status(404).json({ error: "Patient not found" }); return null; }
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return patient;
+  if (patient.registrationBranchId == null) return patient; // legacy unbranded
+  if (!isBranchAllowed(scope, patient.registrationBranchId)) {
+    res.status(404).json({ error: "Patient not found" });
+    return null;
+  }
+  return patient;
+}
+
 router.post("/patients", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   const parsed = CreatePatientBody.safeParse(req.body);
   if (!parsed.success) {
@@ -67,10 +86,25 @@ router.post("/patients", requireAuth, requireRbac("opd",null,null,"create"), asy
     return;
   }
 
+  const scope = resolveRequestBranchScope(req);
+  // For non-admins, force the patient's registration branch to the caller's branch
+  // (or first allowed branch). Admins use whatever the body provides (or null).
+  let registrationBranchId: number | null = (parsed.data as any).registrationBranchId ?? null;
+  if (scope !== null) {
+    const callerBranch = (req as any).user?.branchId ?? scope[0];
+    if (!callerBranch) { res.status(403).json({ error: "Caller has no branch assigned" }); return; }
+    if (registrationBranchId != null && !isBranchAllowed(scope, registrationBranchId)) {
+      res.status(403).json({ error: "Cannot create patient in another branch" });
+      return;
+    }
+    registrationBranchId = registrationBranchId ?? callerBranch;
+  }
+
   const [patient] = await db.insert(patientsTable).values({
     ...parsed.data,
     mrn: generateMRN(),
     dateOfBirth: new Date(parsed.data.dateOfBirth),
+    registrationBranchId,
   }).returning();
 
   res.status(201).json(GetPatientResponse.parse(patient));
@@ -78,55 +112,42 @@ router.post("/patients", requireAuth, requireRbac("opd",null,null,"create"), asy
 
 router.get("/patients/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPatientParams.safeParse(req.params);
-  if (!params.success) {
-    res.status(400).json({ error: params.error.message });
-    return;
-  }
-
-  const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, params.data.id));
-  if (!patient) {
-    res.status(404).json({ error: "Patient not found" });
-    return;
-  }
-
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+  const patient = await loadPatientInScope(req, res, params.data.id);
+  if (!patient) return;
   res.json(GetPatientResponse.parse(patient));
 });
 
 router.patch("/patients/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req, res): Promise<void> => {
   const params = UpdatePatientParams.safeParse(req.params);
-  if (!params.success) {
-    res.status(400).json({ error: params.error.message });
-    return;
-  }
-
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
   const parsed = UpdatePatientBody.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.message });
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+
+  const existing = await loadPatientInScope(req, res, params.data.id);
+  if (!existing) return;
+  // Prevent branch-scoped users from re-assigning a patient to another branch
+  const scope = resolveRequestBranchScope(req);
+  const newBranchId = (parsed.data as any).registrationBranchId;
+  if (scope !== null && newBranchId != null && !isBranchAllowed(scope, newBranchId)) {
+    res.status(403).json({ error: "Cannot move patient to a branch outside your scope" });
     return;
   }
 
   const [patient] = await db.update(patientsTable).set(parsed.data).where(eq(patientsTable.id, params.data.id)).returning();
-  if (!patient) {
-    res.status(404).json({ error: "Patient not found" });
-    return;
-  }
-
+  if (!patient) { res.status(404).json({ error: "Patient not found" }); return; }
   res.json(UpdatePatientResponse.parse(patient));
 });
 
 router.delete("/patients/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req, res): Promise<void> => {
   const params = DeletePatientParams.safeParse(req.params);
-  if (!params.success) {
-    res.status(400).json({ error: params.error.message });
-    return;
-  }
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+
+  const existing = await loadPatientInScope(req, res, params.data.id);
+  if (!existing) return;
 
   const [patient] = await db.delete(patientsTable).where(eq(patientsTable.id, params.data.id)).returning();
-  if (!patient) {
-    res.status(404).json({ error: "Patient not found" });
-    return;
-  }
-
+  if (!patient) { res.status(404).json({ error: "Patient not found" }); return; }
   res.sendStatus(204);
 });
 
@@ -136,6 +157,8 @@ router.get("/patients/:id/timeline", requireAuth, requireRbac("opd",null,null,"v
     res.status(400).json({ error: params.error.message });
     return;
   }
+  const gate = await loadPatientInScope(req, res, params.data.id);
+  if (!gate) return;
 
   const patientId = params.data.id;
   const timeline: Array<{ id: number; patientId: number; type: string; title: string; description: string | null; date: string; metadata: string | null }> = [];
@@ -230,6 +253,7 @@ router.get("/patients/:id/vitals", requireAuth, requireRbac("opd",null,null,"vie
     res.status(400).json({ error: params.error.message });
     return;
   }
+  if (!(await loadPatientInScope(req, res, params.data.id))) return;
 
   const vitals = await db.select().from(vitalsTable).where(eq(vitalsTable.patientId, params.data.id)).orderBy(desc(vitalsTable.recordedAt));
   res.json(GetPatientVitalsResponse.parse(vitals));
@@ -241,6 +265,7 @@ router.post("/patients/:id/vitals", requireAuth, requireRbac("opd",null,null,"cr
     res.status(400).json({ error: params.error.message });
     return;
   }
+  if (!(await loadPatientInScope(req, res, params.data.id))) return;
 
   const parsed = RecordVitalsBody.safeParse(req.body);
   if (!parsed.success) {
