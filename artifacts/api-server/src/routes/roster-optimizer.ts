@@ -28,7 +28,8 @@ router.get("/roster/optimizer/health", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.get("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const result = await pool.query("SELECT * FROM optimization_engine_config WHERE org_id = 1 AND is_active = TRUE LIMIT 1");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await pool.query("SELECT * FROM optimization_engine_config WHERE org_id = $1 AND is_active = TRUE LIMIT 1", [orgId]);
     res.json(result.rows[0] || null);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -97,16 +98,16 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
     const deptResult = await pool.query(`
       SELECT d.id, d.name, d.branch_id FROM departments d WHERE d.branch_id = ANY($1)`, [branchIdList]);
 
-    const shiftResult = await pool.query("SELECT * FROM shift_master WHERE org_id = 1 AND is_active = TRUE");
+    const shiftResult = await pool.query("SELECT * FROM shift_master WHERE org_id = $1 AND is_active = TRUE", [orgId]);
 
     const dscResult = await pool.query(`
-      SELECT dsc.* FROM department_shift_config dsc WHERE dsc.org_id = 1 AND dsc.is_active = TRUE`);
+      SELECT dsc.* FROM department_shift_config dsc WHERE dsc.org_id = $1 AND dsc.is_active = TRUE`, [orgId]);
 
     const holidayResult = await pool.query(
-      "SELECT holiday_date FROM holiday_calendar WHERE org_id = 1 AND holiday_date BETWEEN $1 AND $2",
-      [periodFrom, periodTo]);
+      "SELECT holiday_date FROM holiday_calendar WHERE org_id = $1 AND holiday_date BETWEEN $2 AND $3",
+      [orgId, periodFrom, periodTo]);
 
-    const certResult = await pool.query("SELECT * FROM staff_certifications WHERE org_id = 1");
+    const certResult = await pool.query("SELECT * FROM staff_certifications WHERE org_id = $1", [orgId]);
 
     const prefResult = await pool.query(
       "SELECT * FROM staff_preferences WHERE period_id = $1", [period_id || 0]);
@@ -284,10 +285,10 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
       for (const a of solution.assignments) {
         await pool.query(`
           INSERT INTO roster_assignments (org_id, period_id, staff_id, department_id, branch_id, assignment_date, shift_id, assignment_type)
-          SELECT 1, $1, $2, $3, $4, $5::date, sm.id, 'regular'
-          FROM shift_master sm WHERE sm.shift_code = $6 AND sm.org_id = 1
+          SELECT $7, $1, $2, $3, $4, $5::date, sm.id, 'regular'
+          FROM shift_master sm WHERE sm.shift_code = $6 AND sm.org_id = $7
           ON CONFLICT DO NOTHING`,
-          [period_id, a.staff_id, a.department_id, a.branch_id, a.date, a.shift_code]);
+          [period_id, a.staff_id, a.department_id, a.branch_id, a.date, a.shift_code, orgId]);
       }
     }
 

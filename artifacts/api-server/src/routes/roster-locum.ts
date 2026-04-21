@@ -8,9 +8,10 @@ import { requireUserOrgId, getUserOrgId } from "../lib/tenant-scope";
 const router = Router();
 
 // SCOPE: org-wide (locum_pool_types has no branch_id)
-router.get("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const r = await pool.query("SELECT * FROM locum_pool_types WHERE org_id = 1 ORDER BY pool_name");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const r = await pool.query("SELECT * FROM locum_pool_types WHERE org_id = $1 ORDER BY pool_name", [orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -28,9 +29,10 @@ router.post("/roster/locum/pool-types", requireAuth, requireRbac("hr","hr_duty_r
 });
 
 // SCOPE: org-wide (locum_agencies has no branch_id)
-router.get("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/agencies", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const r = await pool.query("SELECT * FROM locum_agencies WHERE org_id = 1 ORDER BY agency_name");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const r = await pool.query("SELECT * FROM locum_agencies WHERE org_id = $1 ORDER BY agency_name", [orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -65,13 +67,14 @@ router.put("/roster/locum/agencies/:id", requireAuth, requireRbac("hr","hr_duty_
 });
 
 // SCOPE: org-wide (locum_staff has no branch_id; eligible_branch_ids is JSON list)
-router.get("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
+router.get("/roster/locum/staff", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const r = await pool.query(
       `SELECT ls.*, lpt.pool_name, la.agency_name FROM locum_staff ls
        LEFT JOIN locum_pool_types lpt ON ls.pool_type_id = lpt.id
        LEFT JOIN locum_agencies la ON ls.agency_id = la.id
-       WHERE ls.org_id = 1 ORDER BY ls.first_name`);
+       WHERE ls.org_id = $1 ORDER BY ls.first_name`, [orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -162,9 +165,10 @@ router.put("/roster/locum/staff/:id/competency", requireAuth, requireRbac("hr","
 
 router.get("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { branch_id } = req.query as any;
-    const bf = branchFilterRaw(req, "lr", 1);
-    const params: any[] = [...bf.params];
+    const bf = branchFilterRaw(req, "lr", 2);
+    const params: any[] = [orgId, ...bf.params];
     let extra = "";
     if (branch_id) {
       const scope = resolveRequestBranchScope(req);
@@ -178,7 +182,7 @@ router.get("/roster/locum/requests", requireAuth, requireRbac("hr","hr_duty_rost
        LEFT JOIN departments d ON lr.department_id = d.id
        LEFT JOIN locum_staff ls ON lr.assigned_locum_id = ls.id
        LEFT JOIN locum_agencies la ON lr.step2_agency_id = la.id
-       WHERE lr.org_id = 1 AND ${bf.clause}${extra} ORDER BY lr.created_at DESC`, params);
+       WHERE lr.org_id = $1 AND ${bf.clause}${extra} ORDER BY lr.created_at DESC`, params);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -306,9 +310,10 @@ router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","h
 
 router.get("/roster/locum/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { branch_id } = req.query as any;
-    const bf = branchFilterRaw(req, "osb", 1);
-    const params: any[] = [...bf.params];
+    const bf = branchFilterRaw(req, "osb", 2);
+    const params: any[] = [orgId, ...bf.params];
     let extra = "";
     if (branch_id) {
       const scope = resolveRequestBranchScope(req);
@@ -321,7 +326,7 @@ router.get("/roster/locum/open-shifts", requireAuth, requireRbac("hr","hr_duty_r
        FROM open_shift_board osb
        LEFT JOIN departments d ON osb.department_id = d.id
        LEFT JOIN shift_master sm ON osb.shift_id = sm.id
-       WHERE osb.org_id = 1 AND ${bf.clause}${extra} ORDER BY osb.required_date DESC`, params);
+       WHERE osb.org_id = $1 AND ${bf.clause}${extra} ORDER BY osb.required_date DESC`, params);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -357,11 +362,12 @@ router.post("/roster/locum/ratings", requireAuth, requireRbac("hr","hr_duty_rost
 
 router.get("/roster/locum/cost-summary", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { from_date, to_date } = req.query;
-    const bf = branchFilterRaw(req, "lr", 1);
+    const bf = branchFilterRaw(req, "lr", 2);
     const dp1 = bf.nextParam;
     const dp2 = bf.nextParam + 1;
-    const allParams = [...bf.params, from_date || null, to_date || null];
+    const allParams = [orgId, ...bf.params, from_date || null, to_date || null];
     const r = await pool.query(
       `SELECT lr.department_id, d.name AS department_name,
        COUNT(*) AS total_requests,
@@ -370,7 +376,7 @@ router.get("/roster/locum/cost-summary", requireAuth, requireRbac("hr","hr_duty_
        COALESCE(SUM(lr.shift_rate) FILTER (WHERE lr.status = 'filled'), 0) AS total_cost
        FROM locum_requests lr
        LEFT JOIN departments d ON lr.department_id = d.id
-       WHERE lr.org_id = 1 AND ${bf.clause}
+       WHERE lr.org_id = $1 AND ${bf.clause}
        AND lr.required_date BETWEEN COALESCE($${dp1}, CURRENT_DATE - INTERVAL '30 days') AND COALESCE($${dp2}, CURRENT_DATE)
        GROUP BY lr.department_id, d.name
        ORDER BY total_cost DESC`, allParams);

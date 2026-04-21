@@ -8,9 +8,10 @@ import { requireUserOrgId } from "../lib/tenant-scope";
 const router = Router();
 
 // SCOPE: org-wide (mandatory_training_master has no branch_id)
-router.get("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
+router.get("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const r = await pool.query("SELECT * FROM mandatory_training_master WHERE org_id = 1 ORDER BY training_name");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const r = await pool.query("SELECT * FROM mandatory_training_master WHERE org_id = $1 ORDER BY training_name", [orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -47,14 +48,15 @@ router.put("/roster/training/master/:id", requireAuth, requireRbac("hr","hr_duty
 // SCOPE: training_records has no branch_id; scope via staff_roster_profile.branch_id
 router.get("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { staff_id, training_id } = req.query;
-    const bf = branchFilterRaw(req, "srp", 1);
+    const bf = branchFilterRaw(req, "srp", 2);
     let q = `SELECT tr.*, au.username, mt.training_name FROM training_records tr
       LEFT JOIN auth_users au ON tr.staff_id = au.id
       LEFT JOIN mandatory_training_master mt ON tr.training_id = mt.id
       LEFT JOIN staff_roster_profile srp ON srp.staff_id = tr.staff_id
-      WHERE tr.org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+      WHERE tr.org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     let idx = bf.nextParam;
     if (staff_id) { params.push(staff_id); q += ` AND tr.staff_id = $${idx}`; idx++; }
     if (training_id) { params.push(training_id); q += ` AND tr.training_id = $${idx}`; idx++; }
@@ -113,14 +115,15 @@ router.put("/roster/training/records/:id", requireAuth, requireRbac("hr","hr_dut
 // SCOPE: scoped via staff_roster_profile.branch_id
 router.get("/roster/training/compliance", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { staff_id } = req.query;
-    const bf = branchFilterRaw(req, "srp", 1);
+    const bf = branchFilterRaw(req, "srp", 2);
     let q = `SELECT stc.*, au.username, mt.training_name FROM staff_training_compliance stc
       LEFT JOIN auth_users au ON stc.staff_id = au.id
       LEFT JOIN mandatory_training_master mt ON stc.training_id = mt.id
       LEFT JOIN staff_roster_profile srp ON srp.staff_id = stc.staff_id
-      WHERE stc.org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+      WHERE stc.org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     let idx = bf.nextParam;
     if (staff_id) { params.push(staff_id); q += ` AND stc.staff_id = $${idx}`; idx++; }
     q += " ORDER BY stc.days_until_expiry ASC NULLS LAST";
@@ -178,14 +181,15 @@ router.post("/roster/training/compliance/refresh", requireAuth, requireRbac("hr"
 
 router.get("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { status, branch_id } = req.query as any;
-    const bf = branchFilterRaw(req, "njic", 1);
+    const bf = branchFilterRaw(req, "njic", 2);
     let q = `SELECT njic.*, au.username, d.name AS department_name
       FROM new_joiner_induction_checklist njic
       LEFT JOIN auth_users au ON njic.staff_id = au.id
       LEFT JOIN departments d ON njic.department_id = d.id
-      WHERE njic.org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+      WHERE njic.org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     let idx = bf.nextParam;
     if (branch_id) {
       const scope = resolveRequestBranchScope(req);
@@ -270,33 +274,35 @@ router.put("/roster/training/induction/:id", requireAuth, requireRbac("hr","hr_d
 
 router.get("/roster/training/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bfSrp = branchFilterRaw(req, "srp", 1);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bfSrp = branchFilterRaw(req, "srp", 2);
+    const srpParams = [orgId, ...bfSrp.params];
     const complianceRate = await pool.query(
       `SELECT COUNT(*) FILTER (WHERE stc.is_compliant = TRUE) AS compliant,
        COUNT(*) AS total FROM staff_training_compliance stc
        LEFT JOIN staff_roster_profile srp ON srp.staff_id = stc.staff_id
-       WHERE stc.org_id = 1 AND ${bfSrp.clause}`, bfSrp.params);
+       WHERE stc.org_id = $1 AND ${bfSrp.clause}`, srpParams);
 
     const expiringSoon = await pool.query(
       `SELECT stc.*, au.username, mt.training_name FROM staff_training_compliance stc
        LEFT JOIN auth_users au ON stc.staff_id = au.id
        LEFT JOIN mandatory_training_master mt ON stc.training_id = mt.id
        LEFT JOIN staff_roster_profile srp ON srp.staff_id = stc.staff_id
-       WHERE stc.org_id = 1 AND ${bfSrp.clause} AND stc.days_until_expiry BETWEEN 0 AND 30
-       ORDER BY stc.days_until_expiry ASC LIMIT 20`, bfSrp.params);
+       WHERE stc.org_id = $1 AND ${bfSrp.clause} AND stc.days_until_expiry BETWEEN 0 AND 30
+       ORDER BY stc.days_until_expiry ASC LIMIT 20`, srpParams);
 
     const overdue = await pool.query(
       `SELECT stc.*, au.username, mt.training_name FROM staff_training_compliance stc
        LEFT JOIN auth_users au ON stc.staff_id = au.id
        LEFT JOIN mandatory_training_master mt ON stc.training_id = mt.id
        LEFT JOIN staff_roster_profile srp ON srp.staff_id = stc.staff_id
-       WHERE stc.org_id = 1 AND ${bfSrp.clause} AND (stc.is_compliant = FALSE OR stc.days_until_expiry < 0)
-       ORDER BY stc.days_until_expiry ASC LIMIT 20`, bfSrp.params);
+       WHERE stc.org_id = $1 AND ${bfSrp.clause} AND (stc.is_compliant = FALSE OR stc.days_until_expiry < 0)
+       ORDER BY stc.days_until_expiry ASC LIMIT 20`, srpParams);
 
-    const bfNjic = branchFilterRaw(req, "", 1);
+    const bfNjic = branchFilterRaw(req, "", 2);
     const inductionStats = await pool.query(
       `SELECT overall_status, COUNT(*) FROM new_joiner_induction_checklist
-       WHERE org_id = 1 AND ${bfNjic.clause} GROUP BY overall_status`, bfNjic.params);
+       WHERE org_id = $1 AND ${bfNjic.clause} GROUP BY overall_status`, [orgId, ...bfNjic.params]);
 
     const byTraining = await pool.query(
       `SELECT mt.training_name,
@@ -305,7 +311,7 @@ router.get("/roster/training/dashboard", requireAuth, requireRbac("hr","hr_duty_
        FROM staff_training_compliance stc
        JOIN mandatory_training_master mt ON stc.training_id = mt.id
        LEFT JOIN staff_roster_profile srp ON srp.staff_id = stc.staff_id
-       WHERE stc.org_id = 1 AND ${bfSrp.clause} GROUP BY mt.training_name ORDER BY mt.training_name`, bfSrp.params);
+       WHERE stc.org_id = $1 AND ${bfSrp.clause} GROUP BY mt.training_name ORDER BY mt.training_name`, srpParams);
 
     res.json({
       complianceRate: complianceRate.rows[0],

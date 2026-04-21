@@ -9,10 +9,11 @@ const router = Router();
 
 router.get("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { department_id, branch_id } = req.query as any;
-    const bf = branchFilterRaw(req, "", 1);
-    let q = `SELECT * FROM roster_templates WHERE org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+    const bf = branchFilterRaw(req, "", 2);
+    let q = `SELECT * FROM roster_templates WHERE org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     let idx = bf.nextParam;
     if (branch_id) {
       const scope = resolveRequestBranchScope(req);
@@ -137,10 +138,10 @@ router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,
     let staffCopied = new Set();
 
     if (copy_assignments !== false) {
-      const bf = branchFilterRaw(req, "", 3);
-      let q = `SELECT * FROM roster_assignments WHERE org_id = 1
+      const bf = branchFilterRaw(req, "", 4);
+      let q = `SELECT * FROM roster_assignments WHERE org_id = $3
         AND assignment_date BETWEEN $1 AND $2 AND ${bf.clause}`;
-      const params: any[] = [source_start_date, source_end_date, ...bf.params];
+      const params: any[] = [source_start_date, source_end_date, orgId, ...bf.params];
       let idx = bf.nextParam;
       if (department_id) { q += ` AND department_id = $${idx}`; params.push(department_id); idx++; }
       const sourceAssignments = await pool.query(q, params);
@@ -176,8 +177,9 @@ router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,
 
 router.get("/roster/copy/history", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "", 1);
-    const r = await pool.query(`SELECT * FROM roster_copy_jobs WHERE org_id = 1 AND ${bf.clause} ORDER BY created_at DESC LIMIT 50`, bf.params);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "", 2);
+    const r = await pool.query(`SELECT * FROM roster_copy_jobs WHERE org_id = $1 AND ${bf.clause} ORDER BY created_at DESC LIMIT 50`, [orgId, ...bf.params]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -192,10 +194,10 @@ router.post("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",n
     if (bId == null && Array.isArray(scope) && scope.length) bId = scope[0];
     if (!assertBranchAllowed(req, res, bId, { allowNull: false })) return;
 
-    const bf = branchFilterRaw(req, "", 3);
-    let q = `SELECT * FROM roster_assignments WHERE org_id = 1
+    const bf = branchFilterRaw(req, "", 4);
+    let q = `SELECT * FROM roster_assignments WHERE org_id = $3
       AND assignment_date BETWEEN $1 AND $2 AND ${bf.clause}`;
-    const params: any[] = [roster_start_date, roster_end_date, ...bf.params];
+    const params: any[] = [roster_start_date, roster_end_date, orgId, ...bf.params];
     let idx = bf.nextParam;
     if (department_id) { q += ` AND department_id = $${idx}`; params.push(department_id); idx++; }
     const assignments = await pool.query(q, params);
@@ -214,11 +216,12 @@ router.post("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",n
 
 router.get("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "", 1);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "", 2);
     const r = await pool.query(
       `SELECT id, org_id, branch_id, version_label, department_id, roster_start_date,
        roster_end_date, created_by, created_at, restored_at, restored_by
-       FROM roster_versions WHERE org_id = 1 AND ${bf.clause} ORDER BY created_at DESC LIMIT 50`, bf.params);
+       FROM roster_versions WHERE org_id = $1 AND ${bf.clause} ORDER BY created_at DESC LIMIT 50`, [orgId, ...bf.params]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -234,9 +237,9 @@ router.post("/roster/versions/:id/restore", requireAuth, requireRbac("hr","hr_du
     const scope = resolveRequestBranchScope(req);
     const data = typeof v.snapshot_data === 'string' ? JSON.parse(v.snapshot_data) : v.snapshot_data;
 
-    const bf = branchFilterRaw(req, "", 3);
-    let q = `DELETE FROM roster_assignments WHERE org_id = 1 AND assignment_date BETWEEN $1 AND $2 AND ${bf.clause}`;
-    const params: any[] = [v.roster_start_date, v.roster_end_date, ...bf.params];
+    const bf = branchFilterRaw(req, "", 4);
+    let q = `DELETE FROM roster_assignments WHERE org_id = $3 AND assignment_date BETWEEN $1 AND $2 AND ${bf.clause}`;
+    const params: any[] = [v.roster_start_date, v.roster_end_date, orgId, ...bf.params];
     let idx = bf.nextParam;
     if (v.department_id) { q += ` AND department_id = $${idx}`; params.push(v.department_id); idx++; }
     await pool.query(q, params);

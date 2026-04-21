@@ -9,8 +9,9 @@ const router = Router();
 
 router.get("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "", 1, "branch_id");
-    const r = await pool.query(`SELECT * FROM emergency_staffing_plans WHERE org_id = 1 AND ${bf.clause} ORDER BY plan_name`, bf.params);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "", 2, "branch_id");
+    const r = await pool.query(`SELECT * FROM emergency_staffing_plans WHERE org_id = $1 AND ${bf.clause} ORDER BY plan_name`, [orgId, ...bf.params]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -64,11 +65,12 @@ router.put("/roster/emergency/plans/:id", requireAuth, requireRbac("hr","hr_duty
 
 router.get("/roster/emergency/activations", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "ma", 1, "branch_id");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "ma", 2, "branch_id");
     const r = await pool.query(
       `SELECT ma.*, esp.plan_name FROM mci_activations ma
        LEFT JOIN emergency_staffing_plans esp ON ma.plan_id = esp.id
-       WHERE ma.org_id = 1 AND ${bf.clause} ORDER BY ma.activated_at DESC`, bf.params);
+       WHERE ma.org_id = $1 AND ${bf.clause} ORDER BY ma.activated_at DESC`, [orgId, ...bf.params]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });

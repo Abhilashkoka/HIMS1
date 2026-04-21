@@ -9,17 +9,18 @@ const router = Router();
 
 router.get("/roster/fatigue/scores", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { date, department_id } = req.query;
     const targetDate = date || new Date().toISOString().split("T")[0];
     // fatigue_scores has no branch_id; scope via staff_roster_profile.branch_id
-    const bf = branchFilterRaw(req, "srp", 2, "branch_id");
+    const bf = branchFilterRaw(req, "srp", 3, "branch_id");
     let q = `SELECT fs.*, srp.department_id, au.username, d.name AS department_name
       FROM fatigue_scores fs
       LEFT JOIN staff_roster_profile srp ON fs.staff_id = srp.staff_id
       LEFT JOIN auth_users au ON fs.staff_id = au.id
       LEFT JOIN departments d ON srp.department_id = d.id
-      WHERE fs.org_id = 1 AND fs.score_date = $1 AND ${bf.clause}`;
-    const params: any[] = [targetDate, ...bf.params];
+      WHERE fs.org_id = $1 AND fs.score_date = $2 AND ${bf.clause}`;
+    const params: any[] = [orgId, targetDate, ...bf.params];
     if (department_id) { q += ` AND srp.department_id = $${params.length + 1}`; params.push(department_id); }
     q += " ORDER BY fs.total_fatigue_score DESC";
     const r = await pool.query(q, params);
@@ -29,14 +30,15 @@ router.get("/roster/fatigue/scores", requireAuth, requireRbac("hr","hr_duty_rost
 
 router.get("/roster/fatigue/staff/:staffId", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     // Verify staff is in scope via staff_roster_profile
     const sp = await pool.query(`SELECT branch_id FROM staff_roster_profile WHERE staff_id = $1 LIMIT 1`, [req.params.staffId]);
     if (sp.rows.length) {
       if (!assertBranchAllowed(req, res, (sp.rows[0] as any).branch_id ?? null, { allowNull: true })) return;
     }
     const r = await pool.query(
-      `SELECT * FROM fatigue_scores WHERE staff_id = $1 AND org_id = 1 ORDER BY score_date DESC LIMIT 90`,
-      [req.params.staffId]);
+      `SELECT * FROM fatigue_scores WHERE staff_id = $1 AND org_id = $2 ORDER BY score_date DESC LIMIT 90`,
+      [req.params.staffId, orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -48,9 +50,9 @@ router.post("/roster/fatigue/calculate", requireAuth, requireRbac("hr","hr_duty_
     const { date, staff_ids } = req.body;
     const targetDate = date || new Date().toISOString().split("T")[0];
 
-    const bf = branchFilterRaw(req, "srp", 1, "branch_id");
-    let staffQuery = `SELECT srp.staff_id, srp.department_id, srp.branch_id FROM staff_roster_profile srp WHERE srp.is_active = TRUE AND srp.org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+    const bf = branchFilterRaw(req, "srp", 2, "branch_id");
+    let staffQuery = `SELECT srp.staff_id, srp.department_id, srp.branch_id FROM staff_roster_profile srp WHERE srp.is_active = TRUE AND srp.org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     if (staff_ids?.length) { staffQuery += ` AND srp.staff_id = ANY($${params.length + 1})`; params.push(staff_ids); }
     const staffResult = await pool.query(staffQuery, params);
     const results: any[] = [];
@@ -128,12 +130,13 @@ router.post("/roster/fatigue/calculate", requireAuth, requireRbac("hr","hr_duty_
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-router.get("/roster/fatigue/intensity", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
+router.get("/roster/fatigue/intensity", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     // SCOPE: org-wide master config
     const r = await pool.query(
       `SELECT sim.*, d.name AS department_name FROM shift_intensity_master sim
-       LEFT JOIN departments d ON sim.department_id = d.id WHERE sim.org_id = 1`);
+       LEFT JOIN departments d ON sim.department_id = d.id WHERE sim.org_id = $1`, [orgId]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -165,14 +168,15 @@ router.put("/roster/fatigue/intensity/:id", requireAuth, requireRbac("hr","hr_du
 
 router.get("/roster/wellbeing/surveys", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { period } = req.query;
     // wellbeing_surveys has no branch_id; scope via staff_roster_profile.branch_id
-    const bf = branchFilterRaw(req, "srp", 1, "branch_id");
+    const bf = branchFilterRaw(req, "srp", 2, "branch_id");
     let q = `SELECT ws.*, au.username FROM wellbeing_surveys ws
       LEFT JOIN auth_users au ON ws.staff_id = au.id
       LEFT JOIN staff_roster_profile srp ON ws.staff_id = srp.staff_id
-      WHERE ws.org_id = 1 AND ${bf.clause}`;
-    const params: any[] = [...bf.params];
+      WHERE ws.org_id = $1 AND ${bf.clause}`;
+    const params: any[] = [orgId, ...bf.params];
     if (period) { q += ` AND ws.survey_period = $${params.length + 1}`; params.push(period); }
     q += " ORDER BY ws.sent_at DESC";
     const r = await pool.query(q, params);
@@ -228,14 +232,15 @@ router.put("/roster/wellbeing/surveys/:id", requireAuth, requireRbac("hr","hr_du
 
 router.get("/roster/burnout/register", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "br", 1, "branch_id");
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "br", 2, "branch_id");
     const r = await pool.query(
       `SELECT br.*, au.username, d.name AS department_name
        FROM burnout_risk_register br
        LEFT JOIN auth_users au ON br.staff_id = au.id
        LEFT JOIN staff_roster_profile srp ON br.staff_id = srp.staff_id
        LEFT JOIN departments d ON srp.department_id = d.id
-       WHERE br.org_id = 1 AND ${bf.clause} ORDER BY br.flagged_date DESC`, bf.params);
+       WHERE br.org_id = $1 AND ${bf.clause} ORDER BY br.flagged_date DESC`, [orgId, ...bf.params]);
     res.json(r.rows);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -244,9 +249,9 @@ router.post("/roster/burnout/evaluate", requireAuth, requireRbac("hr","hr_duty_r
   try {
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
-    const bf = branchFilterRaw(req, "srp", 1, "branch_id");
+    const bf = branchFilterRaw(req, "srp", 2, "branch_id");
     const staffResult = await pool.query(
-      `SELECT srp.staff_id, srp.branch_id FROM staff_roster_profile srp WHERE srp.is_active = TRUE AND srp.org_id = 1 AND ${bf.clause}`, bf.params);
+      `SELECT srp.staff_id, srp.branch_id FROM staff_roster_profile srp WHERE srp.is_active = TRUE AND srp.org_id = $1 AND ${bf.clause}`, [orgId, ...bf.params]);
 
     let flagged = 0;
     const today = new Date().toISOString().split("T")[0];
@@ -311,37 +316,38 @@ router.put("/roster/burnout/register/:id", requireAuth, requireRbac("hr","hr_dut
 
 router.get("/roster/fatigue/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const targetDate = (req.query.date as string) || new Date().toISOString().split("T")[0];
 
     // fatigue_scores has no branch_id; scope via srp join
-    const bf1 = branchFilterRaw(req, "srp", 2, "branch_id");
+    const bf1 = branchFilterRaw(req, "srp", 3, "branch_id");
     const distribution = await pool.query(
       `SELECT fs.fatigue_level, COUNT(*) AS count FROM fatigue_scores fs
        LEFT JOIN staff_roster_profile srp ON fs.staff_id = srp.staff_id
-       WHERE fs.org_id = 1 AND fs.score_date = $1 AND ${bf1.clause} GROUP BY fs.fatigue_level`, [targetDate, ...bf1.params]);
+       WHERE fs.org_id = $1 AND fs.score_date = $2 AND ${bf1.clause} GROUP BY fs.fatigue_level`, [orgId, targetDate, ...bf1.params]);
 
-    const bf2 = branchFilterRaw(req, "srp", 2, "branch_id");
+    const bf2 = branchFilterRaw(req, "srp", 3, "branch_id");
     const deptAvg = await pool.query(
       `SELECT d.name AS department_name, AVG(fs.total_fatigue_score) AS avg_score, COUNT(*) AS staff_count
        FROM fatigue_scores fs
        JOIN staff_roster_profile srp ON fs.staff_id = srp.staff_id
        JOIN departments d ON srp.department_id = d.id
-       WHERE fs.org_id = 1 AND fs.score_date = $1 AND ${bf2.clause}
-       GROUP BY d.name ORDER BY avg_score DESC`, [targetDate, ...bf2.params]);
+       WHERE fs.org_id = $1 AND fs.score_date = $2 AND ${bf2.clause}
+       GROUP BY d.name ORDER BY avg_score DESC`, [orgId, targetDate, ...bf2.params]);
 
-    const bf3 = branchFilterRaw(req, "", 1, "branch_id");
+    const bf3 = branchFilterRaw(req, "", 2, "branch_id");
     const burnoutOpen = await pool.query(
-      `SELECT risk_level, COUNT(*) FROM burnout_risk_register WHERE org_id = 1 AND status = 'open' AND ${bf3.clause} GROUP BY risk_level`, [...bf3.params]);
+      `SELECT risk_level, COUNT(*) FROM burnout_risk_register WHERE org_id = $1 AND status = 'open' AND ${bf3.clause} GROUP BY risk_level`, [orgId, ...bf3.params]);
 
-    const bf4 = branchFilterRaw(req, "srp", 2, "branch_id");
+    const bf4 = branchFilterRaw(req, "srp", 3, "branch_id");
     const criticalStaff = await pool.query(
       `SELECT fs.staff_id, au.username, fs.total_fatigue_score, d.name AS department_name
        FROM fatigue_scores fs
        JOIN auth_users au ON fs.staff_id = au.id
        LEFT JOIN staff_roster_profile srp ON fs.staff_id = srp.staff_id
        LEFT JOIN departments d ON srp.department_id = d.id
-       WHERE fs.org_id = 1 AND fs.score_date = $1 AND fs.fatigue_level IN ('HIGH','CRITICAL') AND ${bf4.clause}
-       ORDER BY fs.total_fatigue_score DESC LIMIT 20`, [targetDate, ...bf4.params]);
+       WHERE fs.org_id = $1 AND fs.score_date = $2 AND fs.fatigue_level IN ('HIGH','CRITICAL') AND ${bf4.clause}
+       ORDER BY fs.total_fatigue_score DESC LIMIT 20`, [orgId, targetDate, ...bf4.params]);
 
     res.json({ date: targetDate, distribution: distribution.rows, departmentAverages: deptAvg.rows,
       burnoutOpenCases: burnoutOpen.rows, criticalStaff: criticalStaff.rows });
