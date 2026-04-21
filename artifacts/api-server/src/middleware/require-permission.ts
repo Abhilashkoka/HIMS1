@@ -9,12 +9,26 @@ const ORG_ID_DEFAULT = 1;
  * a permission check. Use on routes that need branch scope but don't map cleanly to
  * a single rbac module/action.
  */
+function readBranchHeader(req: Request): number | null {
+  const raw = req.headers["x-branch-id"];
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  if (!v || v === "all" || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 export function attachBranchScope() {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) { res.status(401).json({ error: "Authentication required" }); return; }
     try {
       const isOrgAdmin = req.user.role === "super_admin" || req.user.role === "org_admin";
-      req.allowedBranchIds = isOrgAdmin ? null : await getUserBranchScope(req.user.userId, ORG_ID_DEFAULT);
+      let scope: BranchScope = isOrgAdmin ? null : await getUserBranchScope(req.user.userId, ORG_ID_DEFAULT);
+      const header = readBranchHeader(req);
+      if (header != null) {
+        if (isOrgAdmin) scope = [header];
+        else if (Array.isArray(scope) && scope.includes(header)) scope = [header];
+      }
+      req.allowedBranchIds = scope;
       next();
     } catch (e: any) {
       console.error("[attachBranchScope] error:", e);
@@ -44,9 +58,16 @@ export function requireRbac(
       const userId = req.user.userId;
       const orgId = ORG_ID_DEFAULT;
 
-      // Always populate branch scope. Org/super admins get null (all branches).
+      // Always populate branch scope. Org/super admins get null (all branches),
+      // unless they explicitly narrow their view via the X-Branch-Id header.
       const isOrgAdmin = req.user.role === "super_admin" || req.user.role === "org_admin";
-      req.allowedBranchIds = isOrgAdmin ? null : await getUserBranchScope(userId, orgId);
+      let scope: BranchScope = isOrgAdmin ? null : await getUserBranchScope(userId, orgId);
+      const header = readBranchHeader(req);
+      if (header != null) {
+        if (isOrgAdmin) scope = [header];
+        else if (Array.isArray(scope) && scope.includes(header)) scope = [header];
+      }
+      req.allowedBranchIds = scope;
 
       // Bypass permission check for super_admin / org_admin (legacy roles in JWT)
       if (isOrgAdmin) {

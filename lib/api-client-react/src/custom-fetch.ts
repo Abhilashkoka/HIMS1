@@ -358,6 +358,15 @@ export async function customFetch<T = unknown>(
     }
   }
 
+  // Attach selected branch (set by the BranchSwitcher in the web app) so the
+  // server can narrow org_admin scope when the user picks a specific branch.
+  if (typeof window !== "undefined" && !headers.has("x-branch-id")) {
+    try {
+      const branch = window.localStorage.getItem("hims_selected_branch");
+      if (branch && branch !== "all") headers.set("x-branch-id", branch);
+    } catch {}
+  }
+
   const requestInfo = { method, url: resolveUrl(input) };
 
   const response = await fetch(input, { ...init, method, headers });

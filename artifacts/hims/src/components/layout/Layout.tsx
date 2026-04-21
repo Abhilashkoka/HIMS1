@@ -2,7 +2,9 @@ import { ReactNode, useState, useEffect } from "react";
 import { Sidebar } from "./Sidebar";
 import { Menu } from "lucide-react";
 import { NotificationBell } from "@/components/NotificationBell";
+import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
+import { useBranch } from "@/contexts/BranchContext";
 
 interface LayoutProps {
   children: ReactNode;
@@ -12,7 +14,9 @@ const STORAGE_KEY = "hims-sidebar-collapsed";
 
 export function Layout({ children }: LayoutProps) {
   const { hasRole, isAuthenticated } = useAuth();
+  const { canSwitch } = useBranch();
   const showAdminBell = isAuthenticated && hasRole("org_admin", "super_admin");
+  const showHeader = showAdminBell || canSwitch;
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(STORAGE_KEY) === "true"; } catch { return false; }
   });
@@ -54,7 +58,7 @@ export function Layout({ children }: LayoutProps) {
       <main className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
         <div
           className={
-            showAdminBell
+            showHeader
               ? "flex items-center h-12 lg:h-10 px-3 lg:px-4 border-b border-border bg-background flex-shrink-0"
               : "lg:hidden flex items-center h-12 px-3 border-b border-border bg-background flex-shrink-0"
           }
@@ -66,11 +70,10 @@ export function Layout({ children }: LayoutProps) {
             <Menu className="h-5 w-5" />
           </button>
           <span className="lg:hidden text-sm font-semibold text-foreground ml-2">MedCore HIMS</span>
-          {showAdminBell && (
-            <div className="ml-auto">
-              <NotificationBell />
-            </div>
-          )}
+          <div className="ml-auto flex items-center gap-2">
+            {canSwitch && <BranchSwitcher />}
+            {showAdminBell && <NotificationBell />}
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto">
           {children}
