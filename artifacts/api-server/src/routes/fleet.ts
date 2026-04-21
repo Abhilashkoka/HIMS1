@@ -4,8 +4,44 @@ import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { ensureFleetTables, seedFleetModule } from "../seed/fleet-seed";
+import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
+
+function effectiveBranchId(req: Request, requested: any): number | null {
+  const scope = resolveRequestBranchScope(req);
+  const reqId = requested != null && requested !== "" ? Number(requested) : null;
+  if (scope === null) return reqId;
+  if (scope.length === 0) return -1;
+  if (reqId != null) {
+    if (!isBranchAllowed(scope, reqId)) return -1;
+    return reqId;
+  }
+  return scope[0];
+}
+
+function assertBranchAllowed(req: Request, requested: any): { ok: boolean; branchId: number | null } {
+  const scope = resolveRequestBranchScope(req);
+  const reqId = requested != null && requested !== "" ? Number(requested) : null;
+  if (scope === null) return { ok: true, branchId: reqId };
+  if (scope.length === 0) return { ok: false, branchId: null };
+  if (reqId != null) {
+    if (!isBranchAllowed(scope, reqId)) return { ok: false, branchId: null };
+    return { ok: true, branchId: reqId };
+  }
+  return { ok: true, branchId: scope[0] };
+}
+
+async function assertFleetEntityAllowed(req: Request, res: Response, table: string, id: any): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  if (scope.length === 0) { res.status(403).json({ error: "No branch access" }); return false; }
+  const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]));
+  if (!r.rows.length) { res.status(404).json({ error: "Not found" }); return false; }
+  const bid = (r.rows[0] as any).branch_id;
+  if (bid != null && !isBranchAllowed(scope, Number(bid))) { res.status(403).json({ error: "Resource in another branch" }); return false; }
+  return true;
+}
 
 router.post("/fleet/ensure-tables", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (_req: Request, res: Response) => {
   try {
@@ -22,8 +58,9 @@ router.post("/fleet/ensure-tables", requireAuth, requireRbac("ambulance","ambula
 
 router.get("/fleet/config", requireAuth, async (req: Request, res: Response) => {
   try {
-    const branchId = req.query.branch_id || req.user?.branchId || 1;
-    const result = await db.execute(sql`SELECT * FROM fleet_config WHERE branch_id=${branchId} LIMIT 1`);
+    const branchId = effectiveBranchId(req, req.query.branch_id ?? req.user?.branchId);
+    if (branchId === -1) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    const result = await db.execute(sql`SELECT * FROM fleet_config WHERE branch_id=${branchId ?? 1} LIMIT 1`);
     res.json(result.rows[0] || null);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -31,6 +68,9 @@ router.get("/fleet/config", requireAuth, async (req: Request, res: Response) => 
 router.post("/fleet/config", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
     const existing = await db.execute(sql`SELECT id FROM fleet_config WHERE branch_id=${b.branch_id ?? 1} LIMIT 1`);
     if (existing.rows.length > 0) {
       await db.execute(sql`UPDATE fleet_config SET fleet_manager_id=${b.fleet_manager_id ?? null}, control_room_phone=${b.control_room_phone ?? null}, emergency_dispatch_target_mins=${b.emergency_dispatch_target_mins ?? 3}, gps_offline_alert_mins=${b.gps_offline_alert_mins ?? 10}, fuel_low_threshold_percent=${b.fuel_low_threshold_percent ?? 25}, maintenance_due_km_alert=${b.maintenance_due_km_alert ?? 500}, maintenance_due_days_alert=${b.maintenance_due_days_alert ?? 30}, inter_branch_sharing_enabled=${b.inter_branch_sharing_enabled ?? false}, admin_booking_requires_approval=${b.admin_booking_requires_approval ?? true}, staff_transport_enabled=${b.staff_transport_enabled ?? false}, driver_app_gps_interval_seconds=${b.driver_app_gps_interval_seconds ?? 30} WHERE id=${existing.rows[0].id}`);
@@ -53,7 +93,13 @@ router.get("/fleet/vehicles", requireAuth, async (req: Request, res: Response) =
     if (fleet_type) { q += ` AND v.fleet_type = $${idx++}`; params.push(fleet_type); }
     if (vehicle_type) { q += ` AND v.vehicle_type = $${idx++}`; params.push(vehicle_type); }
     if (status) { q += ` AND v.status = $${idx++}`; params.push(status); }
-    if (branch_id) { q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(branch_id); idx++; }
+    const vehScope = resolveRequestBranchScope(req);
+    if (vehScope !== null) {
+      const eff = branch_id && isBranchAllowed(vehScope, Number(branch_id)) ? Number(branch_id) : vehScope[0];
+      q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(eff); idx++;
+    } else if (branch_id) {
+      q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(branch_id); idx++;
+    }
     if (shared === "true") { q += ` AND v.shared_across_branches = true`; }
     q += ` ORDER BY v.created_at DESC`;
     const result = await db.execute(sql.raw(q, params));
@@ -63,6 +109,7 @@ router.get("/fleet/vehicles", requireAuth, async (req: Request, res: Response) =
 
 router.get("/fleet/vehicles/:id", requireAuth, async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_vehicles", req.params.id)) return;
     const result = await db.execute(sql`SELECT * FROM fleet_vehicles WHERE id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Vehicle not found" }); return; }
     res.json(result.rows[0]);
@@ -72,6 +119,9 @@ router.get("/fleet/vehicles/:id", requireAuth, async (req: Request, res: Respons
 router.post("/fleet/vehicles", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_vehicles WHERE branch_id=${b.branch_id ?? 1}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const vehicleNumber = `VEH/${b.branch_id ?? 1}/${num}`;
@@ -82,6 +132,7 @@ router.post("/fleet/vehicles", requireAuth, requireRbac("ambulance","ambulance_f
 
 router.put("/fleet/vehicles/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_vehicles", req.params.id)) return;
     const b = req.body;
     await db.execute(sql`UPDATE fleet_vehicles SET registration_number=COALESCE(${b.registration_number ?? null}, registration_number), vehicle_name=COALESCE(${b.vehicle_name ?? null}, vehicle_name), fleet_type=COALESCE(${b.fleet_type ?? null}, fleet_type), vehicle_type=COALESCE(${b.vehicle_type ?? null}, vehicle_type), make=COALESCE(${b.make ?? null}, make), model=COALESCE(${b.model ?? null}, model), year=COALESCE(${b.year ?? null}, year), color=COALESCE(${b.color ?? null}, color), fuel_type=COALESCE(${b.fuel_type ?? null}, fuel_type), seating_capacity=COALESCE(${b.seating_capacity ?? null}, seating_capacity), stretcher_capacity=${b.stretcher_capacity ?? null}, shared_across_branches=COALESCE(${b.shared_across_branches ?? null}, shared_across_branches), status=COALESCE(${b.status ?? null}, status), grounded_reason=${b.grounded_reason ?? null}, current_odometer_km=COALESCE(${b.current_odometer_km ?? null}, current_odometer_km), insurance_policy_number=COALESCE(${b.insurance_policy_number ?? null}, insurance_policy_number), insurance_valid_upto=COALESCE(${b.insurance_valid_upto ?? null}, insurance_valid_upto), fitness_valid_upto=COALESCE(${b.fitness_valid_upto ?? null}, fitness_valid_upto), puc_valid_upto=COALESCE(${b.puc_valid_upto ?? null}, puc_valid_upto), permit_valid_upto=COALESCE(${b.permit_valid_upto ?? null}, permit_valid_upto), ais125_compliant=COALESCE(${b.ais125_compliant ?? null}, ais125_compliant) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM fleet_vehicles WHERE id=${req.params.id}`);
@@ -98,7 +149,13 @@ router.get("/fleet/drivers", requireAuth, async (req: Request, res: Response) =>
     const params: any[] = [];
     let idx = 1;
     if (status) { q += ` AND status = $${idx++}`; params.push(status); }
-    if (branch_id) { q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(branch_id); idx++; }
+    const drvScope = resolveRequestBranchScope(req);
+    if (drvScope !== null) {
+      const eff = branch_id && isBranchAllowed(drvScope, Number(branch_id)) ? Number(branch_id) : drvScope[0];
+      q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(eff); idx++;
+    } else if (branch_id) {
+      q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(branch_id); idx++;
+    }
     q += ` ORDER BY first_name`;
     const result = await db.execute(sql.raw(q, params));
     res.json({ drivers: result.rows, total: result.rows.length });
@@ -108,6 +165,9 @@ router.get("/fleet/drivers", requireAuth, async (req: Request, res: Response) =>
 router.post("/fleet/drivers", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_drivers WHERE branch_id=${b.branch_id ?? 1}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const driverNumber = `DRV/${b.branch_id ?? 1}/${num}`;
@@ -118,6 +178,7 @@ router.post("/fleet/drivers", requireAuth, requireRbac("ambulance","ambulance_fl
 
 router.put("/fleet/drivers/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_drivers", req.params.id)) return;
     const b = req.body;
     await db.execute(sql`UPDATE fleet_drivers SET first_name=COALESCE(${b.first_name ?? null}, first_name), last_name=COALESCE(${b.last_name ?? null}, last_name), phone=COALESCE(${b.phone ?? null}, phone), license_number=COALESCE(${b.license_number ?? null}, license_number), license_type=COALESCE(${b.license_type ?? null}, license_type), license_valid_upto=COALESCE(${b.license_valid_upto ?? null}, license_valid_upto), blood_group=COALESCE(${b.blood_group ?? null}, blood_group), emt_certified=COALESCE(${b.emt_certified ?? null}, emt_certified), status=COALESCE(${b.status ?? null}, status), inactive_reason=${b.inactive_reason ?? null}, can_cross_branch=COALESCE(${b.can_cross_branch ?? null}, can_cross_branch), medical_fitness_valid_upto=COALESCE(${b.medical_fitness_valid_upto ?? null}, medical_fitness_valid_upto) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM fleet_drivers WHERE id=${req.params.id}`);
@@ -129,12 +190,19 @@ router.put("/fleet/drivers/:id", requireAuth, requireRbac("ambulance","ambulance
 
 router.get("/fleet/crew", requireAuth, async (req: Request, res: Response) => {
   try {
-    const { status, crew_type } = req.query;
+    const { status, crew_type, branch_id } = req.query as any;
     let q = `SELECT * FROM fleet_crew_members WHERE is_active = true`;
     const params: any[] = [];
     let idx = 1;
     if (status) { q += ` AND status = $${idx++}`; params.push(status); }
     if (crew_type) { q += ` AND crew_type = $${idx++}`; params.push(crew_type); }
+    const crewScope = resolveRequestBranchScope(req);
+    if (crewScope !== null) {
+      const eff = branch_id && isBranchAllowed(crewScope, Number(branch_id)) ? Number(branch_id) : crewScope[0];
+      q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(eff); idx++;
+    } else if (branch_id) {
+      q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(branch_id); idx++;
+    }
     q += ` ORDER BY first_name`;
     const result = await db.execute(sql.raw(q, params));
     res.json({ crew: result.rows, total: result.rows.length });
@@ -144,6 +212,9 @@ router.get("/fleet/crew", requireAuth, async (req: Request, res: Response) => {
 router.post("/fleet/crew", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    b.branch_id = ab.branchId ?? b.branch_id ?? 1;
     const result = await db.execute(sql`INSERT INTO fleet_crew_members (org_id, branch_id, user_id, first_name, last_name, crew_type, qualification, emt_level, certification_number, certification_valid_upto, assigned_branch_id, can_cross_branch, phone, created_by) VALUES (${b.org_id ?? 1}, ${b.branch_id ?? 1}, ${b.user_id ?? null}, ${b.first_name}, ${b.last_name}, ${b.crew_type}, ${b.qualification ?? null}, ${b.emt_level ?? null}, ${b.certification_number ?? null}, ${b.certification_valid_upto ?? null}, ${b.assigned_branch_id ?? 1}, ${b.can_cross_branch ?? false}, ${b.phone ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -151,6 +222,7 @@ router.post("/fleet/crew", requireAuth, requireRbac("ambulance","ambulance_fleet
 
 router.put("/fleet/crew/:id", requireAuth, requireRbac("ambulance","ambulance_fleet",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_crew_members", req.params.id)) return;
     const b = req.body;
     await db.execute(sql`UPDATE fleet_crew_members SET first_name=COALESCE(${b.first_name ?? null}, first_name), last_name=COALESCE(${b.last_name ?? null}, last_name), crew_type=COALESCE(${b.crew_type ?? null}, crew_type), qualification=COALESCE(${b.qualification ?? null}, qualification), emt_level=COALESCE(${b.emt_level ?? null}, emt_level), status=COALESCE(${b.status ?? null}, status), phone=COALESCE(${b.phone ?? null}, phone), can_cross_branch=COALESCE(${b.can_cross_branch ?? null}, can_cross_branch) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM fleet_crew_members WHERE id=${req.params.id}`);
@@ -211,7 +283,13 @@ router.get("/fleet/emergency-calls", requireAuth, async (req: Request, res: Resp
     let idx = 1;
     if (status) { q += ` AND c.status = $${idx++}`; params.push(status); }
     if (severity) { q += ` AND c.severity = $${idx++}`; params.push(severity); }
-    if (branch_id) { q += ` AND c.branch_id = $${idx++}`; params.push(branch_id); }
+    const callScope = resolveRequestBranchScope(req);
+    if (callScope !== null) {
+      const eff = branch_id && isBranchAllowed(callScope, Number(branch_id)) ? Number(branch_id) : callScope[0];
+      q += ` AND c.branch_id = $${idx++}`; params.push(eff);
+    } else if (branch_id) {
+      q += ` AND c.branch_id = $${idx++}`; params.push(branch_id);
+    }
     if (date) { q += ` AND DATE(c.call_received_at) = $${idx++}`; params.push(date); }
     q += ` ORDER BY c.call_received_at DESC LIMIT 200`;
     const result = await db.execute(sql.raw(q, params));
@@ -228,6 +306,7 @@ router.get("/fleet/emergency-calls/active", requireAuth, async (req: Request, re
 
 router.get("/fleet/emergency-calls/:id", requireAuth, async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_emergency_calls", req.params.id)) return;
     const call = await db.execute(sql`SELECT c.*, v.registration_number, v.vehicle_name, v.vehicle_type, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_emergency_calls c LEFT JOIN fleet_vehicles v ON v.id = c.dispatched_vehicle_id LEFT JOIN fleet_drivers d ON d.id = c.dispatched_driver_id WHERE c.id=${req.params.id}`);
     if (!call.rows.length) { res.status(404).json({ error: "Call not found" }); return; }
     const timeline = await db.execute(sql`SELECT * FROM fleet_call_status_timeline WHERE call_id=${req.params.id} ORDER BY status_time`);
@@ -240,8 +319,10 @@ router.get("/fleet/emergency-calls/:id", requireAuth, async (req: Request, res: 
 router.post("/fleet/emergency-calls", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
+    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_emergency_calls WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(6, "0");
     const callNumber = `CALL/${yr}/${branchId}/${num}`;
@@ -268,6 +349,7 @@ router.post("/fleet/emergency-calls", requireAuth, requireRbac("ambulance","ambu
 
 router.post("/fleet/emergency-calls/:id/dispatch", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_emergency_calls", req.params.id)) return;
     const b = req.body;
     const callId = req.params.id;
 
@@ -312,6 +394,7 @@ router.post("/fleet/emergency-calls/:id/dispatch", requireAuth, requireRbac("amb
 
 router.put("/fleet/emergency-calls/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_emergency_calls", req.params.id)) return;
     const b = req.body;
     const callId = req.params.id;
     const newStatus = b.status;
@@ -411,7 +494,13 @@ router.get("/fleet/dispatch/available-vehicles", requireAuth, async (req: Reques
     const params: any[] = [];
     let idx = 1;
     if (vehicle_type) { q += ` AND v.vehicle_type = $${idx++}`; params.push(vehicle_type); }
-    if (branch_id) { q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(branch_id); idx++; }
+    const avScope = resolveRequestBranchScope(req);
+    if (avScope !== null) {
+      const eff = branch_id && isBranchAllowed(avScope, Number(branch_id)) ? Number(branch_id) : avScope[0];
+      q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(eff); idx++;
+    } else if (branch_id) {
+      q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(branch_id); idx++;
+    }
     q += ` ORDER BY v.vehicle_type, v.vehicle_number`;
     const result = await db.execute(sql.raw(q, params));
     res.json({ vehicles: result.rows });
@@ -428,7 +517,13 @@ router.get("/fleet/transfers", requireAuth, async (req: Request, res: Response) 
     let idx = 1;
     if (status) { q += ` AND t.status = $${idx++}`; params.push(status); }
     if (direction) { q += ` AND t.transfer_direction = $${idx++}`; params.push(direction); }
-    if (branch_id) { q += ` AND t.branch_id = $${idx++}`; params.push(branch_id); }
+    const trScope = resolveRequestBranchScope(req);
+    if (trScope !== null) {
+      const eff = branch_id && isBranchAllowed(trScope, Number(branch_id)) ? Number(branch_id) : trScope[0];
+      q += ` AND t.branch_id = $${idx++}`; params.push(eff);
+    } else if (branch_id) {
+      q += ` AND t.branch_id = $${idx++}`; params.push(branch_id);
+    }
     q += ` ORDER BY t.created_at DESC LIMIT 100`;
     const result = await db.execute(sql.raw(q, params));
     res.json({ transfers: result.rows, total: result.rows.length });
@@ -437,6 +532,7 @@ router.get("/fleet/transfers", requireAuth, async (req: Request, res: Response) 
 
 router.get("/fleet/transfers/:id", requireAuth, async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_transfer_requests", req.params.id)) return;
     const transfer = await db.execute(sql`SELECT t.*, v.registration_number AS vehicle_reg, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_transfer_requests t LEFT JOIN fleet_vehicles v ON v.id = t.vehicle_id LEFT JOIN fleet_drivers d ON d.id = t.driver_id WHERE t.id=${req.params.id}`);
     if (!transfer.rows.length) { res.status(404).json({ error: "Transfer not found" }); return; }
     const checklist = await db.execute(sql`SELECT * FROM fleet_transfer_checklist_items WHERE transfer_id=${req.params.id} ORDER BY item_category, id`);
@@ -447,8 +543,10 @@ router.get("/fleet/transfers/:id", requireAuth, async (req: Request, res: Respon
 router.post("/fleet/transfers", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
+    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_transfer_requests WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const transferNumber = `TRF/${yr}/${branchId}/${num}`;
@@ -514,6 +612,7 @@ router.put("/fleet/transfer-checklist/:itemId", requireAuth, requireRbac("ambula
 
 router.put("/fleet/transfers/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_transfer_requests", req.params.id)) return;
     const b = req.body;
     const id = req.params.id;
     const newStatus = b.status;
@@ -556,6 +655,7 @@ router.put("/fleet/transfers/:id/status", requireAuth, requireRbac("ambulance","
 
 router.post("/fleet/transfers/:id/assign", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_transfer_requests", req.params.id)) return;
     const b = req.body;
     const id = req.params.id;
     await db.execute(sql`UPDATE fleet_transfer_requests SET vehicle_id=${b.vehicle_id ?? null}, driver_id=${b.driver_id ?? null}, crew_ids=${b.crew_ids ? JSON.stringify(b.crew_ids) : null}, estimated_arrival_time=${b.estimated_arrival_time ?? null}, status='crew_assigned' WHERE id=${id}`);
@@ -580,7 +680,7 @@ router.get("/fleet/dashboard", requireAuth, async (req: Request, res: Response) 
 
 router.get("/fleet/transport-bookings", requireAuth, async (req: Request, res: Response) => {
   try {
-    const { status, patient_id, trip_date, booking_type } = req.query;
+    const { status, patient_id, trip_date, booking_type, branch_id } = req.query as any;
     let q = `SELECT b.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_transport_bookings b LEFT JOIN fleet_vehicles v ON v.id = b.vehicle_id LEFT JOIN fleet_drivers d ON d.id = b.driver_id WHERE 1=1`;
     const params: any[] = [];
     let idx = 1;
@@ -588,6 +688,13 @@ router.get("/fleet/transport-bookings", requireAuth, async (req: Request, res: R
     if (patient_id) { q += ` AND b.patient_id = $${idx++}`; params.push(patient_id); }
     if (trip_date) { q += ` AND b.trip_date = $${idx++}`; params.push(trip_date); }
     if (booking_type) { q += ` AND b.booking_type = $${idx++}`; params.push(booking_type); }
+    const tbScope = resolveRequestBranchScope(req);
+    if (tbScope !== null) {
+      const eff = branch_id && isBranchAllowed(tbScope, Number(branch_id)) ? Number(branch_id) : tbScope[0];
+      q += ` AND b.branch_id = $${idx++}`; params.push(eff);
+    } else if (branch_id) {
+      q += ` AND b.branch_id = $${idx++}`; params.push(branch_id);
+    }
     q += ` ORDER BY b.trip_date DESC, b.pickup_time DESC LIMIT 200`;
     const result = await db.execute(sql.raw(q, params));
     res.json({ bookings: result.rows, total: result.rows.length });
@@ -596,6 +703,7 @@ router.get("/fleet/transport-bookings", requireAuth, async (req: Request, res: R
 
 router.get("/fleet/transport-bookings/:id", requireAuth, async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_transport_bookings", req.params.id)) return;
     const result = await db.execute(sql`SELECT b.*, v.registration_number, v.vehicle_name, d.first_name AS driver_first_name, d.last_name AS driver_last_name FROM fleet_transport_bookings b LEFT JOIN fleet_vehicles v ON v.id = b.vehicle_id LEFT JOIN fleet_drivers d ON d.id = b.driver_id WHERE b.id=${req.params.id}`);
     if (!result.rows.length) { res.status(404).json({ error: "Booking not found" }); return; }
     res.json(result.rows[0]);
@@ -605,8 +713,10 @@ router.get("/fleet/transport-bookings/:id", requireAuth, async (req: Request, re
 router.post("/fleet/transport-bookings", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    const ab = assertBranchAllowed(req, b.branch_id);
+    if (!ab.ok) { res.status(403).json({ error: "Branch not allowed" }); return; }
     const yr = new Date().getFullYear();
-    const branchId = b.branch_id ?? 1;
+    const branchId = ab.branchId ?? b.branch_id ?? 1;
     const countRes = await db.execute(sql`SELECT COUNT(*) AS cnt FROM fleet_transport_bookings WHERE branch_id=${branchId} AND EXTRACT(YEAR FROM created_at)=${yr}`);
     const num = (parseInt(countRes.rows[0].cnt as string) + 1).toString().padStart(4, "0");
     const bookingNumber = `PTA/${yr}/${branchId}/${num}`;
@@ -622,6 +732,7 @@ router.post("/fleet/transport-bookings", requireAuth, requireRbac("ambulance","a
 
 router.put("/fleet/transport-bookings/:id/status", requireAuth, requireRbac("ambulance","ambulance_dispatch",null,"edit"), async (req: Request, res: Response) => {
   try {
+    if (!await assertFleetEntityAllowed(req, res, "fleet_transport_bookings", req.params.id)) return;
     const b = req.body;
     const validStatuses = ["booked", "confirmed", "driver_assigned", "en_route_pickup", "arrived_pickup", "patient_boarded", "en_route_destination", "arrived_destination", "completed", "cancelled", "no_show"];
     if (!validStatuses.includes(b.status)) { res.status(400).json({ error: "Invalid status" }); return; }

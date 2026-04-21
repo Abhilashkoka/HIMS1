@@ -1,7 +1,24 @@
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type Response, type NextFunction } from "express";
 import aiHub, { queryMedGemma, predictML, analyzeVision, updateInteractionAcceptance } from "../services/aiHub";
+import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
+
+router.use((req: Request, res: Response, next: NextFunction) => {
+  if (!(req as any).user) { next(); return; }
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) { next(); return; }
+  if (scope.length === 0) { next(); return; }
+  if (req.body && typeof req.body === "object") {
+    const provided = req.body.branch_id;
+    if (provided != null && provided !== "" && !isBranchAllowed(scope, Number(provided))) {
+      res.status(403).json({ error: "Branch not allowed" });
+      return;
+    }
+    req.body.branch_id = provided ?? scope[0];
+  }
+  next();
+});
 
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://localhost:8001";
 const VISION_SERVICE_URL = process.env.VISION_SERVICE_URL || "http://localhost:8002";

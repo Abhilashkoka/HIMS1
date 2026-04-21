@@ -30,8 +30,12 @@ router.get("/inventory/ai/zones", requireAuth, requireRbac("inventory",null,null
 router.get("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
-    const scope = (req.query.scope as string) || "org";
-    const scopeId = parseInt(req.query.scopeId as string) || (scope === "org" ? 1 : u.branchId || 1);
+    let scope = (req.query.scope as string) || "org";
+    let scopeId = parseInt(req.query.scopeId as string) || (scope === "org" ? 1 : u.branchId || 1);
+    if (u.role === "branch_admin" || u.role === "branch") {
+      scope = "branch";
+      scopeId = u.branchId || scopeId;
+    }
 
     let settings = await getAiSettings(scope as "org" | "branch", scopeId);
     if (!settings) {
@@ -57,11 +61,15 @@ router.put("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,n
     }
 
     const { scope, scopeId, ...settings } = req.body;
-    const finalScope = scope || "org";
-    const finalScopeId = scopeId || (finalScope === "org" ? 1 : u.branchId || 1);
+    let finalScope = scope || "org";
+    let finalScopeId = scopeId || (finalScope === "org" ? 1 : u.branchId || 1);
 
     if (u.role === "branch_admin" && finalScope === "org") {
       res.status(403).json({ error: "Branch admins can only modify branch-level settings" });
+      return;
+    }
+    if (u.role === "branch_admin" && finalScope === "branch" && Number(finalScopeId) !== Number(u.branchId)) {
+      res.status(403).json({ error: "Branch admins can only modify their own branch settings" });
       return;
     }
 

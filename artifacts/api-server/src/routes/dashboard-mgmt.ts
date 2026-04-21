@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db, pool } from "@workspace/db";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 router.use(requireAuth);
@@ -834,6 +835,9 @@ router.post("/assignments", requireAuth, requireRbac("dashboard",null,null,"crea
   try {
     const { userId } = getUser(req);
     const { dashboard_id, assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority } = req.body;
+    const scope = resolveRequestBranchScope(req);
+    if (branch_id && !isBranchAllowed(scope, Number(branch_id))) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    if (scope !== null && !branch_id) { res.status(403).json({ error: "branch_id required for scoped users" }); return; }
     const { rows } = await pool.query(`INSERT INTO dash_assignments (dashboard_id, assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, assigned_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
       [dashboard_id, assignment_type, role_name || null, user_id || null, department_id || null, branch_id || null, display_mode || "secondary", embed_in_module || null, embed_position || "top", JSON.stringify(forced_filters || {}), can_personalise ?? false, can_add_widgets ?? false, can_change_filters ?? true, priority || 0, userId]);
     res.json(rows[0]);
@@ -842,7 +846,16 @@ router.post("/assignments", requireAuth, requireRbac("dashboard",null,null,"crea
 
 router.put("/assignments/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const { assignment_type, role_name, user_id, department_id, branch_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, is_active } = req.body;
+    const { assignment_type, role_name, user_id, department_id, display_mode, embed_in_module, embed_position, forced_filters, can_personalise, can_add_widgets, can_change_filters, priority, is_active } = req.body;
+    let { branch_id } = req.body;
+    const scope = resolveRequestBranchScope(req);
+    if (branch_id && !isBranchAllowed(scope, Number(branch_id))) { res.status(403).json({ error: "Branch not allowed" }); return; }
+    if (scope !== null) {
+      const existing = await pool.query(`SELECT branch_id FROM dash_assignments WHERE id=$1`, [req.params.id]);
+      if (!existing.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+      if (!isBranchAllowed(scope, existing.rows[0].branch_id)) { res.status(403).json({ error: "Assignment in another branch" }); return; }
+      if (branch_id == null) branch_id = existing.rows[0].branch_id;
+    }
     const { rows } = await pool.query(`UPDATE dash_assignments SET assignment_type=COALESCE($2,assignment_type), role_name=$3, user_id=$4, department_id=$5, branch_id=$6, display_mode=COALESCE($7,display_mode), embed_in_module=$8, embed_position=COALESCE($9,embed_position), forced_filters=COALESCE($10,forced_filters), can_personalise=COALESCE($11,can_personalise), can_add_widgets=COALESCE($12,can_add_widgets), can_change_filters=COALESCE($13,can_change_filters), priority=COALESCE($14,priority), is_active=COALESCE($15,is_active), updated_at=NOW() WHERE id=$1 RETURNING *`,
       [req.params.id, assignment_type, role_name ?? null, user_id ?? null, department_id ?? null, branch_id ?? null, display_mode, embed_in_module ?? null, embed_position, forced_filters ? JSON.stringify(forced_filters) : null, can_personalise, can_add_widgets, can_change_filters, priority, is_active]);
     res.json(rows[0]);
@@ -851,6 +864,12 @@ router.put("/assignments/:id", requireAuth, requireRbac("dashboard",null,null,"e
 
 router.delete("/assignments/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    if (scope !== null) {
+      const existing = await pool.query(`SELECT branch_id FROM dash_assignments WHERE id=$1`, [req.params.id]);
+      if (!existing.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+      if (!isBranchAllowed(scope, existing.rows[0].branch_id)) { res.status(403).json({ error: "Assignment in another branch" }); return; }
+    }
     await pool.query(`DELETE FROM dash_assignments WHERE id=$1`, [req.params.id]);
     res.json({ success: true });
   } catch (e: any) { safeError(res, e); }
