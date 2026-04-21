@@ -41,6 +41,48 @@ async function generateReceiptNumber(branchId?: number): Promise<string> {
   return `RCP/${year}/${branch}/${seq}`;
 }
 
+/**
+ * Standard branch-resolution for any handler that writes a row into
+ * `patient_bills` (radiology, lab, OPD consultation, advance, etc.).
+ *
+ * IMPORTANT: This function NEVER returns null with a successful resolution.
+ * The list endpoint preserves backward-compat by exposing `branch_id IS NULL`
+ * legacy rows to all scoped readers. To prevent newly-created bills from
+ * silently joining that legacy bucket (and thus becoming cross-branch
+ * readable), all new writes — INCLUDING by super_admin / org_admin — must
+ * carry a concrete branch_id.
+ *
+ * Resolution order:
+ *   1. body.branchId (explicit caller selection — required for org-admins).
+ *   2. req.user.branchId (JWT-bound branch for branch-scoped users).
+ *   3. Single entry in req.allowedBranchIds (only-branch fallback for users
+ *      whose RBAC allow-list has been resolved).
+ * If none yield a value -> 403.
+ *
+ * Returns the resolved branchId, or null when a 4xx response has already
+ * been sent and the handler must `return` immediately.
+ */
+function resolveBillBranchId(req: Request, res: Response): number | null {
+  let billBranchId: number | null = req.body?.branchId != null
+    ? Number(req.body.branchId)
+    : (req.user?.branchId ?? null);
+  if (billBranchId == null) {
+    const scopeForWrite = req.allowedBranchIds;
+    if (Array.isArray(scopeForWrite) && scopeForWrite.length === 1) {
+      billBranchId = scopeForWrite[0]!;
+    } else {
+      res.status(403).json({ error: "branchId is required to create a bill" });
+      return null;
+    }
+  }
+  if (!Number.isFinite(billBranchId) || (billBranchId as number) <= 0) {
+    res.status(400).json({ error: "Invalid branchId" });
+    return null;
+  }
+  if (!assertBranchAllowed(req, res, billBranchId)) return null;
+  return billBranchId;
+}
+
 
 router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
@@ -1020,6 +1062,7 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
       res.status(400).json({ error: "appointmentId, patientId, and doctorId are required" });
       return;
     }
+    const billBranchId = resolveBillBranchId(req, res); if (billBranchId === null) return;
 
     const vt = visitType || "new";
     const pc = patientCategory || "general";
@@ -1131,14 +1174,14 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
       netAmount,
     }];
 
-    const billNumber = await generateBillNumber(req.user?.branchId || undefined);
+    const billNumber = await generateBillNumber(billBranchId || undefined);
     const paymentStatus = isReviewWaived ? "waived" : "pending";
 
     const billResult = await db.execute(sql`
       INSERT INTO patient_bills (
         bill_number, patient_id, bill_type, patient_category,
         items, subtotal, discount_amount, taxable_amount, gst_amount,
-        net_amount, amount_paid, balance_due, payment_status, created_by
+        net_amount, amount_paid, balance_due, payment_status, created_by, branch_id
       ) VALUES (
         ${billNumber}, ${patientId}, ${"OPD_consultation"}, ${pc},
         ${JSON.stringify(items)}::jsonb,
@@ -1146,7 +1189,7 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
         ${String(gstAmount)}, ${String(netAmount)},
         ${isReviewWaived ? String(netAmount) : "0"},
         ${isReviewWaived ? "0" : String(netAmount)},
-        ${paymentStatus}, ${req.user?.userId || null}
+        ${paymentStatus}, ${req.user?.userId || null}, ${billBranchId}
       ) RETURNING *
     `);
 
@@ -1478,8 +1521,7 @@ router.get("/billing/appointment/gate/:appointmentId", requireRbac("billing",nul
 router.post("/billing/radiology/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const branchId = (req as any).user?.branchId;
-    if (typeof branchId !== "number") { res.status(400).json({ error: "User has no branch assignment" }); return; }
+    const branchId = resolveBillBranchId(req, res); if (branchId === null) return;
     const { patientId, prescribedBy, investigations, isEmergency, isIpd, admissionId, radiologyOrderId } = req.body;
     if (!patientId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
       res.status(400).json({ error: "patientId and investigations array required" });
@@ -1789,8 +1831,7 @@ router.post("/billing/radiology/payment-confirm", requireAuth, async (req: Reque
 router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
-    const branchId = (req as any).user?.branchId;
-    if (typeof branchId !== "number") { res.status(400).json({ error: "User has no branch assignment" }); return; }
+    const branchId = resolveBillBranchId(req, res); if (branchId === null) return;
     const { patientId, labOrderId, investigations, doctorId, isEmergency } = req.body;
     if (!patientId || !labOrderId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
       res.status(400).json({ error: "patientId, labOrderId, and investigations array required" });

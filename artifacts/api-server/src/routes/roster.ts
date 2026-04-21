@@ -371,9 +371,9 @@ router.get("/roster/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",n
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
-    const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master WHERE branch_id=${branchId} GROUP BY shift_type`);
-    const profiles = await db.execute(sql`SELECT COUNT(*) AS total, role_type FROM staff_roster_profile WHERE is_active = true AND branch_id=${branchId} GROUP BY role_type`);
-    const certs = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE sc.status = 'expired') AS expired, COUNT(*) FILTER (WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + INTERVAL '60 days') AS expiring_soon FROM staff_certifications sc LEFT JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE (srp.branch_id IS NULL OR srp.branch_id = ${branchId})`);
+    const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master WHERE branch_id=${branchId} AND org_id=${orgId} GROUP BY shift_type`);
+    const profiles = await db.execute(sql`SELECT COUNT(*) AS total, role_type FROM staff_roster_profile WHERE is_active = true AND branch_id=${branchId} AND org_id=${orgId} GROUP BY role_type`);
+    const certs = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE sc.status = 'expired') AS expired, COUNT(*) FILTER (WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + INTERVAL '60 days') AS expiring_soon FROM staff_certifications sc INNER JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE srp.branch_id = ${branchId} AND srp.org_id = ${orgId}`);
     const holidays = await db.execute(sql`SELECT COUNT(*) AS total FROM holiday_calendar WHERE holiday_date >= CURRENT_DATE AND EXTRACT(YEAR FROM holiday_date) = EXTRACT(YEAR FROM CURRENT_DATE) AND branch_id = ${branchId} AND org_id = ${orgId}`);
     const deptConfigs = await db.execute(sql`SELECT COUNT(DISTINCT department_id) AS departments_configured FROM department_shift_config WHERE is_active = true AND branch_id = ${branchId} AND org_id = ${orgId}`);
     res.json({
