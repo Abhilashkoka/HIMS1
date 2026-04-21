@@ -31,6 +31,7 @@ import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
 import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
+import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
@@ -53,6 +54,7 @@ backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill]
 bootstrapTpaBranchColumns().catch(e => console.error("[TPA Branch Bootstrap] Failed:", e));
 bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
+bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
 startAdminAlertDigestScheduler();
 
 const rawPort = process.env["PORT"];
