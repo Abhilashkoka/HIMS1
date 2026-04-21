@@ -1328,6 +1328,12 @@ router.post("/referral/incentive-plans", requireAuth, requireRbac("referral",nul
 
     if (b.is_rmp_plan) return res.status(403).json({ error: "Cannot create incentive plans for RMP partners" });
 
+    // Branch/org scope: when a specific partner is referenced, ensure caller can see it.
+    if (b.partner_id != null) {
+      const partner = await loadPartnerInScope(req, res, b.partner_id);
+      if (!partner) return;
+    }
+
     const { rows } = await pool.query(`
       INSERT INTO referral_incentive_plans (org_id, plan_name, plan_description, partner_type, partner_id, incentive_rules, milestone_bonuses, payment_cycle, tds_applicable, tds_section, tds_percent, effective_from, effective_to, legal_disclaimer, created_by)
       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15)
