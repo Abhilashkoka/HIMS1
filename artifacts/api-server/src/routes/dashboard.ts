@@ -1,7 +1,7 @@
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
-import { sql, eq, desc } from "drizzle-orm";
+import { sql, eq, desc, and } from "drizzle-orm";
 import { db, patientsTable, doctorsTable, opdVisitsTable, ipdAdmissionsTable, bedsTable, labReportsTable, appointmentsTable, opdQueueTable, activityLogTable, departmentsTable } from "@workspace/db";
 import {
   GetDashboardStatsResponse,
@@ -10,42 +10,54 @@ import {
   GetDepartmentStatsResponse,
   GetOpdTrendsResponse,
 } from "@workspace/api-zod";
+import { resolveRequestBranchScope, branchScopeWhere, branchScopeWhereNullable, branchScopeRawClause } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
-router.get("/dashboard/stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
+router.get("/dashboard/stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (req, res): Promise<void> => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayEnd = new Date();
   todayEnd.setHours(23, 59, 59, 999);
 
-  const [patientCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(patientsTable);
+  const scope = resolveRequestBranchScope(req);
+  const patientScope = branchScopeWhereNullable(patientsTable.registrationBranchId, scope);
+  const opdScope = branchScopeWhere(opdVisitsTable.branchId, scope);
+  const ipdScope = branchScopeWhere(ipdAdmissionsTable.branchId, scope);
+  const queueScope = branchScopeWhere(opdQueueTable.branchId, scope);
+  // beds, lab_reports, appointments — no branch_id; scope via patient join
+  const bedsScope = scope === null ? undefined : sql`${bedsTable.patientId} IS NULL OR ${bedsTable.patientId} IN (SELECT id FROM patients WHERE ${branchScopeWhereNullable(patientsTable.registrationBranchId, scope) ?? sql`TRUE`})`;
+  const labClause = scope === null ? sql`TRUE` : sql`${labReportsTable.patientId} IN (SELECT id FROM patients WHERE ${branchScopeWhereNullable(patientsTable.registrationBranchId, scope) ?? sql`TRUE`})`;
+  const apptClause = scope === null ? sql`TRUE` : sql`${appointmentsTable.patientId} IN (SELECT id FROM patients WHERE ${branchScopeWhereNullable(patientsTable.registrationBranchId, scope) ?? sql`TRUE`})`;
+
+  const [patientCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(patientsTable)
+    .where(patientScope);
   const [doctorCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(doctorsTable);
 
   const [opdToday] = await db.select({ count: sql<number>`COUNT(*)` }).from(opdVisitsTable)
-    .where(sql`${opdVisitsTable.visitDate} >= ${today} AND ${opdVisitsTable.visitDate} <= ${todayEnd}`);
+    .where(and(sql`${opdVisitsTable.visitDate} >= ${today} AND ${opdVisitsTable.visitDate} <= ${todayEnd}`, opdScope));
 
   const [ipdActive] = await db.select({ count: sql<number>`COUNT(*)` }).from(ipdAdmissionsTable)
-    .where(eq(ipdAdmissionsTable.status, "admitted"));
+    .where(and(eq(ipdAdmissionsTable.status, "admitted"), ipdScope));
 
   const [availBeds] = await db.select({ count: sql<number>`COUNT(*)` }).from(bedsTable)
-    .where(eq(bedsTable.status, "available"));
+    .where(and(eq(bedsTable.status, "available"), bedsScope));
 
   const [totalBeds] = await db.select({ count: sql<number>`COUNT(*)` }).from(bedsTable);
 
   const [pendingLabs] = await db.select({ count: sql<number>`COUNT(*)` }).from(labReportsTable)
-    .where(eq(labReportsTable.status, "pending"));
+    .where(and(eq(labReportsTable.status, "pending"), labClause));
 
   const [apptToday] = await db.select({ count: sql<number>`COUNT(*)` }).from(appointmentsTable)
-    .where(sql`${appointmentsTable.appointmentDate} >= ${today} AND ${appointmentsTable.appointmentDate} <= ${todayEnd}`);
+    .where(and(sql`${appointmentsTable.appointmentDate} >= ${today} AND ${appointmentsTable.appointmentDate} <= ${todayEnd}`, apptClause));
 
   const [queueWaiting] = await db.select({ count: sql<number>`COUNT(*)` }).from(opdQueueTable)
-    .where(eq(opdQueueTable.status, "waiting"));
+    .where(and(eq(opdQueueTable.status, "waiting"), queueScope));
 
   const [avgWait] = await db.select({
     avg: sql<number>`COALESCE(AVG(EXTRACT(EPOCH FROM (COALESCE(${opdQueueTable.consultationStartTime}, NOW()) - ${opdQueueTable.checkInTime})) / 60), 0)`,
   }).from(opdQueueTable)
-    .where(sql`${opdQueueTable.checkInTime} >= ${today} AND ${opdQueueTable.status} != 'cancelled'`);
+    .where(and(sql`${opdQueueTable.checkInTime} >= ${today} AND ${opdQueueTable.status} != 'cancelled'`, queueScope));
 
   res.json(GetDashboardStatsResponse.parse({
     totalPatients: Number(patientCount?.count ?? 0),
@@ -73,17 +85,20 @@ router.get("/dashboard/recent-activity", requireAuth, requireRbac("dashboard",nu
   res.json(GetRecentActivityResponse.parse(activities));
 });
 
-router.get("/dashboard/department-stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
+router.get("/dashboard/department-stats", requireAuth, requireRbac("dashboard",null,null,"view"), async (req, res): Promise<void> => {
+  const scope = resolveRequestBranchScope(req);
+  const opdScope = branchScopeWhere(opdVisitsTable.branchId, scope);
+  const ipdScope = branchScopeWhere(ipdAdmissionsTable.branchId, scope);
   const departments = await db.select().from(departmentsTable);
 
   const stats = await Promise.all(departments.map(async (dept) => {
     const [opdCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(opdVisitsTable)
       .innerJoin(doctorsTable, eq(opdVisitsTable.doctorId, doctorsTable.id))
-      .where(eq(doctorsTable.departmentId, dept.id));
+      .where(and(eq(doctorsTable.departmentId, dept.id), opdScope));
 
     const [ipdCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(ipdAdmissionsTable)
       .innerJoin(doctorsTable, eq(ipdAdmissionsTable.doctorId, doctorsTable.id))
-      .where(eq(doctorsTable.departmentId, dept.id));
+      .where(and(eq(doctorsTable.departmentId, dept.id), ipdScope));
 
     const [docCount] = await db.select({ count: sql<number>`COUNT(*)` }).from(doctorsTable)
       .where(eq(doctorsTable.departmentId, dept.id));
@@ -100,7 +115,9 @@ router.get("/dashboard/department-stats", requireAuth, requireRbac("dashboard",n
   res.json(GetDepartmentStatsResponse.parse(stats));
 });
 
-router.get("/dashboard/opd-trends", requireAuth, requireRbac("dashboard",null,null,"view"), async (_req, res): Promise<void> => {
+router.get("/dashboard/opd-trends", requireAuth, requireRbac("dashboard",null,null,"view"), async (req, res): Promise<void> => {
+  const scope = resolveRequestBranchScope(req);
+  const opdScope = branchScopeWhere(opdVisitsTable.branchId, scope);
   const trends = [];
   for (let i = 6; i >= 0; i--) {
     const date = new Date();
@@ -111,7 +128,7 @@ router.get("/dashboard/opd-trends", requireAuth, requireRbac("dashboard",null,nu
     end.setHours(23, 59, 59, 999);
 
     const [count] = await db.select({ count: sql<number>`COUNT(*)` }).from(opdVisitsTable)
-      .where(sql`${opdVisitsTable.visitDate} >= ${start} AND ${opdVisitsTable.visitDate} <= ${end}`);
+      .where(and(sql`${opdVisitsTable.visitDate} >= ${start} AND ${opdVisitsTable.visitDate} <= ${end}`, opdScope));
 
     trends.push({
       date: date.toISOString().split("T")[0],

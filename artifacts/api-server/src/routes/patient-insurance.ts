@@ -3,14 +3,28 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchScopeRawClause, patientInScope } from "../lib/branch-scope";
 
 const router = Router();
 
 router.use("/patient-insurance", requireAuth);
 
+async function profilePatientId(profileId: number): Promise<number | null> {
+  const r = await db.execute(sql`SELECT patient_id FROM patient_insurance_profiles WHERE id = ${profileId}`);
+  if (!r.rows[0]) return null;
+  return Number((r.rows[0] as any).patient_id);
+}
+
+async function admissionPatientId(admissionId: number): Promise<number | null> {
+  const r = await db.execute(sql`SELECT patient_id FROM ipd_admissions WHERE id = ${admissionId}`);
+  if (!r.rows[0]) return null;
+  return Number((r.rows[0] as any).patient_id);
+}
+
 router.get("/patient-insurance/profiles/:patientId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { patientId } = req.params;
+    if (!(await patientInScope(req, res, patientId))) return;
     const result = await db.execute(sql`
       SELECT pip.*,
         t.tpa_name, ic.company_name as insurer_name,
@@ -30,6 +44,8 @@ router.get("/patient-insurance/profiles/:patientId", requireRbac("billing","bill
 router.post("/patient-insurance/profiles", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    if (!b.patientId) return res.status(400).json({ error: "patientId required" });
+    if (!(await patientInScope(req, res, b.patientId))) return;
     const result = await db.execute(sql`
       INSERT INTO patient_insurance_profiles
         (patient_id, org_id, insurance_type, tpa_id, insurance_company_id,
@@ -61,6 +77,9 @@ router.post("/patient-insurance/profiles", requireRbac("billing","billing_tpa",n
 router.put("/patient-insurance/profiles/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const pid = await profilePatientId(Number(id));
+    if (pid == null) return res.status(404).json({ error: "Profile not found" });
+    if (!(await patientInScope(req, res, pid))) return;
     const b = req.body;
     const parts: any[] = [];
     if (b.insuranceType !== undefined) parts.push(sql`insurance_type = ${b.insuranceType}`);
@@ -94,6 +113,9 @@ router.put("/patient-insurance/profiles/:id", requireRbac("billing","billing_tpa
 router.get("/patient-insurance/eligibility/:profileId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { profileId } = req.params;
+    const pid = await profilePatientId(Number(profileId));
+    if (pid == null) return res.status(404).json({ error: "Profile not found" });
+    if (!(await patientInScope(req, res, pid))) return;
     const result = await db.execute(sql`
       SELECT * FROM insurance_eligibility_checks
       WHERE insurance_profile_id = ${Number(profileId)}
@@ -106,6 +128,8 @@ router.get("/patient-insurance/eligibility/:profileId", requireRbac("billing","b
 router.post("/patient-insurance/eligibility", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    if (!b.patientId) return res.status(400).json({ error: "patientId required" });
+    if (!(await patientInScope(req, res, b.patientId))) return;
     const result = await db.execute(sql`
       INSERT INTO insurance_eligibility_checks
         (patient_id, insurance_profile_id, checked_by, check_date, check_mode,
@@ -131,6 +155,9 @@ router.post("/patient-insurance/eligibility", requireRbac("billing","billing_tpa
 router.get("/patient-insurance/admission-links/:admissionId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { admissionId } = req.params;
+    const pid = await admissionPatientId(Number(admissionId));
+    if (pid == null) return res.status(404).json({ error: "Admission not found" });
+    if (!(await patientInScope(req, res, pid))) return;
     const result = await db.execute(sql`
       SELECT ail.*, pip.policy_number, pip.insurance_type, pip.sum_insured,
         pip.balance_sum_insured, pip.room_entitlement, pip.copay_percent,
@@ -152,6 +179,10 @@ router.get("/patient-insurance/admission-links/:admissionId", requireRbac("billi
 router.post("/patient-insurance/admission-links", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
+    if (!b.admissionId) return res.status(400).json({ error: "admissionId required" });
+    const pid = await admissionPatientId(Number(b.admissionId));
+    if (pid == null) return res.status(404).json({ error: "Admission not found" });
+    if (!(await patientInScope(req, res, pid))) return;
     const result = await db.execute(sql`
       INSERT INTO admission_insurance_links
         (admission_id, insurance_profile_id, admission_type,
@@ -227,14 +258,23 @@ router.post("/patient-insurance/pmjay/verify-beneficiary", requireRbac("billing"
 
 router.get("/patient-insurance/summary", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const patientFilter = scope === null
+      ? sql`TRUE`
+      : sql`patient_id IN (SELECT id FROM patients WHERE ${sql.raw(branchScopeRawClause(scope, "registration_branch_id"))} OR registration_branch_id IS NULL)`;
+    const ecPatientFilter = scope === null
+      ? sql`TRUE`
+      : sql`ec.patient_id IN (SELECT id FROM patients WHERE ${sql.raw(branchScopeRawClause(scope, "registration_branch_id"))} OR registration_branch_id IS NULL)`;
+
     const [total, active, byType, recentChecks] = await Promise.all([
-      db.execute(sql`SELECT count(*) as total FROM patient_insurance_profiles`),
-      db.execute(sql`SELECT count(*) as active FROM patient_insurance_profiles WHERE is_active = true`),
-      db.execute(sql`SELECT insurance_type, count(*) as count FROM patient_insurance_profiles WHERE is_active = true GROUP BY insurance_type ORDER BY count DESC`),
+      db.execute(sql`SELECT count(*) as total FROM patient_insurance_profiles WHERE ${patientFilter}`),
+      db.execute(sql`SELECT count(*) as active FROM patient_insurance_profiles WHERE is_active = true AND ${patientFilter}`),
+      db.execute(sql`SELECT insurance_type, count(*) as count FROM patient_insurance_profiles WHERE is_active = true AND ${patientFilter} GROUP BY insurance_type ORDER BY count DESC`),
       db.execute(sql`
         SELECT ec.*, p.first_name, p.last_name, p.mrn
         FROM insurance_eligibility_checks ec
         JOIN patients p ON ec.patient_id = p.id
+        WHERE ${ecPatientFilter}
         ORDER BY ec.created_at DESC LIMIT 10
       `),
     ]);
@@ -271,10 +311,15 @@ router.get("/patient-insurance/patient-search", requireRbac("billing","billing_t
     const { q } = req.query;
     if (!q || String(q).length < 2) return res.json([]);
     const term = `%${String(q)}%`;
+    const scope = resolveRequestBranchScope(req);
+    const branchFilter = scope === null
+      ? sql`TRUE`
+      : sql`(${sql.raw(branchScopeRawClause(scope, "registration_branch_id"))} OR registration_branch_id IS NULL)`;
     const result = await db.execute(sql`
       SELECT id, first_name, last_name, mrn, date_of_birth, gender, phone
       FROM patients
-      WHERE first_name ILIKE ${term} OR last_name ILIKE ${term} OR mrn ILIKE ${term} OR phone ILIKE ${term}
+      WHERE (first_name ILIKE ${term} OR last_name ILIKE ${term} OR mrn ILIKE ${term} OR phone ILIKE ${term})
+        AND ${branchFilter}
       ORDER BY first_name ASC LIMIT 20
     `);
     res.json(result.rows);

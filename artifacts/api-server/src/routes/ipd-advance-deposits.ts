@@ -14,6 +14,7 @@ import {
   ipdUtilizationAlertsTable,
   paymentReceiptsTable,
 } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
@@ -227,6 +228,8 @@ router.post("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"creat
       return;
     }
 
+    if (!(await patientInScope(req, res, patientId))) return;
+
     await expireOverdueBlockingRequests();
 
     const [bed] = await db.select().from(bedsTable).where(eq(bedsTable.id, bedId));
@@ -269,6 +272,7 @@ router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,nul
 
     const [request] = await db.select().from(bedBlockingRequestsTable).where(eq(bedBlockingRequestsTable.id, id));
     if (!request) { res.status(404).json({ error: "Bed blocking request not found" }); return; }
+    if (!(await patientInScope(req, res, request.patientId))) return;
 
     if (request.status === "EXPIRED") {
       res.status(400).json({ error: "This bed blocking request has expired. Please create a new one." }); return;
@@ -340,6 +344,7 @@ router.post("/ipd/bed-blocking/:id/cancel", requireAuth, requireRbac("ipd",null,
 
     const [request] = await db.select().from(bedBlockingRequestsTable).where(eq(bedBlockingRequestsTable.id, id));
     if (!request) { res.status(404).json({ error: "Bed blocking request not found" }); return; }
+    if (!(await patientInScope(req, res, request.patientId))) return;
 
     if (request.status === "CANCELLED" || request.status === "CONVERTED" || request.status === "EXPIRED") {
       res.status(400).json({ error: `Cannot cancel request in status: ${request.status}` }); return;
@@ -366,8 +371,10 @@ router.get("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"view")
     await expireOverdueBlockingRequests();
 
     const status = req.query.status as string | undefined;
+    const scope = resolveRequestBranchScope(req);
     const conditions = [];
     if (status) conditions.push(sql`bbr.status = ${status}`);
+    if (scope !== null) conditions.push(sql`(p.registration_branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "p.registration_branch_id"))})`);
 
     const whereClause = conditions.length > 0 ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
 
@@ -395,6 +402,9 @@ router.get("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"view")
 router.get("/ipd/bed-blocking/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
+    const [bbr] = await db.select().from(bedBlockingRequestsTable).where(eq(bedBlockingRequestsTable.id, id));
+    if (!bbr) { res.status(404).json({ error: "Not found" }); return; }
+    if (!(await patientInScope(req, res, bbr.patientId))) return;
     const result = await db.execute(sql`
       SELECT bbr.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
@@ -422,6 +432,9 @@ router.post("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"create"),
     if (!patientId || !amount) {
       res.status(400).json({ error: "patientId and amount are required" }); return;
     }
+
+    if (!(await patientInScope(req, res, patientId))) return;
+    if (admissionId && !(await admissionInScope(req, res, admissionId))) return;
 
     const depositNumber = await generateDepositNumber(req.user?.branchId || undefined);
     const [deposit] = await db.insert(ipdAdvanceDepositsTable).values({
@@ -478,10 +491,12 @@ router.get("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"view"), as
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
+    const scope = resolveRequestBranchScope(req);
 
     const conditions = [];
     if (admissionId) conditions.push(sql`d.admission_id = ${admissionId}`);
     if (patientId) conditions.push(sql`d.patient_id = ${patientId}`);
+    if (scope !== null) conditions.push(sql`(p.registration_branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "p.registration_branch_id"))})`);
 
     const whereClause = conditions.length > 0 ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
 
@@ -507,6 +522,7 @@ router.get("/ipd/deposits/ledger", requireAuth, requireRbac("ipd",null,null,"vie
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const result = await db.execute(sql`
       SELECT l.*,
@@ -533,6 +549,8 @@ router.post("/ipd/deposits/topup", requireAuth, requireRbac("ipd",null,null,"cre
     if (!patientId || !admissionId || !amount) {
       res.status(400).json({ error: "patientId, admissionId, and amount are required" }); return;
     }
+
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const depositNumber = await generateDepositNumber(req.user?.branchId || undefined);
     const [deposit] = await db.insert(ipdAdvanceDepositsTable).values({
@@ -593,6 +611,8 @@ router.post("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"crea
       res.status(400).json({ error: "admissionId, patientId, chargeCategory, description, and unitRate are required" }); return;
     }
 
+    if (!(await admissionInScope(req, res, admissionId))) return;
+
     const qty = Number(quantity) || 1;
     const rate = Number(unitRate);
     const calculatedAmount = Math.round(qty * rate * 100) / 100;
@@ -627,6 +647,7 @@ router.patch("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,
 
     const [existing] = await db.select().from(ipdRunningBillsTable).where(eq(ipdRunningBillsTable.id, id));
     if (!existing) { res.status(404).json({ error: "Running bill item not found" }); return; }
+    if (!(await admissionInScope(req, res, existing.admissionId))) return;
     if (existing.isFinalBilled) { res.status(400).json({ error: "Cannot update a finalized charge" }); return; }
 
     const newQty = quantity !== undefined ? Number(quantity) : Number(existing.quantity);
@@ -658,6 +679,7 @@ router.delete("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null
     const id = parseInt(req.params.id);
     const [existing] = await db.select().from(ipdRunningBillsTable).where(eq(ipdRunningBillsTable.id, id));
     if (!existing) { res.status(404).json({ error: "Running bill item not found" }); return; }
+    if (!(await admissionInScope(req, res, existing.admissionId))) return;
     if (existing.isFinalBilled) { res.status(400).json({ error: "Cannot delete a finalized charge" }); return; }
 
     await db.execute(sql`DELETE FROM ipd_running_bills WHERE id = ${id}`);
@@ -672,6 +694,7 @@ router.get("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"view"
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const result = await db.execute(sql`
       SELECT * FROM ipd_running_bills
@@ -690,6 +713,7 @@ router.get("/ipd/running-bills/summary", requireAuth, requireRbac("ipd",null,nul
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const totalCharges = await getRunningBillTotal(admissionId);
     const depositBalance = await getDepositBalance(admissionId);
@@ -745,8 +769,10 @@ router.get("/ipd/running-bills/summary", requireAuth, requireRbac("ipd",null,nul
 router.get("/ipd/utilization-alerts", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
-    const conditions = [sql`acknowledged = false`];
-    if (admissionId) conditions.push(sql`admission_id = ${admissionId}`);
+    const scope = resolveRequestBranchScope(req);
+    const conditions = [sql`a.acknowledged = false`];
+    if (admissionId) conditions.push(sql`a.admission_id = ${admissionId}`);
+    if (scope !== null) conditions.push(sql`(p.registration_branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "p.registration_branch_id"))})`);
 
     const whereClause = sql.join(conditions, sql` AND `);
     const result = await db.execute(sql`
@@ -766,6 +792,9 @@ router.get("/ipd/utilization-alerts", requireAuth, requireRbac("ipd",null,null,"
 router.patch("/ipd/utilization-alerts/:id/acknowledge", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
+    const [a] = await db.select().from(ipdUtilizationAlertsTable).where(eq(ipdUtilizationAlertsTable.id, id));
+    if (!a) { res.status(404).json({ error: "Alert not found" }); return; }
+    if (!(await patientInScope(req, res, a.patientId))) return;
     await db.update(ipdUtilizationAlertsTable).set({
       acknowledged: true,
       acknowledgedBy: req.user?.userId || null,
@@ -782,6 +811,7 @@ router.post("/ipd/discharge-billing/finalize", requireAuth, requireRbac("ipd",nu
   try {
     const { admissionId } = req.body as { admissionId: number };
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const [admission] = await db.select().from(ipdAdmissionsTable).where(eq(ipdAdmissionsTable.id, admissionId));
     if (!admission) { res.status(404).json({ error: "Admission not found" }); return; }
@@ -837,6 +867,7 @@ router.post("/ipd/discharge-billing/clearance", requireAuth, requireRbac("ipd",n
   try {
     const { admissionId } = req.body as { admissionId: number };
     if (!admissionId) { res.status(400).json({ error: "admissionId required" }); return; }
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const [admission] = await db.select().from(ipdAdmissionsTable).where(eq(ipdAdmissionsTable.id, admissionId));
     if (!admission) { res.status(404).json({ error: "Admission not found" }); return; }
@@ -919,6 +950,8 @@ router.post("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"create"), 
       res.status(400).json({ error: "admissionId, patientId, and refundAmount are required" }); return;
     }
 
+    if (!(await admissionInScope(req, res, admissionId))) return;
+
     const depositBalance = await getDepositBalance(admissionId);
     const runningBillTotal = await getRunningBillTotal(admissionId);
     const refundableAmount = Math.max(0, depositBalance - runningBillTotal);
@@ -958,6 +991,7 @@ router.patch("/ipd/refunds/:id", requireAuth, requireRbac("ipd",null,null,"edit"
 
     const [refund] = await db.select().from(ipdRefundsTable).where(eq(ipdRefundsTable.id, id));
     if (!refund) { res.status(404).json({ error: "Refund not found" }); return; }
+    if (!(await admissionInScope(req, res, refund.admissionId))) return;
 
     const userId = req.user?.userId || null;
 
@@ -1024,9 +1058,11 @@ router.get("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"view"), asy
     const admissionId = req.query.admissionId ? parseInt(req.query.admissionId as string) : undefined;
     const status = req.query.status as string | undefined;
 
+    const scope = resolveRequestBranchScope(req);
     const conditions = [];
     if (admissionId) conditions.push(sql`r.admission_id = ${admissionId}`);
     if (status) conditions.push(sql`r.status = ${status}`);
+    if (scope !== null) conditions.push(sql`(p.registration_branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "p.registration_branch_id"))})`);
 
     const whereClause = conditions.length > 0 ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
 
@@ -1049,6 +1085,10 @@ router.get("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"view"), asy
 
 router.get("/ipd/deposit-dashboard", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = scope === null
+      ? sql`TRUE`
+      : sql`(a.branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "a.branch_id"))})`;
     const result = await db.execute(sql`
       SELECT
         a.id as admission_id,
@@ -1070,7 +1110,7 @@ router.get("/ipd/deposit-dashboard", requireAuth, requireRbac("ipd",null,null,"v
       LEFT JOIN patients p ON a.patient_id = p.id
       LEFT JOIN beds b ON a.bed_id = b.id
       LEFT JOIN wards w ON b.ward_id = w.id
-      WHERE a.status = 'admitted'
+      WHERE a.status = 'admitted' AND ${branchClause}
       ORDER BY a.admission_date DESC
     `);
 

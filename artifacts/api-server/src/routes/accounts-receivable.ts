@@ -3,10 +3,19 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 
 const router = Router();
 
 router.use("/ar", requireAuth);
+
+// Branch scoping note: tpa_master, tpa_receivables_ledger, tpa_monthly_reconciliation,
+// corporate_accounts are org-wide TPA-management entities (no branch_id). Only
+// claim_submissions has a branch_id, so aging buckets there are scoped per branch.
+function csBranchScope(req: Request): ReturnType<typeof sql> {
+  const scope = resolveRequestBranchScope(req);
+  return sql.raw(branchScopeRawClause(scope, "cs.branch_id"));
+}
 
 router.get("/ar/dashboard", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {
   try {
@@ -115,6 +124,7 @@ router.post("/ar/ledger", requireRbac("billing","billing_tpa",null,"create"), as
 });
 
 router.get("/ar/aging", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
+  const csScope = csBranchScope(req);
   try {
     const result = await db.execute(sql`
       SELECT t.id as tpa_id, t.tpa_name,
@@ -130,7 +140,7 @@ router.get("/ar/aging", requireRbac("billing","billing_tpa",null,"view"), async 
         count(*) FILTER (WHERE cs.created_at < NOW() - INTERVAL '180 days' AND cs.status NOT IN ('settled','rejected','closed')) as count_above_180,
         COALESCE(sum(cs.claim_amount) FILTER (WHERE cs.status NOT IN ('settled','rejected','closed')), 0) as total_outstanding
       FROM tpa_master t
-      LEFT JOIN claim_submissions cs ON cs.tpa_id = t.id
+      LEFT JOIN claim_submissions cs ON cs.tpa_id = t.id AND ${csScope}
       WHERE t.status = 'active'
       GROUP BY t.id, t.tpa_name
       ORDER BY total_outstanding DESC
@@ -155,7 +165,7 @@ router.post("/ar/aging/snapshot", requireRbac("billing","billing_tpa",null,"crea
         count(*) FILTER (WHERE cs.created_at < NOW() - INTERVAL '180 days' AND cs.status NOT IN ('settled','rejected','closed')) as count_above_180,
         COALESCE(sum(cs.claim_amount) FILTER (WHERE cs.status NOT IN ('settled','rejected','closed')), 0) as total_outstanding
       FROM tpa_master t
-      LEFT JOIN claim_submissions cs ON cs.tpa_id = t.id
+      LEFT JOIN claim_submissions cs ON cs.tpa_id = t.id AND ${csScope}
       WHERE t.status = 'active'
       GROUP BY t.id
     `);

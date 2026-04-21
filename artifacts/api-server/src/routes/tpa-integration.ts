@@ -4,6 +4,19 @@ import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { logAuditTrail } from "../lib/audit-logger";
+import { patientInScope, admissionInScope } from "../lib/branch-scope";
+
+async function claimPatientInScope(req: Request, res: Response, claimId: number): Promise<boolean> {
+  const r = await db.execute(sql`SELECT patient_id FROM claim_submissions WHERE id = ${claimId}`);
+  if (!r.rows[0]) { res.status(404).json({ error: "Claim not found" }); return false; }
+  return patientInScope(req, res, (r.rows[0] as { patient_id: number }).patient_id);
+}
+
+async function insuranceBillPatientInScope(req: Request, res: Response, billId: number): Promise<boolean> {
+  const r = await db.execute(sql`SELECT patient_id FROM insurance_bills WHERE id = ${billId}`);
+  if (!r.rows[0]) { res.status(404).json({ error: "Insurance bill not found" }); return false; }
+  return patientInScope(req, res, (r.rows[0] as { patient_id: number }).patient_id);
+}
 
 interface IdRow { id: number; }
 interface PatientIdRow extends IdRow { patient_id: number; }
@@ -120,6 +133,8 @@ router.post("/tpa/admission/link", requireAuth, requireRbac("billing","billing_t
       return res.status(400).json({ error: "admission_id and insurance_profile_id are required" });
     }
 
+    if (!(await admissionInScope(req, res, Number(admission_id)))) return;
+
     const admission = await db.execute(sql`SELECT id, patient_id FROM ipd_admissions WHERE id = ${Number(admission_id)}`);
     if (!admission.rows[0]) {
       return res.status(404).json({ error: "Admission not found" });
@@ -168,6 +183,7 @@ router.get("/ipd/admission/:id/charges", requireAuth, requireRbac("billing","bil
   try {
     const admissionId = Number(req.params.id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const admission = await db.execute(sql`
       SELECT ia.*, p.first_name || ' ' || p.last_name as patient_name, p.mrn
@@ -276,6 +292,8 @@ router.post("/ipd/discharge/tpa-clearance", requireAuth, requireRbac("billing","
       return res.status(400).json({ error: "clearance_status must be 'approved', 'denied', or 'pending'" });
     }
 
+    if (!(await admissionInScope(req, res, Number(admission_id)))) return;
+
     const admission = await db.execute(sql`SELECT id, status FROM ipd_admissions WHERE id = ${Number(admission_id)}`);
     if (!admission.rows[0]) return res.status(404).json({ error: "Admission not found" });
 
@@ -315,6 +333,7 @@ router.get("/billing/patient/:id/running-bill", requireAuth, requireRbac("billin
   try {
     const patientId = Number(req.params.id);
     if (isNaN(patientId)) return res.status(400).json({ error: "Invalid patient ID" });
+    if (!(await patientInScope(req, res, patientId))) return;
 
     const [generalBills, insuranceBills] = await Promise.all([
       db.execute(sql`
@@ -378,6 +397,8 @@ router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing
       return res.status(400).json({ error: "bill_id and items array are required" });
     }
 
+    if (!(await insuranceBillPatientInScope(req, res, Number(bill_id)))) return;
+
     const bill = await db.execute(sql`SELECT id, status FROM insurance_bills WHERE id = ${Number(bill_id)}`);
     if (!bill.rows[0]) return res.status(404).json({ error: "Insurance bill not found" });
 
@@ -440,6 +461,7 @@ router.post("/billing/patient/:id/final-settle", requireAuth, requireRbac("billi
   try {
     const patientId = Number(req.params.id);
     if (isNaN(patientId)) return res.status(400).json({ error: "Invalid patient ID" });
+    if (!(await patientInScope(req, res, patientId))) return;
 
     const { bill_id, settlement_amount, payment_mode, reference_number, tpa_settlement_id, remarks, settled_by } = req.body;
     if (!bill_id || !settlement_amount) {
@@ -495,6 +517,7 @@ router.get("/pharmacy/bills/:admission_id", requireAuth, requireRbac("billing","
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const bills = await db.execute(sql`
       SELECT pb.*,
@@ -538,6 +561,8 @@ router.post("/pharmacy/insurance/exclusion-flag", requireAuth, requireRbac("bill
       return res.status(400).json({ error: "bill_id and items array are required" });
     }
 
+    if (!(await insuranceBillPatientInScope(req, res, Number(bill_id)))) return;
+
     const bill = await db.execute(sql`SELECT id, status FROM insurance_bills WHERE id = ${Number(bill_id)}`);
     if (!bill.rows[0]) return res.status(404).json({ error: "Insurance bill not found" });
 
@@ -571,6 +596,7 @@ router.get("/lab/reports/:admission_id", requireAuth, requireRbac("billing","bil
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const admission = await db.execute(sql`
       SELECT ia.id, ia.patient_id, ia.admission_date, ia.status,
@@ -605,6 +631,7 @@ router.get("/radiology/reports/:admission_id", requireAuth, requireRbac("billing
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const admission = await db.execute(sql`
       SELECT ia.id, ia.patient_id, ia.admission_date, ia.status,
@@ -639,6 +666,7 @@ router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","bill
   try {
     const admissionId = Number(req.params.admission_id);
     if (isNaN(admissionId)) return res.status(400).json({ error: "Invalid admission ID" });
+    if (!(await admissionInScope(req, res, admissionId))) return;
 
     const admission = await db.execute(sql`
       SELECT ia.id, ia.patient_id, ia.admission_date, ia.status,
@@ -812,6 +840,8 @@ router.post("/documents/upload", requireAuth, requireRbac("billing","billing_tpa
       return res.status(400).json({ error: "claim_id, document_name, and document_type are required" });
     }
 
+    if (!(await claimPatientInScope(req, res, Number(claim_id)))) return;
+
     const result = await db.execute(sql`
       INSERT INTO claim_documents (claim_id, document_name, document_type, file_url, file_content_base64, metadata, uploaded_by)
       VALUES (
@@ -849,6 +879,7 @@ router.get("/documents/bundle/:claim_id", requireAuth, requireRbac("billing","bi
   try {
     const claimId = Number(req.params.claim_id);
     if (isNaN(claimId)) return res.status(400).json({ error: "Invalid claim ID" });
+    if (!(await claimPatientInScope(req, res, claimId))) return;
 
     const claim = await db.execute(sql`
       SELECT cs.*, p.first_name || ' ' || p.last_name as patient_name, p.mrn,

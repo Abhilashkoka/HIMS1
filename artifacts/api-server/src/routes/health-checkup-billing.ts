@@ -15,6 +15,7 @@ import {
   pathOrderTestsTable,
   activityLogTable,
 } from "@workspace/db";
+import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed, patientInScope } from "../lib/branch-scope";
 
 const router: IRouter = Router();
 
@@ -36,7 +37,9 @@ router.get("/billing/health-checkup", requireRbac("billing",null,null,"view"), a
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
     const offset = (page - 1) * limit;
 
+    const scope = resolveRequestBranchScope(req);
     let conditions = [sql`hcb.id IS NOT NULL`];
+    if (scope !== null) conditions.push(sql`(hcb.branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "hcb.branch_id"))})`);
     if (patientId) conditions.push(sql`hcb.patient_id = ${patientId}`);
     if (status === "active") conditions.push(sql`hcb.valid_until >= NOW()`);
     if (status === "expired") conditions.push(sql`hcb.valid_until < NOW()`);
@@ -82,6 +85,13 @@ router.get("/billing/health-checkup", requireRbac("billing",null,null,"view"), a
 router.get("/billing/health-checkup/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
+    const scope = resolveRequestBranchScope(req);
+    if (scope !== null) {
+      const c = await db.execute(sql`SELECT branch_id FROM health_checkup_bills WHERE id = ${id}`);
+      if (!c.rows[0]) { res.status(404).json({ error: "Health checkup bill not found" }); return; }
+      const bid = (c.rows[0] as any).branch_id as number | null;
+      if (bid != null && !isBranchAllowed(scope, bid)) { res.status(403).json({ error: "Forbidden" }); return; }
+    }
     const result = await db.execute(sql`
       SELECT hcb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
@@ -132,6 +142,8 @@ router.post("/billing/health-checkup", requireRbac("billing",null,null,"create")
       res.status(404).json({ error: "Patient not found" });
       return;
     }
+
+    if (!(await patientInScope(req, res, patientId))) return;
 
     const serviceIds = pkg.includedServices || [];
     let services: any[] = [];
@@ -246,6 +258,11 @@ router.post("/billing/health-checkup/unlock-all/:id", requireRbac("billing",null
       return;
     }
 
+    const scope0 = resolveRequestBranchScope(req);
+    if (scope0 !== null && checkup.branchId != null && !isBranchAllowed(scope0, checkup.branchId)) {
+      res.status(403).json({ error: "Forbidden" }); return;
+    }
+
     const billResult = await db.execute(sql`
       SELECT payment_status FROM patient_bills WHERE id = ${checkup.billId}
     `);
@@ -337,6 +354,13 @@ router.patch("/billing/health-checkup/:id/service-status", requireRbac("billing"
       return;
     }
 
+    {
+      const s = resolveRequestBranchScope(req);
+      if (s !== null && checkup.branchId != null && !isBranchAllowed(s, checkup.branchId)) {
+        res.status(403).json({ error: "Forbidden" }); return;
+      }
+    }
+
     const services = [...(checkup.servicesUnlocked as any[])];
     if (serviceIndex < 0 || serviceIndex >= services.length) {
       res.status(400).json({ error: "Invalid service index" });
@@ -393,6 +417,13 @@ router.post("/billing/health-checkup/:id/complete-by-order", requireRbac("billin
       return;
     }
 
+    {
+      const s = resolveRequestBranchScope(req);
+      if (s !== null && checkup.branchId != null && !isBranchAllowed(s, checkup.branchId)) {
+        res.status(403).json({ error: "Forbidden" }); return;
+      }
+    }
+
     const services = [...(checkup.servicesUnlocked as any[])];
     let found = false;
 
@@ -439,8 +470,12 @@ router.post("/billing/health-checkup/:id/complete-by-order", requireRbac("billin
   }
 });
 
-router.get("/billing/health-checkup/reports/pending", requireRbac("billing",null,null,"view"), async (_req, res): Promise<void> => {
+router.get("/billing/health-checkup/reports/pending", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = scope === null
+      ? sql`TRUE`
+      : sql`(hcb.branch_id IS NULL OR ${sql.raw(branchScopeRawClause(scope, "hcb.branch_id"))})`;
     const result = await db.execute(sql`
       SELECT hcb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
@@ -450,7 +485,7 @@ router.get("/billing/health-checkup/reports/pending", requireRbac("billing",null
       FROM health_checkup_bills hcb
       LEFT JOIN patients p ON hcb.patient_id = p.id
       LEFT JOIN patient_bills pb ON hcb.bill_id = pb.id
-      WHERE hcb.completion_percentage = 100 AND hcb.report_status != 'generated'
+      WHERE hcb.completion_percentage = 100 AND hcb.report_status != 'generated' AND ${branchClause}
       ORDER BY hcb.updated_at DESC
     `);
 
@@ -470,6 +505,13 @@ router.post("/billing/health-checkup/:id/generate-report", requireRbac("billing"
     if (!checkup) {
       res.status(404).json({ error: "Health checkup bill not found" });
       return;
+    }
+
+    {
+      const s = resolveRequestBranchScope(req);
+      if (s !== null && checkup.branchId != null && !isBranchAllowed(s, checkup.branchId)) {
+        res.status(403).json({ error: "Forbidden" }); return;
+      }
     }
 
     const services = checkup.servicesUnlocked as any[];

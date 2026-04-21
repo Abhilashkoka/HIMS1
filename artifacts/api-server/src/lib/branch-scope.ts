@@ -79,9 +79,57 @@ export function isBranchAllowed(scope: BranchScope, branchId: number | null | un
   return scope.includes(Number(branchId));
 }
 
-import { db } from "@workspace/db";
+import { db, patientsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 import type { Response } from "express";
 import { assertBranchAllowed } from "../middleware/require-permission";
+
+/**
+ * Verify that the caller may operate on records belonging to a given patient,
+ * by checking the patient's `registration_branch_id` against the request scope.
+ * Sends 404/403 and returns false if disallowed; returns true otherwise.
+ *
+ * For org_admin/super_admin (scope === null) → always true (no DB hit).
+ * Patients with NULL `registration_branch_id` (legacy) are treated as allowed.
+ */
+export async function patientInScope(req: Request, res: Response, patientId: number | string): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  const id = Number(patientId);
+  if (!Number.isFinite(id)) { res.status(400).json({ error: "Invalid patientId" }); return false; }
+  const [p] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, id));
+  if (!p) { res.status(404).json({ error: "Patient not found" }); return false; }
+  if (p.b == null) return true;
+  if (!isBranchAllowed(scope, p.b)) { res.status(403).json({ error: "Patient is in another branch" }); return false; }
+  return true;
+}
+
+/**
+ * Verify caller may operate on records keyed by an IPD admission id.
+ * Resolves admission → patient → registration_branch_id and applies branch scope.
+ * Returns true / false; on false sends a 404 (not found) or 403 (other branch).
+ */
+export async function admissionInScope(req: Request, res: Response, admissionId: number | string): Promise<boolean> {
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  const id = Number(admissionId);
+  if (!Number.isFinite(id)) { res.status(400).json({ error: "Invalid admissionId" }); return false; }
+  const r = await db.execute(sql`
+    SELECT a.branch_id, p.registration_branch_id
+    FROM ipd_admissions a
+    LEFT JOIN patients p ON p.id = a.patient_id
+    WHERE a.id = ${id}
+  `);
+  if (!r.rows[0]) { res.status(404).json({ error: "Admission not found" }); return false; }
+  const row = r.rows[0] as any;
+  const aBranch = row.branch_id as number | null;
+  const pBranch = row.registration_branch_id as number | null;
+  // Prefer admission branch; fall back to patient registration branch
+  const effective = aBranch ?? pBranch;
+  if (effective == null) return true;
+  if (!isBranchAllowed(scope, effective)) { res.status(403).json({ error: "Admission is in another branch" }); return false; }
+  return true;
+}
 
 /**
  * Load `branch_id` for a record by primary key from `table` and apply
