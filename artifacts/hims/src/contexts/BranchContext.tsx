@@ -48,8 +48,14 @@ export function BranchProvider({ children }: { children: ReactNode }) {
     if (!isAuthenticated || !user) return;
     if (isAdmin) {
       // Admins default to "all branches" unless they previously chose one
-      // that is still in their allowed list.
-      if (selectedBranchId != null && !allowedBranches.some(b => b.id === selectedBranchId)) {
+      // that is still in their allowed list. Skip the reset until the
+      // allowedBranches list has actually loaded (otherwise the stored
+      // selection is wiped on every reload before /auth/permissions returns).
+      if (
+        allowedBranches.length > 0 &&
+        selectedBranchId != null &&
+        !allowedBranches.some(b => b.id === selectedBranchId)
+      ) {
         setSelectedState(null);
         writeStored(null);
       }
