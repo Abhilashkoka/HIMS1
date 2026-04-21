@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -27,6 +28,7 @@ router.get("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",n
 
 router.post("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { template_name, template_code, department_id, branch_id, template_type, rotation_weeks, template_data, is_default } = req.body;
     const scope = resolveRequestBranchScope(req);
@@ -36,8 +38,8 @@ router.post("/roster/templates", requireAuth, requireRbac("hr","hr_duty_roster",
     const r = await pool.query(
       `INSERT INTO roster_templates (org_id, branch_id, template_name, template_code, department_id,
        template_type, rotation_weeks, template_data, is_default, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [bId, template_name, template_code, department_id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [orgId, bId, template_name, template_code, department_id,
        template_type || 'weekly', rotation_weeks || 1, JSON.stringify(template_data || []),
        is_default || false, user.id]);
     res.json(r.rows[0]);
@@ -74,6 +76,7 @@ router.delete("/roster/templates/:id", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.post("/roster/templates/:id/apply", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { target_start_date, department_id, branch_id } = req.body;
     const tmpl = await pool.query("SELECT * FROM roster_templates WHERE id = $1", [req.params.id]);
@@ -95,9 +98,9 @@ router.post("/roster/templates/:id/apply", requireAuth, requireRbac("hr","hr_dut
       await pool.query(
         `INSERT INTO roster_assignments (org_id, branch_id, department_id, staff_id, shift_id,
          assignment_date, assignment_type, status, created_by)
-         VALUES (1,$1,$2,$3,$4,$5,$6,'scheduled',$7)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8)
          ON CONFLICT DO NOTHING`,
-        [targetBranch, department_id || t.department_id,
+        [orgId, targetBranch, department_id || t.department_id,
          entry.staff_id, entry.shift_id, dateStr, entry.assignment_type || 'regular', user.id]);
       applied++;
     }
@@ -108,6 +111,7 @@ router.post("/roster/templates/:id/apply", requireAuth, requireRbac("hr","hr_dut
 
 router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { source_start_date, source_end_date, target_start_date, department_id, branch_id,
       copy_assignments, copy_oncall, copy_leaves } = req.body;
@@ -124,8 +128,8 @@ router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,
       `INSERT INTO roster_copy_jobs (org_id, branch_id, source_start_date, source_end_date,
        target_start_date, target_end_date, department_id, copy_assignments, copy_oncall,
        copy_leaves, status, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,'processing',$10) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [bId, source_start_date, source_end_date, target_start_date,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'processing',$11) RETURNING *`,
+      [orgId, bId, source_start_date, source_end_date, target_start_date,
        target_end_date.toISOString().split("T")[0], department_id,
        copy_assignments !== false, copy_oncall !== false, copy_leaves || false, user.id]);
 
@@ -153,9 +157,9 @@ router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,
         await pool.query(
           `INSERT INTO roster_assignments (org_id, branch_id, department_id, staff_id, shift_id,
            assignment_date, assignment_type, status, created_by)
-           VALUES (1,$1,$2,$3,$4,$5,$6,'scheduled',$7)  /* tenant-leak-guard:allow phase-2c-systemic-pending */
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8)
            ON CONFLICT DO NOTHING`,
-          [sa.branch_id, sa.department_id, sa.staff_id, sa.shift_id, dateStr,
+          [orgId, sa.branch_id, sa.department_id, sa.staff_id, sa.shift_id, dateStr,
            sa.assignment_type, user.id]);
         assignmentsCopied++;
         staffCopied.add(sa.staff_id);
@@ -180,6 +184,7 @@ router.get("/roster/copy/history", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.post("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { version_label, department_id, branch_id, roster_start_date, roster_end_date } = req.body;
     const scope = resolveRequestBranchScope(req);
@@ -198,8 +203,8 @@ router.post("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",n
     const r = await pool.query(
       `INSERT INTO roster_versions (org_id, branch_id, version_label, department_id,
        roster_start_date, roster_end_date, snapshot_data, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [bId, version_label, department_id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [orgId, bId, version_label, department_id,
        roster_start_date, roster_end_date,
        JSON.stringify({ assignments: assignments.rows, count: assignments.rows.length }),
        user.id]);
@@ -220,6 +225,7 @@ router.get("/roster/versions", requireAuth, requireRbac("hr","hr_duty_roster",nu
 
 router.post("/roster/versions/:id/restore", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const ver = await pool.query("SELECT * FROM roster_versions WHERE id = $1", [req.params.id]);
     if (!ver.rows[0]) return res.status(404).json({ error: "Version not found" });
@@ -241,8 +247,8 @@ router.post("/roster/versions/:id/restore", requireAuth, requireRbac("hr","hr_du
       await pool.query(
         `INSERT INTO roster_assignments (org_id, branch_id, department_id, staff_id, shift_id,
          assignment_date, assignment_type, status, created_by)
-         VALUES (1,$1,$2,$3,$4,$5,$6,'scheduled',$7) ON CONFLICT DO NOTHING`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-        [a.branch_id, a.department_id, a.staff_id, a.shift_id,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8) ON CONFLICT DO NOTHING`,
+        [orgId, a.branch_id, a.department_id, a.staff_id, a.shift_id,
          a.assignment_date, a.assignment_type, user.id]);
       restored++;
     }

@@ -3,6 +3,7 @@ import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { branchScopeRawClause } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
@@ -1476,6 +1477,9 @@ router.get("/billing/appointment/gate/:appointmentId", requireRbac("billing",nul
 
 router.post("/billing/radiology/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const branchId = (req as any).user?.branchId;
+    if (typeof branchId !== "number") { res.status(400).json({ error: "User has no branch assignment" }); return; }
     const { patientId, prescribedBy, investigations, isEmergency, isIpd, admissionId, radiologyOrderId } = req.body;
     if (!patientId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
       res.status(400).json({ error: "patientId and investigations array required" });
@@ -1521,7 +1525,7 @@ router.post("/billing/radiology/create-bill", requireAuth, async (req: Request, 
       INSERT INTO patient_bills (org_id, branch_id, bill_number, patient_id, bill_type, bill_date,
         gross_amount, discount_amount, tax_amount, net_amount, amount_paid, balance_due,
         payment_status, created_by, doctor_id)
-      VALUES (1, 1, ${billNumber}, ${patientId}, 'radiology', NOW(),  /* tenant-leak-guard:allow phase-2c-systemic-pending */
+      VALUES (${orgId}, ${branchId}, ${billNumber}, ${patientId}, 'radiology', NOW(),
         ${String(totalAmount)}, '0', '0', ${String(totalAmount)}, '0', ${String(totalAmount)},
         'unpaid', ${(req as any).user?.userId || null}, ${prescribedBy || null})
       RETURNING id, bill_number, net_amount, payment_status
@@ -1784,6 +1788,9 @@ router.post("/billing/radiology/payment-confirm", requireAuth, async (req: Reque
 
 router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const branchId = (req as any).user?.branchId;
+    if (typeof branchId !== "number") { res.status(400).json({ error: "User has no branch assignment" }); return; }
     const { patientId, labOrderId, investigations, doctorId, isEmergency } = req.body;
     if (!patientId || !labOrderId || !investigations || !Array.isArray(investigations) || investigations.length === 0) {
       res.status(400).json({ error: "patientId, labOrderId, and investigations array required" });
@@ -1825,7 +1832,7 @@ router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: R
         reference_type, reference_id, payment_deadline,
         created_by
       ) VALUES (
-        1, 1, ${patientId}, ${billNum}, 'lab',  /* tenant-leak-guard:allow phase-2c-systemic-pending */
+        ${orgId}, ${branchId}, ${patientId}, ${billNum}, 'lab',
         ${JSON.stringify(items)}::jsonb, ${String(totalAmount)}, '0', '0', ${String(totalAmount)},
         '0', ${String(totalAmount)}, 'pending',
         'lab_order', ${String(labOrderId)}, ${deadline.toISOString()},

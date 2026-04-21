@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -16,13 +17,14 @@ router.get("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.post("/roster/training/master", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { training_name, training_code, training_category, applicable_roles,
       applicable_departments, frequency_months, validity_months, is_mandatory, passing_score } = req.body;
     const r = await pool.query(
       `INSERT INTO mandatory_training_master (org_id, training_name, training_code, training_category,
        applicable_roles, applicable_departments, frequency_months, validity_months, is_mandatory, passing_score)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [training_name, training_code, training_category || 'clinical',
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [orgId, training_name, training_code, training_category || 'clinical',
        JSON.stringify(applicable_roles || []), JSON.stringify(applicable_departments || []),
        frequency_months || 12, validity_months || 12, is_mandatory !== false, passing_score]);
     res.json(r.rows[0]);
@@ -64,6 +66,7 @@ router.get("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.post("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { staff_id, training_id, training_date, completion_date, score, passed,
       certificate_url, valid_until, trainer_name, training_mode, hours_completed, status } = req.body;
     // Validate that target staff is in caller's branch scope
@@ -77,8 +80,8 @@ router.post("/roster/training/records", requireAuth, requireRbac("hr","hr_duty_r
     const r = await pool.query(
       `INSERT INTO training_records (org_id, staff_id, training_id, training_date, completion_date,
        score, passed, certificate_url, valid_until, trainer_name, training_mode, hours_completed, status)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [staff_id, training_id, training_date, completion_date, score, passed,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [orgId, staff_id, training_id, training_date, completion_date, score, passed,
        certificate_url, valid_until, trainer_name, training_mode || 'classroom',
        hours_completed, status || 'enrolled']);
     res.json(r.rows[0]);
@@ -128,11 +131,12 @@ router.get("/roster/training/compliance", requireAuth, requireRbac("hr","hr_duty
 
 router.post("/roster/training/compliance/refresh", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
-    const bf = branchFilterRaw(req, "", 1);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const bf = branchFilterRaw(req, "", 2);
     const staff = await pool.query(
-      `SELECT DISTINCT staff_id FROM staff_roster_profile WHERE org_id = 1 AND is_active = TRUE AND ${bf.clause}`, bf.params);
+      `SELECT DISTINCT staff_id FROM staff_roster_profile WHERE org_id = $1 AND is_active = TRUE AND ${bf.clause}`, [orgId, ...bf.params]);
     const trainings = await pool.query(
-      "SELECT id, frequency_months FROM mandatory_training_master WHERE org_id = 1 AND is_active = TRUE AND is_mandatory = TRUE");
+      "SELECT id, frequency_months FROM mandatory_training_master WHERE org_id = $1 AND is_active = TRUE AND is_mandatory = TRUE", [orgId]);
 
     let updated = 0;
     for (const s of staff.rows) {
@@ -160,10 +164,10 @@ router.post("/roster/training/compliance/refresh", requireAuth, requireRbac("hr"
         await pool.query(
           `INSERT INTO staff_training_compliance (org_id, staff_id, training_id, last_completed_date,
            next_due_date, is_compliant, days_until_expiry, updated_at)
-           VALUES (1,$1,$2,$3,$4,$5,$6,NOW())  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-           ON CONFLICT (id) DO UPDATE SET last_completed_date=$3, next_due_date=$4,
-           is_compliant=$5, days_until_expiry=$6, updated_at=NOW()`,
-          [s.staff_id, t.id, lastDate, nextDue, isCompliant, daysUntil]);
+           VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+           ON CONFLICT (id) DO UPDATE SET last_completed_date=$4, next_due_date=$5,
+           is_compliant=$6, days_until_expiry=$7, updated_at=NOW()`,
+          [orgId, s.staff_id, t.id, lastDate, nextDue, isCompliant, daysUntil]);
         updated++;
       }
     }
@@ -197,6 +201,7 @@ router.get("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty_
 
 router.post("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { staff_id, branch_id, department_id, join_date, buddy_assigned, buddy_name, supernumerary_shifts } = req.body;
     const scope = resolveRequestBranchScope(req);
     let bId: number | null = branch_id ?? (req.user as any)?.branchId ?? null;
@@ -205,8 +210,8 @@ router.post("/roster/training/induction", requireAuth, requireRbac("hr","hr_duty
     const r = await pool.query(
       `INSERT INTO new_joiner_induction_checklist (org_id, staff_id, branch_id, department_id,
        join_date, buddy_assigned, buddy_name, supernumerary_shifts)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [staff_id, bId, department_id, join_date, buddy_assigned, buddy_name, supernumerary_shifts || 3]);
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [orgId, staff_id, bId, department_id, join_date, buddy_assigned, buddy_name, supernumerary_shifts || 3]);
     res.json(r.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });

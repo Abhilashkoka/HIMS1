@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -34,6 +35,7 @@ router.get("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_ro
 
 router.put("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const { solver_override, ortools_time_limit_seconds, ortools_num_workers, ortools_solution_strategy,
       pulp_solver, pulp_time_limit_seconds, pulp_mip_gap,
       optaplanner_time_limit_seconds, optaplanner_termination_score_feasible,
@@ -55,22 +57,23 @@ router.put("/roster/optimizer/config", requireAuth, requireRbac("hr","hr_duty_ro
         optaplanner_nearby_selection_enabled = COALESCE($11, optaplanner_nearby_selection_enabled),
         max_iterations = COALESCE($12, max_iterations),
         quality_vs_speed = COALESCE($13, quality_vs_speed)
-      WHERE org_id = 1 RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
+      WHERE org_id = $14 RETURNING *`,
       [solver_override, ortools_time_limit_seconds, ortools_num_workers, ortools_solution_strategy,
        pulp_solver, pulp_time_limit_seconds, pulp_mip_gap,
        optaplanner_time_limit_seconds, optaplanner_termination_score_feasible,
        optaplanner_move_thread_count, optaplanner_nearby_selection_enabled,
-       max_iterations, quality_vs_speed]);
+       max_iterations, quality_vs_speed, orgId]);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { period_id, department_ids, branch_ids, solver_override } = req.body;
 
-    const configResult = await pool.query("SELECT * FROM optimization_engine_config WHERE org_id = 1 AND is_active = TRUE LIMIT 1");
+    const configResult = await pool.query("SELECT * FROM optimization_engine_config WHERE org_id = $1 AND is_active = TRUE LIMIT 1", [orgId]);
     const config = configResult.rows[0] || {};
 
     let periodFrom: string, periodTo: string;
@@ -274,8 +277,8 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
       UPDATE optimization_engine_config SET
         last_solver_used = $1, last_run_at = NOW(),
         last_run_duration_ms = $2, last_solution_quality_score = $3
-      WHERE org_id = 1`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [solution.solver_used, solution.duration_ms, solution.scores?.solution_quality_percent || 0]);
+      WHERE org_id = $4`,
+      [solution.solver_used, solution.duration_ms, solution.scores?.solution_quality_percent || 0, orgId]);
 
     if (period_id && solution.assignments?.length > 0) {
       for (const a of solution.assignments) {

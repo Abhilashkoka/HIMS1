@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { db, pool } from "@workspace/db";
 import { resolveRequestBranchScope, branchFilterRaw, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -16,6 +17,7 @@ router.get("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.post("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { plan_name, plan_code, branch_id, scenario_type, activation_criteria,
       departments_affected, min_staff_override, callback_priority_rules,
@@ -27,8 +29,8 @@ router.post("/roster/emergency/plans", requireAuth, requireRbac("hr","hr_duty_ro
       `INSERT INTO emergency_staffing_plans (org_id, branch_id, plan_name, plan_code, scenario_type,
        activation_criteria, departments_affected, min_staff_override, callback_priority_rules,
        standby_roster_ids, communication_channels, created_by)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [effectiveBranchId, plan_name, plan_code, scenario_type || 'mass_casualty',
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [orgId, effectiveBranchId, plan_name, plan_code, scenario_type || 'mass_casualty',
        activation_criteria, JSON.stringify(departments_affected || []),
        JSON.stringify(min_staff_override || {}), JSON.stringify(callback_priority_rules || []),
        JSON.stringify(standby_roster_ids || []), JSON.stringify(communication_channels || []),
@@ -73,27 +75,28 @@ router.get("/roster/emergency/activations", requireAuth, requireRbac("hr","hr_du
 
 router.post("/roster/emergency/activate", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const user = (req as any).user;
     const { plan_id, branch_id, incident_description, severity_level } = req.body;
     const scope = resolveRequestBranchScope(req);
     const effectiveBranchId = branch_id ?? (Array.isArray(scope) && scope.length ? scope[0] : user.branchId);
     if (!assertBranchAllowed(req, res, effectiveBranchId, { allowNull: false })) return;
 
-    const countR = await pool.query("SELECT COUNT(*) FROM mci_activations WHERE org_id = 1");
+    const countR = await pool.query("SELECT COUNT(*) FROM mci_activations WHERE org_id = $1", [orgId]);
     const num = parseInt(countR.rows[0].count) + 1;
     const activation_number = `MCI/${new Date().getFullYear()}/${String(num).padStart(4, '0')}`;
 
     const staffOnDuty = await pool.query(
       `SELECT DISTINCT staff_id FROM roster_assignments
-       WHERE org_id = 1 AND assignment_date = CURRENT_DATE AND status IN ('scheduled','checked_in')
-       AND assignment_type = 'regular' AND branch_id = $1`, [effectiveBranchId]);
+       WHERE org_id = $1 AND assignment_date = CURRENT_DATE AND status IN ('scheduled','checked_in')
+       AND assignment_type = 'regular' AND branch_id = $2`, [orgId, effectiveBranchId]);
     const staffIds = staffOnDuty.rows.map((r: any) => r.staff_id);
 
     const r = await pool.query(
       `INSERT INTO mci_activations (org_id, branch_id, plan_id, activation_number,
        activated_by, incident_description, severity_level, staff_called_back, status)
-       VALUES (1,$1,$2,$3,$4,$5,$6,$7,'active') RETURNING *`,  /* tenant-leak-guard:allow phase-2c-systemic-pending */
-      [effectiveBranchId, plan_id, activation_number, user.id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active') RETURNING *`,
+      [orgId, effectiveBranchId, plan_id, activation_number, user.id,
        incident_description, severity_level || 'level_2',
        JSON.stringify(staffIds)]);
 
