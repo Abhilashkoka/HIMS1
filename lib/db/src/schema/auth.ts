@@ -1,5 +1,30 @@
-import { pgTable, serial, varchar, text, boolean, timestamp, integer } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, jsonb, date, bigint, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
+
+export const SERVICE_LINES = [
+  "hospital",
+  "pharmacy",
+  "lab",
+  "radiology",
+  "physiotherapy",
+  "ambulance",
+  "daycare",
+  "home_health",
+  "other",
+] as const;
+export type ServiceLine = (typeof SERVICE_LINES)[number];
+
+export const ENTITY_TYPES = [
+  "hospital_trust",
+  "pvt_ltd",
+  "llp",
+  "partnership",
+  "proprietorship",
+  "society",
+  "section_8",
+  "other",
+] as const;
+export type EntityType = (typeof ENTITY_TYPES)[number];
 
 export const geoContinentsTable = pgTable("geo_continents", {
   id: serial("id").primaryKey(),
@@ -61,8 +86,56 @@ export const orgSettingsTable = pgTable("org_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const authOrganizationsTable = pgTable("auth_organizations", {
+  id: serial("id").primaryKey(),
+  name: varchar("name", { length: 200 }).notNull(),
+  shortCode: varchar("short_code", { length: 20 }).notNull().unique(),
+  address: text("address"),
+  city: varchar("city", { length: 100 }),
+  state: varchar("state", { length: 100 }),
+  country: varchar("country", { length: 100 }).default("India"),
+  pincode: varchar("pincode", { length: 10 }),
+  phone: varchar("phone", { length: 20 }),
+  email: varchar("email", { length: 200 }),
+  website: varchar("website", { length: 300 }),
+  logoUrl: varchar("logo_url", { length: 500 }),
+  primaryColor: varchar("primary_color", { length: 20 }),
+  settings: jsonb("settings"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authEntitiesTable = pgTable("auth_entities", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+  name: varchar("name", { length: 200 }).notNull(),
+  legalName: varchar("legal_name", { length: 300 }),
+  shortCode: varchar("short_code", { length: 20 }).notNull(),
+  entityType: varchar("entity_type", { length: 30 }).notNull().default("pvt_ltd"),
+  primaryServiceLine: varchar("primary_service_line", { length: 30 }).notNull().default("hospital"),
+  gstin: varchar("gstin", { length: 15 }),
+  pan: varchar("pan", { length: 10 }),
+  cin: varchar("cin", { length: 21 }),
+  drugLicenseNo: varchar("drug_license_no", { length: 50 }),
+  nablAccreditationNo: varchar("nabl_accreditation_no", { length: 50 }),
+  registeredAddress: text("registered_address"),
+  billingAddress: text("billing_address"),
+  invoiceNumberFormat: varchar("invoice_number_format", { length: 100 }),
+  invoiceSeqCurrent: bigint("invoice_seq_current", { mode: "number" }).notNull().default(0),
+  licenses: jsonb("licenses"),
+  settings: jsonb("settings"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  orgShortCodeUnique: uniqueIndex("auth_entities_org_short_code_uq").on(t.orgId, t.shortCode),
+  orgIdx: index("auth_entities_org_idx").on(t.orgId),
+}));
+
 export const authBranchesTable = pgTable("auth_branches", {
   id: serial("id").primaryKey(),
+  orgId: integer("org_id").references(() => authOrganizationsTable.id),
   code: varchar("code", { length: 20 }).notNull().unique(),
   name: varchar("name", { length: 200 }).notNull(),
   branchType: varchar("branch_type", { length: 30 }).default("branch"),
@@ -77,8 +150,29 @@ export const authBranchesTable = pgTable("auth_branches", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const authBranchEntityLinksTable = pgTable("auth_branch_entity_links", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+  branchId: integer("branch_id").notNull().references(() => authBranchesTable.id),
+  entityId: integer("entity_id").notNull().references(() => authEntitiesTable.id),
+  serviceLine: varchar("service_line", { length: 30 }).notNull(),
+  isPrimary: boolean("is_primary").notNull().default(false),
+  effectiveFrom: date("effective_from"),
+  effectiveTo: date("effective_to"),
+  settings: jsonb("settings"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniq: uniqueIndex("auth_branch_entity_links_uq").on(t.branchId, t.entityId, t.serviceLine),
+  branchIdx: index("auth_branch_entity_links_branch_idx").on(t.branchId),
+  entityIdx: index("auth_branch_entity_links_entity_idx").on(t.entityId),
+  orgIdx: index("auth_branch_entity_links_org_idx").on(t.orgId),
+}));
+
 export const authUsersTable = pgTable("auth_users", {
   id: serial("id").primaryKey(),
+  orgId: integer("org_id").references(() => authOrganizationsTable.id),
   username: varchar("username", { length: 100 }).notNull().unique(),
   passwordHash: varchar("password_hash", { length: 255 }).notNull(),
   fullName: varchar("full_name", { length: 200 }).notNull(),
@@ -87,6 +181,7 @@ export const authUsersTable = pgTable("auth_users", {
   role: varchar("role", { length: 30 }).notNull().default("receptionist"),
   branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id"),
+  tokenVersion: integer("token_version").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
   failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
@@ -121,6 +216,21 @@ export const authSessionsTable = pgTable("auth_sessions", {
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const authUserEntityRolesTable = pgTable("auth_user_entity_roles", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => authUsersTable.id),
+  entityId: integer("entity_id").notNull().references(() => authEntitiesTable.id),
+  role: varchar("role", { length: 30 }).notNull(),
+  branchIds: integer("branch_ids").array(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniq: uniqueIndex("auth_user_entity_roles_uq").on(t.userId, t.entityId),
+  userIdx: index("auth_user_entity_roles_user_idx").on(t.userId),
+  entityIdx: index("auth_user_entity_roles_entity_idx").on(t.entityId),
+}));
 
 export const ROLES = [
   "org_admin",
