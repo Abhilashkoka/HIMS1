@@ -98,8 +98,8 @@ async function bootstrapReferralTables() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS referral_partners (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
-        branch_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
+        branch_id INT NOT NULL,
         partner_code VARCHAR UNIQUE NOT NULL,
         partner_name VARCHAR NOT NULL,
         partner_type VARCHAR NOT NULL DEFAULT 'clinic',
@@ -149,7 +149,7 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS referral_incentive_plans (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         plan_name VARCHAR NOT NULL,
         plan_description TEXT,
         partner_type VARCHAR,
@@ -174,8 +174,8 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS referral_transactions (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
-        branch_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
+        branch_id INT NOT NULL,
         referral_number VARCHAR UNIQUE NOT NULL,
         referral_direction VARCHAR NOT NULL DEFAULT 'incoming',
         referred_by_partner_id INT REFERENCES referral_partners(id),
@@ -253,8 +253,8 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS referral_payment_batches (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
-        branch_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
+        branch_id INT NOT NULL,
         batch_number VARCHAR UNIQUE NOT NULL,
         partner_id INT REFERENCES referral_partners(id),
         batch_period_from DATE,
@@ -282,7 +282,7 @@ async function bootstrapReferralTables() {
       CREATE TABLE IF NOT EXISTS referral_partner_ledger (
         id SERIAL PRIMARY KEY,
         partner_id INT REFERENCES referral_partners(id),
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         transaction_date DATE DEFAULT CURRENT_DATE,
         entry_type VARCHAR NOT NULL,
         referral_transaction_id INT REFERENCES referral_transactions(id),
@@ -298,7 +298,7 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS referral_letters (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         referral_transaction_id INT REFERENCES referral_transactions(id),
         patient_id INT,
         referring_doctor_id INT,
@@ -329,7 +329,7 @@ async function bootstrapReferralTables() {
       CREATE TABLE IF NOT EXISTS partner_health_scores (
         id SERIAL PRIMARY KEY,
         partner_id INT REFERENCES referral_partners(id),
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         score_month DATE,
         volume_score DECIMAL(5,2) DEFAULT 0,
         quality_score DECIMAL(5,2) DEFAULT 0,
@@ -348,7 +348,7 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS compliance_audit_log (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         event_type VARCHAR NOT NULL,
         referral_transaction_id INT,
         partner_id INT REFERENCES referral_partners(id),
@@ -361,7 +361,7 @@ async function bootstrapReferralTables() {
 
       CREATE TABLE IF NOT EXISTS patient_loyalty (
         id SERIAL PRIMARY KEY,
-        org_id INT NOT NULL DEFAULT 1,
+        org_id INT NOT NULL,
         patient_id INT,
         loyalty_code VARCHAR UNIQUE NOT NULL,
         total_points INT DEFAULT 0,
@@ -386,6 +386,24 @@ async function bootstrapReferralTables() {
       CREATE INDEX IF NOT EXISTS idx_ref_health_partner ON partner_health_scores(partner_id, score_month);
       CREATE INDEX IF NOT EXISTS idx_compliance_audit_partner ON compliance_audit_log(partner_id);
       CREATE INDEX IF NOT EXISTS idx_patient_loyalty_patient ON patient_loyalty(patient_id);
+    `);
+
+    // Phase 2c: drop legacy DEFAULT 1 on org_id/branch_id from existing installs.
+    // Fresh installs already omit the DEFAULT (see CREATE TABLE above). For existing
+    // tables, ALTER COLUMN DROP DEFAULT is idempotent — safe to run on every boot.
+    await client.query(`
+      ALTER TABLE referral_partners ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE referral_partners ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE referral_incentive_plans ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE referral_transactions ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE referral_transactions ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE referral_payment_batches ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE referral_payment_batches ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE referral_partner_ledger ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE referral_letters ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE partner_health_scores ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE compliance_audit_log ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE patient_loyalty ALTER COLUMN org_id DROP DEFAULT;
     `);
     console.log("[Referral] Tables bootstrapped successfully");
 

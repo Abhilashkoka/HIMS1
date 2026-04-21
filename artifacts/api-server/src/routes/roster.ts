@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchFilterRaw, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router = Router();
 
@@ -56,7 +57,8 @@ router.post("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",nul
       await db.execute(sql`UPDATE roster_config SET roster_admin_id=${b.roster_admin_id ?? null}, nursing_superintendent_id=${b.nursing_superintendent_id ?? null}, roster_period_type=${b.roster_period_type ?? 'monthly'}, publish_before_days=${b.publish_before_days ?? 7}, minimum_rest_hours=${b.minimum_rest_hours ?? 12}, max_consecutive_night_shifts=${b.max_consecutive_night_shifts ?? 3}, max_consecutive_weekends=${b.max_consecutive_weekends ?? 2}, max_consecutive_working_days=${b.max_consecutive_working_days ?? 7}, grace_period_minutes=${b.grace_period_minutes ?? 15}, absent_alert_after_minutes=${b.absent_alert_after_minutes ?? 30}, late_alert_after_minutes=${b.late_alert_after_minutes ?? 30}, swap_self_approve_hours=${b.swap_self_approve_hours ?? 24}, swap_supervisor_approve_hours=${b.swap_supervisor_approve_hours ?? 4}, preference_submission_days_before=${b.preference_submission_days_before ?? 10}, oncall_acknowledge_target_mins=${b.oncall_acknowledge_target_mins ?? 30}, oncall_arrive_target_mins=${b.oncall_arrive_target_mins ?? 45}, oncall_escalation_mins=${b.oncall_escalation_mins ?? 15}, night_shift_start_time=${b.night_shift_start_time ?? '22:00'}, night_shift_end_time=${b.night_shift_end_time ?? '06:00'}, weekend_days=${b.weekend_days ? JSON.stringify(b.weekend_days) : '[0,6]'}, payroll_feed_enabled=${b.payroll_feed_enabled ?? false}, payroll_feed_day=${b.payroll_feed_day ?? 1}, biometric_integration_enabled=${b.biometric_integration_enabled ?? false}, biometric_device_type=${b.biometric_device_type ?? null}, biometric_api_endpoint=${b.biometric_api_endpoint ?? null}, staff_app_enabled=${b.staff_app_enabled ?? true}, handover_module_enabled=${b.handover_module_enabled ?? true} WHERE id=${existing.rows[0].id}`);
       res.json({ message: "Config updated" });
     } else {
-      await db.execute(sql`INSERT INTO roster_config (org_id, branch_id, roster_admin_id, nursing_superintendent_id, roster_period_type, publish_before_days, minimum_rest_hours, max_consecutive_night_shifts, max_consecutive_weekends, max_consecutive_working_days, grace_period_minutes, night_shift_start_time, night_shift_end_time) VALUES (${b.org_id ?? req.user?.orgId ?? 1}, ${branchId}, ${b.roster_admin_id ?? null}, ${b.nursing_superintendent_id ?? null}, ${b.roster_period_type ?? 'monthly'}, ${b.publish_before_days ?? 7}, ${b.minimum_rest_hours ?? 12}, ${b.max_consecutive_night_shifts ?? 3}, ${b.max_consecutive_weekends ?? 2}, ${b.max_consecutive_working_days ?? 7}, ${b.grace_period_minutes ?? 15}, ${b.night_shift_start_time ?? '22:00'}, ${b.night_shift_end_time ?? '06:00'})`);
+      const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+      await db.execute(sql`INSERT INTO roster_config (org_id, branch_id, roster_admin_id, nursing_superintendent_id, roster_period_type, publish_before_days, minimum_rest_hours, max_consecutive_night_shifts, max_consecutive_weekends, max_consecutive_working_days, grace_period_minutes, night_shift_start_time, night_shift_end_time) VALUES (${orgId}, ${branchId}, ${b.roster_admin_id ?? null}, ${b.nursing_superintendent_id ?? null}, ${b.roster_period_type ?? 'monthly'}, ${b.publish_before_days ?? 7}, ${b.minimum_rest_hours ?? 12}, ${b.max_consecutive_night_shifts ?? 3}, ${b.max_consecutive_weekends ?? 2}, ${b.max_consecutive_working_days ?? 7}, ${b.grace_period_minutes ?? 15}, ${b.night_shift_start_time ?? '22:00'}, ${b.night_shift_end_time ?? '06:00'})`);
       res.json({ message: "Config created" });
     }
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -95,7 +97,8 @@ router.post("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",nul
     const b = req.body;
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${orgId}, ${branchId}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -141,7 +144,8 @@ router.post("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster
     const b = req.body;
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${orgId}, ${branchId}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -168,14 +172,15 @@ router.get("/roster/certifications", requireAuth, requireRbac("hr","hr_duty_rost
 router.post("/roster/certifications", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const result = await db.execute(sql`INSERT INTO certification_master (org_id, cert_code, cert_name, issuing_body, validity_years, department_ids, mandatory_for_roles) VALUES (${b.org_id ?? 1}, ${b.cert_code}, ${b.cert_name}, ${b.issuing_body ?? null}, ${b.validity_years ?? null}, ${b.department_ids ? JSON.stringify(b.department_ids) : '[]'}, ${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : '[]'}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO certification_master (org_id, cert_code, cert_name, issuing_body, validity_years, department_ids, mandatory_for_roles) VALUES (${orgId}, ${b.cert_code}, ${b.cert_name}, ${b.issuing_body ?? null}, ${b.validity_years ?? null}, ${b.department_ids ? JSON.stringify(b.department_ids) : '[]'}, ${b.mandatory_for_roles ? JSON.stringify(b.mandatory_for_roles) : '[]'}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/certifications/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).user?.orgId ?? 1;
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const existing = await db.execute(sql`SELECT id FROM certification_master WHERE id=${req.params.id} AND org_id=${orgId}`);
     if (!existing.rows.length) { res.status(404).json({ error: "Certification not found" }); return; }
     const b = req.body;
@@ -273,7 +278,8 @@ router.post("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",n
     const b = req.body;
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${orgId}, ${branchId}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -340,7 +346,8 @@ router.post("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_ros
     const b = req.body;
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${orgId}, ${branchId}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -362,11 +369,13 @@ router.get("/roster/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",n
     const qBranch = req.query.branch_id ? Number(req.query.branch_id) : null;
     const branchId = resolveWriteBranch(req, qBranch);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const shifts = await db.execute(sql`SELECT COUNT(*) AS total, shift_type, COUNT(*) FILTER (WHERE is_active = true) AS active FROM shift_master WHERE branch_id=${branchId} GROUP BY shift_type`);
     const profiles = await db.execute(sql`SELECT COUNT(*) AS total, role_type FROM staff_roster_profile WHERE is_active = true AND branch_id=${branchId} GROUP BY role_type`);
-    const certs = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = 'expired') AS expired, COUNT(*) FILTER (WHERE status = 'active' AND expiry_date IS NOT NULL AND expiry_date <= CURRENT_DATE + INTERVAL '60 days') AS expiring_soon FROM staff_certifications`);
-    const holidays = await db.execute(sql`SELECT COUNT(*) AS total FROM holiday_calendar WHERE holiday_date >= CURRENT_DATE AND EXTRACT(YEAR FROM holiday_date) = EXTRACT(YEAR FROM CURRENT_DATE)`);
-    const deptConfigs = await db.execute(sql`SELECT COUNT(DISTINCT department_id) AS departments_configured FROM department_shift_config WHERE is_active = true`);
+    const certs = await db.execute(sql`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE sc.status = 'expired') AS expired, COUNT(*) FILTER (WHERE sc.status = 'active' AND sc.expiry_date IS NOT NULL AND sc.expiry_date <= CURRENT_DATE + INTERVAL '60 days') AS expiring_soon FROM staff_certifications sc LEFT JOIN staff_roster_profile srp ON srp.staff_id = sc.staff_id WHERE (srp.branch_id IS NULL OR srp.branch_id = ${branchId})`);
+    const holidays = await db.execute(sql`SELECT COUNT(*) AS total FROM holiday_calendar WHERE holiday_date >= CURRENT_DATE AND EXTRACT(YEAR FROM holiday_date) = EXTRACT(YEAR FROM CURRENT_DATE) AND branch_id = ${branchId} AND org_id = ${orgId}`);
+    const deptConfigs = await db.execute(sql`SELECT COUNT(DISTINCT department_id) AS departments_configured FROM department_shift_config WHERE is_active = true AND branch_id = ${branchId} AND org_id = ${orgId}`);
     res.json({
       shiftTypes: shifts.rows,
       staffByRole: profiles.rows,
@@ -427,7 +436,8 @@ router.post("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",nu
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const periodCode = `RST/${branchId}/${new Date(b.period_from).toISOString().slice(0,7).replace("-","")}`;
-    const result = await db.execute(sql`INSERT INTO roster_periods (org_id, branch_id, period_code, period_name, period_from, period_to, department_id, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${periodCode}, ${b.period_name}, ${b.period_from}, ${b.period_to}, ${b.department_id}, ${req.user?.userId ?? null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO roster_periods (org_id, branch_id, period_code, period_name, period_from, period_to, department_id, created_by) VALUES (${orgId}, ${branchId}, ${periodCode}, ${b.period_name}, ${b.period_from}, ${b.period_to}, ${b.department_id}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -488,7 +498,8 @@ router.post("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster
     }
     const branchId = periodBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_on_call, oncall_priority, conflict_override, conflict_override_reason, conflict_override_by, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.period_id}, ${b.staff_id}, ${b.department_id}, ${b.assignment_date}, ${b.shift_id}, ${b.assignment_type ?? 'manually_assigned'}, ${b.is_on_call ?? false}, ${b.oncall_priority ?? null}, ${b.conflict_override ?? false}, ${b.conflict_override_reason ?? null}, ${b.conflict_override_by ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_on_call, oncall_priority, conflict_override, conflict_override_reason, conflict_override_by, created_by) VALUES (${orgId}, ${branchId}, ${b.period_id}, ${b.staff_id}, ${b.department_id}, ${b.assignment_date}, ${b.shift_id}, ${b.assignment_type ?? 'manually_assigned'}, ${b.is_on_call ?? false}, ${b.oncall_priority ?? null}, ${b.conflict_override ?? false}, ${b.conflict_override_reason ?? null}, ${b.conflict_override_by ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -573,7 +584,8 @@ router.post("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster
       await db.execute(sql`UPDATE staff_preferences SET preferred_off_dates=${b.preferred_off_dates ? JSON.stringify(b.preferred_off_dates) : null}, preferred_shift_type=${b.preferred_shift_type ?? null}, avoid_shift_type=${b.avoid_shift_type ?? null}, avoid_dates=${b.avoid_dates ? JSON.stringify(b.avoid_dates) : null}, special_request=${b.special_request ?? null}, submitted_at=NOW() WHERE id=${(existing.rows[0] as any).id}`);
       res.json({ message: "Preferences updated" });
     } else {
-      const result = await db.execute(sql`INSERT INTO staff_preferences (org_id, staff_id, period_id, preferred_off_dates, preferred_shift_type, avoid_shift_type, avoid_dates, special_request) VALUES (${b.org_id ?? 1}, ${staffId}, ${b.period_id}, ${b.preferred_off_dates ? JSON.stringify(b.preferred_off_dates) : null}, ${b.preferred_shift_type ?? null}, ${b.avoid_shift_type ?? null}, ${b.avoid_dates ? JSON.stringify(b.avoid_dates) : null}, ${b.special_request ?? null}) RETURNING *`);
+      const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+      const result = await db.execute(sql`INSERT INTO staff_preferences (org_id, staff_id, period_id, preferred_off_dates, preferred_shift_type, avoid_shift_type, avoid_dates, special_request) VALUES (${orgId}, ${staffId}, ${b.period_id}, ${b.preferred_off_dates ? JSON.stringify(b.preferred_off_dates) : null}, ${b.preferred_shift_type ?? null}, ${b.avoid_shift_type ?? null}, ${b.avoid_dates ? JSON.stringify(b.avoid_dates) : null}, ${b.special_request ?? null}) RETURNING *`);
       res.json(result.rows[0]);
     }
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -753,7 +765,8 @@ router.post("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",nul
     const b = req.body;
     const branchId = resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${orgId}, ${branchId}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -798,7 +811,8 @@ router.post("/roster/oncall/auto-generate", requireAuth, requireRbac("hr","hr_du
       const secondIdx = eligibleStaff.length > 1 ? (i + 1) % eligibleStaff.length : null;
       const thirdIdx = eligibleStaff.length > 2 ? (i + 2) % eligibleStaff.length : null;
 
-      await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, created_by) VALUES (1, ${branchId}, ${department_id}, ${dates[i]}, ${eligibleStaff[firstIdx].staff_id}, ${secondIdx !== null ? eligibleStaff[secondIdx].staff_id : null}, ${thirdIdx !== null ? eligibleStaff[thirdIdx].staff_id : null}, ${role_required ?? null}, ${req.user?.userId ?? null})`);
+      const orgIdScheduler = requireUserOrgId(req, res); if (orgIdScheduler === null) return;
+      await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, created_by) VALUES (${orgIdScheduler}, ${branchId}, ${department_id}, ${dates[i]}, ${eligibleStaff[firstIdx].staff_id}, ${secondIdx !== null ? eligibleStaff[secondIdx].staff_id : null}, ${thirdIdx !== null ? eligibleStaff[thirdIdx].staff_id : null}, ${role_required ?? null}, ${req.user?.userId ?? null})`);
       created++;
     }
     res.json({ message: `Generated ${created} on-call rosters`, created });
@@ -838,7 +852,8 @@ router.post("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",n
     }
     const branchId = ocBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
-    const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${b.org_id ?? 1}, ${branchId}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${orgId}, ${branchId}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1053,7 +1068,8 @@ router.post("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null
 
     const expiresAt = new Date(Date.now() + 48 * 3600000);
 
-    const result = await db.execute(sql`INSERT INTO shift_swap_requests (org_id, branch_id, requester_id, requester_assignment_id, requester_date, requester_shift_id, target_staff_id, target_assignment_id, target_date, target_shift_id, reason, role_match_valid, cert_match_valid, rest_gap_valid_requester, rest_gap_valid_target, staffing_maintained, all_validations_passed, validation_errors, approval_required, expires_at) VALUES (1, ${branchId}, ${requesterId}, ${reqA?.id ?? null}, ${b.requester_date}, ${reqA?.shift_id ?? null}, ${b.target_staff_id}, ${tgtA?.id ?? null}, ${b.target_date}, ${tgtA?.shift_id ?? null}, ${b.reason ?? null}, ${roleMatch}, ${certMatch}, ${restGapReq}, ${restGapTgt}, ${staffingMaintained}, ${allValid}, ${validationErrors ? JSON.stringify(validationErrors) : null}, ${approvalRequired}, ${expiresAt}) RETURNING *`);
+    const orgIdSwap = requireUserOrgId(req, res); if (orgIdSwap === null) return;
+    const result = await db.execute(sql`INSERT INTO shift_swap_requests (org_id, branch_id, requester_id, requester_assignment_id, requester_date, requester_shift_id, target_staff_id, target_assignment_id, target_date, target_shift_id, reason, role_match_valid, cert_match_valid, rest_gap_valid_requester, rest_gap_valid_target, staffing_maintained, all_validations_passed, validation_errors, approval_required, expires_at) VALUES (${orgIdSwap}, ${branchId}, ${requesterId}, ${reqA?.id ?? null}, ${b.requester_date}, ${reqA?.shift_id ?? null}, ${b.target_staff_id}, ${tgtA?.id ?? null}, ${b.target_date}, ${tgtA?.shift_id ?? null}, ${b.reason ?? null}, ${roleMatch}, ${certMatch}, ${restGapReq}, ${restGapTgt}, ${staffingMaintained}, ${allValid}, ${validationErrors ? JSON.stringify(validationErrors) : null}, ${approvalRequired}, ${expiresAt}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1191,7 +1207,8 @@ router.post("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster"
       [staffId, b.requested_date]);
     const restGapCheck = true;
 
-    const result = await db.execute(sql`INSERT INTO extra_duty_requests (org_id, branch_id, staff_id, requested_date, requested_shift_id, department_id, reason, ot_cap_check, rest_gap_check, ot_hours) VALUES (1, ${branchId}, ${staffId}, ${b.requested_date}, ${b.requested_shift_id}, ${b.department_id}, ${b.reason ?? null}, ${otCapCheck}, ${restGapCheck}, ${newOtHours}) RETURNING *`);
+    const orgIdExtra = requireUserOrgId(req, res); if (orgIdExtra === null) return;
+    const result = await db.execute(sql`INSERT INTO extra_duty_requests (org_id, branch_id, staff_id, requested_date, requested_shift_id, department_id, reason, ot_cap_check, rest_gap_check, ot_hours) VALUES (${orgIdExtra}, ${branchId}, ${staffId}, ${b.requested_date}, ${b.requested_shift_id}, ${b.department_id}, ${b.reason ?? null}, ${otCapCheck}, ${restGapCheck}, ${newOtHours}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1249,7 +1266,8 @@ router.post("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",n
     const balance = p?.comp_off_balance ?? 0;
     if (balance <= 0) { res.status(400).json({ error: "No comp-off balance available" }); return; }
 
-    const result = await db.execute(sql`INSERT INTO comp_off_requests (org_id, branch_id, staff_id, comp_off_date, comp_off_earned_from_date, comp_off_earned_shift, balance_before, balance_after) VALUES (1, ${branchId}, ${staffId}, ${b.comp_off_date}, ${b.comp_off_earned_from_date ?? null}, ${b.comp_off_earned_shift ?? null}, ${balance}, ${balance - 1}) RETURNING *`);
+    const orgIdCompOff = requireUserOrgId(req, res); if (orgIdCompOff === null) return;
+    const result = await db.execute(sql`INSERT INTO comp_off_requests (org_id, branch_id, staff_id, comp_off_date, comp_off_earned_from_date, comp_off_earned_shift, balance_before, balance_after) VALUES (${orgIdCompOff}, ${branchId}, ${staffId}, ${b.comp_off_date}, ${b.comp_off_earned_from_date ?? null}, ${b.comp_off_earned_shift ?? null}, ${balance}, ${balance - 1}) RETURNING *`);
     res.json(result.rows[0]);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });

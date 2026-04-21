@@ -944,12 +944,12 @@ router.post("/:id/archive", requireAuth, requireRbac("dashboard",null,null,"crea
 
 router.post("/:id/clone", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const { userId } = getUser(req);
-    const { rows: orig } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
+    const { userId, orgId } = getUser(req);
+    const { rows: orig } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1 AND (org_id=$2 OR is_system_template=true)`, [req.params.id, orgId]);
     if (!orig.length) return res.status(404).json({ error: "Not found" });
     const o = orig[0];
-    const { rows: nr } = await pool.query(`INSERT INTO dash_dashboards (dashboard_name, dashboard_slug, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, created_by, updated_by, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,'draft') RETURNING *`,
-      [`Copy of ${o.dashboard_name}`, `${o.dashboard_slug}-copy-${Date.now()}`, o.description, o.dashboard_type, o.theme, o.grid_columns, o.grid_row_height, o.auto_refresh_seconds, o.show_header, o.show_refresh_button, o.show_date_filter, o.show_branch_filter, o.ai_insights_enabled, o.background_color, userId]);
+    const { rows: nr } = await pool.query(`INSERT INTO dash_dashboards (org_id, dashboard_name, dashboard_slug, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, created_by, updated_by, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16,'draft') RETURNING *`,
+      [orgId, `Copy of ${o.dashboard_name}`, `${o.dashboard_slug}-copy-${Date.now()}`, o.description, o.dashboard_type, o.theme, o.grid_columns, o.grid_row_height, o.auto_refresh_seconds, o.show_header, o.show_refresh_button, o.show_date_filter, o.show_branch_filter, o.ai_insights_enabled, o.background_color, userId]);
     const { rows: widgets } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
     for (const w of widgets) {
       await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h, config, visibility_condition, drill_down_enabled, drill_down_target, drill_down_params, alert_enabled, alert_conditions, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
@@ -1166,7 +1166,7 @@ router.get("/ai/narrative", requireAuth, requireRbac("dashboard",null,null,"view
 
 router.post("/ai/smart-dashboard", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const { userId } = getUser(req);
+    const { userId, orgId } = getUser(req);
     const { name, role, focus, dashboard_type } = req.body;
     const roleWidgets: Record<string, string[]> = {
       doctor: ["opd_patients_today","opd_waiting_queue","opd_revenue_today","opd_revenue_trend_7d","daily_patient_flow","top_revenue_doctors"],
@@ -1178,8 +1178,8 @@ router.post("/ai/smart-dashboard", requireAuth, requireRbac("dashboard",null,nul
     };
     const selectedWidgets = roleWidgets[role] || roleWidgets.director;
     const slug = (name || `ai-${role}-${Date.now()}`).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    const { rows: dr } = await pool.query(`INSERT INTO dash_dashboards (dashboard_name, dashboard_slug, description, dashboard_type, status, created_by, updated_by, ai_insights_enabled) VALUES ($1,$2,$3,$4,'draft',$5,$5,true) RETURNING *`,
-      [name || `${role} Dashboard`, slug, `AI-generated dashboard for ${role}. Focus: ${focus || "general"}`, dashboard_type || "full_page", userId]);
+    const { rows: dr } = await pool.query(`INSERT INTO dash_dashboards (org_id, dashboard_name, dashboard_slug, description, dashboard_type, status, created_by, updated_by, ai_insights_enabled) VALUES ($1,$2,$3,$4,$5,'draft',$6,$6,true) RETURNING *`,
+      [orgId, name || `${role} Dashboard`, slug, `AI-generated dashboard for ${role}. Focus: ${focus || "general"}`, dashboard_type || "full_page", userId]);
     const dashId = dr[0].id;
     const wLib = await pool.query(`SELECT id, widget_key, default_width, default_height FROM dash_widget_library`);
     const wMap = new Map(wLib.rows.map((w: any) => [w.widget_key, w]));
