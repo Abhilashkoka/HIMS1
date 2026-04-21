@@ -2139,7 +2139,11 @@ describe("branch isolation: IPD admissions (/api/ipd/admissions)", () => {
 });
 
 describe("branch isolation: operation theater rooms (/api/ot/rooms)", () => {
-  it("list shows only own-branch + legacy NULL-branch rooms; org/super see all", async () => {
+  it("list shows only own-branch rooms for branch users; org/super see all", async () => {
+    // Note: ot_rooms.branch_id is NOT NULL since the OT branch-bootstrap
+    // migration. Both otRoomId and otRoomAId belong to branch A; otRoomBId
+    // belongs to branch B. There is no longer a "legacy NULL-branch" room
+    // visible across branches — only org_admin / super_admin see all.
     const ra = await get(`/api/ot/rooms`, aToken).expect(200);
     const rb = await get(`/api/ot/rooms`, bToken).expect(200);
     const rorg = await get(`/api/ot/rooms`, orgToken).expect(200);
@@ -2147,19 +2151,20 @@ describe("branch isolation: operation theater rooms (/api/ot/rooms)", () => {
     const ids = (rows: any[]) => rows.map(r => Number(r.id));
     expect(ids(ra.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId]));
     expect(ids(ra.body)).not.toContain(otRoomBId);
-    expect(ids(rb.body)).toEqual(expect.arrayContaining([otRoomId, otRoomBId]));
+    expect(ids(rb.body)).toEqual(expect.arrayContaining([otRoomBId]));
     expect(ids(rb.body)).not.toContain(otRoomAId);
+    expect(ids(rb.body)).not.toContain(otRoomId);
     expect(ids(rorg.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId, otRoomBId]));
     expect(ids(rsup.body)).toEqual(expect.arrayContaining([otRoomId, otRoomAId, otRoomBId]));
   });
 
-  it("branch A user cannot fetch a branch B room by id (403); own + legacy succeed", async () => {
+  it("branch A user cannot fetch a branch B room by id (403); own-branch rooms succeed", async () => {
     const cross = await get(`/api/ot/rooms/${otRoomBId}`, aToken);
     expect(cross.status).toBe(403);
     const own = await get(`/api/ot/rooms/${otRoomAId}`, aToken);
     expect(own.status).toBe(200);
-    const legacy = await get(`/api/ot/rooms/${otRoomId}`, aToken);
-    expect(legacy.status).toBe(200);
+    const own2 = await get(`/api/ot/rooms/${otRoomId}`, aToken);
+    expect(own2.status).toBe(200);
   });
 
   it("branch A user POSTing a booking with a branch B room is rejected (403)", async () => {
@@ -2213,8 +2218,12 @@ describe("branch isolation: operation theater rooms (/api/ot/rooms)", () => {
     expect(r.status).toBe(403);
   });
 
-  it("branch A user PATCHing a legacy NULL-branch room is rejected (403)", async () => {
-    const r = await patch(`/api/ot/rooms/${otRoomId}`, aToken, { notes: TAG + "-claim" });
+  it("branch B user PATCHing a branch A room (otRoomId) is rejected (403)", async () => {
+    // Replaces a stale "legacy NULL-branch room" assertion: since the OT
+    // bootstrap migration made ot_rooms.branch_id NOT NULL, otRoomId is now
+    // a regular branch A room. The cross-branch rejection is still worth
+    // covering from the opposite direction.
+    const r = await patch(`/api/ot/rooms/${otRoomId}`, bToken, { notes: TAG + "-cross-claim" });
     expect(r.status).toBe(403);
   });
 
