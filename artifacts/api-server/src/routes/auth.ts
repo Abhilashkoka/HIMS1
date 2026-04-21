@@ -11,7 +11,7 @@ import {
 import jwt from "jsonwebtoken";
 import { authenticator } from "@otplib/preset-default";
 import QRCode from "qrcode";
-import { generateAccessToken, generateRefreshToken, verifyToken, requireAuth } from "../middleware/auth";
+import { generateAccessToken, generateRefreshToken, verifyToken, requireAuth, loadUserAuthContext } from "../middleware/auth";
 import {
   hashRefreshToken, isLocked, LOCKOUT_POLICY,
   encryptSecret, decryptSecret, generateBackupCodes, hashBackupCode,
@@ -99,12 +99,16 @@ router.post("/auth/login", loginLimiter, async (req, res) => {
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     }).returning();
 
+    const ctx = await loadUserAuthContext(user.id);
     const accessToken = generateAccessToken({
       userId: user.id,
       username: user.username,
       role: user.role as any,
       branchId: user.branchId,
       sessionId: session.id,
+      orgId: ctx.orgId ?? undefined,
+      entityRoles: ctx.entityRoles,
+      tokenVersion: ctx.tokenVersion,
     });
 
     const refreshTokenValue = generateRefreshToken({ userId: user.id, sessionId: session.id });
@@ -128,6 +132,8 @@ router.post("/auth/login", loginLimiter, async (req, res) => {
         role: user.role,
         branchId: user.branchId,
         branchName,
+        orgId: ctx.orgId,
+        entityRoles: ctx.entityRoles,
         permissions: ROLE_PERMISSIONS[user.role as keyof typeof ROLE_PERMISSIONS] || [],
       },
       sessionId: session.id,
@@ -181,12 +187,16 @@ router.post("/auth/refresh", async (req, res) => {
       }
     }
 
+    const ctx = await loadUserAuthContext(user.id);
     const newAccessToken = generateAccessToken({
       userId: user.id,
       username: user.username,
       role: user.role as any,
       branchId: user.branchId,
       sessionId: session.id,
+      orgId: ctx.orgId ?? undefined,
+      entityRoles: ctx.entityRoles,
+      tokenVersion: ctx.tokenVersion,
     });
 
     const newRefreshToken = generateRefreshToken({ userId: user.id, sessionId: session.id });
@@ -280,9 +290,13 @@ async function buildSessionResponse(user: typeof authUsersTable.$inferSelect, re
     expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
   }).returning();
 
+  const ctx = await loadUserAuthContext(user.id);
   const accessToken = generateAccessToken({
     userId: user.id, username: user.username, role: user.role as any,
     branchId: user.branchId, sessionId: session.id,
+    orgId: ctx.orgId ?? undefined,
+    entityRoles: ctx.entityRoles,
+    tokenVersion: ctx.tokenVersion,
   });
   const refreshTokenValue = generateRefreshToken({ userId: user.id, sessionId: session.id });
   await db.insert(authRefreshTokensTable).values({
@@ -298,6 +312,8 @@ async function buildSessionResponse(user: typeof authUsersTable.$inferSelect, re
     user: {
       id: user.id, username: user.username, fullName: user.fullName, email: user.email,
       role: user.role, branchId: user.branchId, branchName,
+      orgId: ctx.orgId,
+      entityRoles: ctx.entityRoles,
       permissions: ROLE_PERMISSIONS[user.role as keyof typeof ROLE_PERMISSIONS] || [],
       mfaEnabled: user.mfaEnabled,
     },

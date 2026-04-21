@@ -2,7 +2,7 @@ import { type Request, type Response, type NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { db } from "@workspace/db";
-import { authUsersTable, authSessionsTable, type UserRole, ROLE_PERMISSIONS } from "@workspace/db";
+import { authUsersTable, authSessionsTable, authUserEntityRolesTable, type UserRole, ROLE_PERMISSIONS } from "@workspace/db";
 import { eq, and, gte } from "drizzle-orm";
 
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
@@ -11,12 +11,61 @@ if (JWT_SECRET === "fallback-dev-secret") {
 }
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
+/**
+ * Per-entity grant carried in the JWT. branchIds === null means "all branches
+ * the entity operates in"; otherwise restricts to the listed branch IDs.
+ */
+export interface EntityRoleGrant {
+  entityId: number;
+  role: UserRole;
+  branchIds: number[] | null;
+}
+
 export interface AuthPayload {
   userId: number;
   username: string;
   role: UserRole;
   branchId: number | null;
   sessionId: number;
+  /**
+   * Phase 2 multi-tenancy fields. Optional on the type so legacy tokens
+   * (issued before Phase 2b) continue to verify; routes must use the
+   * `requireUserOrgId` / `resolveRequestEntityScope` helpers in
+   * `lib/tenant-scope.ts` rather than reading these directly so the
+   * fall-back behavior is consistent.
+   */
+  orgId?: number;
+  entityRoles?: EntityRoleGrant[];
+  tokenVersion?: number;
+}
+
+/**
+ * Load the multi-tenancy context for a user from the DB.
+ * Returns the user's home org_id and the list of (entity, role, branchIds)
+ * grants from `auth_user_entity_roles`. Used at login / refresh time to
+ * embed the context in newly issued JWTs.
+ */
+export async function loadUserAuthContext(userId: number): Promise<{ orgId: number | null; entityRoles: EntityRoleGrant[]; tokenVersion: number }> {
+  const [user] = await db.select({
+    orgId: authUsersTable.orgId,
+    tokenVersion: authUsersTable.tokenVersion,
+  }).from(authUsersTable).where(eq(authUsersTable.id, userId)).limit(1);
+  if (!user) return { orgId: null, entityRoles: [], tokenVersion: 0 };
+  const grants = await db.select({
+    entityId: authUserEntityRolesTable.entityId,
+    role: authUserEntityRolesTable.role,
+    branchIds: authUserEntityRolesTable.branchIds,
+  }).from(authUserEntityRolesTable)
+    .where(and(eq(authUserEntityRolesTable.userId, userId), eq(authUserEntityRolesTable.isActive, true)));
+  return {
+    orgId: user.orgId ?? null,
+    tokenVersion: user.tokenVersion ?? 0,
+    entityRoles: grants.map(g => ({
+      entityId: g.entityId,
+      role: g.role as UserRole,
+      branchIds: g.branchIds ?? null,
+    })),
+  };
 }
 
 declare global {
@@ -74,6 +123,21 @@ export async function authenticateToken(token: string): Promise<AuthenticateToke
   if (inactiveFor > SESSION_TIMEOUT_MS) {
     await db.update(authSessionsTable).set({ isActive: false }).where(eq(authSessionsTable.id, session.id));
     return { ok: false, status: 401, error: "Session timed out due to inactivity" };
+  }
+
+  // Token-version rotation check: if the token carries a tokenVersion, it must
+  // match the user's current tokenVersion in the DB. Bumping the user's
+  // tokenVersion forces re-login. Legacy tokens (no tokenVersion field) are
+  // accepted during the Phase 2b grace period.
+  if (typeof payload.tokenVersion === "number") {
+    const [u] = await db.select({ tokenVersion: authUsersTable.tokenVersion })
+      .from(authUsersTable).where(eq(authUsersTable.id, payload.userId)).limit(1);
+    if (!u) {
+      return { ok: false, status: 401, error: "User not found" };
+    }
+    if ((u.tokenVersion ?? 0) !== payload.tokenVersion) {
+      return { ok: false, status: 401, error: "Session invalidated, please log in again", code: "TOKEN_REVOKED" };
+    }
   }
 
   await db.update(authSessionsTable).set({ lastActiveAt: new Date() }).where(eq(authSessionsTable.id, session.id));
