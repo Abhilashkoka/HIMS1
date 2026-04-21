@@ -1,6 +1,6 @@
 import { ReactNode, useState, useEffect } from "react";
 import { Sidebar } from "./Sidebar";
-import { Menu } from "lucide-react";
+import { Menu, Building2 } from "lucide-react";
 import { NotificationBell } from "@/components/NotificationBell";
 import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
@@ -13,10 +13,14 @@ interface LayoutProps {
 const STORAGE_KEY = "hims-sidebar-collapsed";
 
 export function Layout({ children }: LayoutProps) {
-  const { hasRole, isAuthenticated } = useAuth();
-  const { canSwitch } = useBranch();
+  const { hasRole, isAuthenticated, user } = useAuth();
+  const { canSwitch, selectedBranchName } = useBranch();
   const showAdminBell = isAuthenticated && hasRole("org_admin", "super_admin");
-  const showHeader = showAdminBell || canSwitch;
+  const isAdmin = !!user && (user.role === "org_admin" || user.role === "super_admin");
+  const branchLabel = isAdmin
+    ? selectedBranchName
+    : (user?.branchName || (user?.branchId ? `Branch #${user.branchId}` : "All branches"));
+  const showHeader = isAuthenticated || showAdminBell || canSwitch;
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(STORAGE_KEY) === "true"; } catch { return false; }
   });
@@ -70,6 +74,22 @@ export function Layout({ children }: LayoutProps) {
             <Menu className="h-5 w-5" />
           </button>
           <span className="lg:hidden text-sm font-semibold text-foreground ml-2">MedCore HIMS</span>
+          {isAuthenticated && user && (
+            <div
+              className="hidden lg:flex items-center gap-2 min-w-0"
+              data-testid="user-branch-info"
+            >
+              <Building2 className="h-4 w-4 text-muted-foreground shrink-0" />
+              <div className="flex flex-col leading-tight min-w-0">
+                <span className="text-xs font-semibold text-foreground truncate">
+                  {user.fullName || user.username}
+                </span>
+                <span className="text-[10px] text-muted-foreground truncate">
+                  {branchLabel}
+                </span>
+              </div>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-2">
             {canSwitch && <BranchSwitcher />}
             {showAdminBell && <NotificationBell />}
