@@ -101,6 +101,77 @@ function resolveBillBranchId(req: Request, res: Response): number | null {
  * on bill-creation failure. Best-effort: callers should not surface errors to
  * the bill response.
  */
+/**
+ * Ensure there is an opd_queue entry for the (patient, doctor) pair today.
+ * Called after a visit_status flips to 'registered_paid' so walk-in patients
+ * (who never had an appointment) appear on the doctor's OPD queue. No-op if
+ * an entry already exists. Best-effort: errors are logged, not thrown.
+ */
+async function ensureOpdQueueEntry(opts: {
+  patientId: number;
+  doctorId: number | null;
+  branchId: number | null;
+  visitId: number;
+}): Promise<void> {
+  const { patientId, doctorId, branchId, visitId } = opts;
+  if (!doctorId || !branchId) return;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    // Serialize token allocation per (branch, day-of-year) so concurrent
+    // payments at the same branch can't compute the same MAX(token)+1.
+    // Two-arg pg_advisory_xact_lock(int4, int4) — auto-released at COMMIT.
+    await client.query(
+      `SELECT pg_advisory_xact_lock($1::int4, EXTRACT(DOY FROM CURRENT_DATE)::int4)`,
+      [branchId]
+    );
+
+    // Re-check existence inside the locked transaction so two callers for the
+    // same (patient, doctor, day) can't both insert.
+    const existing = await client.query(
+      `SELECT id FROM opd_queue
+        WHERE patient_id = $1 AND doctor_id = $2 AND branch_id = $3
+          AND DATE(check_in_time) = CURRENT_DATE
+          AND status NOT IN ('cancelled')
+        LIMIT 1`,
+      [patientId, doctorId, branchId]
+    );
+    if (existing.rows.length > 0) {
+      await client.query("COMMIT");
+      return;
+    }
+
+    const tokenRes = await client.query(
+      `SELECT COALESCE(MAX(token_number), 0) + 1 AS next_token
+         FROM opd_queue
+        WHERE branch_id = $1 AND DATE(check_in_time) = CURRENT_DATE`,
+      [branchId]
+    );
+    const tokenNumber = Number(tokenRes.rows[0].next_token);
+
+    const vRes = await client.query(
+      `SELECT chief_complaint FROM opd_visits WHERE id = $1`,
+      [visitId]
+    );
+    const cc = vRes.rows[0]?.chief_complaint ?? null;
+
+    await client.query(
+      `INSERT INTO opd_queue
+         (branch_id, patient_id, doctor_id, token_number, status, priority, chief_complaint, check_in_time)
+       VALUES ($1, $2, $3, $4, 'waiting', 'normal', $5, NOW())`,
+      [branchId, patientId, doctorId, tokenNumber, cc]
+    );
+    await client.query("COMMIT");
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    console.error("[ensureOpdQueueEntry] failed:", e?.message || e);
+  } finally {
+    client.release();
+  }
+}
+
 async function ensureOpdVisitForBilling(opts: {
   patientId: number;
   doctorId: number;
@@ -857,11 +928,21 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
         `);
 
         if (billingStatus === "paid") {
-          const visitRes = await db.execute(sql`SELECT visit_status FROM opd_visits WHERE id = ${bill.visit_id}`);
+          const visitRes = await db.execute(sql`SELECT visit_status, doctor_id, branch_id, patient_id FROM opd_visits WHERE id = ${bill.visit_id}`);
           if (visitRes.rows.length && (visitRes.rows[0] as any).visit_status === "registered_unpaid") {
             await db.execute(sql`
               UPDATE opd_visits SET visit_status = 'registered_paid', updated_at = NOW() WHERE id = ${bill.visit_id}
             `);
+          }
+          // Make sure the patient lands on the doctor's OPD queue once paid.
+          if (visitRes.rows.length) {
+            const v = visitRes.rows[0] as any;
+            await ensureOpdQueueEntry({
+              patientId: Number(v.patient_id),
+              doctorId: v.doctor_id != null ? Number(v.doctor_id) : null,
+              branchId: v.branch_id != null ? Number(v.branch_id) : null,
+              visitId: Number(bill.visit_id),
+            });
           }
         }
 
@@ -1362,6 +1443,12 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
            WHERE id = $1 AND visit_status = 'registered_unpaid'`,
           [autoVisitId]
         );
+        await ensureOpdQueueEntry({
+          patientId: Number(patientId),
+          doctorId: Number(doctorId),
+          branchId: billBranchId,
+          visitId: autoVisitId,
+        });
       }
     } catch (e: any) {
       console.error("[OPD auto-visit] Failed to ensure visit for appointment bill:", e?.message || e);
