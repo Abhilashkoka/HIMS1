@@ -1625,8 +1625,9 @@ function IndentsTab() {
         setBudgetGateResult(data);
         return;
       }
-      if (data.budgetGate === "warning") {
+      if (data.budgetGate === "warning" && data.requiresAck) {
         setBudgetGateResult(data);
+        return;
       }
       qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setApproveIndent(null); setBudgetGateResult(null);
     },
@@ -1690,10 +1691,10 @@ function IndentsTab() {
     });
   };
 
-  const handleApprove = (budgetOverride = false) => {
+  const handleApprove = (budgetOverride = false, budgetWarningAck = false) => {
     if (!approveIndent) return;
     const items = detailItems.map((it: any) => ({ id: it.id, approvedQty: approvedQtys[it.id] ?? it.requestedQty }));
-    const data: any = { status: "approved", approvedBy: user?.fullName || "Admin", approvalComments, items, budgetOverride };
+    const data: any = { status: "approved", approvedBy: user?.fullName || "Admin", approvalComments, items, budgetOverride, budgetWarningAck };
     if (budgetOverride) {
       data.budgetOverrideBy = user?.fullName || user?.username;
       data.budgetOverrideRole = user?.role;
@@ -1920,14 +1921,24 @@ function IndentsTab() {
           <div className="bg-yellow-50 border border-yellow-300 rounded-lg p-4">
             <div className="flex items-start gap-2">
               <AlertTriangle className="h-5 w-5 text-yellow-600 mt-0.5 flex-shrink-0" />
-              <div>
-                <h4 className="text-sm font-semibold text-yellow-800">Budget Warning</h4>
+              <div className="flex-1">
+                <h4 className="text-sm font-semibold text-yellow-800">Budget Warning — Confirm Approval</h4>
                 <p className="text-xs text-yellow-700 mt-1">{budgetGateResult.message}</p>
                 <div className="mt-2 space-y-1">
                   {(budgetGateResult.warnings || []).map((w: any, i: number) => (
                     <p key={i} className="text-xs text-yellow-700">• {w.budgetHead}: {w.utilization.toFixed(1)}% utilized</p>
                   ))}
                 </div>
+                {budgetGateResult.requiresAck && (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" className="h-7 text-xs bg-yellow-600 hover:bg-yellow-700 text-white" onClick={() => handleApprove(false, true)} disabled={approveMutation.isPending}>
+                      {approveMutation.isPending ? "Approving..." : "Approve anyway"}
+                    </Button>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setBudgetGateResult(null)} disabled={approveMutation.isPending}>
+                      Cancel
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

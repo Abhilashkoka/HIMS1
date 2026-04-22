@@ -940,6 +940,7 @@ router.patch("/inventory/indents/:id", requireAuth, attachBranchScope(), async (
     budgetOverride: z.boolean().optional(),
     budgetOverrideBy: z.string().optional(),
     budgetOverrideRole: z.string().optional(),
+    budgetWarningAck: z.boolean().optional(),
     items: z.array(z.object({
       id: z.number(), approvedQty: z.number().min(0),
     })).optional(),
@@ -1017,6 +1018,16 @@ router.patch("/inventory/indents/:id", requireAuth, attachBranchScope(), async (
           }
           updates.approvalComments = (updates.approvalComments || "") +
             ` [Budget Override by ${(updateData as any).budgetOverrideBy || "admin"}: ${budgetBlocks.map(b => `${b.budgetHead} at ${b.utilization}%`).join(", ")}]`;
+        }
+
+        if (budgetWarnings.length > 0 && budgetBlocks.length === 0 && !(updateData as any).budgetWarningAck) {
+          res.status(200).json({
+            budgetGate: "warning",
+            message: "Department budget utilisation is between 90% and 100%. Confirm to approve anyway.",
+            warnings: budgetWarnings,
+            requiresAck: true,
+          });
+          return;
         }
 
         if (budgetWarnings.length > 0) {
