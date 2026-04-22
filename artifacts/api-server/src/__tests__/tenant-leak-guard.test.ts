@@ -121,6 +121,52 @@ function scanFile(file: string, today: Date = new Date()): Finding[] {
     if (/\b(branch_id|branchId)\s*\?\?\s*1\b/.test(line)) {
       findings.push({ file, line: i + 1, text: line.trim(), rule: "branch_id_nullish_one" });
     }
+
+    // Rule 6: `org_id || 1` / `orgId || 1` — silent fallback into org 1 via OR.
+    if (/\b(org_id|orgId)\s*\|\|\s*1\b/.test(line)) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "org_id_or_one" });
+    }
+
+    // Rule 7: `branch_id || 1` / `branchId || 1` / `fromBranchId || 1` /
+    // `toBranchId || 1` — silent fallback into branch 1 via OR.
+    if (/\b(branch_id|branchId|fromBranchId|toBranchId|from_branch_id|to_branch_id)\s*\|\|\s*1\b/.test(line)) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "branch_id_or_one" });
+    }
+  }
+
+  // Multi-line OR-fallback (e.g. `branchId ||\n  1`). Scan the normalized text.
+  const normalizedForOr = raw.replace(/\s+/g, " ");
+  const lineStartsForOr: number[] = [0];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "\n") lineStartsForOr.push(i + 1);
+  }
+  const charToLineForOr = (charIdx: number): number => {
+    let raw_i = 0, norm_i = 0;
+    while (raw_i < raw.length && norm_i < charIdx) {
+      if (/\s/.test(raw[raw_i]!)) {
+        while (raw_i < raw.length && /\s/.test(raw[raw_i]!)) raw_i++;
+        norm_i++;
+      } else { raw_i++; norm_i++; }
+    }
+    let lo = 0, hi = lineStartsForOr.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStartsForOr[mid]! <= raw_i) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const orRule = /\b(org_id|orgId|branch_id|branchId|fromBranchId|toBranchId|from_branch_id|to_branch_id)\s*\|\|\s+1\b/g;
+  let mo: RegExpExecArray | null;
+  while ((mo = orRule.exec(normalizedForOr)) !== null) {
+    const sl = charToLineForOr(mo.index);
+    const el = charToLineForOr(mo.index + mo[0].length);
+    if (sl === el) continue; // already caught per-line
+    const lo = Math.max(0, sl - 1), hi = Math.min(lines.length - 1, el);
+    let allowed = false;
+    for (let k = lo; k <= hi; k++) if (isAllowed(lines[k] ?? "")) { allowed = true; break; }
+    if (allowed) continue;
+    findings.push({ file, line: sl, text: mo[0], rule: "tenant_or_one_multiline" });
   }
 
   // Multi-line rules: scan over normalized whole-file text. Many INSERT

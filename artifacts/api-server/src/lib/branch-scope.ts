@@ -1,5 +1,5 @@
 import { sql, type SQL, type AnyColumn } from "drizzle-orm";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 
 export type BranchScope = number[] | null;
 
@@ -79,9 +79,45 @@ export function isBranchAllowed(scope: BranchScope, branchId: number | null | un
   return scope.includes(Number(branchId));
 }
 
+/**
+ * Resolve the concrete branch_id this caller is writing to, with strict tenant
+ * tagging. Branch-scoped users always use their JWT branch (any body override
+ * would be a branch-injection attempt and is ignored). Org/super admins may
+ * pass an explicit body branchId; if neither is available a 400 is emitted.
+ *
+ * Returns null AFTER writing a 4xx response, so callers MUST early-return
+ * when the result is null:
+ *
+ *   const branchId = requireUserBranchId(req, res, req.body.branch_id);
+ *   if (branchId === null) return;
+ *
+ * Replaces the legacy per-file `getUserBranchId(...) || 1` pattern that
+ * silently tagged writes to branch 1.
+ */
+export function requireUserBranchId(
+  req: Request,
+  res: Response,
+  bodyBranchId?: any,
+): number | null {
+  const u = (req as any).user;
+  if (!u) {
+    res.status(401).json({ error: "Authentication required" });
+    return null;
+  }
+  // Branch-scoped users: always pinned to their JWT branch
+  if (u.role !== "org_admin" && u.role !== "super_admin" && typeof u.branchId === "number") {
+    return u.branchId;
+  }
+  // Admins (or users without a JWT branch): require explicit body branchId
+  const body = bodyBranchId != null ? Number(bodyBranchId) : NaN;
+  if (Number.isFinite(body) && body > 0) return body;
+  if (typeof u.branchId === "number") return u.branchId;
+  res.status(400).json({ error: "branchId is required" });
+  return null;
+}
+
 import { db, patientsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import type { Response } from "express";
 import { assertBranchAllowed } from "../middleware/require-permission";
 
 /**

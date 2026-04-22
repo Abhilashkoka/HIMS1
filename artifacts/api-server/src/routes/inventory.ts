@@ -4,7 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId } from "../lib/branch-scope";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -836,6 +836,9 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
     if (filteredBranches.length === 0) {
       res.status(400).json({ error: "No valid active items found for indent creation" }); return;
     }
+    if (filteredBranches.some(b => b.branchId == null)) {
+      res.status(400).json({ error: "Every branch entry must include a branchId" }); return;
+    }
 
     const createdIndents: any[] = [];
     await db.transaction(async (tx) => {
@@ -847,7 +850,7 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
         counter++;
         const [indent] = await tx.insert(invIndentsTable).values({
           indentNumber,
-          branchId: branch.branchId || 1,
+          branchId: branch.branchId,
           requestedBy: body.data.requestedBy,
           requestDate: new Date().toISOString().split("T")[0],
           priority: body.data.priority || "normal",
@@ -1518,7 +1521,8 @@ router.post("/inventory/grn/quick-scan", async (req, res) => {
       branchId: z.number().optional(),
     }).parse(req.body);
 
-    const branchId = body.branchId || (req as any).user?.branchId || 1;
+    const branchId = requireUserBranchId(req, res, body.branchId);
+    if (branchId === null) return;
 
     const existing = await db.execute(sql`
       SELECT id, current_qty FROM inv_stock_balance
@@ -1657,6 +1661,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
     const [grn] = await db.select().from(invGrnTable).where(eq(invGrnTable.id, id));
     if (!grn) { res.status(404).json({ error: "GRN not found" }); return; }
     if (grn.status === "complete") { res.status(400).json({ error: "GRN already completed" }); return; }
+    if (grn.branchId == null) { res.status(409).json({ error: "GRN has no branch assigned; cannot approve" }); return; }
 
     const grnItems = await db.select().from(invGrnItemsTable).where(eq(invGrnItemsTable.grnId, id));
 
@@ -1691,7 +1696,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
-          itemId: it.itemId, branchId: grn.branchId || 1,
+          itemId: it.itemId, branchId: grn.branchId,
           batchNo: it.batchNo || null,
           expiryDate: it.expiryDate || null, currentQty: it.quantityAccepted,
           unitCost: it.unitRate,
@@ -1704,7 +1709,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
       const closingQty = openingQty + it.quantityAccepted;
 
       await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, branchId: grn.branchId || 1,
+        itemId: it.itemId, branchId: grn.branchId,
         batchNo: it.batchNo || null,
         expiryDate: it.expiryDate || null, transactionType: "GRN",
         transactionRefId: grn.id, transactionDate: grn.receiveDate,
@@ -2048,7 +2053,9 @@ router.post("/inventory/issue", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const { items, branchId: issueBranchId, manualOverride, overrideReason, ...issueData } = body.data;
+    const { items, branchId: bodyBranchId, manualOverride, overrideReason, ...issueData } = body.data;
+    const issueBranchId = requireUserBranchId(req, res, bodyBranchId);
+    if (issueBranchId === null) return;
 
     if (body.data.issueType === "patient" && !body.data.patientId) {
       res.status(400).json({ error: "Patient ID is required for patient issuance" }); return;
@@ -2090,7 +2097,7 @@ router.post("/inventory/issue", async (req, res) => {
 
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
         ledgerEntries.push({
-          itemId: it.itemId, branchId: issueBranchId || 1,
+          itemId: it.itemId, branchId: issueBranchId,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: body.data.issueDate,
           openingQty: batch.current_qty, quantityIn: 0, quantityOut: it.qty,
@@ -2133,7 +2140,7 @@ router.post("/inventory/issue", async (req, res) => {
         const openingQty = (afterBal[0]?.total ?? 0) + deduct;
 
         ledgerEntries.push({
-          itemId: it.itemId, branchId: issueBranchId || 1,
+          itemId: it.itemId, branchId: issueBranchId,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: body.data.issueDate,
           openingQty, quantityIn: 0, quantityOut: deduct,
@@ -2149,7 +2156,7 @@ router.post("/inventory/issue", async (req, res) => {
 
     const [issue] = await db.insert(invIssueNotesTable).values({
       issueNumber,
-      branchId: issueBranchId || 1,
+      branchId: issueBranchId,
       patientId: body.data.patientId || null,
       saleId: body.data.saleId ? (typeof body.data.saleId === "string" ? (parseInt(body.data.saleId) || null) : body.data.saleId) : null,
       manualOverride: manualOverride || false,
@@ -2358,12 +2365,13 @@ router.post("/inventory/stock/adjust", async (req, res) => {
     const d = body.data;
     const validCodes = d.adjustmentType === "positive" ? POSITIVE_REASON_CODES : NEGATIVE_REASON_CODES;
     if (!validCodes.includes(d.reasonCode)) { res.status(400).json({ error: `Invalid reason code '${d.reasonCode}' for ${d.adjustmentType} adjustment` }); return; }
+    const adjBranchId = requireUserBranchId(req, res, d.branchId);
+    if (adjBranchId === null) return;
 
     const batchConds: any[] = [eq(invStockBalanceTable.itemId, d.itemId)];
     if (d.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, d.batchNo));
     else batchConds.push(sql`${invStockBalanceTable.batchNo} IS NULL`);
-    if (d.branchId) batchConds.push(eq(invStockBalanceTable.branchId, d.branchId));
-    else batchConds.push(sql`${invStockBalanceTable.branchId} IS NULL`);
+    batchConds.push(eq(invStockBalanceTable.branchId, adjBranchId));
 
     const [existing] = await db.select().from(invStockBalanceTable).where(and(...batchConds)).limit(1);
     const openingQty = existing?.currentQty ?? 0;
@@ -2376,7 +2384,7 @@ router.post("/inventory/stock/adjust", async (req, res) => {
     const [row] = await db.insert(invStockAdjustmentsTable).values({
       adjustmentNumber,
       itemId: d.itemId,
-      branchId: d.branchId || 1,
+      branchId: adjBranchId,
       batchNo: d.batchNo || null,
       adjustmentType: d.adjustmentType,
       adjustmentQty: d.adjustmentQty,
@@ -2403,6 +2411,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
     const [adj] = await db.select().from(invStockAdjustmentsTable).where(eq(invStockAdjustmentsTable.id, id));
     if (!adj) { res.status(404).json({ error: "Adjustment not found" }); return; }
     if (adj.status !== "pending") { res.status(400).json({ error: `Cannot approve adjustment in '${adj.status}' status` }); return; }
+    if (adj.branchId == null) { res.status(409).json({ error: "Adjustment has no branch assigned; cannot approve" }); return; }
 
     const batchConds: any[] = [eq(invStockBalanceTable.itemId, adj.itemId)];
     if (adj.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, adj.batchNo));
@@ -2421,7 +2430,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
         .where(eq(invStockBalanceTable.id, existing.id));
     } else if (effectiveQty > 0) {
       await db.insert(invStockBalanceTable).values({
-        itemId: adj.itemId, branchId: adj.branchId || 1,
+        itemId: adj.itemId, branchId: adj.branchId,
         batchNo: adj.batchNo || null, currentQty: effectiveQty,
       });
     }
@@ -2431,7 +2440,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
 
     const reasonLabel = adj.reasonCode.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
     await db.insert(invStockLedgerTable).values({
-      itemId: adj.itemId, branchId: adj.branchId || 1,
+      itemId: adj.itemId, branchId: adj.branchId,
       batchNo: adj.batchNo || null,
       transactionType: "adjustment", transactionRefId: adj.id,
       transactionDate: adj.adjustmentDate,
@@ -2586,6 +2595,7 @@ router.patch("/inventory/transfers/:id/dispatch", async (req, res) => {
     const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "approved") { res.status(400).json({ error: `Cannot dispatch transfer in '${transfer.status}' status` }); return; }
+    if (transfer.fromBranchId == null) { res.status(409).json({ error: "Transfer has no source branch; cannot dispatch" }); return; }
 
     const items = (transfer.items as any[]) || [];
     for (const it of items) {
@@ -2622,7 +2632,7 @@ router.patch("/inventory/transfers/:id/dispatch", async (req, res) => {
             transfer.fromBranchId ? eq(invStockBalanceTable.branchId, transfer.fromBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
 
         await db.insert(invStockLedgerTable).values({
-          itemId: it.itemId, branchId: transfer.fromBranchId || 1,
+          itemId: it.itemId, branchId: transfer.fromBranchId,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "transfer", transactionRefId: transfer.id,
           transactionDate: transfer.transferDate,
@@ -2653,6 +2663,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
     const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "dispatched") { res.status(400).json({ error: `Cannot receive transfer in '${transfer.status}' status` }); return; }
+    if (transfer.toBranchId == null) { res.status(409).json({ error: "Transfer has no destination branch; cannot receive" }); return; }
 
     const items = (transfer.items as any[]) || [];
     for (const it of items) {
@@ -2672,7 +2683,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
         }).where(eq(invStockBalanceTable.id, existing[0].id));
       } else {
         await db.insert(invStockBalanceTable).values({
-          itemId: it.itemId, branchId: transfer.toBranchId || 1,
+          itemId: it.itemId, branchId: transfer.toBranchId,
           batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
           currentQty: it.qty, unitCost: "0",
         });
@@ -2683,7 +2694,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
           transfer.toBranchId ? eq(invStockBalanceTable.branchId, transfer.toBranchId) : sql`${invStockBalanceTable.branchId} IS NULL`));
 
       await db.insert(invStockLedgerTable).values({
-        itemId: it.itemId, branchId: transfer.toBranchId || 1,
+        itemId: it.itemId, branchId: transfer.toBranchId,
         batchNo: it.batchNo || null, expiryDate: it.expiryDate || null,
         transactionType: "transfer", transactionRefId: transfer.id,
         transactionDate: transfer.transferDate,
@@ -3063,6 +3074,9 @@ router.post("/inventory/returns", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...returnData } = body.data;
+    const returnBranchId = requireUserBranchId(req, res, returnData.branchId);
+    if (returnBranchId === null) return;
+    returnData.branchId = returnBranchId;
 
     const itemIds = items.map(it => it.itemId);
     const itemRows = await db.select({ id: invItemsTable.id, name: invItemsTable.name }).from(invItemsTable).where(sql`${invItemsTable.id} IN ${itemIds}`);
@@ -3097,7 +3111,7 @@ router.post("/inventory/returns", async (req, res) => {
 
     const [ret] = await db.insert(invDepartmentReturnsTable).values({
       returnNumber,
-      branchId: returnData.branchId || 1,
+      branchId: returnData.branchId,
       departmentId: returnData.departmentId,
       issueNoteId: body.data.issueNoteId || null,
       returnDate: returnData.returnDate,
@@ -3121,6 +3135,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
     const [ret] = await db.select().from(invDepartmentReturnsTable).where(eq(invDepartmentReturnsTable.id, id));
     if (!ret) { res.status(404).json({ error: "Return not found" }); return; }
     if (ret.status !== "pending") { res.status(400).json({ error: `Cannot approve return in '${ret.status}' status` }); return; }
+    if (ret.branchId == null) { res.status(409).json({ error: "Return has no branch assigned; cannot approve" }); return; }
 
     const items = (ret.items || []) as any[];
     const branchId = ret.branchId;
@@ -3143,7 +3158,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
           } else {
             await tx.insert(invStockBalanceTable).values({
               itemId: it.itemId,
-              branchId: branchId || 1,
+              branchId: branchId,
               batchNo: it.batchNo || null,
               expiryDate: it.expiryDate || null,
               currentQty: it.returnQty,
@@ -3162,7 +3177,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
 
           await tx.insert(invStockLedgerTable).values({
             itemId: it.itemId,
-            branchId: branchId || 1,
+            branchId: branchId,
             batchNo: it.batchNo || null,
             expiryDate: it.expiryDate || null,
             transactionType: "return",
@@ -4149,7 +4164,9 @@ router.post("/inventory/integration/issue-to-patient", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
-    const { patientId, branchId, issuedBy, remarks, items } = body.data;
+    const { patientId, branchId: bodyBranchId, issuedBy, remarks, items } = body.data;
+    const branchId = requireUserBranchId(req, res, bodyBranchId);
+    if (branchId === null) return;
 
     const patientResult = await db.execute(sql`SELECT id, first_name, last_name, mrn FROM patients WHERE id = ${patientId}`);
     const patient = (patientResult as any).rows?.[0];
@@ -4193,7 +4210,7 @@ router.post("/inventory/integration/issue-to-patient", async (req, res) => {
 
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, it.itemId));
         ledgerEntries.push({
-          itemId: it.itemId, branchId: branchId || 1,
+          itemId: it.itemId, branchId: branchId,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "issue", transactionDate: issueDate,
           openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,
@@ -4215,7 +4232,7 @@ router.post("/inventory/integration/issue-to-patient", async (req, res) => {
     }
 
     const [issue] = await db.insert(invIssueNotesTable).values({
-      issueNumber, branchId: branchId || 1, patientId,
+      issueNumber, branchId: branchId, patientId,
       issueType: "patient", issuedBy, issueDate, remarks: remarks || null,
       manualOverride: false, items: issuedItems,
     }).returning();
@@ -4432,7 +4449,9 @@ router.post("/inventory/integration/pos-deduct", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
-    const { transactionNumber, branchId, cashierId, paymentMode, items } = body.data;
+    const { transactionNumber, branchId: bodyBranchId, cashierId, paymentMode, items } = body.data;
+    const branchId = requireUserBranchId(req, res, bodyBranchId);
+    if (branchId === null) return;
     const txnNum = transactionNumber || `POS-${Date.now()}`;
 
     const posItems: any[] = [];
@@ -4473,7 +4492,7 @@ router.post("/inventory/integration/pos-deduct", async (req, res) => {
         const afterBal = await db.select({ total: sql<number>`coalesce(sum(current_qty),0)::int` }).from(invStockBalanceTable).where(eq(invStockBalanceTable.itemId, itemInfo.id));
 
         ledgerEntries.push({
-          itemId: itemInfo.id, branchId: branchId || 1,
+          itemId: itemInfo.id, branchId: branchId,
           batchNo: batch.batch_no || null, expiryDate: batch.expiry_date || null,
           transactionType: "sale", transactionDate: new Date().toISOString().split("T")[0],
           openingQty: (afterBal[0]?.total ?? 0) + deduct, quantityIn: 0, quantityOut: deduct,

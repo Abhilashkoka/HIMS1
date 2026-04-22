@@ -12,10 +12,11 @@ function sanitizeError(err: any): string {
   return "Internal server error";
 }
 
-function getUserBranchId(req: Request, bodyBranchId?: any): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) return u.branchId;
-  return bodyBranchId || u?.branchId || 1;
+import { requireUserBranchId } from "../lib/branch-scope";
+import type { Response } from "express";
+
+function getUserBranchId(req: Request, res: Response, bodyBranchId?: any): number | null {
+  return requireUserBranchId(req, res, bodyBranchId);
 }
 
 const VALID_STATUS_TRANSITIONS: Record<string, string[]> = {
@@ -70,7 +71,7 @@ async function recalcVisitBilling(client: any, visitId: number): Promise<void> {
 router.post("/opd/visits/register", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { appointment_id, patient_id, doctor_id, department_id, visit_type, chief_complaint, notes } = req.body;
-    const branchId = getUserBranchId(req, req.body.branch_id);
+    const branchId = getUserBranchId(req, res, req.body.branch_id); if (branchId === null) return;
     const userId = (req as any).user?.id;
 
     if (!patient_id || !doctor_id) {

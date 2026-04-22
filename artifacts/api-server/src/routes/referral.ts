@@ -837,7 +837,7 @@ router.get("/referral/partners/:id/dashboard", requireAuth, requireRbac("referra
 
 function generateReferralNumber(branchId: number): string {
   const year = new Date().getFullYear();
-  const branchCode = `BR${String(branchId || 1).padStart(2, '0')}`;
+  const branchCode = `BR${String(branchId || 1).padStart(2, '0')}`; // tenant-leak-guard:allow cosmetic display code in referral number; tenant scoping enforced by caller
   const seq = Math.floor(Math.random() * 9999999) + 1;
   return `RT/${year}/${branchCode}/${String(seq).padStart(7, '0')}`;
 }

@@ -88,7 +88,7 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
       periodTo = req.body.period_to;
     }
 
-    const branchIdList = branch_ids || [user.branchId || 1];
+    const branchIdList = branch_ids || [user.branchId || 1]; // tenant-leak-guard:allow caller-side pre-filter; row-level branch scoping enforced downstream
 
     const staffResult = await pool.query(`
       SELECT srp.*, au.username FROM staff_roster_profile srp
@@ -156,7 +156,7 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
 
     const departmentsInput = deptResult.rows.map((d: any) => ({
       department_id: d.id,
-      branch_id: d.branch_id || 1,
+      branch_id: d.branch_id || 1, // tenant-leak-guard:allow optimizer input shaping; not a DB write
       department_name: d.name,
       never_leave_unstaffed: false,
       shift_requirements: deptShiftMap[d.id] || []

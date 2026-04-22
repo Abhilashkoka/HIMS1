@@ -15,10 +15,11 @@ async function loadGrievanceBranch(id: string): Promise<number | null | undefine
   return r.rows[0].branch_id ?? null;
 }
 
-function getUserBranchId(req: Request): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) return u.branchId;
-  return u?.branchId || 1;
+import { requireUserBranchId } from "../lib/branch-scope";
+import type { Response } from "express";
+
+function getUserBranchId(req: Request, res: Response): number | null {
+  return requireUserBranchId(req, res);
 }
 
 async function generateGrievanceNumber(branchId: number): Promise<string> {
@@ -33,7 +34,7 @@ async function generateGrievanceNumber(branchId: number): Promise<string> {
 router.post("/opd/grievance/submit", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { patient_id, complaint_text, submission_channel, visit_id, complaint_language } = req.body;
-    const branchId = getUserBranchId(req);
+    const branchId = getUserBranchId(req, res); if (branchId === null) return;
     const grievanceNumber = await generateGrievanceNumber(branchId);
 
     const severityToSla: Record<string, number> = {
@@ -163,7 +164,7 @@ router.post("/opd/satisfaction/submit", requireAuth, requireRbac("opd",null,null
     const { visit_id, patient_id, doctor_id, department_id,
             score_waiting_time, score_doctor_communication, score_staff_behaviour,
             score_cleanliness, score_overall, positive_feedback, improvement_feedback } = req.body;
-    const branchId = getUserBranchId(req);
+    const branchId = getUserBranchId(req, res); if (branchId === null) return;
 
     const scores = [score_waiting_time, score_doctor_communication, score_staff_behaviour,
                     score_cleanliness, score_overall].filter(Boolean);

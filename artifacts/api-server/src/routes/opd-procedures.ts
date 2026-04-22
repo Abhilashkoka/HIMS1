@@ -38,10 +38,11 @@ async function ensureRoomAllowed(req: Request, res: Response, roomId: any): Prom
   return assertBranchAllowed(req, res, b);
 }
 
-function getUserBranchId(req: Request): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) return u.branchId;
-  return u?.branchId || 1;
+import { requireUserBranchId } from "../lib/branch-scope";
+import type { Response } from "express";
+
+function getUserBranchId(req: Request, res: Response): number | null {
+  return requireUserBranchId(req, res);
 }
 
 router.post("/opd/procedures", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
@@ -50,7 +51,7 @@ router.post("/opd/procedures", requireAuth, requireRbac("opd",null,null,"create"
             room_id, performed_by, assisted_by, consent_id,
             anaesthetic_used, anaesthetic_dose, drug_injected, drug_dose,
             procedure_site, procedure_approach, estimated_cost } = req.body;
-    const branchId = getUserBranchId(req);
+    const branchId = getUserBranchId(req, res); if (branchId === null) return;
     const cost = parseFloat(estimated_cost) || 0;
     const userId = (req as any).user?.id;
     const { rows } = await pool.query(`

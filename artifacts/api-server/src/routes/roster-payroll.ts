@@ -43,7 +43,10 @@ router.post("/roster/payroll-feed/generate", requireAuth, requireRbac("hr","hr_d
       if (!assertBranchAllowed(req, res, branch_id, { allowNull: false })) return;
       branchId = branch_id;
     } else if (scope === null) {
-      branchId = req.user?.branchId || 1;
+      if (typeof req.user?.branchId !== "number") {
+        res.status(400).json({ error: "branch_id is required (admin user has no default branch)" }); return;
+      }
+      branchId = req.user.branchId;
     } else if (scope.length > 0) {
       branchId = scope[0];
     } else {

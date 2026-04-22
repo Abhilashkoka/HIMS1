@@ -1592,8 +1592,22 @@ function IndentsTab() {
   const [budgetGateResult, setBudgetGateResult] = useState<any>(null);
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => authFetch(`${API}/inventory/indents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw r.json().then((e: any) => { throw new Error(e.error); }); return r.json(); }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setForm({ departmentId: "", branchId: "", requestedBy: "", priority: "normal", remarks: "" }); setIndentItems([]); },
+    mutationFn: async (data: any) => {
+      const r = await authFetch(`${API}/inventory/indents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+      if (!r.ok) {
+        let msg = `Request failed (${r.status})`;
+        try { const e = await r.json(); msg = e?.error || e?.message || msg; } catch {}
+        throw new Error(msg);
+      }
+      return r.json();
+    },
+    onSuccess: () => {
+      toast({ title: "Indent created", description: "Your indent request has been submitted." });
+      qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setForm({ departmentId: "", branchId: "", requestedBy: "", priority: "normal", remarks: "" }); setIndentItems([]);
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to create indent", description: err?.message || "Unable to submit indent.", variant: "destructive" });
+    },
   });
 
   const approveMutation = useMutation({

@@ -24,10 +24,11 @@ async function ensurePatientAllowed(req: Request, res: Response, patientId: any)
   return assertBranchAllowed(req, res, b);
 }
 
-function getUserBranchId(req: Request, bodyBranchId?: any): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) return u.branchId;
-  return bodyBranchId || u?.branchId || 1;
+import { requireUserBranchId } from "../lib/branch-scope";
+import type { Response } from "express";
+
+function getUserBranchId(req: Request, res: Response, bodyBranchId?: any): number | null {
+  return requireUserBranchId(req, res, bodyBranchId);
 }
 
 router.get("/opd/consent/templates", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
@@ -125,7 +126,7 @@ router.post("/opd/consent/sign", requireAuth, requireRbac("opd",null,null,"creat
     } = req.body;
     if (!(await ensurePatientAllowed(req, res, patient_id))) return;
     if (visit_id != null && !(await ensureVisitAllowed(req, res, visit_id))) return;
-    const branchId = getUserBranchId(req);
+    const branchId = getUserBranchId(req, res); if (branchId === null) return;
     const userId = (req as any).user?.id;
 
     const { rows } = await pool.query(`

@@ -6,10 +6,11 @@ import { pool } from "@workspace/db";
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
-function getUserBranchId(req: Request): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) return u.branchId;
-  return u?.branchId || 1;
+import { requireUserBranchId } from "../lib/branch-scope";
+import type { Response } from "express";
+
+function getUserBranchId(req: Request, res: Response): number | null {
+  return requireUserBranchId(req, res);
 }
 
 import { branchFilterRaw as branchFilter } from "../lib/branch-scope";
@@ -194,7 +195,7 @@ router.post("/opd/mlc/create/:visitId", requireAuth, requireRbac("opd",null,null
   try {
     const { visitId } = req.params;
     if (!(await ensureVisitAllowed(req, res, visitId))) return;
-    const branchId = getUserBranchId(req);
+    const branchId = getUserBranchId(req, res); if (branchId === null) return;
     const userId = (req as any).user?.id;
     const {
       mlc_type, incident_date, incident_location, incident_description, brought_by,

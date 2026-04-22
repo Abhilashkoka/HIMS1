@@ -186,7 +186,11 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
     }
 
     const u = (req as any).user;
-    const branchId = u?.branchId || 1;
+    if (typeof u?.branchId !== "number") {
+      res.status(400).json({ error: "branchId is required to register a patient" });
+      return;
+    }
+    const branchId = u.branchId;
     const uhid = await generateUHID(branchId);
     const mrn = `MRN-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 

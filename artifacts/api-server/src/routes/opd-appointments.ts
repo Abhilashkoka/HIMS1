@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
-import { branchFilterRaw as branchFilter } from "../lib/branch-scope";
+import { branchFilterRaw as branchFilter, requireUserBranchId } from "../lib/branch-scope";
 
 const router = Router();
 
@@ -29,12 +29,11 @@ function sanitizeError(err: any): string {
   return "Internal server error";
 }
 
-function getUserBranchId(req: Request, bodyBranchId?: any): number {
-  const u = (req as any).user;
-  if (u && u.role !== "org_admin" && u.role !== "super_admin" && u.branchId) {
-    return u.branchId;
-  }
-  return bodyBranchId || u?.branchId || 1;
+// Legacy local wrapper retained so the many call sites do not need to be
+// edited individually. Returns null AFTER writing a 4xx response — every
+// caller below checks `if (bId === null) return;`.
+function getUserBranchId(req: Request, res: Response, bodyBranchId?: any): number | null {
+  return requireUserBranchId(req, res, bodyBranchId);
 }
 
 function isAdmin(req: Request): boolean {
@@ -144,7 +143,7 @@ router.post("/opd/doctors/schedules", requireAuth, requireRbac("opd",null,null,"
       return;
     }
 
-    const bId = getUserBranchId(req, branch_id);
+    const bId = getUserBranchId(req, res, branch_id); if (bId === null) return;
 
     const r = await pool.query(
       `INSERT INTO doctor_opd_schedules 
@@ -171,7 +170,7 @@ router.post("/opd/doctors/schedules", requireAuth, requireRbac("opd",null,null,"
 router.patch("/opd/doctors/schedules/:id", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const bId = getUserBranchId(req);
+    const bId = getUserBranchId(req, res); if (bId === null) return;
 
     if (!isAdmin(req)) {
       const check = await pool.query("SELECT branch_id FROM doctor_opd_schedules WHERE id = $1", [id]);
@@ -207,7 +206,7 @@ router.patch("/opd/doctors/schedules/:id", requireAuth, requireRbac("opd",null,n
 
 router.delete("/opd/doctors/schedules/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
-    const bId = getUserBranchId(req);
+    const bId = getUserBranchId(req, res); if (bId === null) return;
     if (!isAdmin(req)) {
       const check = await pool.query("SELECT branch_id FROM doctor_opd_schedules WHERE id = $1", [req.params.id]);
       if (!check.rows[0]) { res.status(404).json({ error: "Schedule not found" }); return; }
@@ -381,7 +380,7 @@ router.post("/opd/doctors/leaves", requireAuth, requireRbac("opd",null,null,"cre
     }
 
     const u = (req as any).user;
-    const bId = getUserBranchId(req, branch_id);
+    const bId = getUserBranchId(req, res, branch_id); if (bId === null) return;
     const fullDay = is_full_day !== false;
 
     const r = await pool.query(
@@ -402,7 +401,7 @@ router.post("/opd/doctors/leaves", requireAuth, requireRbac("opd",null,null,"cre
 
 router.delete("/opd/doctors/leaves/:id", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
-    const bId = getUserBranchId(req);
+    const bId = getUserBranchId(req, res); if (bId === null) return;
     if (!isAdmin(req)) {
       const check = await pool.query("SELECT branch_id FROM doctor_leaves_blocks WHERE id = $1", [req.params.id]);
       if (!check.rows[0]) { res.status(404).json({ error: "Leave not found" }); return; }
@@ -437,11 +436,37 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
     if (!doctorCheck.rows[0]) { res.status(404).json({ error: "Doctor not found or unavailable" }); return; }
 
     const u = (req as any).user;
-    const bId = getUserBranchId(req, branch_id);
+    const bId = getUserBranchId(req, res, branch_id); if (bId === null) return;
+
+    // Validate referral partner up-front so the booking is rejected (not silently
+    // skipped) when the referenced partner does not exist or is inactive.
+    if (referral_partner_id != null) {
+      const refCheck = await pool.query(
+        "SELECT id, is_active FROM referral_partners WHERE id = $1",
+        [referral_partner_id]
+      );
+      if (!refCheck.rows[0]) {
+        res.status(404).json({ error: "Referral partner not found", field: "referral_partner_id" });
+        return;
+      }
+      if (refCheck.rows[0].is_active === false) {
+        res.status(400).json({ error: "Referral partner is inactive", field: "referral_partner_id" });
+        return;
+      }
+    }
 
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+
+      // Serialize concurrent bookings against the same doctor+date+slot to make
+      // the capacity check + token assignment race-free even when no rows yet
+      // exist for the slot (a plain `SELECT ... FOR UPDATE` would lock nothing
+      // in that case). Advisory lock is released automatically at COMMIT/ROLLBACK.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text || '|' || $3::text))",
+        [String(doctor_id), String(appointment_date), String(slot_start)]
+      );
 
       const leaveCheck = await client.query(
         `SELECT id FROM doctor_leaves_blocks 
@@ -536,7 +561,13 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
       if (referral_partner_id) {
         try {
           const orgRes = await pool.query("SELECT org_id FROM auth_branches WHERE id = $1", [bId]);
-          const orgId = orgRes.rows[0]?.org_id || 1;
+          const orgId = orgRes.rows[0]?.org_id;
+          if (orgId == null) {
+            // Best-effort path: appointment is already committed. Log and skip
+            // referral creation rather than returning a 4xx after commit.
+            console.warn("[Appointment->Referral] skipped: branch has no org_id", { branch_id: bId, appointment_id: apt.id });
+            throw new Error("missing_org_id");
+          }
           const refNumRes = await pool.query(
             `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num
              FROM referral_transactions WHERE referral_number ~ '[0-9]+$'`
@@ -752,7 +783,7 @@ router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",n
     const old = existing.rows[0];
 
     if (!isAdmin(req)) {
-      const bId = getUserBranchId(req);
+      const bId = getUserBranchId(req, res); if (bId === null) return;
       if (old.branch_id !== bId) { res.status(403).json({ error: "Access denied" }); return; }
     }
 
@@ -767,6 +798,13 @@ router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",n
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+
+      // Same race-free guard as POST /book — serialize concurrent reschedules
+      // into the same target slot before counting occupants.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text || '|' || $3::text))",
+        [String(doctorId), String(appointment_date), String(slot_start)]
+      );
 
       await client.query(
         `SELECT id FROM opd_appointments 
