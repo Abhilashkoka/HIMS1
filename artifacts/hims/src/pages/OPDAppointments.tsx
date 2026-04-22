@@ -198,7 +198,7 @@ export default function OPDAppointments() {
         consultation_fees: bookData.slot.consultation_fees || 0,
         referral_partner_id: bookData.referral_partner?.id || null,
       };
-      const r = await authFetch(`${API}/api/opd/appointments/book`, { method: "POST", body: JSON.stringify(body) });
+      const r = await authFetch(`${API}/api/opd/appointments/book`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json();
       if (r.ok) {
         setActionMsg(`Appointment booked: ${d.appointment_number} | Token #${d.token_number}`);
@@ -218,7 +218,7 @@ export default function OPDAppointments() {
   const saveSchedule = async () => {
     if (!scheduleForm) return;
     try {
-      const r = await authFetch(`${API}/api/opd/doctors/schedules`, { method: "POST", body: JSON.stringify(scheduleForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/schedules`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(scheduleForm) });
       if (r.ok) { setScheduleForm(null); loadSchedules(); setActionMsg("Schedule saved"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -234,7 +234,7 @@ export default function OPDAppointments() {
   const saveLeave = async () => {
     if (!leaveForm) return;
     try {
-      const r = await authFetch(`${API}/api/opd/doctors/leaves`, { method: "POST", body: JSON.stringify(leaveForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(leaveForm) });
       if (r.ok) { setLeaveForm(null); loadLeaves(); setActionMsg("Leave recorded"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -252,6 +252,7 @@ export default function OPDAppointments() {
     try {
       const r = await authFetch(`${API}/api/opd/appointments/${rescheduleAppt.id}/reschedule`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ appointment_date: rescheduleData.date, slot_start: rescheduleData.slot_start, slot_end: rescheduleData.slot_end || rescheduleData.slot_start })
       });
       if (r.ok) {

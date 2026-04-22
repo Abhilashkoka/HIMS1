@@ -16,5 +16,19 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   if (branch && branch !== "all" && !headers.has("X-Branch-Id")) {
     headers.set("X-Branch-Id", branch);
   }
+  // Default Content-Type to application/json when a body is present and the
+  // caller has not set one explicitly. Skip for FormData/Blob/URLSearchParams
+  // so the browser can set the correct multipart/form boundaries.
+  if (init.body != null && !headers.has("Content-Type")) {
+    const body: BodyInit = init.body;
+    const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+    const isBlob = typeof Blob !== "undefined" && body instanceof Blob;
+    const isUrlSearchParams = typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams;
+    const isArrayBuffer = typeof ArrayBuffer !== "undefined"
+      && (body instanceof ArrayBuffer || ArrayBuffer.isView(body as ArrayBufferView));
+    if (!isFormData && !isBlob && !isUrlSearchParams && !isArrayBuffer) {
+      headers.set("Content-Type", "application/json");
+    }
+  }
   return fetch(input, { ...init, headers });
 }
