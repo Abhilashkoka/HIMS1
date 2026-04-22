@@ -8,7 +8,24 @@ const router = Router();
 
 function sanitizeError(err: any): string {
   if (err.code === "23505") return "A record with this identifier already exists";
-  if (err.code === "23503") return "Referenced record not found";
+  if (err.code === "23503") {
+    const detail = typeof err.detail === "string" ? err.detail : "";
+    const m = detail.match(/Key \(([^)]+)\)=/);
+    const col = m?.[1];
+    if (col === "branch_id") return "Branch not found";
+    if (col === "department_id") return "Department not found";
+    if (col === "doctor_id") return "Doctor not found";
+    if (col === "patient_id") return "Patient not found";
+    if (col === "referral_partner_id") return "Referral partner not found";
+    if (col === "booked_by") return "Booking user not found";
+    return "Referenced record not found";
+  }
+  if (err.code === "23502") {
+    const col = err.column ? ` (${err.column})` : "";
+    return `Required field missing${col}`;
+  }
+  if (err.code === "22007" || err.code === "22008") return "Invalid date or time format";
+  if (err.code === "22P02") return "Invalid input value (bad type)";
   return "Internal server error";
 }
 
@@ -506,30 +523,40 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
         ]
       );
 
-      if (referral_partner_id) {
-        try {
-          const refNumRes = await client.query(
-            `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num FROM referral_transactions`
-          );
-          const refNum = `REF/${new Date().getFullYear()}/${String(refNumRes.rows[0].next_num).padStart(6, '0')}`;
-          await client.query(
-            `INSERT INTO referral_transactions 
-             (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
-              patient_id, appointment_id, referral_date, status, incentive_status, created_by)
-             VALUES ($1, $2, $3, 'incoming', $4, $5, $6, $7, 'active', 'pending', $8)`,
-            [refNum, 1, bId, referral_partner_id, patient_id, r.rows[0].id,
-             appointment_date, u?.userId || null]
-          );
-        } catch (refErr: any) {
-          console.error("[Appointment->Referral] Error creating referral transaction:", refErr.message);
-        }
-      }
-
       await client.query("COMMIT");
 
       const apt = r.rows[0];
       const patient = patientCheck.rows[0];
       const doctor = doctorCheck.rows[0];
+
+      // Best-effort: record an incoming referral transaction. Done AFTER the
+      // appointment commit and on a separate connection so any failure here
+      // (e.g. schema drift in referral_transactions) cannot abort the
+      // appointment transaction or cause silent data loss.
+      if (referral_partner_id) {
+        try {
+          const orgRes = await pool.query("SELECT org_id FROM auth_branches WHERE id = $1", [bId]);
+          const orgId = orgRes.rows[0]?.org_id || 1;
+          const refNumRes = await pool.query(
+            `SELECT COALESCE(MAX(CAST(SUBSTRING(referral_number FROM '[0-9]+$') AS INT)), 0) + 1 as next_num
+             FROM referral_transactions WHERE referral_number ~ '[0-9]+$'`
+          );
+          const refNum = `REF/${new Date().getFullYear()}/${String(refNumRes.rows[0].next_num).padStart(6, '0')}`;
+          await pool.query(
+            `INSERT INTO referral_transactions
+             (referral_number, org_id, branch_id, referral_direction, referred_by_partner_id,
+              patient_id, appointment_id, referral_date, incentive_status, created_by)
+             VALUES ($1, $2, $3, 'incoming', $4, $5, $6, $7, 'pending', $8)`,
+            [refNum, orgId, bId, referral_partner_id, patient_id, apt.id,
+             appointment_date, u?.userId || null]
+          );
+        } catch (refErr: any) {
+          console.error("[Appointment->Referral] Failed to create referral transaction:", {
+            appointment_id: apt.id, referral_partner_id, code: refErr?.code,
+            message: refErr?.message, detail: refErr?.detail, stack: refErr?.stack
+          });
+        }
+      }
 
       res.status(201).json({
         ...apt,
@@ -538,12 +565,21 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
         doctor_name: `${doctor.first_name} ${doctor.last_name}`
       });
     } catch (txErr: any) {
-      await client.query("ROLLBACK");
+      try { await client.query("ROLLBACK"); } catch {}
       throw txErr;
     } finally {
       client.release();
     }
-  } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
+  } catch (err: any) {
+    console.error("[OPD Book] Error creating appointment:", {
+      code: err?.code, message: err?.message, detail: err?.detail,
+      constraint: err?.constraint, column: err?.column, table: err?.table,
+      stack: err?.stack
+    });
+    const status = (err?.code === "23503" || err?.code === "23505" || err?.code === "23502"
+      || err?.code === "22007" || err?.code === "22008" || err?.code === "22P02") ? 400 : 500;
+    res.status(status).json({ error: sanitizeError(err) });
+  }
 });
 
 router.get("/opd/appointments", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
