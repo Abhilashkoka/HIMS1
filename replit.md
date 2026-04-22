@@ -22,6 +22,24 @@ Ask before making major changes.
 ## Hybrid Architecture
 The system uses a hybrid architecture with a React frontend, an Express API backend, and dedicated Python FastAPI services for LLM inference, clinical AI, vision analysis, and ML predictions.
 
+## Branch Isolation (Mandatory)
+Branch isolation is a **non-negotiable, project-wide rule**. Every new module, table, endpoint, job, report, AI feature, and webhook must enforce branch scoping by default. This is not an optional capability — it is a hard requirement for every change going forward, and executor agents must treat it as such without being reminded per task.
+
+- **Schema rule**: Every table that stores tenant or operational data MUST include a `branch_id` column with the standard FK to the branches table and an index suitable for branch-filtered queries. New migrations that add such tables without `branch_id` are not acceptable.
+- **Read endpoints**: Every read endpoint MUST filter results by the caller's effective branch (or the explicit set of branches granted to multi-branch roles). It is never acceptable to return rows from other branches by default.
+- **Write endpoints**: Every write endpoint MUST stamp `branch_id` on created/updated rows from the caller's authenticated session context. Client-supplied `branch_id` values MUST NOT be trusted; if present in a payload they must be ignored or rejected.
+- **Cross-branch access**: Cross-branch reads or writes are only permitted for explicitly whitelisted roles (e.g., org-wide admins) and MUST go through a single documented helper that records the cross-branch intent. Ad-hoc bypassing of branch filters in route handlers is prohibited.
+- **Background jobs, exports, reports, AI features, and webhooks**: All asynchronous and out-of-band code paths (queued jobs, scheduled tasks, CSV/PDF exports, dashboards, AI prompts/responses, inbound and outbound webhooks) MUST respect the same branch scoping as the originating user or subscription. Persisted job payloads must carry `branch_id` so workers can re-establish scope.
+
+### Exceptions (org-wide, non-branch-scoped)
+The following resources are legitimately org-wide and do not require a `branch_id` column or branch filtering. This list is exhaustive — anything not listed here is assumed to be branch-scoped:
+- `auth_users`, roles, permissions, and other identity/RBAC tables (users may belong to multiple branches; branch membership is modeled separately).
+- The `branches` and geography hierarchy tables themselves (organization, region, zone, branch).
+- Master/reference data shared across the organization (e.g., ICD/LOINC codes, drug master, system-defined templates).
+- System settings, feature flags, and infrastructure tables (cache, queue, migrations, audit log envelopes, API keys not tied to a branch).
+
+If a new module genuinely needs to be org-wide, it must be explicitly justified and added to this exceptions list in the same change.
+
 ## UI/UX and Design
 The frontend features a Swiss minimalist design with a pastel color palette and clear sidebar navigation. A mobile Progressive Web App (PWA) offers offline capabilities. Branding and appearance settings are dynamic and auto-saved, supporting organization, branch, and user-level customizations.
 
@@ -31,7 +49,7 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
 - **AI Integration**: A central AI Hub provides access to MedGemma, ML, and Vision services for diagnosis assist, SOAP generation, consent management, drug interaction checks, grievance classification, predictive analytics, and image analysis. All AI suggestions require human confirmation.
 - **Dashboard Management Module**: A standalone module for creating, designing, rendering, and assigning dashboards with a drag-and-drop designer, AI widget suggestions, and a "Widget Builder" for custom widgets. Real-time data integration uses Socket.IO, Server-Sent Events (SSE), and smart polling.
 - **Centralized Billing Policy**: All payments are exclusively handled through the Billing module, enforcing payment gates.
-- **Authentication & Authorization**: JWT-based authentication with a 22-role RBAC system, branch scoping, server-side session management, and opt-in MFA (TOTP). Security hardening includes Helmet headers, CORS allow-list, atomic refresh token rotation, and lockout counters.
+- **Authentication & Authorization**: JWT-based authentication with a 22-role RBAC system, branch scoping (see the "Branch Isolation (Mandatory)" section — non-negotiable for all new modules), server-side session management, and opt-in MFA (TOTP). Security hardening includes Helmet headers, CORS allow-list, atomic refresh token rotation, and lockout counters.
 - **Ops Hardening**: Includes a pluggable cache adapter (Redis or in-process Map), OpenTelemetry integration for tracing, and a shift to versioned Drizzle migrations for database schema management.
 - **Database Backups**: Automated daily custom-format `pg_dump` to object storage with configurable retention, managed by a scheduler. Admin endpoints for manual backup triggering and listing.
 - **Background Jobs**: Pluggable queue adapter (BullMQ or in-process memory queue) for asynchronous tasks like email sending and PDF generation, with retry mechanisms.
