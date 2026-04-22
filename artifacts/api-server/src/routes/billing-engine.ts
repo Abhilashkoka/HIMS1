@@ -83,6 +83,121 @@ function resolveBillBranchId(req: Request, res: Response): number | null {
   return billBranchId;
 }
 
+/**
+ * Auto-create (or reuse) an OPD visit for a consultation bill that wasn't
+ * explicitly linked to a visit, link the bill to it, and add a matching
+ * opd_billing_items row so OPD `total_billed` reconciles with the bill total
+ * (otherwise total_billed=0 keeps billingStatus='unpaid' forever and the
+ * visit_status never flips to 'registered_paid' on payment).
+ *
+ * Reuse rule: if an active visit already exists for the same
+ * (patient, doctor, branch, today), return its id instead of creating a new one.
+ * In that case we still attach the bill + add an opd_billing_items row.
+ *
+ * If a booked/confirmed appointment exists for today, mark it 'checked_in'
+ * and link the new visit to it. Otherwise create a standalone walk-in visit.
+ *
+ * Called AFTER the patient_bills INSERT succeeds so we never orphan a visit
+ * on bill-creation failure. Best-effort: callers should not surface errors to
+ * the bill response.
+ */
+async function ensureOpdVisitForBilling(opts: {
+  patientId: number;
+  doctorId: number;
+  branchId: number;
+  userId: number | null;
+  billId: number;
+  billNetAmount: number;
+}): Promise<number | null> {
+  const { patientId, doctorId, branchId, userId, billId, billNetAmount } = opts;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    let visitId: number | null = null;
+    const existing = await client.query(
+      `SELECT id FROM opd_visits
+       WHERE patient_id = $1 AND doctor_id = $2 AND branch_id = $3
+         AND visit_date::date = CURRENT_DATE AND status = 'active'
+       ORDER BY id DESC LIMIT 1
+       FOR UPDATE`,
+      [patientId, doctorId, branchId]
+    );
+
+    if (existing.rows[0]) {
+      visitId = existing.rows[0].id as number;
+    } else {
+      const aptRes = await client.query(
+        `SELECT id, consultation_fees, department_id FROM opd_appointments
+         WHERE patient_id = $1 AND doctor_id = $2 AND branch_id = $3
+           AND appointment_date = CURRENT_DATE
+           AND status IN ('booked','confirmed')
+         ORDER BY id ASC LIMIT 1
+         FOR UPDATE`,
+        [patientId, doctorId, branchId]
+      );
+      const apt = aptRes.rows[0] || null;
+      const appointmentId: number | null = apt?.id ?? null;
+      const consultFees = apt?.consultation_fees || 0;
+      const deptId = apt?.department_id ?? null;
+
+      if (appointmentId) {
+        await client.query(
+          `UPDATE opd_appointments SET status = 'checked_in', check_in_time = NOW(), updated_at = NOW()
+           WHERE id = $1`,
+          [appointmentId]
+        );
+      }
+
+      const branchRes = await client.query(
+        `SELECT code FROM auth_branches WHERE id = $1`, [branchId]
+      );
+      const branchCode = branchRes.rows[0]?.code || "GEN";
+      const seqRes = await client.query(`SELECT nextval('visit_number_seq') as seq`);
+      const seq = seqRes.rows[0].seq.toString().padStart(7, "0");
+      const visitNumber = `OPD/${new Date().getFullYear()}/${branchCode}/${seq}`;
+
+      const visitRes = await client.query(
+        `INSERT INTO opd_visits
+         (visit_number, patient_id, doctor_id, branch_id, appointment_id, department_id, visit_date,
+          visit_type, visit_status, billing_status, consultation_fees, total_billed,
+          registered_by, status)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'new', 'registered_unpaid', 'unpaid', $7, $7, $8, 'active')
+         RETURNING id`,
+        [visitNumber, patientId, doctorId, branchId, appointmentId, deptId, consultFees, userId]
+      );
+      visitId = visitRes.rows[0].id as number;
+    }
+
+    // Link the bill to the visit so the existing payment->visit sync fires.
+    await client.query(
+      `UPDATE patient_bills SET visit_id = $1 WHERE id = $2 AND visit_id IS NULL`,
+      [visitId, billId]
+    );
+
+    // Mirror the bill total into opd_billing_items so total_billed reconciles
+    // and billing_status flips to 'paid' once payment lands. Net amount is the
+    // bill's final net (after concession/discount/GST).
+    if (billNetAmount > 0) {
+      await client.query(
+        `INSERT INTO opd_billing_items
+         (visit_id, item_type, item_name, item_code, quantity, unit_price, net_amount, status, created_by)
+         VALUES ($1, 'consultation', 'Consultation (auto-linked from bill)', 'BILL-AUTO', 1, $2, $2, 'pending', $3)`,
+        [visitId, billNetAmount, userId]
+      );
+    }
+
+    await client.query("COMMIT");
+    return visitId;
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 
 router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
@@ -274,7 +389,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
         insurance_profile_id, tpa_id, created_by, is_draft,
         concession_reason, concession_status, referral_partner_id, branch_id
       ) VALUES (
-        ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
+        ${billNumber}, ${patientId}, ${doctorId || null}, ${resolvedVisitId || null}, ${admissionId || null},
         ${billType}, ${patientCategory || "general"},
         ${JSON.stringify(processedItems)}::jsonb,
         ${String(Math.round(subtotal * 100) / 100)},
@@ -295,6 +410,26 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     `);
 
     const createdBill = result.rows[0] as any;
+
+    // Auto-link an OPD visit when a consultation bill is raised without one,
+    // so the patient appears in the OPD Visits tab after payment. Done after
+    // the bill INSERT succeeds to avoid orphan visits on bill-creation failure.
+    // Best-effort: a failure here must not surface as a bill-creation failure.
+    if (!visitId && billType === "OPD_consultation" && patientId && doctorId && !isDraft) {
+      try {
+        const autoVisitId = await ensureOpdVisitForBilling({
+          patientId: Number(patientId),
+          doctorId: Number(doctorId),
+          branchId: billBranchId,
+          userId: req.user?.userId ?? null,
+          billId: createdBill.id,
+          billNetAmount: Number(createdBill.net_amount) || 0,
+        });
+        if (autoVisitId) createdBill.visit_id = autoVisitId;
+      } catch (e: any) {
+        console.error("[OPD auto-visit] Failed to ensure visit for bill:", e?.message || e);
+      }
+    }
 
     if (referralPartnerId && !isDraft) {
       try {
