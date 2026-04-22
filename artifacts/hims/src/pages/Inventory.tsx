@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1577,6 +1578,7 @@ function IndentsTab() {
   const [approveIndent, setApproveIndent] = useState<any>(null);
   const [consolidateIds, setConsolidateIds] = useState<number[]>([]);
   const qc = useQueryClient();
+  const { toast } = useToast();
 
   const [form, setForm] = useState({ departmentId: "", branchId: "", requestedBy: "", priority: "normal", remarks: "" });
   const [indentItems, setIndentItems] = useState<any[]>([]);
@@ -1595,7 +1597,15 @@ function IndentsTab() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (payload: any) => authFetch(`${API}/inventory/indents/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    mutationFn: async (payload: any) => {
+      const r = await authFetch(`${API}/inventory/indents/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) });
+      if (!r.ok) {
+        let msg = `Request failed (${r.status})`;
+        try { const e = await r.json(); msg = e?.error || e?.message || msg; } catch {}
+        throw new Error(msg);
+      }
+      return r.json();
+    },
     onSuccess: (data) => {
       if (data.budgetGate === "blocked") {
         setBudgetGateResult(data);
@@ -1605,6 +1615,9 @@ function IndentsTab() {
         setBudgetGateResult(data);
       }
       qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setApproveIndent(null); setBudgetGateResult(null);
+    },
+    onError: (err: any) => {
+      toast({ title: "Action failed", description: err?.message || "Unable to update indent.", variant: "destructive" });
     },
   });
 
@@ -1930,7 +1943,7 @@ function IndentsTab() {
           <Button variant="destructive" onClick={handleReject} disabled={!rejectedReason || approveMutation.isPending}>
             <XCircle className="h-3.5 w-3.5 mr-1" />Reject
           </Button>
-          <Button onClick={handleApprove} disabled={approveMutation.isPending}>
+          <Button onClick={() => handleApprove(false)} disabled={approveMutation.isPending}>
             <CheckCircle className="h-3.5 w-3.5 mr-1" />{approveMutation.isPending ? "Processing..." : "Approve"}
           </Button>
         </div>
