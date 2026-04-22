@@ -871,17 +871,6 @@ export default function OpdQueue() {
                     )}
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-xs flex items-center gap-1"><FileText className="h-3 w-3 text-gray-500" /> Nurse Notes</Label>
-                    <Textarea
-                      data-testid="textarea-nurse-notes"
-                      placeholder="Observations, concerns, or notes from the nurse..."
-                      rows={3}
-                      value={vitalsForm.nurseNotes}
-                      onChange={(e) => setVitalsForm((p) => ({ ...p, nurseNotes: e.target.value }))}
-                    />
-                  </div>
-
                   <Button
                     className="w-full"
                     variant="outline"
