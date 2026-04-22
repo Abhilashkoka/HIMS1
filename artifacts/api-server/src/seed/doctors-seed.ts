@@ -282,7 +282,16 @@ export async function seedDoctors() {
       continue;
     }
 
-    const existing = await pool.query(`SELECT id FROM doctors WHERE license_number = $1`, [doc.licenseNumber]);
+    // Deduplicate on license_number OR (first_name + last_name + department).
+    // The name+department check protects against duplicates being re-created when
+    // a doctor was originally seeded with a different license number (e.g. legacy seed).
+    const existing = await pool.query(
+      `SELECT id FROM doctors
+        WHERE license_number = $1
+           OR (LOWER(first_name) = LOWER($2) AND LOWER(last_name) = LOWER($3) AND department_id = $4)
+        LIMIT 1`,
+      [doc.licenseNumber, doc.firstName, doc.lastName, deptId]
+    );
     let doctorId: number;
 
     if (existing.rows.length > 0) {
