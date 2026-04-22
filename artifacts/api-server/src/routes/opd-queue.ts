@@ -339,6 +339,84 @@ router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",nul
   });
 });
 
+function computeTriageSuggestion(input: any, complaintFromQueue: string | null): {
+  suggested: "routine" | "urgent" | "emergent" | "critical";
+  score: number;
+  rationale: string;
+  signals: string[];
+} {
+  const signals: string[] = [];
+  let level: 0 | 1 | 2 | 3 = 0;
+  const bump = (n: 1 | 2 | 3, signal: string) => {
+    signals.push(signal);
+    if (n > level) level = n;
+  };
+
+  const num = (v: any): number | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = typeof v === "number" ? v : parseFloat(String(v));
+    return Number.isFinite(n) ? n : null;
+  };
+  const sbp = num(input.bp_systolic);
+  const dbp = num(input.bp_diastolic);
+  const hr = num(input.pulse);
+  const rr = num(input.respiratory_rate);
+  const spo2 = num(input.spo2);
+  const temp = num(input.temperature);
+  const glu = num(input.blood_sugar_mg);
+  const pain = num(input.pain_score);
+  const text = `${input.chief_complaint || complaintFromQueue || ""} ${input.nurse_notes || ""}`.toLowerCase();
+
+  if (spo2 !== null && spo2 < 90) bump(3, `SpO2 critically low (${spo2}%)`);
+  else if (spo2 !== null && spo2 < 94) bump(2, `SpO2 low (${spo2}%)`);
+  if (sbp !== null && (sbp < 90 || sbp > 220)) bump(3, `SBP unstable (${sbp})`);
+  else if (sbp !== null && (sbp < 100 || sbp >= 180)) bump(2, `SBP abnormal (${sbp})`);
+  else if (sbp !== null && sbp >= 160) bump(1, `SBP elevated (${sbp})`);
+  if (dbp !== null && dbp >= 120) bump(2, `DBP very high (${dbp})`);
+  if (hr !== null && (hr > 140 || hr < 40)) bump(3, `HR critical (${hr} bpm)`);
+  else if (hr !== null && (hr > 120 || hr < 50)) bump(2, `HR abnormal (${hr} bpm)`);
+  else if (hr !== null && hr >= 100) bump(1, `Tachycardia (${hr} bpm)`);
+  if (rr !== null && (rr > 30 || rr < 8)) bump(3, `Respiratory rate critical (${rr}/min)`);
+  else if (rr !== null && (rr > 24 || rr < 10)) bump(2, `Respiratory rate abnormal (${rr}/min)`);
+  if (temp !== null && temp >= 40) bump(3, `Hyperpyrexia (${temp}°C)`);
+  else if (temp !== null && temp >= 38.5) bump(1, `Fever (${temp}°C)`);
+  else if (temp !== null && temp < 35) bump(2, `Hypothermia (${temp}°C)`);
+  if (glu !== null && (glu < 60 || glu > 400)) bump(3, `Blood sugar critical (${glu} mg/dL)`);
+  else if (glu !== null && (glu < 70 || glu > 250)) bump(2, `Blood sugar abnormal (${glu} mg/dL)`);
+  if (pain !== null && pain >= 9) bump(2, `Severe pain (${pain}/10)`);
+  else if (pain !== null && pain >= 7) bump(1, `Significant pain (${pain}/10)`);
+
+  const matchAny = (keywords: string[]) => keywords.some((k) => text.includes(k));
+  if (text && matchAny(["unconscious", "unresponsive", "no pulse", "cardiac arrest", "anaphylaxis", "stroke", "seizure", "severe bleeding", "stab wound", "gunshot"]))
+    bump(3, "Red-flag symptom in complaint");
+  else if (text && matchAny(["chest pain", "shortness of breath", "difficulty breathing", "head injury", "severe abdominal pain", "vomiting blood", "confusion", "fainting", "syncope"]))
+    bump(2, "High-risk symptom in complaint");
+  else if (text && matchAny(["fever", "vomiting", "diarrhea", "abdominal pain", "headache", "back pain", "injury", "fracture"]))
+    bump(1, "Concerning symptom in complaint");
+
+  const map = ["routine", "urgent", "emergent", "critical"] as const;
+  const suggested = map[level];
+  const rationale = signals.length === 0
+    ? "Vitals within normal limits and no high-risk symptoms reported."
+    : `Suggested ${suggested.toUpperCase()} based on ${signals.length} signal${signals.length === 1 ? "" : "s"}: ${signals.slice(0, 4).join("; ")}${signals.length > 4 ? "; …" : ""}.`;
+  return { suggested, score: level, rationale, signals };
+}
+
+router.post("/opd/queue/:id/triage-suggestion", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
+  try {
+    const queueId = parseInt(req.params.id);
+    if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
+    const [entry] = await db.select({ branchId: opdQueueTable.branchId, chiefComplaint: opdQueueTable.chiefComplaint })
+      .from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
+    if (!entry) { res.status(404).json({ error: "Queue entry not found" }); return; }
+    if (!assertBranchAllowed(req, res, entry.branchId)) return;
+    const result = computeTriageSuggestion(req.body || {}, entry.chiefComplaint);
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Internal error" });
+  }
+});
+
 router.get("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const queueId = parseInt(req.params.id);

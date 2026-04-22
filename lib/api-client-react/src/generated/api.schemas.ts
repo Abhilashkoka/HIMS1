@@ -370,6 +370,46 @@ export interface CreateQueueEntryBody {
   chiefComplaint?: string | null;
 }
 
+export interface TriageSuggestionBody {
+  /** @nullable */
+  bp_systolic?: number | null;
+  /** @nullable */
+  bp_diastolic?: number | null;
+  /** @nullable */
+  pulse?: number | null;
+  /** @nullable */
+  temperature?: number | null;
+  /** @nullable */
+  spo2?: number | null;
+  /** @nullable */
+  respiratory_rate?: number | null;
+  /** @nullable */
+  blood_sugar_mg?: number | null;
+  /** @nullable */
+  pain_score?: number | null;
+  /** @nullable */
+  chief_complaint?: string | null;
+  /** @nullable */
+  nurse_notes?: string | null;
+}
+
+export type TriageSuggestionSuggested =
+  (typeof TriageSuggestionSuggested)[keyof typeof TriageSuggestionSuggested];
+
+export const TriageSuggestionSuggested = {
+  routine: "routine",
+  urgent: "urgent",
+  emergent: "emergent",
+  critical: "critical",
+} as const;
+
+export interface TriageSuggestion {
+  suggested: TriageSuggestionSuggested;
+  score: number;
+  rationale: string;
+  signals: string[];
+}
+
 /**
  * @nullable
  */

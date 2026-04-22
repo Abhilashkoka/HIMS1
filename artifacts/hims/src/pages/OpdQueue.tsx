@@ -9,6 +9,7 @@ import {
   useUpdateAppointment,
   useRecordVitals,
   useSaveQueueNurseAssessment,
+  useSuggestQueueTriage,
   useGetQueueNurseAssessment,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
@@ -120,6 +121,8 @@ export default function OpdQueue() {
   const updateAppointment = useUpdateAppointment();
   const recordVitals = useRecordVitals();
   const saveNurseAssessment = useSaveQueueNurseAssessment();
+  const suggestTriage = useSuggestQueueTriage();
+  const [triageSuggestion, setTriageSuggestion] = useState<{ suggested: string; rationale: string; signals: string[] } | null>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, navigate] = useLocation();
@@ -704,7 +707,43 @@ export default function OpdQueue() {
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-xs flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-orange-500" /> Triage Category</Label>
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-orange-500" /> Triage Category</Label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={!selected || suggestTriage.isPending}
+                        data-testid="button-suggest-triage"
+                        onClick={() => {
+                          if (!selected) return;
+                          suggestTriage.mutate(
+                            {
+                              id: selected.id,
+                              data: {
+                                bp_systolic: vitalsForm.bpSystolic ? parseInt(vitalsForm.bpSystolic) : null,
+                                bp_diastolic: vitalsForm.bpDiastolic ? parseInt(vitalsForm.bpDiastolic) : null,
+                                pulse: vitalsForm.heartRate ? parseInt(vitalsForm.heartRate) : null,
+                                temperature: vitalsForm.temperature ? parseFloat(vitalsForm.temperature) : null,
+                                respiratory_rate: vitalsForm.respiratoryRate ? parseInt(vitalsForm.respiratoryRate) : null,
+                                spo2: vitalsForm.oxygenSaturation ? parseInt(vitalsForm.oxygenSaturation) : null,
+                                blood_sugar_mg: vitalsForm.bloodSugar ? parseFloat(vitalsForm.bloodSugar) : null,
+                                pain_score: vitalsForm.painScore ? parseInt(vitalsForm.painScore) : null,
+                                chief_complaint: selected.chiefComplaint || null,
+                                nurse_notes: vitalsForm.nurseNotes || null,
+                              },
+                            },
+                            {
+                              onSuccess: (res: any) => setTriageSuggestion(res),
+                              onError: () => toast({ title: "Couldn't get suggestion", variant: "destructive" }),
+                            },
+                          );
+                        }}
+                      >
+                        {suggestTriage.isPending ? "Analyzing…" : "AI Suggest"}
+                      </Button>
+                    </div>
                     <Select value={vitalsForm.triageCategory} onValueChange={(v) => setVitalsForm((p) => ({ ...p, triageCategory: v }))}>
                       <SelectTrigger data-testid="select-triage-category">
                         <SelectValue />
@@ -716,6 +755,34 @@ export default function OpdQueue() {
                         <SelectItem value="critical">Critical</SelectItem>
                       </SelectContent>
                     </Select>
+                    {triageSuggestion && (
+                      <div
+                        data-testid="triage-suggestion"
+                        className={`mt-1 rounded-md border p-2 text-xs ${
+                          triageSuggestion.suggested === "critical" ? "border-red-300 bg-red-50 text-red-800" :
+                          triageSuggestion.suggested === "emergent" ? "border-orange-300 bg-orange-50 text-orange-800" :
+                          triageSuggestion.suggested === "urgent" ? "border-amber-300 bg-amber-50 text-amber-800" :
+                          "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span><b>Suggested:</b> {triageSuggestion.suggested.toUpperCase()}</span>
+                          {vitalsForm.triageCategory !== triageSuggestion.suggested && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[11px]"
+                              data-testid="button-apply-triage-suggestion"
+                              onClick={() => setVitalsForm((p) => ({ ...p, triageCategory: triageSuggestion.suggested }))}
+                            >
+                              Apply
+                            </Button>
+                          )}
+                        </div>
+                        <div className="mt-1 leading-snug">{triageSuggestion.rationale}</div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1">

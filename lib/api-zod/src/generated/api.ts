@@ -519,6 +519,33 @@ export const GetQueueStatsResponse = zod.object({
 });
 
 /**
+ * @summary Suggest a triage category from current vitals and complaint
+ */
+export const SuggestQueueTriageParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const SuggestQueueTriageBody = zod.object({
+  bp_systolic: zod.number().nullish(),
+  bp_diastolic: zod.number().nullish(),
+  pulse: zod.number().nullish(),
+  temperature: zod.number().nullish(),
+  spo2: zod.number().nullish(),
+  respiratory_rate: zod.number().nullish(),
+  blood_sugar_mg: zod.number().nullish(),
+  pain_score: zod.number().nullish(),
+  chief_complaint: zod.string().nullish(),
+  nurse_notes: zod.string().nullish(),
+});
+
+export const SuggestQueueTriageResponse = zod.object({
+  suggested: zod.enum(["routine", "urgent", "emergent", "critical"]),
+  score: zod.number(),
+  rationale: zod.string(),
+  signals: zod.array(zod.string()),
+});
+
+/**
  * @summary Get nurse assessment for a queue entry's visit
  */
 export const GetQueueNurseAssessmentParams = zod.object({

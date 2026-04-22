@@ -517,6 +517,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueStats'
+  /opd/queue/{id}/triage-suggestion:
+    post:
+      operationId: suggestQueueTriage
+      tags:
+      - opd-queue
+      summary: Suggest a triage category from current vitals and complaint
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriageSuggestionBody'
+      responses:
+        '200':
+          description: Triage suggestion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TriageSuggestion'
   /opd/queue/{id}/nurse-assessment:
     get:
       operationId: getQueueNurseAssessment
@@ -4244,6 +4269,34 @@ components:
       required:
       - patientId
       - doctorId
+    TriageSuggestionBody:
+      type: object
+      properties:
+        bp_systolic: { type: [integer, 'null'] }
+        bp_diastolic: { type: [integer, 'null'] }
+        pulse: { type: [integer, 'null'] }
+        temperature: { type: [number, 'null'] }
+        spo2: { type: [integer, 'null'] }
+        respiratory_rate: { type: [integer, 'null'] }
+        blood_sugar_mg: { type: [number, 'null'] }
+        pain_score: { type: [integer, 'null'] }
+        chief_complaint: { type: [string, 'null'] }
+        nurse_notes: { type: [string, 'null'] }
+    TriageSuggestion:
+      type: object
+      properties:
+        suggested:
+          type: string
+          enum: [routine, urgent, emergent, critical]
+        score:
+          type: integer
+        rationale:
+          type: string
+        signals:
+          type: array
+          items:
+            type: string
+      required: [suggested, score, rationale, signals]
     NurseAssessmentBody:
       type: object
       properties:

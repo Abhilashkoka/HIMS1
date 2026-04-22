@@ -164,6 +164,8 @@ import type {
   SyncPmjayClaimStatus200,
   SyncPmjayClaimStatusBody,
   TimelineEntry,
+  TriageSuggestion,
+  TriageSuggestionBody,
   UpdateAppointmentBody,
   UpdateBedBody,
   UpdateCaseBody,
@@ -2180,6 +2182,93 @@ export function useGetQueueStats<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary Suggest a triage category from current vitals and complaint
+ */
+export const getSuggestQueueTriageUrl = (id: number) => {
+  return `/api/opd/queue/${id}/triage-suggestion`;
+};
+
+export const suggestQueueTriage = async (
+  id: number,
+  triageSuggestionBody: TriageSuggestionBody,
+  options?: RequestInit,
+): Promise<TriageSuggestion> => {
+  return customFetch<TriageSuggestion>(getSuggestQueueTriageUrl(id), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(triageSuggestionBody),
+  });
+};
+
+export const getSuggestQueueTriageMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof suggestQueueTriage>>,
+    TError,
+    { id: number; data: BodyType<TriageSuggestionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof suggestQueueTriage>>,
+  TError,
+  { id: number; data: BodyType<TriageSuggestionBody> },
+  TContext
+> => {
+  const mutationKey = ["suggestQueueTriage"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof suggestQueueTriage>>,
+    { id: number; data: BodyType<TriageSuggestionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return suggestQueueTriage(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SuggestQueueTriageMutationResult = NonNullable<
+  Awaited<ReturnType<typeof suggestQueueTriage>>
+>;
+export type SuggestQueueTriageMutationBody = BodyType<TriageSuggestionBody>;
+export type SuggestQueueTriageMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Suggest a triage category from current vitals and complaint
+ */
+export const useSuggestQueueTriage = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof suggestQueueTriage>>,
+    TError,
+    { id: number; data: BodyType<TriageSuggestionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof suggestQueueTriage>>,
+  TError,
+  { id: number; data: BodyType<TriageSuggestionBody> },
+  TContext
+> => {
+  return useMutation(getSuggestQueueTriageMutationOptions(options));
+};
 
 /**
  * @summary Get nurse assessment for a queue entry's visit
