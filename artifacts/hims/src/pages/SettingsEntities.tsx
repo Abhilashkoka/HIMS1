@@ -8,7 +8,10 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Briefcase, Plus, Pencil, Link2, Trash2 } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Briefcase, Plus, Pencil, Link2, Trash2, Check, ChevronsUpDown } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -53,6 +56,7 @@ export default function SettingsEntities() {
   const [creating, setCreating] = useState(false);
   const [linkingFor, setLinkingFor] = useState<Entity | null>(null);
   const [linkBranchId, setLinkBranchId] = useState<string>("");
+  const [linkBranchPickerOpen, setLinkBranchPickerOpen] = useState(false);
   const [linkServiceLine, setLinkServiceLine] = useState<string>("hospital");
 
   const loadAll = async () => {
@@ -243,14 +247,53 @@ export default function SettingsEntities() {
               <div className="border-t pt-4 grid grid-cols-3 gap-2 items-end">
                 <div>
                   <Label className="text-xs">Branch</Label>
-                  <Select value={linkBranchId} onValueChange={setLinkBranchId}>
-                    <SelectTrigger><SelectValue placeholder="Select branch" /></SelectTrigger>
-                    <SelectContent>
-                      {branches
-                        .filter(br => !linkingFor.branches?.some(lb => lb.branchId === br.id))
-                        .map(br => <SelectItem key={br.id} value={String(br.id)}>{br.name} ({br.code})</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                  {(() => {
+                    const available = branches.filter(br => !linkingFor.branches?.some(lb => lb.branchId === br.id));
+                    const selected = available.find(br => String(br.id) === linkBranchId);
+                    return (
+                      <Popover open={linkBranchPickerOpen} onOpenChange={setLinkBranchPickerOpen}>
+                        <PopoverTrigger asChild>
+                          <Button
+                            variant="outline"
+                            role="combobox"
+                            aria-expanded={linkBranchPickerOpen}
+                            className="w-full justify-between font-normal h-9"
+                            data-testid="entity-link-branch-trigger"
+                          >
+                            <span className="truncate">
+                              {selected ? `${selected.name} (${selected.code})` : "Select branch"}
+                            </span>
+                            <ChevronsUpDown className="h-3.5 w-3.5 opacity-50 shrink-0 ml-2" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-[320px] p-0" align="start">
+                          <Command>
+                            <CommandInput placeholder="Search branches…" className="h-9" />
+                            <CommandList className="max-h-72 overflow-y-auto">
+                              <CommandEmpty>No branch found.</CommandEmpty>
+                              <CommandGroup>
+                                {available.map(br => (
+                                  <CommandItem
+                                    key={br.id}
+                                    value={`${br.name} ${br.code} ${br.id}`}
+                                    onSelect={() => {
+                                      setLinkBranchId(String(br.id));
+                                      setLinkBranchPickerOpen(false);
+                                    }}
+                                    data-testid={`entity-link-branch-option-${br.id}`}
+                                  >
+                                    <Check className={cn("mr-2 h-4 w-4", linkBranchId === String(br.id) ? "opacity-100" : "opacity-0")} />
+                                    <span className="truncate">{br.name}</span>
+                                    <span className="ml-auto text-[10px] text-muted-foreground">{br.code}</span>
+                                  </CommandItem>
+                                ))}
+                              </CommandGroup>
+                            </CommandList>
+                          </Command>
+                        </PopoverContent>
+                      </Popover>
+                    );
+                  })()}
                 </div>
                 <div>
                   <Label className="text-xs">Service Line</Label>
