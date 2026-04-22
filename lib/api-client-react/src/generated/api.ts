@@ -164,6 +164,8 @@ import type {
   SyncPmjayClaimStatus200,
   SyncPmjayClaimStatusBody,
   TimelineEntry,
+  TriageAiOpinion,
+  TriageAiOpinionBody,
   TriageSuggestion,
   TriageSuggestionBody,
   UpdateAppointmentBody,
@@ -2268,6 +2270,93 @@ export const useSuggestQueueTriage = <
   TContext
 > => {
   return useMutation(getSuggestQueueTriageMutationOptions(options));
+};
+
+/**
+ * @summary Get an AI second opinion on triage from the AI service
+ */
+export const getGetQueueTriageAiOpinionUrl = (id: number) => {
+  return `/api/opd/queue/${id}/triage-ai-opinion`;
+};
+
+export const getQueueTriageAiOpinion = async (
+  id: number,
+  triageAiOpinionBody: TriageAiOpinionBody,
+  options?: RequestInit,
+): Promise<TriageAiOpinion> => {
+  return customFetch<TriageAiOpinion>(getGetQueueTriageAiOpinionUrl(id), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(triageAiOpinionBody),
+  });
+};
+
+export const getGetQueueTriageAiOpinionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof getQueueTriageAiOpinion>>,
+    TError,
+    { id: number; data: BodyType<TriageAiOpinionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof getQueueTriageAiOpinion>>,
+  TError,
+  { id: number; data: BodyType<TriageAiOpinionBody> },
+  TContext
+> => {
+  const mutationKey = ["getQueueTriageAiOpinion"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof getQueueTriageAiOpinion>>,
+    { id: number; data: BodyType<TriageAiOpinionBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return getQueueTriageAiOpinion(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type GetQueueTriageAiOpinionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof getQueueTriageAiOpinion>>
+>;
+export type GetQueueTriageAiOpinionMutationBody = BodyType<TriageAiOpinionBody>;
+export type GetQueueTriageAiOpinionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Get an AI second opinion on triage from the AI service
+ */
+export const useGetQueueTriageAiOpinion = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof getQueueTriageAiOpinion>>,
+    TError,
+    { id: number; data: BodyType<TriageAiOpinionBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof getQueueTriageAiOpinion>>,
+  TError,
+  { id: number; data: BodyType<TriageAiOpinionBody> },
+  TContext
+> => {
+  return useMutation(getGetQueueTriageAiOpinionMutationOptions(options));
 };
 
 /**

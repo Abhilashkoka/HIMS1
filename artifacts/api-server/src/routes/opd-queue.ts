@@ -402,6 +402,34 @@ function computeTriageSuggestion(input: any, complaintFromQueue: string | null):
   return { suggested, score: level, rationale, signals };
 }
 
+const AI_SERVICE_URL_TRIAGE = process.env.AI_SERVICE_URL || "http://localhost:8090";
+
+router.post("/opd/queue/:id/triage-ai-opinion", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
+  try {
+    const queueId = parseInt(req.params.id);
+    if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
+    const [entry] = await db.select({ branchId: opdQueueTable.branchId, chiefComplaint: opdQueueTable.chiefComplaint })
+      .from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
+    if (!entry) { res.status(404).json({ error: "Queue entry not found" }); return; }
+    if (!assertBranchAllowed(req, res, entry.branchId)) return;
+    const body = { ...(req.body || {}), chief_complaint: req.body?.chief_complaint ?? entry.chiefComplaint };
+    const aiResp = await fetch(`${AI_SERVICE_URL_TRIAGE}/ai/triage/second-opinion`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!aiResp.ok) {
+      const txt = await aiResp.text().catch(() => "");
+      res.status(502).json({ error: `AI service error (${aiResp.status})`, detail: txt.slice(0, 500) });
+      return;
+    }
+    const data = await aiResp.json();
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Internal error" });
+  }
+});
+
 router.post("/opd/queue/:id/triage-suggestion", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const queueId = parseInt(req.params.id);

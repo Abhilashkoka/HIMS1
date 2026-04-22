@@ -410,6 +410,50 @@ export interface TriageSuggestion {
   signals: string[];
 }
 
+export interface TriageAiOpinionBody {
+  /** @nullable */
+  bp_systolic?: number | null;
+  /** @nullable */
+  bp_diastolic?: number | null;
+  /** @nullable */
+  pulse?: number | null;
+  /** @nullable */
+  temperature?: number | null;
+  /** @nullable */
+  spo2?: number | null;
+  /** @nullable */
+  respiratory_rate?: number | null;
+  /** @nullable */
+  blood_sugar_mg?: number | null;
+  /** @nullable */
+  pain_score?: number | null;
+  /** @nullable */
+  chief_complaint?: string | null;
+  /** @nullable */
+  nurse_notes?: string | null;
+  /** @nullable */
+  rules_suggested?: string | null;
+  rules_signals?: string[];
+}
+
+export type TriageAiOpinionSuggested =
+  (typeof TriageAiOpinionSuggested)[keyof typeof TriageAiOpinionSuggested];
+
+export const TriageAiOpinionSuggested = {
+  routine: "routine",
+  urgent: "urgent",
+  emergent: "emergent",
+  critical: "critical",
+} as const;
+
+export interface TriageAiOpinion {
+  suggested: TriageAiOpinionSuggested;
+  agrees_with_rules: boolean;
+  rationale: string;
+  red_flags: string[];
+  recommended_actions: string[];
+}
+
 /**
  * @nullable
  */

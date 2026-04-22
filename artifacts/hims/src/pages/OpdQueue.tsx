@@ -10,6 +10,7 @@ import {
   useRecordVitals,
   useSaveQueueNurseAssessment,
   useSuggestQueueTriage,
+  useGetQueueTriageAiOpinion,
   useGetQueueNurseAssessment,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
@@ -122,7 +123,9 @@ export default function OpdQueue() {
   const recordVitals = useRecordVitals();
   const saveNurseAssessment = useSaveQueueNurseAssessment();
   const suggestTriage = useSuggestQueueTriage();
+  const aiTriageOpinion = useGetQueueTriageAiOpinion();
   const [triageSuggestion, setTriageSuggestion] = useState<{ suggested: string; rationale: string; signals: string[] } | null>(null);
+  const [aiOpinion, setAiOpinion] = useState<{ suggested: string; agrees_with_rules: boolean; rationale: string; red_flags: string[]; recommended_actions: string[] } | null>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, navigate] = useLocation();
@@ -755,6 +758,89 @@ export default function OpdQueue() {
                         <SelectItem value="critical">Critical</SelectItem>
                       </SelectContent>
                     </Select>
+                    {triageSuggestion && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 mt-1 px-2 text-[11px] w-full"
+                        disabled={!selected || aiTriageOpinion.isPending}
+                        data-testid="button-ai-second-opinion"
+                        onClick={() => {
+                          if (!selected) return;
+                          setAiOpinion(null);
+                          aiTriageOpinion.mutate(
+                            {
+                              id: selected.id,
+                              data: {
+                                bp_systolic: vitalsForm.bpSystolic ? parseInt(vitalsForm.bpSystolic) : null,
+                                bp_diastolic: vitalsForm.bpDiastolic ? parseInt(vitalsForm.bpDiastolic) : null,
+                                pulse: vitalsForm.heartRate ? parseInt(vitalsForm.heartRate) : null,
+                                temperature: vitalsForm.temperature ? parseFloat(vitalsForm.temperature) : null,
+                                respiratory_rate: vitalsForm.respiratoryRate ? parseInt(vitalsForm.respiratoryRate) : null,
+                                spo2: vitalsForm.oxygenSaturation ? parseInt(vitalsForm.oxygenSaturation) : null,
+                                blood_sugar_mg: vitalsForm.bloodSugar ? parseFloat(vitalsForm.bloodSugar) : null,
+                                pain_score: vitalsForm.painScore ? parseInt(vitalsForm.painScore) : null,
+                                chief_complaint: selected.chiefComplaint || null,
+                                nurse_notes: vitalsForm.nurseNotes || null,
+                                rules_suggested: triageSuggestion.suggested,
+                                rules_signals: triageSuggestion.signals,
+                              },
+                            },
+                            {
+                              onSuccess: (res: any) => setAiOpinion(res),
+                              onError: () => toast({ title: "AI second opinion unavailable", variant: "destructive" }),
+                            },
+                          );
+                        }}
+                      >
+                        {aiTriageOpinion.isPending ? "Consulting AI…" : "Get AI Second Opinion"}
+                      </Button>
+                    )}
+                    {aiOpinion && (
+                      <div
+                        data-testid="triage-ai-opinion"
+                        className={`mt-2 rounded-md border p-2 text-xs ${
+                          aiOpinion.suggested === "critical" ? "border-red-300 bg-red-50 text-red-900" :
+                          aiOpinion.suggested === "emergent" ? "border-orange-300 bg-orange-50 text-orange-900" :
+                          aiOpinion.suggested === "urgent" ? "border-amber-300 bg-amber-50 text-amber-900" :
+                          "border-emerald-300 bg-emerald-50 text-emerald-900"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span><b>AI Second Opinion:</b> {aiOpinion.suggested.toUpperCase()} {aiOpinion.agrees_with_rules ? "✓ agrees" : "⚠ differs"}</span>
+                          {vitalsForm.triageCategory !== aiOpinion.suggested && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[11px]"
+                              data-testid="button-apply-ai-opinion"
+                              onClick={() => setVitalsForm((p) => ({ ...p, triageCategory: aiOpinion.suggested }))}
+                            >
+                              Apply
+                            </Button>
+                          )}
+                        </div>
+                        <div className="mt-1 leading-snug">{aiOpinion.rationale}</div>
+                        {aiOpinion.red_flags.length > 0 && (
+                          <div className="mt-1.5">
+                            <b>Red flags:</b>
+                            <ul className="list-disc pl-4">
+                              {aiOpinion.red_flags.map((f, i) => <li key={i}>{f}</li>)}
+                            </ul>
+                          </div>
+                        )}
+                        {aiOpinion.recommended_actions.length > 0 && (
+                          <div className="mt-1.5">
+                            <b>Recommended actions:</b>
+                            <ul className="list-disc pl-4">
+                              {aiOpinion.recommended_actions.map((a, i) => <li key={i}>{a}</li>)}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {triageSuggestion && (
                       <div
                         data-testid="triage-suggestion"

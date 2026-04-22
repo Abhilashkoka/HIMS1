@@ -542,6 +542,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TriageSuggestion'
+  /opd/queue/{id}/triage-ai-opinion:
+    post:
+      operationId: getQueueTriageAiOpinion
+      tags:
+      - opd-queue
+      summary: Get an AI second opinion on triage from the AI service
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriageAiOpinionBody'
+      responses:
+        '200':
+          description: AI triage second opinion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TriageAiOpinion'
   /opd/queue/{id}/nurse-assessment:
     get:
       operationId: getQueueNurseAssessment
@@ -4297,6 +4322,38 @@ components:
           items:
             type: string
       required: [suggested, score, rationale, signals]
+    TriageAiOpinionBody:
+      type: object
+      properties:
+        bp_systolic: { type: [number, 'null'] }
+        bp_diastolic: { type: [number, 'null'] }
+        pulse: { type: [number, 'null'] }
+        temperature: { type: [number, 'null'] }
+        spo2: { type: [number, 'null'] }
+        respiratory_rate: { type: [number, 'null'] }
+        blood_sugar_mg: { type: [number, 'null'] }
+        pain_score: { type: [number, 'null'] }
+        chief_complaint: { type: [string, 'null'] }
+        nurse_notes: { type: [string, 'null'] }
+        rules_suggested: { type: [string, 'null'] }
+        rules_signals:
+          type: array
+          items: { type: string }
+    TriageAiOpinion:
+      type: object
+      properties:
+        suggested:
+          type: string
+          enum: [routine, urgent, emergent, critical]
+        agrees_with_rules: { type: boolean }
+        rationale: { type: string }
+        red_flags:
+          type: array
+          items: { type: string }
+        recommended_actions:
+          type: array
+          items: { type: string }
+      required: [suggested, agrees_with_rules, rationale, red_flags, recommended_actions]
     NurseAssessmentBody:
       type: object
       properties:

@@ -546,6 +546,36 @@ export const SuggestQueueTriageResponse = zod.object({
 });
 
 /**
+ * @summary Get an AI second opinion on triage from the AI service
+ */
+export const GetQueueTriageAiOpinionParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetQueueTriageAiOpinionBody = zod.object({
+  bp_systolic: zod.number().nullish(),
+  bp_diastolic: zod.number().nullish(),
+  pulse: zod.number().nullish(),
+  temperature: zod.number().nullish(),
+  spo2: zod.number().nullish(),
+  respiratory_rate: zod.number().nullish(),
+  blood_sugar_mg: zod.number().nullish(),
+  pain_score: zod.number().nullish(),
+  chief_complaint: zod.string().nullish(),
+  nurse_notes: zod.string().nullish(),
+  rules_suggested: zod.string().nullish(),
+  rules_signals: zod.array(zod.string()).optional(),
+});
+
+export const GetQueueTriageAiOpinionResponse = zod.object({
+  suggested: zod.enum(["routine", "urgent", "emergent", "critical"]),
+  agrees_with_rules: zod.boolean(),
+  rationale: zod.string(),
+  red_flags: zod.array(zod.string()),
+  recommended_actions: zod.array(zod.string()),
+});
+
+/**
  * @summary Get nurse assessment for a queue entry's visit
  */
 export const GetQueueNurseAssessmentParams = zod.object({
