@@ -148,7 +148,11 @@ router.post("/ai/interaction/:logId/feedback", async (req: Request, res: Respons
       return;
     }
     const user = (req as any).user;
-    const orgId = user?.orgId || user?.org_id || 1;
+    const orgId = user?.orgId ?? user?.org_id;
+    if (typeof orgId !== "number") {
+      res.status(403).json({ error: "User has no organization assignment" });
+      return;
+    }
     const branchId = user?.branchId || user?.branch_id;
     const userId = user?.id;
     await updateInteractionAcceptance(logId, accepted, edit_made, orgId, branchId, userId);

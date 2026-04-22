@@ -31,10 +31,26 @@ router.get("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,n
   try {
     const u = req.user as any;
     let scope = (req.query.scope as string) || "org";
-    let scopeId = parseInt(req.query.scopeId as string) || (scope === "org" ? 1 : u.branchId || 1);
+    const queryScopeId = parseInt(req.query.scopeId as string);
+    let scopeId: number;
+    if (Number.isFinite(queryScopeId) && queryScopeId > 0) {
+      scopeId = queryScopeId;
+    } else if (scope === "org") {
+      if (typeof u?.orgId !== "number") {
+        res.status(403).json({ error: "User has no organization assignment" });
+        return;
+      }
+      scopeId = u.orgId;
+    } else {
+      if (typeof u?.branchId !== "number") {
+        res.status(400).json({ error: "branch scope requires a branchId" });
+        return;
+      }
+      scopeId = u.branchId;
+    }
     if (u.role === "branch_admin" || u.role === "branch") {
       scope = "branch";
-      scopeId = u.branchId || scopeId;
+      scopeId = typeof u.branchId === "number" ? u.branchId : scopeId;
     }
 
     let settings = await getAiSettings(scope as "org" | "branch", scopeId);
@@ -62,7 +78,22 @@ router.put("/inventory/ai/settings", requireAuth, requireRbac("inventory",null,n
 
     const { scope, scopeId, ...settings } = req.body;
     let finalScope = scope || "org";
-    let finalScopeId = scopeId || (finalScope === "org" ? 1 : u.branchId || 1);
+    let finalScopeId: number;
+    if (scopeId != null && Number.isFinite(Number(scopeId)) && Number(scopeId) > 0) {
+      finalScopeId = Number(scopeId);
+    } else if (finalScope === "org") {
+      if (typeof u?.orgId !== "number") {
+        res.status(403).json({ error: "User has no organization assignment" });
+        return;
+      }
+      finalScopeId = u.orgId;
+    } else {
+      if (typeof u?.branchId !== "number") {
+        res.status(400).json({ error: "branch scope requires a branchId" });
+        return;
+      }
+      finalScopeId = u.branchId;
+    }
 
     if (u.role === "branch_admin" && finalScope === "org") {
       res.status(403).json({ error: "Branch admins can only modify branch-level settings" });
@@ -101,12 +132,16 @@ router.get("/inventory/ai/settings/all-branches", requireAuth, requireRbac("inve
 router.get("/inventory/ai/status", requireAuth, requireRbac("inventory",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = req.user as any;
+    if (typeof u?.orgId !== "number") {
+      res.status(403).json({ error: "User has no organization assignment" });
+      return;
+    }
     const branchId = u.branchId || null;
     const statuses: Record<string, boolean> = {};
     for (const zone of AI_ZONES) {
       statuses[zone] = await isAiEnabled(zone, branchId);
     }
-    const orgSettings = await getAiSettings("org", 1);
+    const orgSettings = await getAiSettings("org", u.orgId);
     res.json({
       org_master_enabled: orgSettings?.master_enabled || false,
       zones: statuses,

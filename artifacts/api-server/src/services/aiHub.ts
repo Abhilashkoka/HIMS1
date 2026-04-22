@@ -82,6 +82,14 @@ async function logInteraction(opts: {
   error_message?: string;
 }): Promise<number | null> {
   try {
+    // Tenant tagging is mandatory — silently dropping the log beats writing
+    // it under the legacy tenant-1 fallback (which would expose it cross-org).
+    if (typeof opts.org_id !== "number" || typeof opts.branch_id !== "number") {
+      console.warn("[aiHub] logInteraction skipped: missing org_id/branch_id", {
+        module: opts.module, task: opts.task,
+      });
+      return null;
+    }
     const { rows } = await pool.query(`
       INSERT INTO ai_interaction_log (
         org_id, branch_id, module, task, entity_type, entity_id,
@@ -91,7 +99,7 @@ async function logInteraction(opts: {
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
       RETURNING id
     `, [
-      opts.org_id || 1, opts.branch_id || 1, opts.module, opts.task,
+      opts.org_id, opts.branch_id, opts.module, opts.task,
       opts.entity_type || null, opts.entity_id || null,
       opts.patient_id || null, opts.user_id || null,
       opts.context_summary || null, opts.latency_ms,

@@ -276,10 +276,21 @@ router.post("/pharmacy/high-alert/storage-log", requireAuth, requireRbac("pharma
   const d = parsed.data;
   const scope = resolveRequestBranchScope(req);
   if (d.branch_id && !isBranchAllowed(scope, Number(d.branch_id))) { res.status(403).json({ error: "Branch not allowed" }); return; }
+  // Resolve a concrete branch_id — never fall back to tenant 1 (cross-branch leak).
+  let resolvedBranch: number | null = d.branch_id != null ? Number(d.branch_id) : null;
+  if (resolvedBranch == null) {
+    const u = (req as any).user;
+    if (typeof u?.branchId === "number") resolvedBranch = u.branchId;
+    else if (Array.isArray(scope) && scope.length === 1) resolvedBranch = scope[0];
+  }
+  if (resolvedBranch == null) {
+    res.status(400).json({ error: "branch_id is required" });
+    return;
+  }
   try {
     const result = await db.execute(sql`
       INSERT INTO high_alert_storage_log (drug_master_id, branch_id, storage_location_id, verified_by, is_separately_stored, is_labeled, remarks)
-      VALUES (${d.drug_master_id}, ${d.branch_id || 1}, ${d.storage_location_id || null}, ${d.verified_by}, ${d.is_separately_stored}, ${d.is_labeled}, ${d.remarks || null})
+      VALUES (${d.drug_master_id}, ${resolvedBranch}, ${d.storage_location_id || null}, ${d.verified_by}, ${d.is_separately_stored}, ${d.is_labeled}, ${d.remarks || null})
       RETURNING *
     `);
     res.status(201).json(result.rows[0]);

@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router: IRouter = Router();
 
@@ -1012,7 +1013,8 @@ router.get("/financial-reports/dashboard-kpis", requireRbac("finance",null,null,
 
 router.get("/financial-reports/schedules", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const orgId = (req as any).user?.orgId || 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const result = await db.execute(sql`SELECT * FROM report_schedules WHERE org_id = ${orgId} ORDER BY created_at DESC`);
     res.json({ schedules: result.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -1020,7 +1022,8 @@ router.get("/financial-reports/schedules", requireRbac("finance",null,null,"view
 
 router.get("/financial-reports/schedules/due", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const orgId = (req as any).user?.orgId || 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const result = await db.execute(sql`
       SELECT * FROM report_schedules
       WHERE org_id = ${orgId} AND is_active = true AND next_due_at <= NOW()
@@ -1038,7 +1041,8 @@ router.post("/financial-reports/schedules", requireRbac("finance",null,null,"cre
       return;
     }
     const validFreq = ["daily", "weekly", "monthly"].includes(frequency) ? frequency : "daily";
-    const orgId = (req as any).user?.orgId || 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
 
     const nextDue = validFreq === "daily"
       ? sql`NOW() + interval '1 day'`
@@ -1060,7 +1064,8 @@ router.put("/financial-reports/schedules/:id", requireRbac("finance",null,null,"
   try {
     const id = parseInt(req.params.id);
     const { frequency, recipientEmails, isActive, filters } = req.body;
-    const orgId = (req as any).user?.orgId || 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
 
     const parts: any[] = [sql`updated_at = NOW()`];
     if (frequency && ["daily", "weekly", "monthly"].includes(frequency)) parts.push(sql`frequency = ${frequency}`);
@@ -1078,7 +1083,8 @@ router.put("/financial-reports/schedules/:id", requireRbac("finance",null,null,"
 router.delete("/financial-reports/schedules/:id", requireRbac("finance",null,null,"void"), async (req, res): Promise<void> => {
   try {
     const id = parseInt(req.params.id);
-    const orgId = (req as any).user?.orgId || 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     await db.execute(sql`DELETE FROM report_schedules WHERE id = ${id} AND org_id = ${orgId}`);
     res.json({ success: true });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
