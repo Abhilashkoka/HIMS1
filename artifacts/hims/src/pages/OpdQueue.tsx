@@ -75,6 +75,13 @@ function genderShort(g?: string | null): string {
   return g.charAt(0).toUpperCase();
 }
 
+function safeFormat(value: Date | string | null | undefined, fmt: string): string {
+  if (!value) return "—";
+  const d = typeof value === "string" ? new Date(value) : value;
+  if (isNaN(d.getTime())) return "—";
+  try { return format(d, fmt); } catch { return "—"; }
+}
+
 function patientMeta(p: { patientGender?: string | null; patientDateOfBirth?: Date | string | null }): string {
   const parts: string[] = [];
   const g = genderShort(p.patientGender);
@@ -367,7 +374,7 @@ export default function OpdQueue() {
                         <div className="flex justify-between items-center text-xs text-muted-foreground">
                           <div className="flex items-center gap-1">
                             <Clock className="h-3 w-3" />
-                            {format(new Date(entry.checkInTime), "h:mm a")}
+                            {safeFormat(entry.checkInTime, "h:mm a")}
                           </div>
                           <span className="font-medium">Dr. {entry.doctorName}</span>
                         </div>
@@ -416,7 +423,7 @@ export default function OpdQueue() {
                         <div className="flex justify-between items-center text-xs text-muted-foreground">
                           <div className="flex items-center gap-1">
                             <Clock className="h-3 w-3" />
-                            {format(new Date(entry.checkInTime), "h:mm a")}
+                            {safeFormat(entry.checkInTime, "h:mm a")}
                           </div>
                           <span className="font-medium">Dr. {entry.doctorName}</span>
                         </div>
@@ -457,11 +464,11 @@ export default function OpdQueue() {
                         <div className="flex justify-between items-center text-xs text-muted-foreground mt-1">
                           <div className="flex items-center gap-1">
                             <Calendar className="h-3 w-3" />
-                            {format(new Date(appt.appointmentDate), "MMM d, yyyy")}
+                            {safeFormat(appt.appointmentDate, "MMM d, yyyy")}
                           </div>
                           <div className="flex items-center gap-1">
                             <Clock className="h-3 w-3" />
-                            {format(new Date(appt.appointmentDate), "h:mm a")}
+                            {safeFormat(appt.appointmentDate, "h:mm a")}
                           </div>
                         </div>
                         <div className="flex justify-between items-center mt-1.5">
@@ -555,7 +562,7 @@ export default function OpdQueue() {
                   <CardContent className="pt-3 pb-3 text-center">
                     <Clock className="h-4 w-4 mx-auto text-muted-foreground mb-1" />
                     <p className="text-xs text-muted-foreground">Check-in</p>
-                    <p className="text-sm font-medium">{format(new Date(selected.checkInTime), "h:mm a")}</p>
+                    <p className="text-sm font-medium">{safeFormat(selected.checkInTime, "h:mm a")}</p>
                   </CardContent>
                 </Card>
                 <Card>
