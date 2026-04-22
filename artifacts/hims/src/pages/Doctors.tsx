@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import { useListDoctors, useListDepartments } from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { authFetch } from "@/lib/authFetch";
 import { format } from "date-fns";
-import { Search, Plus, Phone, Mail, Award, Building2, BadgeCheck, CalendarDays } from "lucide-react";
+import { Search, Plus, Phone, Mail, Award, Building2, BadgeCheck, CalendarDays, Trash2, AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,13 +16,56 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
 
+const API = import.meta.env.VITE_API_URL || "";
+const token = () => localStorage.getItem("hims_access_token") || "";
+
 type DoctorRow = NonNullable<ReturnType<typeof useListDoctors>["data"]>[number];
 
 export default function Doctors() {
   const [searchTerm, setSearchTerm] = useState("");
   const [profileDoctor, setProfileDoctor] = useState<DoctorRow | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DoctorRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<
+    { message: string; references?: { type: string; count: number }[] } | null
+  >(null);
+  const [toast, setToast] = useState<string | null>(null);
   const { data: doctors, isLoading } = useListDoctors();
   const { data: departments } = useListDepartments();
+  const queryClient = useQueryClient();
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const handleDelete = async () => {
+    if (!confirmDelete) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const r = await authFetch(`${API}/api/doctors/${confirmDelete.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token()}` },
+      });
+      if (r.ok) {
+        showToast(`Dr. ${confirmDelete.firstName} ${confirmDelete.lastName} deleted`);
+        setConfirmDelete(null);
+        setProfileDoctor(null);
+        await queryClient.invalidateQueries({ queryKey: ["doctors"] });
+      } else {
+        const data = await r.json().catch(() => ({}));
+        setDeleteError({
+          message: data.message || data.error || "Failed to delete doctor",
+          references: data.references,
+        });
+      }
+    } catch {
+      setDeleteError({ message: "Network error. Please try again." });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const filteredDoctors = doctors?.filter(doctor => 
     doctor.firstName.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -191,7 +236,14 @@ export default function Doctors() {
                 </div>
               </div>
 
-              <DialogFooter>
+              <DialogFooter className="gap-2 sm:gap-2">
+                <Button
+                  variant="destructive"
+                  onClick={() => { setDeleteError(null); setConfirmDelete(profileDoctor); }}
+                  data-testid={`button-delete-doctor-${profileDoctor.id}`}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" /> Delete
+                </Button>
                 <Button variant="outline" onClick={() => setProfileDoctor(null)} data-testid="button-close-profile">
                   Close
                 </Button>
@@ -200,6 +252,65 @@ export default function Doctors() {
           )}
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!confirmDelete} onOpenChange={(open) => { if (!open && !deleting) { setConfirmDelete(null); setDeleteError(null); } }}>
+        <DialogContent className="max-w-md">
+          {confirmDelete && (
+            <>
+              <DialogHeader>
+                <div className="flex items-center gap-3">
+                  <div className="rounded-full bg-destructive/10 p-2">
+                    <AlertTriangle className="h-5 w-5 text-destructive" />
+                  </div>
+                  <div>
+                    <DialogTitle>Delete doctor?</DialogTitle>
+                    <DialogDescription>
+                      Dr. {confirmDelete.firstName} {confirmDelete.lastName} — {confirmDelete.specialization}
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              {!deleteError ? (
+                <p className="text-sm text-muted-foreground py-2">
+                  This permanently removes the doctor from the directory. This cannot be undone.
+                  Doctors with linked records (appointments, visits, prescriptions, bills, etc.) cannot be deleted.
+                </p>
+              ) : (
+                <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+                  <p className="font-medium text-destructive mb-2">{deleteError.message}</p>
+                  {deleteError.references && deleteError.references.length > 0 && (
+                    <ul className="list-disc list-inside text-destructive/90 space-y-0.5">
+                      {deleteError.references.map((r) => (
+                        <li key={r.type}>
+                          {r.count} {r.type}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <DialogFooter className="gap-2 sm:gap-2">
+                <Button variant="outline" onClick={() => { setConfirmDelete(null); setDeleteError(null); }} disabled={deleting}>
+                  Cancel
+                </Button>
+                {!deleteError && (
+                  <Button variant="destructive" onClick={handleDelete} disabled={deleting} data-testid="button-confirm-delete">
+                    {deleting ? "Deleting..." : "Delete Doctor"}
+                  </Button>
+                )}
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-50 rounded-md bg-foreground text-background px-4 py-2 text-sm shadow-lg">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
