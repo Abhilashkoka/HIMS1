@@ -19,6 +19,13 @@ import {
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
+
+function safeFormat(value: Date | string | number | null | undefined, fmt: string, fallback = "—"): string {
+  if (value == null || value === "") return fallback;
+  const d = value instanceof Date ? value : new Date(value as any);
+  if (isNaN(d.getTime())) return fallback;
+  try { return format(d, fmt); } catch { return fallback; }
+}
 import {
   ArrowLeft,
   User,
@@ -164,7 +171,7 @@ export default function Consultation() {
       <h1>MedCore HIMS -- Invoice</h1>
       <div class="info">
         <div><span>Bill No:</span> <strong>${esc(data.billNumber)}</strong></div>
-        <div><span>Date:</span> ${format(new Date(data.createdAt), "MMM d, yyyy")}</div>
+        <div><span>Date:</span> ${safeFormat(data.createdAt, "MMM d, yyyy")}</div>
         <div><span>Patient:</span> ${esc(entry?.patientName)}</div>
         <div><span>MRN:</span> ${esc(entry?.patientMrn)}</div>
       </div>
@@ -312,7 +319,7 @@ export default function Consultation() {
               </div>
               <div>
                 <h1 className="text-lg font-bold">Token #{entry.tokenNumber} - {entry.patientName}</h1>
-                <p className="text-xs text-muted-foreground">MRN: {entry.patientMrn}{entry.caseNumber ? ` | Case: ${entry.caseNumber}` : ""} | Dr. {entry.doctorName} | {format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")}</p>
+                <p className="text-xs text-muted-foreground">MRN: {entry.patientMrn}{entry.caseNumber ? ` | Case: ${entry.caseNumber}` : ""} | Dr. {entry.doctorName} | {safeFormat(entry.checkInTime, "MMM d, yyyy h:mm a")}</p>
               </div>
             </div>
           </div>
@@ -373,7 +380,7 @@ export default function Consultation() {
                     <InfoRow label="Case / OPD No" value={entry.caseNumber || `#${entry.tokenNumber}`} />
                     <InfoRow label="MRN" value={entry.patientMrn} />
                     <InfoRow label="Consultant Doctor" value={`Dr. ${entry.doctorName}`} />
-                    <InfoRow label="Check-in" value={format(new Date(entry.checkInTime), "MMM d, yyyy h:mm a")} />
+                    <InfoRow label="Check-in" value={safeFormat(entry.checkInTime, "MMM d, yyyy h:mm a")} />
                   </div>
                   <div className="mt-4 pt-4 border-t flex justify-end">
                     <Button variant="outline" size="sm" className="text-purple-700 border-purple-200 hover:bg-purple-50" onClick={() => setTransferDialogOpen(true)}>
@@ -399,7 +406,7 @@ export default function Consultation() {
                           {v.height && <VitalChip label="Ht" value={`${v.height}`} unit="cm" color="blue" />}
                         </div>
                       ))}
-                      <p className="text-[10px] text-muted-foreground mt-2">{format(new Date(vitals[0].recordedAt), "MMM d, h:mm a")} {vitals[0].recordedBy && `by ${vitals[0].recordedBy}`}</p>
+                      <p className="text-[10px] text-muted-foreground mt-2">{safeFormat(vitals[0].recordedAt, "MMM d, h:mm a")} {vitals[0].recordedBy && `by ${vitals[0].recordedBy}`}</p>
                     </CardContent>
                   </Card>
                 ) : (
@@ -537,7 +544,7 @@ export default function Consultation() {
                   <tbody>
                     {prescriptions.map((rx) => (
                       <tr key={rx.id} className="border-t">
-                        <td className="py-2 px-3 text-xs">{format(new Date(rx.createdAt), "MMM d, yyyy")}</td>
+                        <td className="py-2 px-3 text-xs">{safeFormat(rx.createdAt, "MMM d, yyyy")}</td>
                         <td className="py-2 px-3"><Badge variant="outline" className={`text-[10px] capitalize ${rx.prescriptionType === "digital" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-orange-50 text-orange-700 border-orange-200"}`}>{rx.prescriptionType}</Badge></td>
                         <td className="py-2 px-3 text-xs">{rx.doctorName || "--"}</td>
                         <td className="py-2 px-3 text-xs">{rx.diagnosis || "--"}</td>
@@ -571,7 +578,7 @@ export default function Consultation() {
                     {prescriptions.flatMap((rx) =>
                       Array.isArray(rx.medications) ? (rx.medications as Array<{ name: string; dosage: string; frequency: string; duration: string }>).map((med, i) => (
                         <tr key={`${rx.id}-${i}`} className="border-t">
-                          <td className="py-2 px-3 text-xs">{format(new Date(rx.createdAt), "MMM d, yyyy")}</td>
+                          <td className="py-2 px-3 text-xs">{safeFormat(rx.createdAt, "MMM d, yyyy")}</td>
                           <td className="py-2 px-3 font-medium">{med.name}</td>
                           <td className="py-2 px-3">{med.dosage}</td>
                           <td className="py-2 px-3">{med.frequency}</td>
@@ -603,7 +610,7 @@ export default function Consultation() {
                         <td className="py-2 px-3 font-medium">{lr.testName}</td>
                         <td className="py-2 px-3 text-xs">{lr.testCategory}</td>
                         <td className="py-2 px-3"><Badge variant="outline" className={`text-[10px] ${lr.status === "completed" ? "bg-green-50 text-green-700 border-green-200" : lr.status === "processing" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>{lr.status}</Badge></td>
-                        <td className="py-2 px-3 text-xs">{format(new Date(lr.orderedAt), "MMM d, yyyy")}</td>
+                        <td className="py-2 px-3 text-xs">{safeFormat(lr.orderedAt, "MMM d, yyyy")}</td>
                         <td className="py-2 px-3 text-xs">{lr.doctorName || "--"}</td>
                       </tr>
                     ))}
@@ -654,7 +661,7 @@ export default function Consultation() {
                     <div key={i} className="relative flex gap-3 items-start">
                       <div className="absolute -left-[13px] top-1.5 h-2 w-2 rounded-full bg-primary border-2 border-background" />
                       <div>
-                        <p className="text-xs text-muted-foreground">{format(new Date(event.date), "MMM d, yyyy h:mm a")}</p>
+                        <p className="text-xs text-muted-foreground">{safeFormat(event.date, "MMM d, yyyy h:mm a")}</p>
                         <p className="text-sm"><span className="font-medium capitalize">{event.type.replace(/_/g, " ")}</span> -- {event.description}</p>
                       </div>
                     </div>
@@ -675,7 +682,7 @@ export default function Consultation() {
                     <CardContent className="py-4">
                       <div className="flex justify-between items-start mb-2">
                         <div>
-                          <p className="font-medium text-sm">{format(new Date(visit.visitDate), "MMM d, yyyy")}</p>
+                          <p className="font-medium text-sm">{safeFormat(visit.visitDate, "MMM d, yyyy")}</p>
                           <p className="text-xs text-muted-foreground">{visit.doctorName}</p>
                         </div>
                         <Badge variant="outline" className="capitalize text-xs">{visit.status}</Badge>
@@ -698,7 +705,7 @@ export default function Consultation() {
                 {vitals.map((v) => (
                   <Card key={v.id}>
                     <CardContent className="py-4">
-                      <p className="text-xs text-muted-foreground mb-2">{format(new Date(v.recordedAt), "MMM d, yyyy h:mm a")}</p>
+                      <p className="text-xs text-muted-foreground mb-2">{safeFormat(v.recordedAt, "MMM d, yyyy h:mm a")}</p>
                       <div className="grid grid-cols-4 gap-4 text-sm">
                         {(v.bloodPressureSystolic || v.bloodPressureDiastolic) && <div><span className="text-muted-foreground block text-xs">Blood Pressure</span><span className="font-medium">{v.bloodPressureSystolic}/{v.bloodPressureDiastolic} mmHg</span></div>}
                         {v.heartRate && <div><span className="text-muted-foreground block text-xs">Heart Rate</span><span className="font-medium">{v.heartRate} bpm</span></div>}
@@ -849,7 +856,7 @@ export default function Consultation() {
                       <div className="flex justify-between items-start mb-3">
                         <div>
                           <p className="font-medium text-sm">{bill.billNumber}</p>
-                          <p className="text-xs text-muted-foreground">{format(new Date(bill.createdAt), "MMM d, yyyy h:mm a")}</p>
+                          <p className="text-xs text-muted-foreground">{safeFormat(bill.createdAt, "MMM d, yyyy h:mm a")}</p>
                         </div>
                         <div className="flex items-center gap-2">
                           <Badge variant="outline" className={`text-[10px] capitalize ${bill.paymentStatus === "paid" ? "bg-green-50 text-green-700 border-green-200" : bill.paymentStatus === "partial" ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-red-50 text-red-700 border-red-200"}`}>
@@ -900,7 +907,7 @@ export default function Consultation() {
                       <div className="flex justify-between items-center">
                         <div>
                           <p className="font-medium text-sm">{bill.billNumber}</p>
-                          <p className="text-xs text-muted-foreground">{format(new Date(bill.createdAt), "MMM d, yyyy")}</p>
+                          <p className="text-xs text-muted-foreground">{safeFormat(bill.createdAt, "MMM d, yyyy")}</p>
                         </div>
                         <div className="text-right">
                           <p className="text-sm font-semibold">{bill.totalAmount?.toFixed(2)}</p>
@@ -927,7 +934,7 @@ export default function Consultation() {
                     <CardContent className="py-4">
                       <div className="flex justify-between items-start">
                         <div>
-                          <p className="font-medium text-sm">{format(new Date(vc.appointmentDate), "MMM d, yyyy h:mm a")}</p>
+                          <p className="font-medium text-sm">{safeFormat(vc.appointmentDate, "MMM d, yyyy h:mm a")}</p>
                           <p className="text-xs text-muted-foreground">{vc.doctorName}</p>
                           {vc.notes && <p className="text-sm text-muted-foreground mt-1">{vc.notes}</p>}
                         </div>
@@ -955,7 +962,7 @@ export default function Consultation() {
                         </div>
                         <div className="flex-1">
                           <div className="flex justify-between items-start">
-                            <p className="font-medium text-sm">{format(new Date(visit.visitDate), "MMM d, yyyy")}</p>
+                            <p className="font-medium text-sm">{safeFormat(visit.visitDate, "MMM d, yyyy")}</p>
                             <Badge variant="outline" className="capitalize text-xs">{visit.status}</Badge>
                           </div>
                           <p className="text-xs text-muted-foreground">{visit.doctorName}</p>
@@ -974,7 +981,7 @@ export default function Consultation() {
                           <Pill className="h-4 w-4 text-green-600" />
                         </div>
                         <div className="flex-1">
-                          <p className="font-medium text-sm">Prescription - {format(new Date(rx.createdAt), "MMM d, yyyy")}</p>
+                          <p className="font-medium text-sm">Prescription - {safeFormat(rx.createdAt, "MMM d, yyyy")}</p>
                           <p className="text-xs text-muted-foreground">{rx.doctorName}</p>
                           {rx.diagnosis && <p className="text-sm mt-1">{rx.diagnosis}</p>}
                         </div>
@@ -999,7 +1006,7 @@ export default function Consultation() {
                       <div className="absolute -left-[14px] top-1.5 h-2.5 w-2.5 rounded-full bg-primary border-2 border-background" />
                       <Card>
                         <CardContent className="py-3">
-                          <p className="text-xs text-muted-foreground mb-1">{format(new Date(event.date), "MMM d, yyyy h:mm a")}</p>
+                          <p className="text-xs text-muted-foreground mb-1">{safeFormat(event.date, "MMM d, yyyy h:mm a")}</p>
                           <p className="text-sm font-medium capitalize">{event.type.replace(/_/g, " ")}</p>
                           <p className="text-sm text-muted-foreground">{event.description}</p>
                         </CardContent>
@@ -1122,12 +1129,12 @@ function LabInvestigationTab({ labReports }: { labReports: Array<{ id: number; t
                 <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 mt-3 text-sm">
                   <div>
                     <span className="text-muted-foreground text-xs block">Ordered</span>
-                    <span className="font-medium">{format(new Date(report.orderedAt), "MMM d, yyyy h:mm a")}</span>
+                    <span className="font-medium">{safeFormat(report.orderedAt, "MMM d, yyyy h:mm a")}</span>
                   </div>
                   {report.completedAt && (
                     <div>
                       <span className="text-muted-foreground text-xs block">Completed</span>
-                      <span className="font-medium">{format(new Date(report.completedAt), "MMM d, yyyy h:mm a")}</span>
+                      <span className="font-medium">{safeFormat(report.completedAt, "MMM d, yyyy h:mm a")}</span>
                     </div>
                   )}
                   {report.doctorName && (
