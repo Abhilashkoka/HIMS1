@@ -282,6 +282,23 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
 
   const handleAsrSummarize = () => { if (runAiSummarizeRef.current) runAiSummarizeRef.current(asrText); };
 
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+
+  const clearRecordingAndSoap = useCallback(() => {
+    finalTranscriptRef.current = "";
+    setAsrText("");
+    setInterimTranscript("");
+    setRecordingDuration(0);
+    setForm(emptyForm);
+    setPrescriptions([]);
+    setInvestigations([]);
+    setDiagnosisCodes([]);
+    setNewDiagnosis("");
+    setShowClearConfirm(false);
+    setMessage({ type: "success", text: "Recording and AI-filled SOAP data cleared." });
+    setTimeout(() => setMessage(null), 3000);
+  }, []);
+
   const set = (field: keyof ConsultationForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(prev => ({ ...prev, [field]: e.target.value }));
 
@@ -304,15 +321,30 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               {!isRecording ? (
-                <button onClick={startRecording}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                    <line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
-                  </svg>
-                  Start Recording
-                </button>
+                <>
+                  <button onClick={startRecording}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                      <line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
+                    </svg>
+                    Start Recording
+                  </button>
+                  <button
+                    onClick={() => setShowClearConfirm(true)}
+                    disabled={!asrText && !form.subjective && !form.objective && !form.assessment && !form.plan && prescriptions.length === 0 && investigations.length === 0 && diagnosisCodes.length === 0}
+                    className="flex items-center gap-2 px-4 py-2.5 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50 hover:border-gray-400 transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:border-gray-300"
+                    title="Clear the previous recording transcript and any AI-filled SOAP data">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="3 6 5 6 21 6"/>
+                      <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/>
+                      <path d="M10 11v6"/><path d="M14 11v6"/>
+                      <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>
+                    </svg>
+                    Clear Recording
+                  </button>
+                </>
               ) : (
                 <button onClick={stopRecording}
                   className="flex items-center gap-2 px-5 py-2.5 bg-gray-800 text-white rounded-lg text-sm font-medium hover:bg-gray-900 transition-colors shadow-sm">
@@ -351,6 +383,39 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
               AI is analyzing transcript and auto-filling SOAP notes, prescriptions, and investigations...
             </div>
           )}
+        </div>
+      )}
+
+      {showClearConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setShowClearConfirm(false)}>
+          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3 mb-4">
+              <div className="flex-shrink-0 w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-red-600">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+              </div>
+              <div className="flex-1">
+                <h3 className="text-base font-semibold text-gray-900">Clear recording and SOAP data?</h3>
+                <p className="mt-1 text-sm text-gray-600">
+                  This will permanently remove the previous transcript and reset all AI-filled fields, including SOAP notes, prescriptions, investigations, and diagnosis codes. Unsaved changes will be lost.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowClearConfirm(false)}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
+                Cancel
+              </button>
+              <button
+                onClick={clearRecordingAndSoap}
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700">
+                Yes, clear everything
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
