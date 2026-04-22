@@ -80,6 +80,45 @@ export function isBranchAllowed(scope: BranchScope, branchId: number | null | un
 }
 
 /**
+ * Parse and validate a `branchId` query-string filter against the caller's
+ * branch scope. Policy applied uniformly across inventory list endpoints:
+ *   - missing/empty   → returns `{ ok: true, branchId: undefined }` (no filter)
+ *   - non-numeric     → 400 "Invalid branchId"
+ *   - out-of-scope    → 403 "Access to this branch is not permitted"
+ *   - in-scope or admin → returns `{ ok: true, branchId: <number> }`
+ *
+ * On 400/403 the response is already sent and `{ ok: false }` is returned;
+ * the caller must `return` immediately.
+ */
+export function parseBranchIdQuery(
+  req: Request, res: Response, scope: BranchScope,
+): { ok: true; branchId: number | undefined } | { ok: false } {
+  const raw = req.query.branchId;
+  if (raw === undefined || raw === null || raw === "") return { ok: true, branchId: undefined };
+  // Strict integer: reject arrays, partial-numeric strings ("1abc"), whitespace,
+  // floats, and non-positive ids. Only ASCII digits accepted.
+  const s = typeof raw === "string" ? raw : Array.isArray(raw) ? "" : String(raw);
+  if (!/^[0-9]+$/.test(s)) {
+    res.status(400).json({ error: "Invalid branchId" });
+    return { ok: false };
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+    res.status(400).json({ error: "Invalid branchId" });
+    return { ok: false };
+  }
+  if (!isBranchAllowed(scope, n)) {
+    res.status(403).json({
+      error: "Access to this branch is not permitted",
+      branchId: n,
+      allowedBranchIds: scope,
+    });
+    return { ok: false };
+  }
+  return { ok: true, branchId: n };
+}
+
+/**
  * Resolve the concrete branch_id this caller is writing to, with strict tenant
  * tagging. Branch-scoped users always use their JWT branch (any body override
  * would be a branch-injection attempt and is ignored). Org/super admins may

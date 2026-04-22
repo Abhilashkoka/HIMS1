@@ -2,6 +2,9 @@ import "./setup";
 import { describe, it, expect, beforeAll } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import jwt from "jsonwebtoken";
+
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 
 /**
  * Purchase Order approve / reject flow integration tests.
@@ -27,6 +30,7 @@ const TAG = `__potest__${process.pid}`;
 let branchId = 0;
 let vendorId = 0;
 let itemId = 0;
+let adminUserId = 0, adminSessionId = 0, adminToken = "";
 
 async function exec(q: ReturnType<typeof sql>) {
   return db.execute(q);
@@ -86,6 +90,23 @@ beforeAll(async () => {
     VALUES (${`${TAG}-it`}, 'PO flow test item', 'Nos', 10, 100, 5, 50) RETURNING id
   `);
   itemId = Number((it.rows[0] as any).id);
+
+  // Admin user + session for authenticated GET /inventory/purchase-orders calls.
+  const u = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-adm`}, 'x', ${`${TAG}-adm`}, 'org_admin', NULL, true) RETURNING id
+  `);
+  adminUserId = Number((u.rows[0] as any).id);
+  const s = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${adminUserId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  adminSessionId = Number((s.rows[0] as any).id);
+  adminToken = jwt.sign(
+    { userId: adminUserId, username: `${TAG}-adm`, role: "org_admin", branchId: null, sessionId: adminSessionId, orgId: 1 },
+    JWT_SECRET,
+    { expiresIn: "1h" },
+  );
 });
 
 describe("Purchase Order approval flow (UI parity)", () => {
@@ -115,7 +136,7 @@ describe("Purchase Order approval flow (UI parity)", () => {
     expect(approved.body.approvedAt).toBeTruthy();
 
     // Verify list endpoint reflects approved status
-    const list = await request().get(`/api/inventory/purchase-orders?status=approved`);
+    const list = await request().get(`/api/inventory/purchase-orders?status=approved`).set("Authorization", `Bearer ${adminToken}`);
     expect(list.status).toBe(200);
     expect(list.body.find((p: any) => p.id === po.id)?.status).toBe("approved");
   });

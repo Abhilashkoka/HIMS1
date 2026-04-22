@@ -4,7 +4,7 @@ import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope, assertBranchAllowed } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId, parseBranchIdQuery } from "../lib/branch-scope";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -740,11 +740,16 @@ router.post("/inventory/indents", async (req, res) => {
   }
 });
 
-router.get("/inventory/shortage-analysis", requireAuth, async (req, res) => {
+router.get("/inventory/shortage-analysis", requireAuth, attachBranchScope(), async (req, res) => {
   try {
-    const branchIdParam = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
+    const branchIdParam = parsed.branchId;
     const conds: any[] = [sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`, eq(invItemsTable.isActive, true)];
     if (branchIdParam) conds.push(eq(invStockBalanceTable.branchId, branchIdParam));
+    const shortageScopeCond = branchScopeWhere(invStockBalanceTable.branchId, scope);
+    if (shortageScopeCond) conds.push(shortageScopeCond);
 
     const rows = await db.select({
       branchId: invStockBalanceTable.branchId,
@@ -1094,12 +1099,18 @@ router.post("/inventory/indents/consolidate", async (req, res) => {
 
 const PO_APPROVAL_THRESHOLD = 100000;
 
-router.get("/inventory/purchase-orders", async (req, res) => {
+router.get("/inventory/purchase-orders", requireAuth, attachBranchScope(), async (req, res) => {
   try {
     const { status, vendorId } = req.query;
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
     if (status && status !== "all") conds.push(eq(invPurchaseOrdersTable.status, status as string));
     if (vendorId) conds.push(eq(invPurchaseOrdersTable.vendorId, parseInt(vendorId as string)));
+    if (parsed.branchId) conds.push(eq(invPurchaseOrdersTable.branchId, parsed.branchId));
+    const poScopeCond = branchScopeWhere(invPurchaseOrdersTable.branchId, scope);
+    if (poScopeCond) conds.push(poScopeCond);
 
     const rows = await db.select({
       po: invPurchaseOrdersTable,
@@ -1458,11 +1469,17 @@ router.get("/inventory/purchase-orders/:id/pdf", async (req, res) => {
 
 // ─── GRN ───
 
-router.get("/inventory/grn", async (req, res) => {
+router.get("/inventory/grn", requireAuth, attachBranchScope(), async (req, res) => {
   try {
     const { status } = req.query;
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
     if (status && status !== "all") conds.push(eq(invGrnTable.status, status as string));
+    if (parsed.branchId) conds.push(eq(invGrnTable.branchId, parsed.branchId));
+    const grnScopeCond = branchScopeWhere(invGrnTable.branchId, scope);
+    if (grnScopeCond) conds.push(grnScopeCond);
 
     const rows = await db.select({
       grn: invGrnTable,
@@ -1893,14 +1910,21 @@ router.get("/inventory/grn/:id/return-note", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/approved-pos-for-grn", async (_req, res) => {
+router.get("/inventory/approved-pos-for-grn", requireAuth, attachBranchScope(), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
+    const conds: any[] = [eq(invPurchaseOrdersTable.status, "approved"), sql`${invPurchaseOrdersTable.deliveryStatus} != 'complete'`];
+    if (parsed.branchId) conds.push(eq(invPurchaseOrdersTable.branchId, parsed.branchId));
+    const scopeCond = branchScopeWhere(invPurchaseOrdersTable.branchId, scope);
+    if (scopeCond) conds.push(scopeCond);
     const rows = await db.select({
       po: invPurchaseOrdersTable,
       vendorName: invVendorsTable.name,
     }).from(invPurchaseOrdersTable)
       .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
-      .where(and(eq(invPurchaseOrdersTable.status, "approved"), sql`${invPurchaseOrdersTable.deliveryStatus} != 'complete'`))
+      .where(and(...conds))
       .orderBy(desc(invPurchaseOrdersTable.createdAt));
     res.json(rows.map(r => ({ ...r.po, vendorName: r.vendorName })));
   } catch (err) { dbError(res, err); }
@@ -2200,12 +2224,18 @@ router.post("/inventory/issue", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.get("/inventory/issues", async (req, res) => {
+router.get("/inventory/issues", requireAuth, attachBranchScope(), async (req, res) => {
   const { issueType, status } = req.query;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
     if (issueType && issueType !== "all") conds.push(eq(invIssueNotesTable.issueType, issueType as string));
     if (status && status !== "all") conds.push(eq(invIssueNotesTable.status, status as string));
+    if (parsed.branchId) conds.push(eq(invIssueNotesTable.branchId, parsed.branchId));
+    const issuesScopeCond = branchScopeWhere(invIssueNotesTable.branchId, scope);
+    if (issuesScopeCond) conds.push(issuesScopeCond);
 
     const rows = await db.select({
       issue: invIssueNotesTable,
@@ -2347,12 +2377,18 @@ router.get("/inventory/patients/search", async (req, res) => {
 const POSITIVE_REASON_CODES = ["stock_found", "customer_return", "patient_return", "count_correction_up", "transfer_in_manual", "opening_balance", "other_positive"];
 const NEGATIVE_REASON_CODES = ["breakage", "damage", "expiry_writeoff", "theft_loss", "count_correction_down", "spillage", "quality_reject", "other_negative"];
 
-router.get("/inventory/adjustments", async (req, res) => {
+router.get("/inventory/adjustments", requireAuth, attachBranchScope(), async (req, res) => {
   const { status, type } = req.query;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
     if (status && status !== "all") conds.push(eq(invStockAdjustmentsTable.status, status as string));
     if (type && type !== "all") conds.push(eq(invStockAdjustmentsTable.adjustmentType, type as string));
+    if (parsed.branchId) conds.push(eq(invStockAdjustmentsTable.branchId, parsed.branchId));
+    const adjScopeCond = branchScopeWhere(invStockAdjustmentsTable.branchId, scope);
+    if (adjScopeCond) conds.push(adjScopeCond);
 
     const rows = await db.select({
       adjustment: invStockAdjustmentsTable,
@@ -2507,11 +2543,31 @@ router.patch("/inventory/adjustments/:id/reject", async (req, res) => {
 });
 
 // ─── Stock Transfers (Inter-Branch) ───
-router.get("/inventory/transfers", async (req, res) => {
+router.get("/inventory/transfers", requireAuth, attachBranchScope(), async (req, res) => {
   const { status } = req.query;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
     if (status && status !== "all") conds.push(eq(invStockTransfersTable.status, status as string));
+    if (parsed.branchId) {
+      // For bi-branch transfers, branchId filter matches either side.
+      conds.push(sql`(${invStockTransfersTable.fromBranchId} = ${parsed.branchId} OR ${invStockTransfersTable.toBranchId} = ${parsed.branchId})`);
+    }
+    // Transfers are bi-branch (from/to). A branch-scoped user can see a transfer
+    // if EITHER side is in their scope. Org/super_admin (scope === null) skip.
+    if (scope !== null) {
+      const fromCond = branchScopeWhere(invStockTransfersTable.fromBranchId, scope);
+      const toCond = branchScopeWhere(invStockTransfersTable.toBranchId, scope);
+      if (fromCond && toCond) {
+        conds.push(sql`(${fromCond} OR ${toCond})`);
+      } else if (fromCond) {
+        conds.push(fromCond);
+      } else if (toCond) {
+        conds.push(toCond);
+      }
+    }
 
     const fromBranch = aliasedTable(authBranchesTable, "from_branch");
     const toBranch = aliasedTable(authBranchesTable, "to_branch");
@@ -2759,13 +2815,18 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
 });
 
 // ─── Disposal ───
-router.get("/inventory/disposals", async (req, res) => {
-  const { branchId, status, disposalType } = req.query;
+router.get("/inventory/disposals", requireAuth, attachBranchScope(), async (req, res) => {
+  const { status, disposalType } = req.query;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
-    if (branchId) conds.push(eq(invDisposalNotesTable.branchId, parseInt(branchId as string)));
+    if (parsed.branchId) conds.push(eq(invDisposalNotesTable.branchId, parsed.branchId));
     if (status && status !== "all") conds.push(eq(invDisposalNotesTable.status, status as string));
     if (disposalType && disposalType !== "all") conds.push(eq(invDisposalNotesTable.disposalType, disposalType as string));
+    const dispScopeCond = branchScopeWhere(invDisposalNotesTable.branchId, scope);
+    if (dispScopeCond) conds.push(dispScopeCond);
     const rows = await db.select({
       disposal: invDisposalNotesTable,
       branchName: authBranchesTable.name,
@@ -3026,13 +3087,18 @@ router.get("/inventory/disposals/:id/certificate", async (req, res) => {
 });
 
 // ─── Department Returns (return unused items from ward/dept back to store) ───
-router.get("/inventory/returns", async (req, res) => {
+router.get("/inventory/returns", requireAuth, attachBranchScope(), async (req, res) => {
   try {
-    const { branchId, departmentId, status } = req.query;
+    const { departmentId, status } = req.query;
+    const scope = resolveRequestBranchScope(req);
+    const parsed = parseBranchIdQuery(req, res, scope);
+    if (!parsed.ok) return;
     const conds: any[] = [];
-    if (branchId) conds.push(eq(invDepartmentReturnsTable.branchId, parseInt(branchId as string)));
+    if (parsed.branchId) conds.push(eq(invDepartmentReturnsTable.branchId, parsed.branchId));
     if (departmentId) conds.push(eq(invDepartmentReturnsTable.departmentId, parseInt(departmentId as string)));
     if (status && status !== "all") conds.push(eq(invDepartmentReturnsTable.status, status as string));
+    const retScopeCond = branchScopeWhere(invDepartmentReturnsTable.branchId, scope);
+    if (retScopeCond) conds.push(retScopeCond);
     const rows = await db.select({
       ret: invDepartmentReturnsTable,
       departmentName: departmentsTable.name,
