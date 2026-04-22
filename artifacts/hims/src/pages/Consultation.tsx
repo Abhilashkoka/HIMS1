@@ -13,10 +13,12 @@ import {
   useListAppointments,
   useListBills,
   useCreateBill,
+  useGetQueueNurseAssessment,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
   getListBillsQueryKey,
 } from "@workspace/api-client-react";
+import OPDConsultation from "./OPDConsultation";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 
@@ -123,6 +125,8 @@ export default function Consultation() {
 
   const entry = queueEntries?.find((e) => e.id === queueId);
   const patientId = entry?.patientId;
+  const { data: nurseAssessment } = useGetQueueNurseAssessment(queueId!, { query: { enabled: !!queueId } });
+  const visitId = (nurseAssessment as any)?.visit_id as number | null | undefined;
 
   const { data: patient } = useGetPatient(patientId!, { query: { enabled: !!patientId } });
   const { data: vitals } = useGetPatientVitals(patientId!, { query: { enabled: !!patientId } });
@@ -487,41 +491,31 @@ export default function Consultation() {
 
               <Card>
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm flex items-center gap-2"><FileText className="h-4 w-4 text-primary" /> Edit Consultation Details</CardTitle>
+                  <CardTitle className="text-sm flex items-center gap-2"><FileText className="h-4 w-4 text-primary" /> Doctor Consultation</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <Label className="text-xs">Symptoms Type</Label>
-                      <Select value={consultForm.symptomsType} onValueChange={(v) => setConsultForm((p) => ({ ...p, symptomsType: v }))}>
-                        <SelectTrigger data-testid="select-symptoms-type" className="h-8 text-xs"><SelectValue placeholder="Select type" /></SelectTrigger>
-                        <SelectContent>
-                          {symptomsTypeOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                <CardContent>
+                  {visitId ? (
+                    <div data-testid="doctor-consultation-panel">
+                      <OPDConsultation
+                        visitId={visitId}
+                        visitStatus={
+                          entry.status === "completed" ? "consultation_complete" :
+                          entry.status === "in_consultation" ? "in_consultation" :
+                          ((nurseAssessment as any)?.id || (nurseAssessment as any)?.triage_category || (nurseAssessment as any)?.recorded_at) ? "nurse_assessed" :
+                          "registered_paid"
+                        }
+                        patientName={entry.patientName || ""}
+                        onConsultationSaved={() => {
+                          queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+                          queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+                        }}
+                      />
                     </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">Symptoms Title</Label>
-                      <Input data-testid="input-symptoms-title" className="h-8 text-xs" placeholder="e.g. Persistent headache" value={consultForm.symptomsTitle} onChange={(e) => setConsultForm((p) => ({ ...p, symptomsTitle: e.target.value }))} />
+                  ) : (
+                    <div className="rounded-md border border-dashed border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
+                      Click <b>Start Consultation</b> to begin. The doctor consultation workspace (SOAP notes, prescriptions, investigations, AI dictation) will appear here once the visit is started.
                     </div>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Symptoms Description</Label>
-                    <Textarea data-testid="input-symptoms-description" placeholder="Onset, duration, severity..." className="min-h-[60px] resize-none text-xs" value={consultForm.symptomsDescription} onChange={(e) => setConsultForm((p) => ({ ...p, symptomsDescription: e.target.value }))} />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Findings / Notes</Label>
-                    <Textarea data-testid="input-consultation-notes" placeholder="Clinical observations..." className="min-h-[60px] resize-none text-xs" value={consultForm.consultationNotes} onChange={(e) => setConsultForm((p) => ({ ...p, consultationNotes: e.target.value }))} />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-orange-500" /> Known Allergies</Label>
-                    <Input data-testid="input-known-allergies" className="h-8 text-xs" placeholder="e.g. Penicillin, Sulfa drugs..." value={consultForm.knownAllergies} onChange={(e) => setConsultForm((p) => ({ ...p, knownAllergies: e.target.value }))} />
-                  </div>
-                  <Button onClick={handleSave} disabled={updateQueueEntry.isPending} size="sm" className="w-full" data-testid="button-save-consultation">
-                    <Save className="mr-2 h-3.5 w-3.5" /> {updateQueueEntry.isPending ? "Saving..." : "Save Consultation Details"}
-                  </Button>
+                  )}
                 </CardContent>
               </Card>
 
