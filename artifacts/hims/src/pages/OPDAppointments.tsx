@@ -87,23 +87,25 @@ export default function OPDAppointments() {
   const [rescheduleAppt, setRescheduleAppt] = useState<any>(null);
   const [rescheduleData, setRescheduleData] = useState<any>({ date: "", slot_start: "", slot_end: "" });
 
+  const branchQS = selectedBranchId ? `&branch_id=${selectedBranchId}` : "";
+
   const loadStats = useCallback(async () => {
     try {
-      const r = await authFetch(`${API}/api/opd/appointments/stats?date=${filterDate}`);
+      const r = await authFetch(`${API}/api/opd/appointments/stats?date=${filterDate}${branchQS}`);
       if (r.ok) setStats(await r.json());
     } catch {}
-  }, [filterDate]);
+  }, [filterDate, branchQS]);
 
   const loadAppointments = useCallback(async () => {
     try {
       setLoading(true);
-      let url = `${API}/api/opd/appointments?date=${filterDate}`;
+      let url = `${API}/api/opd/appointments?date=${filterDate}${branchQS}`;
       if (filterDoctor) url += `&doctor_id=${filterDoctor}`;
       if (filterStatus) url += `&status=${filterStatus}`;
       const r = await authFetch(url);
       if (r.ok) setAppointments(await r.json());
     } catch {} finally { setLoading(false); }
-  }, [filterDate, filterDoctor, filterStatus]);
+  }, [filterDate, filterDoctor, filterStatus, branchQS]);
 
   const loadDoctors = useCallback(async () => {
     try {

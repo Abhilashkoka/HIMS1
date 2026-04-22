@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
-import { branchFilterRaw as branchFilter, requireUserBranchId } from "../lib/branch-scope";
+import { branchFilterRaw as branchFilter, requireUserBranchId, resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 
 const router = Router();
 
@@ -615,11 +615,32 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
 
 router.get("/opd/appointments", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const { date, doctor_id, status: qs, patient_id, from_date, to_date } = req.query as Record<string, string>;
+    const { date, doctor_id, status: qs, patient_id, from_date, to_date, branch_id } = req.query as Record<string, string>;
+
+    // Honor an explicit branch_id query filter (the top branch switcher) for
+    // org_admin / super_admin users — without this their scope is `null` and
+    // bf.clause becomes "1=1", leaking every branch's appointments.
+    const scope = resolveRequestBranchScope(req);
+    let explicitBranchId: number | null = null;
+    if (branch_id !== undefined && branch_id !== "") {
+      const n = Number(branch_id);
+      if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+        res.status(400).json({ error: "Invalid branch_id" }); return;
+      }
+      if (!isBranchAllowed(scope, n)) {
+        res.status(403).json({ error: "Access to this branch is not permitted" }); return;
+      }
+      explicitBranchId = n;
+    }
+
     const bf = branchFilter(req, "a", 1);
     let conditions = [bf.clause];
     let params = [...bf.params];
     let pIdx = bf.nextParam;
+
+    if (explicitBranchId !== null) {
+      conditions.push(`a.branch_id = $${pIdx}`); params.push(explicitBranchId); pIdx++;
+    }
 
     if (date) {
       conditions.push(`a.appointment_date = $${pIdx}`); params.push(date); pIdx++;
@@ -656,11 +677,36 @@ router.get("/opd/appointments", requireAuth, requireRbac("opd",null,null,"view")
 
 router.get("/opd/appointments/stats", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const { date } = req.query as { date?: string };
-    const targetDate = date || "CURRENT_DATE";
-    const bf = branchFilter(req, "a", date ? 2 : 1);
-    const dateClause = date ? `a.appointment_date = $1` : `a.appointment_date = CURRENT_DATE`;
-    const dateParams = date ? [date] : [];
+    const { date, branch_id } = req.query as { date?: string; branch_id?: string };
+
+    const scope = resolveRequestBranchScope(req);
+    let explicitBranchId: number | null = null;
+    if (branch_id !== undefined && branch_id !== "") {
+      const n = Number(branch_id);
+      if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+        res.status(400).json({ error: "Invalid branch_id" }); return;
+      }
+      if (!isBranchAllowed(scope, n)) {
+        res.status(403).json({ error: "Access to this branch is not permitted" }); return;
+      }
+      explicitBranchId = n;
+    }
+
+    const params: any[] = [];
+    let pIdx = 1;
+    const dateClause = date ? `a.appointment_date = $${pIdx++}` : `a.appointment_date = CURRENT_DATE`;
+    if (date) params.push(date);
+
+    const bf = branchFilter(req, "a", pIdx);
+    params.push(...bf.params);
+    pIdx = bf.nextParam;
+
+    let extra = "";
+    if (explicitBranchId !== null) {
+      extra = ` AND a.branch_id = $${pIdx}`;
+      params.push(explicitBranchId);
+      pIdx++;
+    }
 
     const r = await pool.query(
       `SELECT 
@@ -673,8 +719,8 @@ router.get("/opd/appointments/stats", requireAuth, requireRbac("opd",null,null,"
         COUNT(*) FILTER (WHERE a.status = 'cancelled') as cancelled,
         COUNT(*) FILTER (WHERE a.status = 'no_show') as no_show
        FROM opd_appointments a
-       WHERE ${dateClause} AND ${bf.clause}`,
-      [...dateParams, ...bf.params]
+       WHERE ${dateClause} AND ${bf.clause}${extra}`,
+      params
     );
     res.json(r.rows[0]);
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
