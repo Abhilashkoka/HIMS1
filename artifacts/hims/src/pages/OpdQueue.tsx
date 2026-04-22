@@ -34,6 +34,9 @@ import {
   Droplets,
   Ruler,
   Weight,
+  Phone,
+  User,
+  Cake,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -55,6 +58,31 @@ const priorityOptions = [
   { value: "normal", label: "Normal", color: "bg-blue-100 text-blue-700 border-blue-200" },
   { value: "low", label: "Low", color: "bg-gray-100 text-gray-600 border-gray-200" },
 ];
+
+function calcAge(dob: Date | string | null | undefined): number | null {
+  if (!dob) return null;
+  const d = typeof dob === "string" ? new Date(dob) : dob;
+  if (isNaN(d.getTime())) return null;
+  const diff = Date.now() - d.getTime();
+  return Math.floor(diff / (365.25 * 24 * 60 * 60 * 1000));
+}
+
+function genderShort(g?: string | null): string {
+  if (!g) return "";
+  const v = g.toLowerCase();
+  if (v.startsWith("m")) return "M";
+  if (v.startsWith("f")) return "F";
+  return g.charAt(0).toUpperCase();
+}
+
+function patientMeta(p: { patientGender?: string | null; patientDateOfBirth?: Date | string | null }): string {
+  const parts: string[] = [];
+  const g = genderShort(p.patientGender);
+  if (g) parts.push(g);
+  const a = calcAge(p.patientDateOfBirth);
+  if (a !== null) parts.push(`${a}y`);
+  return parts.join(" / ");
+}
 
 function getAuthHeaders() {
   const token = localStorage.getItem("hims_access_token") || "";
@@ -319,6 +347,20 @@ export default function OpdQueue() {
                           </div>
                           {getPriorityBadge(entry.priority)}
                         </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground mb-1.5">
+                          {entry.patientMrn && (
+                            <span className="font-mono bg-muted px-1.5 py-0.5 rounded">{entry.patientMrn}</span>
+                          )}
+                          {patientMeta(entry) && (
+                            <span className="flex items-center gap-1"><User className="h-3 w-3" />{patientMeta(entry)}</span>
+                          )}
+                          {entry.patientBloodGroup && (
+                            <span className="flex items-center gap-1 text-red-600"><Droplets className="h-3 w-3" />{entry.patientBloodGroup}</span>
+                          )}
+                          {entry.patientPhone && (
+                            <span className="flex items-center gap-1"><Phone className="h-3 w-3" />{entry.patientPhone}</span>
+                          )}
+                        </div>
                         {entry.chiefComplaint && (
                           <p className="text-xs text-muted-foreground mb-1.5 line-clamp-1">{entry.chiefComplaint}</p>
                         )}
@@ -359,6 +401,17 @@ export default function OpdQueue() {
                             <span className="font-medium text-sm">{entry.patientName}</span>
                           </div>
                           {getStatusBadge(entry.status)}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground mb-1.5">
+                          {entry.patientMrn && (
+                            <span className="font-mono bg-muted px-1.5 py-0.5 rounded">{entry.patientMrn}</span>
+                          )}
+                          {patientMeta(entry) && (
+                            <span className="flex items-center gap-1"><User className="h-3 w-3" />{patientMeta(entry)}</span>
+                          )}
+                          {entry.patientBloodGroup && (
+                            <span className="flex items-center gap-1 text-red-600"><Droplets className="h-3 w-3" />{entry.patientBloodGroup}</span>
+                          )}
                         </div>
                         <div className="flex justify-between items-center text-xs text-muted-foreground">
                           <div className="flex items-center gap-1">
@@ -455,6 +508,47 @@ export default function OpdQueue() {
                 </div>
                 {getStatusBadge(selected.status)}
               </div>
+
+              <Card>
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-2 mb-3">
+                    <User className="h-4 w-4 text-primary" />
+                    <h3 className="text-sm font-semibold">Patient Information</h3>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                    <div>
+                      <p className="text-xs text-muted-foreground">MRN</p>
+                      <p className="font-mono font-medium">{selected.patientMrn || "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground flex items-center gap-1"><Cake className="h-3 w-3" />Age</p>
+                      <p className="font-medium">{calcAge(selected.patientDateOfBirth) !== null ? `${calcAge(selected.patientDateOfBirth)} yrs` : "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Gender</p>
+                      <p className="font-medium capitalize">{selected.patientGender || "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground flex items-center gap-1"><Droplets className="h-3 w-3 text-red-500" />Blood Group</p>
+                      <p className="font-medium">{selected.patientBloodGroup || "—"}</p>
+                    </div>
+                    <div className="col-span-2 md:col-span-2">
+                      <p className="text-xs text-muted-foreground flex items-center gap-1"><Phone className="h-3 w-3" />Phone</p>
+                      {selected.patientPhone ? (
+                        <a href={`tel:${selected.patientPhone}`} className="font-medium text-primary hover:underline">{selected.patientPhone}</a>
+                      ) : (
+                        <p className="font-medium">—</p>
+                      )}
+                    </div>
+                    {selected.knownAllergies && (
+                      <div className="col-span-2 md:col-span-2">
+                        <p className="text-xs text-muted-foreground flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-orange-500" />Known Allergies</p>
+                        <p className="font-medium text-orange-700">{selected.knownAllergies}</p>
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
 
               <div className="grid grid-cols-3 gap-3">
                 <Card>
