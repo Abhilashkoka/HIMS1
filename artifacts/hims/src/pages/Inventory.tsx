@@ -1602,8 +1602,8 @@ function IndentsTab() {
       return r.json();
     },
     onSuccess: () => {
-      toast({ title: "Indent created", description: "Your indent request has been submitted." });
       qc.invalidateQueries({ queryKey: ["inv-indents"] }); setView("list"); setForm({ departmentId: "", branchId: "", requestedBy: "", priority: "normal", remarks: "" }); setIndentItems([]);
+      toast({ title: "Indent created", description: "Your indent request has been submitted." });
     },
     onError: (err: any) => {
       toast({ title: "Failed to create indent", description: err?.message || "Unable to submit indent.", variant: "destructive" });
@@ -1636,8 +1636,26 @@ function IndentsTab() {
   });
 
   const autoGenMutation = useMutation({
-    mutationFn: () => authFetch(`${API}/inventory/indents/auto-generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestedBy: "System (Auto)", priority: "normal" }) }).then(r => r.json()),
-    onSuccess: (data) => { qc.invalidateQueries({ queryKey: ["inv-indents"] }); if (!data.indentCreated) alert("No items below reorder level."); },
+    mutationFn: async () => {
+      const r = await authFetch(`${API}/inventory/indents/auto-generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestedBy: "System (Auto)", priority: "normal" }) });
+      if (!r.ok) {
+        let msg = `Request failed (${r.status})`;
+        try { const e = await r.json(); msg = e?.error || e?.message || msg; } catch {}
+        throw new Error(msg);
+      }
+      return r.json();
+    },
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["inv-indents"] });
+      if (!data.indentCreated) {
+        toast({ title: "No indent generated", description: "No items are below reorder level." });
+      } else {
+        toast({ title: "Indent generated", description: "Auto-generated indent created successfully." });
+      }
+    },
+    onError: (err: any) => {
+      toast({ title: "Auto-generate failed", description: err?.message || "Unable to auto-generate indent.", variant: "destructive" });
+    },
   });
 
   const addItem = (item: any) => {
