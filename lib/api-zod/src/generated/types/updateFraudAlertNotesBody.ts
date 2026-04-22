@@ -6,7 +6,6 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type ListPmjayTransactionsParams = {
-  status?: string;
-  search?: string;
+export type UpdateFraudAlertNotesBody = {
+  investigation_notes?: string;
 };

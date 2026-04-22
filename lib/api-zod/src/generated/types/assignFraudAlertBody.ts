@@ -6,4 +6,6 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type ListStateSchemeTransactions200Item = { [key: string]: unknown };
+export type AssignFraudAlertBody = {
+  assigned_to?: string;
+};

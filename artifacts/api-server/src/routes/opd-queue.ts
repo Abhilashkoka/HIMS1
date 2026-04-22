@@ -14,8 +14,37 @@ import {
   GetQueueStatsResponse,
 } from "@workspace/api-zod";
 import { branchScopeWhere, resolveRequestBranchScope } from "../lib/branch-scope";
+import { pool } from "@workspace/db";
 
 const router: IRouter = Router();
+
+async function findVisitIdForQueue(queueId: number): Promise<number | null> {
+  const r = await pool.query(
+    `SELECT v.id
+       FROM opd_queue q
+       JOIN opd_visits v
+         ON v.patient_id = q.patient_id
+        AND v.doctor_id  = q.doctor_id
+        AND v.branch_id  = q.branch_id
+        AND v.created_at::date = q.created_at::date
+        AND v.visit_status <> 'cancelled'
+      WHERE q.id = $1
+      ORDER BY v.id DESC
+      LIMIT 1`,
+    [queueId],
+  );
+  return r.rows[0]?.id ?? null;
+}
+
+function emptyAssessment() {
+  return {
+    id: null, visit_id: null, bp_systolic: null, bp_diastolic: null, pulse: null,
+    temperature: null, spo2: null, respiratory_rate: null, height_cm: null,
+    weight_kg: null, bmi: null, blood_sugar_mg: null, pain_score: null,
+    chief_complaint: null, history_of_present_illness: null, allergies_noted: null,
+    current_medications: null, triage_category: null, nurse_notes: null,
+  };
+}
 
 function getUserBranchId(req: any, fallback?: number | null): number | null {
   const u = req.user;
@@ -308,6 +337,107 @@ router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",nul
     admissionId: admission.id,
     patientName,
   });
+});
+
+router.get("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
+  try {
+    const queueId = parseInt(req.params.id);
+    if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
+    const [entry] = await db.select({ branchId: opdQueueTable.branchId }).from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
+    if (!entry) { res.status(404).json({ error: "Queue entry not found" }); return; }
+    if (!assertBranchAllowed(req, res, entry.branchId)) return;
+    const visitId = await findVisitIdForQueue(queueId);
+    if (!visitId) { res.json({ ...emptyAssessment() }); return; }
+    const r = await pool.query("SELECT * FROM opd_nurse_assessments WHERE visit_id = $1", [visitId]);
+    if (!r.rows[0]) { res.json({ ...emptyAssessment(), visit_id: visitId }); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Internal error" });
+  }
+});
+
+router.post("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
+  try {
+    const queueId = parseInt(req.params.id);
+    if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
+    const userId = (req as any).user?.id;
+    const [entry] = await db.select({ branchId: opdQueueTable.branchId }).from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
+    if (!entry) { res.status(404).json({ error: "Queue entry not found" }); return; }
+    if (!assertBranchAllowed(req, res, entry.branchId)) return;
+
+    const visitId = await findVisitIdForQueue(queueId);
+    if (!visitId) { res.status(404).json({ error: "No active visit found for this queue entry" }); return; }
+
+    const visit = await pool.query(`SELECT id, visit_status FROM opd_visits WHERE id = $1`, [visitId]);
+    if (!["registered_paid", "nurse_assessed"].includes(visit.rows[0].visit_status)) {
+      res.status(400).json({ error: `Cannot record assessment for visit with status: ${visit.rows[0].visit_status}` });
+      return;
+    }
+
+    const {
+      bp_systolic, bp_diastolic, pulse, temperature, spo2, respiratory_rate,
+      height_cm, weight_kg, blood_sugar_mg, pain_score,
+      chief_complaint, history_of_present_illness, allergies_noted,
+      current_medications, triage_category, nurse_notes,
+    } = req.body || {};
+
+    const heightVal = height_cm ? parseFloat(height_cm) : null;
+    const weightVal = weight_kg ? parseFloat(weight_kg) : null;
+    const bmi = (heightVal && weightVal && heightVal > 0)
+      ? parseFloat((weightVal / ((heightVal / 100) ** 2)).toFixed(1)) : null;
+
+    const existing = await pool.query("SELECT id FROM opd_nurse_assessments WHERE visit_id = $1", [visitId]);
+    let result;
+    const num = (v: any): number | null => {
+      if (v === null || v === undefined || v === "") return null;
+      const n = typeof v === "number" ? v : parseFloat(String(v));
+      return Number.isFinite(n) ? n : null;
+    };
+    const intNum = (v: any): number | null => {
+      const n = num(v);
+      return n === null ? null : Math.trunc(n);
+    };
+    const str = (v: any): string | null => (v === null || v === undefined || v === "" ? null : String(v));
+    const params = [
+      visitId, intNum(bp_systolic), intNum(bp_diastolic), intNum(pulse), num(temperature), intNum(spo2), intNum(respiratory_rate),
+      heightVal, weightVal, bmi, num(blood_sugar_mg), intNum(pain_score),
+      str(chief_complaint), str(history_of_present_illness), str(allergies_noted),
+      str(current_medications), triage_category || "routine", str(nurse_notes), userId,
+    ];
+    if (existing.rows[0]) {
+      result = await pool.query(
+        `UPDATE opd_nurse_assessments SET
+          bp_systolic=$2, bp_diastolic=$3, pulse=$4, temperature=$5, spo2=$6, respiratory_rate=$7,
+          height_cm=$8, weight_kg=$9, bmi=$10, blood_sugar_mg=$11, pain_score=$12,
+          chief_complaint=$13, history_of_present_illness=$14, allergies_noted=$15,
+          current_medications=$16, triage_category=$17, nurse_notes=$18, assessed_by=$19, updated_at=NOW()
+         WHERE visit_id = $1 RETURNING *`,
+        params,
+      );
+    } else {
+      result = await pool.query(
+        `INSERT INTO opd_nurse_assessments
+         (visit_id, bp_systolic, bp_diastolic, pulse, temperature, spo2, respiratory_rate,
+          height_cm, weight_kg, bmi, blood_sugar_mg, pain_score,
+          chief_complaint, history_of_present_illness, allergies_noted,
+          current_medications, triage_category, nurse_notes, assessed_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         RETURNING *`,
+        params,
+      );
+    }
+
+    if (visit.rows[0].visit_status === "registered_paid") {
+      await pool.query(
+        "UPDATE opd_visits SET visit_status = 'nurse_assessed', vitals_recorded_at = NOW(), updated_at = NOW() WHERE id = $1",
+        [visitId],
+      );
+    }
+
+    res.status(200).json(result.rows[0]);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Internal error" });
+  }
 });
 
 export default router;

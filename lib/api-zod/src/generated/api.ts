@@ -477,6 +477,10 @@ export const UpdateQueueEntryResponse = zod.object({
   patientId: zod.number(),
   patientName: zod.string().nullish(),
   patientMrn: zod.string().nullish(),
+  patientGender: zod.string().nullish(),
+  patientPhone: zod.string().nullish(),
+  patientDateOfBirth: zod.coerce.date().nullish(),
+  patientBloodGroup: zod.string().nullish(),
   caseId: zod.number().nullish(),
   caseNumber: zod.string().nullish(),
   doctorId: zod.number(),
@@ -512,6 +516,91 @@ export const GetQueueStatsResponse = zod.object({
   totalCompleted: zod.number(),
   averageWaitTime: zod.number(),
   totalToday: zod.number(),
+});
+
+/**
+ * @summary Get nurse assessment for a queue entry's visit
+ */
+export const GetQueueNurseAssessmentParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetQueueNurseAssessmentResponse = zod.object({
+  id: zod.number().nullish(),
+  visit_id: zod.number().nullish(),
+  bp_systolic: zod.number().nullish(),
+  bp_diastolic: zod.number().nullish(),
+  pulse: zod.number().nullish(),
+  temperature: zod.number().nullish(),
+  spo2: zod.number().nullish(),
+  respiratory_rate: zod.number().nullish(),
+  height_cm: zod.number().nullish(),
+  weight_kg: zod.number().nullish(),
+  bmi: zod.number().nullish(),
+  blood_sugar_mg: zod.number().nullish(),
+  pain_score: zod.number().nullish(),
+  chief_complaint: zod.string().nullish(),
+  history_of_present_illness: zod.string().nullish(),
+  allergies_noted: zod.string().nullish(),
+  current_medications: zod.string().nullish(),
+  triage_category: zod.string().nullish(),
+  nurse_notes: zod.string().nullish(),
+});
+
+/**
+ * @summary Create or update nurse assessment for a queue entry's visit
+ */
+export const SaveQueueNurseAssessmentParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const SaveQueueNurseAssessmentBody = zod.object({
+  bp_systolic: zod.number().nullish(),
+  bp_diastolic: zod.number().nullish(),
+  pulse: zod.number().nullish(),
+  temperature: zod.number().nullish(),
+  spo2: zod.number().nullish(),
+  respiratory_rate: zod.number().nullish(),
+  height_cm: zod.number().nullish(),
+  weight_kg: zod.number().nullish(),
+  blood_sugar_mg: zod.number().nullish(),
+  pain_score: zod.number().nullish(),
+  chief_complaint: zod.string().nullish(),
+  history_of_present_illness: zod.string().nullish(),
+  allergies_noted: zod.string().nullish(),
+  current_medications: zod.string().nullish(),
+  triage_category: zod
+    .union([
+      zod.literal("routine"),
+      zod.literal("urgent"),
+      zod.literal("emergent"),
+      zod.literal("critical"),
+      zod.literal(null),
+    ])
+    .nullish(),
+  nurse_notes: zod.string().nullish(),
+});
+
+export const SaveQueueNurseAssessmentResponse = zod.object({
+  id: zod.number().nullish(),
+  visit_id: zod.number().nullish(),
+  bp_systolic: zod.number().nullish(),
+  bp_diastolic: zod.number().nullish(),
+  pulse: zod.number().nullish(),
+  temperature: zod.number().nullish(),
+  spo2: zod.number().nullish(),
+  respiratory_rate: zod.number().nullish(),
+  height_cm: zod.number().nullish(),
+  weight_kg: zod.number().nullish(),
+  bmi: zod.number().nullish(),
+  blood_sugar_mg: zod.number().nullish(),
+  pain_score: zod.number().nullish(),
+  chief_complaint: zod.string().nullish(),
+  history_of_present_illness: zod.string().nullish(),
+  allergies_noted: zod.string().nullish(),
+  current_medications: zod.string().nullish(),
+  triage_category: zod.string().nullish(),
+  nurse_notes: zod.string().nullish(),
 });
 
 /**
@@ -2870,11 +2959,6 @@ export const SubmitPmjayPreAuthResponse = zod.object({
 /**
  * @summary List PMJAY transactions
  */
-export const ListPmjayTransactionsQueryParams = zod.object({
-  status: zod.coerce.string().optional(),
-  search: zod.coerce.string().optional(),
-});
-
 export const ListPmjayTransactionsResponseItem = zod.object({
   id: zod.number().optional(),
   patient_id: zod.number().optional(),
@@ -2890,6 +2974,94 @@ export const ListPmjayTransactionsResponseItem = zod.object({
 export const ListPmjayTransactionsResponse = zod.array(
   ListPmjayTransactionsResponseItem,
 );
+
+/**
+ * @summary List fraud alerts
+ */
+export const ListFraudAlertsQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  severity: zod.coerce.string().optional(),
+  bill_id: zod.coerce.number().optional(),
+  search: zod.coerce.string().optional(),
+});
+
+/**
+ * @summary Get fraud alert by ID
+ */
+export const GetFraudAlertParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+/**
+ * @summary Submit a manual fraud report
+ */
+export const CreateManualFraudAlertBody = zod.object({
+  alert_type: zod.string(),
+  severity: zod.string(),
+  description: zod.string(),
+  bill_id: zod.number().optional(),
+  admission_id: zod.number().optional(),
+  patient_id: zod.number().optional(),
+  is_anonymous: zod.boolean().optional(),
+});
+
+/**
+ * @summary Assign a fraud alert to an investigator
+ */
+export const AssignFraudAlertParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const AssignFraudAlertBody = zod.object({
+  assigned_to: zod.string().optional(),
+});
+
+/**
+ * @summary Update investigation notes on a fraud alert
+ */
+export const UpdateFraudAlertNotesParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateFraudAlertNotesBody = zod.object({
+  investigation_notes: zod.string().optional(),
+});
+
+/**
+ * @summary Resolve a fraud alert
+ */
+export const ResolveFraudAlertParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const ResolveFraudAlertBody = zod.object({
+  resolution: zod.enum([
+    "no_fraud",
+    "corrected",
+    "reported_to_tpa",
+    "escalated",
+  ]),
+  resolution_notes: zod.string().optional(),
+});
+
+/**
+ * @summary Run all fraud detection rules on a bill
+ */
+export const RunFraudDetectionParams = zod.object({
+  billId: zod.coerce.number(),
+});
+
+/**
+ * @summary List audit trail entries
+ */
+export const ListAuditTrailQueryParams = zod.object({
+  entity_type: zod.coerce.string().optional(),
+  entity_id: zod.coerce.number().optional(),
+  action: zod.coerce.string().optional(),
+  date_from: zod.coerce.string().optional(),
+  date_to: zod.coerce.string().optional(),
+  user_id: zod.coerce.number().optional(),
+});
 
 /**
  * @summary Validate CGHS card number
@@ -3123,20 +3295,41 @@ export const ListStateSchemePackagesResponse = zod.array(
 );
 
 /**
- * @summary List state scheme transactions
+ * @summary Export audit trail as CSV or JSON
  */
-export const ListStateSchemeTransactionsQueryParams = zod.object({
-  status: zod.coerce.string().optional(),
-  search: zod.coerce.string().optional(),
-  scheme_id: zod.coerce.number().optional(),
+export const ExportAuditTrailQueryParams = zod.object({
+  format: zod.enum(["csv", "json"]).optional(),
+  entity_type: zod.coerce.string().optional(),
+  date_from: zod.coerce.string().optional(),
+  date_to: zod.coerce.string().optional(),
 });
 
-export const ListStateSchemeTransactionsResponseItem = zod
-  .object({})
-  .passthrough();
-export const ListStateSchemeTransactionsResponse = zod.array(
-  ListStateSchemeTransactionsResponseItem,
-);
+/**
+ * @summary List bill amendments
+ */
+export const ListBillAmendmentsQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  bill_id: zod.coerce.number().optional(),
+  search: zod.coerce.string().optional(),
+});
+
+/**
+ * @summary Request a bill amendment
+ */
+export const CreateBillAmendmentBody = zod.object({
+  bill_id: zod.number(),
+  amendment_type: zod.string().optional(),
+  field_changes: zod
+    .array(
+      zod.object({
+        field: zod.string().optional(),
+        oldValue: zod.string().optional(),
+        newValue: zod.string().optional(),
+      }),
+    )
+    .optional(),
+  reason: zod.string(),
+});
 
 /**
  * @summary Create state scheme transaction
@@ -3166,6 +3359,20 @@ export const UpdateStateSchemeTransactionParams = zod.object({
 export const UpdateStateSchemeTransactionBody = zod.object({}).passthrough();
 
 export const UpdateStateSchemeTransactionResponse = zod.object({
+  message: zod.string().optional(),
+  data: zod.object({}).passthrough().optional(),
+});
+
+/**
+ * @summary Approve a bill amendment
+ */
+export const ApproveBillAmendmentParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const ApproveBillAmendmentBody = zod.object({}).passthrough();
+
+export const ApproveBillAmendmentResponse = zod.object({
   message: zod.string().optional(),
   data: zod.object({}).passthrough().optional(),
 });
@@ -3240,3 +3447,14 @@ export const GetClaimTrackerResponseItem = zod.object({
   submitted_at: zod.string().nullish(),
 });
 export const GetClaimTrackerResponse = zod.array(GetClaimTrackerResponseItem);
+
+/**
+ * @summary Reject a bill amendment
+ */
+export const RejectBillAmendmentParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const RejectBillAmendmentBody = zod.object({
+  rejection_reason: zod.string(),
+});

@@ -370,6 +370,96 @@ export interface CreateQueueEntryBody {
   chiefComplaint?: string | null;
 }
 
+/**
+ * @nullable
+ */
+export type NurseAssessmentBodyTriageCategory =
+  | (typeof NurseAssessmentBodyTriageCategory)[keyof typeof NurseAssessmentBodyTriageCategory]
+  | null;
+
+export const NurseAssessmentBodyTriageCategory = {
+  routine: "routine",
+  urgent: "urgent",
+  emergent: "emergent",
+  critical: "critical",
+} as const;
+
+export interface NurseAssessmentBody {
+  /** @nullable */
+  bp_systolic?: number | null;
+  /** @nullable */
+  bp_diastolic?: number | null;
+  /** @nullable */
+  pulse?: number | null;
+  /** @nullable */
+  temperature?: number | null;
+  /** @nullable */
+  spo2?: number | null;
+  /** @nullable */
+  respiratory_rate?: number | null;
+  /** @nullable */
+  height_cm?: number | null;
+  /** @nullable */
+  weight_kg?: number | null;
+  /** @nullable */
+  blood_sugar_mg?: number | null;
+  /** @nullable */
+  pain_score?: number | null;
+  /** @nullable */
+  chief_complaint?: string | null;
+  /** @nullable */
+  history_of_present_illness?: string | null;
+  /** @nullable */
+  allergies_noted?: string | null;
+  /** @nullable */
+  current_medications?: string | null;
+  /** @nullable */
+  triage_category?: NurseAssessmentBodyTriageCategory;
+  /** @nullable */
+  nurse_notes?: string | null;
+}
+
+export interface NurseAssessment {
+  /** @nullable */
+  id?: number | null;
+  /** @nullable */
+  visit_id?: number | null;
+  /** @nullable */
+  bp_systolic?: number | null;
+  /** @nullable */
+  bp_diastolic?: number | null;
+  /** @nullable */
+  pulse?: number | null;
+  /** @nullable */
+  temperature?: number | null;
+  /** @nullable */
+  spo2?: number | null;
+  /** @nullable */
+  respiratory_rate?: number | null;
+  /** @nullable */
+  height_cm?: number | null;
+  /** @nullable */
+  weight_kg?: number | null;
+  /** @nullable */
+  bmi?: number | null;
+  /** @nullable */
+  blood_sugar_mg?: number | null;
+  /** @nullable */
+  pain_score?: number | null;
+  /** @nullable */
+  chief_complaint?: string | null;
+  /** @nullable */
+  history_of_present_illness?: string | null;
+  /** @nullable */
+  allergies_noted?: string | null;
+  /** @nullable */
+  current_medications?: string | null;
+  /** @nullable */
+  triage_category?: string | null;
+  /** @nullable */
+  nurse_notes?: string | null;
+}
+
 export type UpdateQueueEntryBodyStatus =
   (typeof UpdateQueueEntryBodyStatus)[keyof typeof UpdateQueueEntryBodyStatus];
 
@@ -2347,9 +2437,53 @@ export type SubmitPmjayPreAuth200 = {
   data?: SubmitPmjayPreAuth200Data;
 };
 
-export type ListPmjayTransactionsParams = {
+export type ListFraudAlertsParams = {
   status?: string;
+  severity?: string;
+  bill_id?: number;
   search?: string;
+};
+
+export type CreateManualFraudAlertBody = {
+  alert_type: string;
+  severity: string;
+  description: string;
+  bill_id?: number;
+  admission_id?: number;
+  patient_id?: number;
+  is_anonymous?: boolean;
+};
+
+export type AssignFraudAlertBody = {
+  assigned_to?: string;
+};
+
+export type UpdateFraudAlertNotesBody = {
+  investigation_notes?: string;
+};
+
+export type ResolveFraudAlertBodyResolution =
+  (typeof ResolveFraudAlertBodyResolution)[keyof typeof ResolveFraudAlertBodyResolution];
+
+export const ResolveFraudAlertBodyResolution = {
+  no_fraud: "no_fraud",
+  corrected: "corrected",
+  reported_to_tpa: "reported_to_tpa",
+  escalated: "escalated",
+} as const;
+
+export type ResolveFraudAlertBody = {
+  resolution: ResolveFraudAlertBodyResolution;
+  resolution_notes?: string;
+};
+
+export type ListAuditTrailParams = {
+  entity_type?: string;
+  entity_id?: number;
+  action?: string;
+  date_from?: string;
+  date_to?: string;
+  user_id?: number;
 };
 
 export type ValidateCghsCardBody = {
@@ -2485,13 +2619,39 @@ export type ListStateSchemePackages200Item = {
   amount?: number;
 };
 
-export type ListStateSchemeTransactionsParams = {
-  status?: string;
-  search?: string;
-  scheme_id?: number;
+export type ExportAuditTrailParams = {
+  format?: ExportAuditTrailFormat;
+  entity_type?: string;
+  date_from?: string;
+  date_to?: string;
 };
 
-export type ListStateSchemeTransactions200Item = { [key: string]: unknown };
+export type ExportAuditTrailFormat =
+  (typeof ExportAuditTrailFormat)[keyof typeof ExportAuditTrailFormat];
+
+export const ExportAuditTrailFormat = {
+  csv: "csv",
+  json: "json",
+} as const;
+
+export type ListBillAmendmentsParams = {
+  status?: string;
+  bill_id?: number;
+  search?: string;
+};
+
+export type CreateBillAmendmentBodyFieldChangesItem = {
+  field?: string;
+  oldValue?: string;
+  newValue?: string;
+};
+
+export type CreateBillAmendmentBody = {
+  bill_id: number;
+  amendment_type?: string;
+  field_changes?: CreateBillAmendmentBodyFieldChangesItem[];
+  reason: string;
+};
 
 export type CreateStateSchemeTransactionBody = {
   patient_id: number;
@@ -2517,6 +2677,15 @@ export type UpdateStateSchemeTransaction200Data = { [key: string]: unknown };
 export type UpdateStateSchemeTransaction200 = {
   message?: string;
   data?: UpdateStateSchemeTransaction200Data;
+};
+
+export type ApproveBillAmendmentBody = { [key: string]: unknown };
+
+export type ApproveBillAmendment200Data = { [key: string]: unknown };
+
+export type ApproveBillAmendment200 = {
+  message?: string;
+  data?: ApproveBillAmendment200Data;
 };
 
 export type VerifyEsiBeneficiaryBody = {
@@ -2574,3 +2743,7 @@ export const GetClaimTrackerSchemeType = {
   echs: "echs",
   state: "state",
 } as const;
+
+export type RejectBillAmendmentBody = {
+  rejection_reason: string;
+};

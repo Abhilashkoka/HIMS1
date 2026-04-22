@@ -16,6 +16,14 @@ export interface QueueEntry {
   /** @nullable */
   patientMrn?: string | null;
   /** @nullable */
+  patientGender?: string | null;
+  /** @nullable */
+  patientPhone?: string | null;
+  /** @nullable */
+  patientDateOfBirth?: Date | null;
+  /** @nullable */
+  patientBloodGroup?: string | null;
+  /** @nullable */
   caseId?: number | null;
   /** @nullable */
   caseNumber?: string | null;

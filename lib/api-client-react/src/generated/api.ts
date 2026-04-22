@@ -27,7 +27,10 @@ import type {
   ActivityEntry,
   AppSettings,
   Appointment,
+  ApproveBillAmendment200,
+  ApproveBillAmendmentBody,
   ApprovePathResultBody,
+  AssignFraudAlertBody,
   Bed,
   Bill,
   CalculateCghsWardEntitlementBody,
@@ -39,6 +42,7 @@ import type {
   ClaimTrackerEntry,
   CreateAppointmentBody,
   CreateBedBody,
+  CreateBillAmendmentBody,
   CreateBillBody,
   CreateCaseBody,
   CreateCghsTransaction200,
@@ -51,6 +55,7 @@ import type {
   CreateGovScheme200,
   CreateIpdAdmissionBody,
   CreateLabReportBody,
+  CreateManualFraudAlertBody,
   CreateOpdVisitBody,
   CreateOtBookingBody,
   CreateOtRoomBody,
@@ -76,6 +81,7 @@ import type {
   Doctor,
   EnsureGovSchemeTables200,
   ErrorResponse,
+  ExportAuditTrailParams,
   GetClaimTrackerParams,
   GetPathDeltaCheckParams,
   GetPathTatSummary200,
@@ -90,12 +96,15 @@ import type {
   IpdAdmission,
   LabReport,
   ListAppointmentsParams,
+  ListAuditTrailParams,
   ListBedsParams,
+  ListBillAmendmentsParams,
   ListBillsParams,
   ListCasesParams,
   ListCghsTransactions200Item,
   ListDoctorsParams,
   ListEchsTransactions200Item,
+  ListFraudAlertsParams,
   ListIpdAdmissionsParams,
   ListLabReportsParams,
   ListOpdQueueParams,
@@ -113,13 +122,12 @@ import type {
   ListPathTestMasterParams,
   ListPathWorkQueueParams,
   ListPatientsParams,
-  ListPmjayTransactionsParams,
   ListPrescriptionsParams,
   ListRadiologyReportsParams,
   ListStateSchemePackages200Item,
   ListStateSchemePackagesParams,
-  ListStateSchemeTransactions200Item,
-  ListStateSchemeTransactionsParams,
+  NurseAssessment,
+  NurseAssessmentBody,
   OpdTrend,
   OpdVisit,
   OtBooking,
@@ -145,7 +153,9 @@ import type {
   QueueEntry,
   QueueStats,
   RadiologyTest,
+  RejectBillAmendmentBody,
   RejectPathResultBody,
+  ResolveFraudAlertBody,
   SearchHbpPackagesParams,
   SubmitEsiClaim200,
   SubmitEsiClaimBody,
@@ -161,6 +171,7 @@ import type {
   UpdateCghsTransactionBody,
   UpdateEchsTransaction200,
   UpdateEchsTransactionBody,
+  UpdateFraudAlertNotesBody,
   UpdateGovScheme200,
   UpdateIpdAdmissionBody,
   UpdateLabReportBody,
@@ -2169,6 +2180,183 @@ export function useGetQueueStats<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary Get nurse assessment for a queue entry's visit
+ */
+export const getGetQueueNurseAssessmentUrl = (id: number) => {
+  return `/api/opd/queue/${id}/nurse-assessment`;
+};
+
+export const getQueueNurseAssessment = async (
+  id: number,
+  options?: RequestInit,
+): Promise<NurseAssessment> => {
+  return customFetch<NurseAssessment>(getGetQueueNurseAssessmentUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetQueueNurseAssessmentQueryKey = (id: number) => {
+  return [`/api/opd/queue/${id}/nurse-assessment`] as const;
+};
+
+export const getGetQueueNurseAssessmentQueryOptions = <
+  TData = Awaited<ReturnType<typeof getQueueNurseAssessment>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getQueueNurseAssessment>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetQueueNurseAssessmentQueryKey(id);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getQueueNurseAssessment>>
+  > = ({ signal }) =>
+    getQueueNurseAssessment(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getQueueNurseAssessment>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetQueueNurseAssessmentQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getQueueNurseAssessment>>
+>;
+export type GetQueueNurseAssessmentQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get nurse assessment for a queue entry's visit
+ */
+
+export function useGetQueueNurseAssessment<
+  TData = Awaited<ReturnType<typeof getQueueNurseAssessment>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getQueueNurseAssessment>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetQueueNurseAssessmentQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Create or update nurse assessment for a queue entry's visit
+ */
+export const getSaveQueueNurseAssessmentUrl = (id: number) => {
+  return `/api/opd/queue/${id}/nurse-assessment`;
+};
+
+export const saveQueueNurseAssessment = async (
+  id: number,
+  nurseAssessmentBody: NurseAssessmentBody,
+  options?: RequestInit,
+): Promise<NurseAssessment> => {
+  return customFetch<NurseAssessment>(getSaveQueueNurseAssessmentUrl(id), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(nurseAssessmentBody),
+  });
+};
+
+export const getSaveQueueNurseAssessmentMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof saveQueueNurseAssessment>>,
+    TError,
+    { id: number; data: BodyType<NurseAssessmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof saveQueueNurseAssessment>>,
+  TError,
+  { id: number; data: BodyType<NurseAssessmentBody> },
+  TContext
+> => {
+  const mutationKey = ["saveQueueNurseAssessment"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof saveQueueNurseAssessment>>,
+    { id: number; data: BodyType<NurseAssessmentBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return saveQueueNurseAssessment(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SaveQueueNurseAssessmentMutationResult = NonNullable<
+  Awaited<ReturnType<typeof saveQueueNurseAssessment>>
+>;
+export type SaveQueueNurseAssessmentMutationBody =
+  BodyType<NurseAssessmentBody>;
+export type SaveQueueNurseAssessmentMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create or update nurse assessment for a queue entry's visit
+ */
+export const useSaveQueueNurseAssessment = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof saveQueueNurseAssessment>>,
+    TError,
+    { id: number; data: BodyType<NurseAssessmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof saveQueueNurseAssessment>>,
+  TError,
+  { id: number; data: BodyType<NurseAssessmentBody> },
+  TContext
+> => {
+  return useMutation(getSaveQueueNurseAssessmentMutationOptions(options));
+};
 
 /**
  * @summary List OPD visits
@@ -9749,66 +9937,41 @@ export const useSubmitPmjayPreAuth = <
 /**
  * @summary List PMJAY transactions
  */
-export const getListPmjayTransactionsUrl = (
-  params?: ListPmjayTransactionsParams,
-) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : value.toString());
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/government-schemes/pmjay/transactions?${stringifiedParams}`
-    : `/api/government-schemes/pmjay/transactions`;
+export const getListPmjayTransactionsUrl = () => {
+  return `/api/government-schemes/pmjay/transactions`;
 };
 
 export const listPmjayTransactions = async (
-  params?: ListPmjayTransactionsParams,
   options?: RequestInit,
 ): Promise<PmjayTransaction[]> => {
-  return customFetch<PmjayTransaction[]>(getListPmjayTransactionsUrl(params), {
+  return customFetch<PmjayTransaction[]>(getListPmjayTransactionsUrl(), {
     ...options,
     method: "GET",
   });
 };
 
-export const getListPmjayTransactionsQueryKey = (
-  params?: ListPmjayTransactionsParams,
-) => {
-  return [
-    `/api/government-schemes/pmjay/transactions`,
-    ...(params ? [params] : []),
-  ] as const;
+export const getListPmjayTransactionsQueryKey = () => {
+  return [`/api/government-schemes/pmjay/transactions`] as const;
 };
 
 export const getListPmjayTransactionsQueryOptions = <
   TData = Awaited<ReturnType<typeof listPmjayTransactions>>,
   TError = ErrorType<unknown>,
->(
-  params?: ListPmjayTransactionsParams,
-  options?: {
-    query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listPmjayTransactions>>,
-      TError,
-      TData
-    >;
-    request?: SecondParameter<typeof customFetch>;
-  },
-) => {
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPmjayTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
-  const queryKey =
-    queryOptions?.queryKey ?? getListPmjayTransactionsQueryKey(params);
+  const queryKey = queryOptions?.queryKey ?? getListPmjayTransactionsQueryKey();
 
   const queryFn: QueryFunction<
     Awaited<ReturnType<typeof listPmjayTransactions>>
-  > = ({ signal }) =>
-    listPmjayTransactions(params, { signal, ...requestOptions });
+  > = ({ signal }) => listPmjayTransactions({ signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
     Awaited<ReturnType<typeof listPmjayTransactions>>,
@@ -9829,18 +9992,799 @@ export type ListPmjayTransactionsQueryError = ErrorType<unknown>;
 export function useListPmjayTransactions<
   TData = Awaited<ReturnType<typeof listPmjayTransactions>>,
   TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listPmjayTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListPmjayTransactionsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get fraud alerts dashboard summary
+ */
+export const getGetFraudAlertsDashboardUrl = () => {
+  return `/api/fraud-audit/alerts/dashboard`;
+};
+
+export const getFraudAlertsDashboard = async (
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getGetFraudAlertsDashboardUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetFraudAlertsDashboardQueryKey = () => {
+  return [`/api/fraud-audit/alerts/dashboard`] as const;
+};
+
+export const getGetFraudAlertsDashboardQueryOptions = <
+  TData = Awaited<ReturnType<typeof getFraudAlertsDashboard>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getFraudAlertsDashboard>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetFraudAlertsDashboardQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getFraudAlertsDashboard>>
+  > = ({ signal }) => getFraudAlertsDashboard({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getFraudAlertsDashboard>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetFraudAlertsDashboardQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getFraudAlertsDashboard>>
+>;
+export type GetFraudAlertsDashboardQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get fraud alerts dashboard summary
+ */
+
+export function useGetFraudAlertsDashboard<
+  TData = Awaited<ReturnType<typeof getFraudAlertsDashboard>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getFraudAlertsDashboard>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetFraudAlertsDashboardQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List fraud alerts
+ */
+export const getListFraudAlertsUrl = (params?: ListFraudAlertsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/fraud-audit/alerts?${stringifiedParams}`
+    : `/api/fraud-audit/alerts`;
+};
+
+export const listFraudAlerts = async (
+  params?: ListFraudAlertsParams,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getListFraudAlertsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListFraudAlertsQueryKey = (params?: ListFraudAlertsParams) => {
+  return [`/api/fraud-audit/alerts`, ...(params ? [params] : [])] as const;
+};
+
+export const getListFraudAlertsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listFraudAlerts>>,
+  TError = ErrorType<unknown>,
 >(
-  params?: ListPmjayTransactionsParams,
+  params?: ListFraudAlertsParams,
   options?: {
     query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listPmjayTransactions>>,
+      Awaited<ReturnType<typeof listFraudAlerts>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListFraudAlertsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listFraudAlerts>>> = ({
+    signal,
+  }) => listFraudAlerts(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listFraudAlerts>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListFraudAlertsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listFraudAlerts>>
+>;
+export type ListFraudAlertsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List fraud alerts
+ */
+
+export function useListFraudAlerts<
+  TData = Awaited<ReturnType<typeof listFraudAlerts>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListFraudAlertsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listFraudAlerts>>,
       TError,
       TData
     >;
     request?: SecondParameter<typeof customFetch>;
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getListPmjayTransactionsQueryOptions(params, options);
+  const queryOptions = getListFraudAlertsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get fraud alert by ID
+ */
+export const getGetFraudAlertUrl = (id: number) => {
+  return `/api/fraud-audit/alerts/${id}`;
+};
+
+export const getFraudAlert = async (
+  id: number,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getGetFraudAlertUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetFraudAlertQueryKey = (id: number) => {
+  return [`/api/fraud-audit/alerts/${id}`] as const;
+};
+
+export const getGetFraudAlertQueryOptions = <
+  TData = Awaited<ReturnType<typeof getFraudAlert>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getFraudAlert>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetFraudAlertQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getFraudAlert>>> = ({
+    signal,
+  }) => getFraudAlert(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getFraudAlert>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetFraudAlertQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getFraudAlert>>
+>;
+export type GetFraudAlertQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get fraud alert by ID
+ */
+
+export function useGetFraudAlert<
+  TData = Awaited<ReturnType<typeof getFraudAlert>>,
+  TError = ErrorType<unknown>,
+>(
+  id: number,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getFraudAlert>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetFraudAlertQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Submit a manual fraud report
+ */
+export const getCreateManualFraudAlertUrl = () => {
+  return `/api/fraud-audit/alerts/manual`;
+};
+
+export const createManualFraudAlert = async (
+  createManualFraudAlertBody: CreateManualFraudAlertBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getCreateManualFraudAlertUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createManualFraudAlertBody),
+  });
+};
+
+export const getCreateManualFraudAlertMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createManualFraudAlert>>,
+    TError,
+    { data: BodyType<CreateManualFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createManualFraudAlert>>,
+  TError,
+  { data: BodyType<CreateManualFraudAlertBody> },
+  TContext
+> => {
+  const mutationKey = ["createManualFraudAlert"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createManualFraudAlert>>,
+    { data: BodyType<CreateManualFraudAlertBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createManualFraudAlert(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateManualFraudAlertMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createManualFraudAlert>>
+>;
+export type CreateManualFraudAlertMutationBody =
+  BodyType<CreateManualFraudAlertBody>;
+export type CreateManualFraudAlertMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Submit a manual fraud report
+ */
+export const useCreateManualFraudAlert = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createManualFraudAlert>>,
+    TError,
+    { data: BodyType<CreateManualFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createManualFraudAlert>>,
+  TError,
+  { data: BodyType<CreateManualFraudAlertBody> },
+  TContext
+> => {
+  return useMutation(getCreateManualFraudAlertMutationOptions(options));
+};
+
+/**
+ * @summary Assign a fraud alert to an investigator
+ */
+export const getAssignFraudAlertUrl = (id: number) => {
+  return `/api/fraud-audit/alerts/${id}/assign`;
+};
+
+export const assignFraudAlert = async (
+  id: number,
+  assignFraudAlertBody: AssignFraudAlertBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getAssignFraudAlertUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(assignFraudAlertBody),
+  });
+};
+
+export const getAssignFraudAlertMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof assignFraudAlert>>,
+    TError,
+    { id: number; data: BodyType<AssignFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof assignFraudAlert>>,
+  TError,
+  { id: number; data: BodyType<AssignFraudAlertBody> },
+  TContext
+> => {
+  const mutationKey = ["assignFraudAlert"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof assignFraudAlert>>,
+    { id: number; data: BodyType<AssignFraudAlertBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return assignFraudAlert(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AssignFraudAlertMutationResult = NonNullable<
+  Awaited<ReturnType<typeof assignFraudAlert>>
+>;
+export type AssignFraudAlertMutationBody = BodyType<AssignFraudAlertBody>;
+export type AssignFraudAlertMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Assign a fraud alert to an investigator
+ */
+export const useAssignFraudAlert = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof assignFraudAlert>>,
+    TError,
+    { id: number; data: BodyType<AssignFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof assignFraudAlert>>,
+  TError,
+  { id: number; data: BodyType<AssignFraudAlertBody> },
+  TContext
+> => {
+  return useMutation(getAssignFraudAlertMutationOptions(options));
+};
+
+/**
+ * @summary Update investigation notes on a fraud alert
+ */
+export const getUpdateFraudAlertNotesUrl = (id: number) => {
+  return `/api/fraud-audit/alerts/${id}/notes`;
+};
+
+export const updateFraudAlertNotes = async (
+  id: number,
+  updateFraudAlertNotesBody: UpdateFraudAlertNotesBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getUpdateFraudAlertNotesUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updateFraudAlertNotesBody),
+  });
+};
+
+export const getUpdateFraudAlertNotesMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateFraudAlertNotes>>,
+    TError,
+    { id: number; data: BodyType<UpdateFraudAlertNotesBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updateFraudAlertNotes>>,
+  TError,
+  { id: number; data: BodyType<UpdateFraudAlertNotesBody> },
+  TContext
+> => {
+  const mutationKey = ["updateFraudAlertNotes"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updateFraudAlertNotes>>,
+    { id: number; data: BodyType<UpdateFraudAlertNotesBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return updateFraudAlertNotes(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdateFraudAlertNotesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updateFraudAlertNotes>>
+>;
+export type UpdateFraudAlertNotesMutationBody =
+  BodyType<UpdateFraudAlertNotesBody>;
+export type UpdateFraudAlertNotesMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update investigation notes on a fraud alert
+ */
+export const useUpdateFraudAlertNotes = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updateFraudAlertNotes>>,
+    TError,
+    { id: number; data: BodyType<UpdateFraudAlertNotesBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updateFraudAlertNotes>>,
+  TError,
+  { id: number; data: BodyType<UpdateFraudAlertNotesBody> },
+  TContext
+> => {
+  return useMutation(getUpdateFraudAlertNotesMutationOptions(options));
+};
+
+/**
+ * @summary Resolve a fraud alert
+ */
+export const getResolveFraudAlertUrl = (id: number) => {
+  return `/api/fraud-audit/alerts/${id}/resolve`;
+};
+
+export const resolveFraudAlert = async (
+  id: number,
+  resolveFraudAlertBody: ResolveFraudAlertBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getResolveFraudAlertUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(resolveFraudAlertBody),
+  });
+};
+
+export const getResolveFraudAlertMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof resolveFraudAlert>>,
+    TError,
+    { id: number; data: BodyType<ResolveFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof resolveFraudAlert>>,
+  TError,
+  { id: number; data: BodyType<ResolveFraudAlertBody> },
+  TContext
+> => {
+  const mutationKey = ["resolveFraudAlert"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof resolveFraudAlert>>,
+    { id: number; data: BodyType<ResolveFraudAlertBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return resolveFraudAlert(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ResolveFraudAlertMutationResult = NonNullable<
+  Awaited<ReturnType<typeof resolveFraudAlert>>
+>;
+export type ResolveFraudAlertMutationBody = BodyType<ResolveFraudAlertBody>;
+export type ResolveFraudAlertMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Resolve a fraud alert
+ */
+export const useResolveFraudAlert = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof resolveFraudAlert>>,
+    TError,
+    { id: number; data: BodyType<ResolveFraudAlertBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof resolveFraudAlert>>,
+  TError,
+  { id: number; data: BodyType<ResolveFraudAlertBody> },
+  TContext
+> => {
+  return useMutation(getResolveFraudAlertMutationOptions(options));
+};
+
+/**
+ * @summary Run all fraud detection rules on a bill
+ */
+export const getRunFraudDetectionUrl = (billId: number) => {
+  return `/api/fraud-audit/detect/${billId}`;
+};
+
+export const runFraudDetection = async (
+  billId: number,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getRunFraudDetectionUrl(billId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getRunFraudDetectionMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof runFraudDetection>>,
+    TError,
+    { billId: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof runFraudDetection>>,
+  TError,
+  { billId: number },
+  TContext
+> => {
+  const mutationKey = ["runFraudDetection"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof runFraudDetection>>,
+    { billId: number }
+  > = (props) => {
+    const { billId } = props ?? {};
+
+    return runFraudDetection(billId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RunFraudDetectionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof runFraudDetection>>
+>;
+
+export type RunFraudDetectionMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Run all fraud detection rules on a bill
+ */
+export const useRunFraudDetection = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof runFraudDetection>>,
+    TError,
+    { billId: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof runFraudDetection>>,
+  TError,
+  { billId: number },
+  TContext
+> => {
+  return useMutation(getRunFraudDetectionMutationOptions(options));
+};
+
+/**
+ * @summary List audit trail entries
+ */
+export const getListAuditTrailUrl = (params?: ListAuditTrailParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/fraud-audit/audit-trail?${stringifiedParams}`
+    : `/api/fraud-audit/audit-trail`;
+};
+
+export const listAuditTrail = async (
+  params?: ListAuditTrailParams,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getListAuditTrailUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListAuditTrailQueryKey = (params?: ListAuditTrailParams) => {
+  return [`/api/fraud-audit/audit-trail`, ...(params ? [params] : [])] as const;
+};
+
+export const getListAuditTrailQueryOptions = <
+  TData = Awaited<ReturnType<typeof listAuditTrail>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListAuditTrailParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listAuditTrail>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListAuditTrailQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listAuditTrail>>> = ({
+    signal,
+  }) => listAuditTrail(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listAuditTrail>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListAuditTrailQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listAuditTrail>>
+>;
+export type ListAuditTrailQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List audit trail entries
+ */
+
+export function useListAuditTrail<
+  TData = Awaited<ReturnType<typeof listAuditTrail>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListAuditTrailParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listAuditTrail>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListAuditTrailQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
@@ -11251,69 +12195,43 @@ export function useListStateSchemePackages<
 /**
  * @summary List state scheme transactions
  */
-export const getListStateSchemeTransactionsUrl = (
-  params?: ListStateSchemeTransactionsParams,
-) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : value.toString());
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/government-schemes/state/transactions?${stringifiedParams}`
-    : `/api/government-schemes/state/transactions`;
+export const getListStateSchemeTransactionsUrl = () => {
+  return `/api/government-schemes/state/transactions`;
 };
 
 export const listStateSchemeTransactions = async (
-  params?: ListStateSchemeTransactionsParams,
   options?: RequestInit,
-): Promise<ListStateSchemeTransactions200Item[]> => {
-  return customFetch<ListStateSchemeTransactions200Item[]>(
-    getListStateSchemeTransactionsUrl(params),
-    {
-      ...options,
-      method: "GET",
-    },
-  );
+): Promise<unknown> => {
+  return customFetch<unknown>(getListStateSchemeTransactionsUrl(), {
+    ...options,
+    method: "GET",
+  });
 };
 
-export const getListStateSchemeTransactionsQueryKey = (
-  params?: ListStateSchemeTransactionsParams,
-) => {
-  return [
-    `/api/government-schemes/state/transactions`,
-    ...(params ? [params] : []),
-  ] as const;
+export const getListStateSchemeTransactionsQueryKey = () => {
+  return [`/api/government-schemes/state/transactions`] as const;
 };
 
 export const getListStateSchemeTransactionsQueryOptions = <
   TData = Awaited<ReturnType<typeof listStateSchemeTransactions>>,
   TError = ErrorType<unknown>,
->(
-  params?: ListStateSchemeTransactionsParams,
-  options?: {
-    query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listStateSchemeTransactions>>,
-      TError,
-      TData
-    >;
-    request?: SecondParameter<typeof customFetch>;
-  },
-) => {
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
   const queryKey =
-    queryOptions?.queryKey ?? getListStateSchemeTransactionsQueryKey(params);
+    queryOptions?.queryKey ?? getListStateSchemeTransactionsQueryKey();
 
   const queryFn: QueryFunction<
     Awaited<ReturnType<typeof listStateSchemeTransactions>>
   > = ({ signal }) =>
-    listStateSchemeTransactions(params, { signal, ...requestOptions });
+    listStateSchemeTransactions({ signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
     Awaited<ReturnType<typeof listStateSchemeTransactions>>,
@@ -11334,21 +12252,15 @@ export type ListStateSchemeTransactionsQueryError = ErrorType<unknown>;
 export function useListStateSchemeTransactions<
   TData = Awaited<ReturnType<typeof listStateSchemeTransactions>>,
   TError = ErrorType<unknown>,
->(
-  params?: ListStateSchemeTransactionsParams,
-  options?: {
-    query?: UseQueryOptions<
-      Awaited<ReturnType<typeof listStateSchemeTransactions>>,
-      TError,
-      TData
-    >;
-    request?: SecondParameter<typeof customFetch>;
-  },
-): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getListStateSchemeTransactionsQueryOptions(
-    params,
-    options,
-  );
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listStateSchemeTransactions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListStateSchemeTransactionsQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
@@ -11358,10 +12270,293 @@ export function useListStateSchemeTransactions<
 }
 
 /**
+ * @summary Export audit trail as CSV or JSON
+ */
+export const getExportAuditTrailUrl = (params?: ExportAuditTrailParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/fraud-audit/audit-trail/export?${stringifiedParams}`
+    : `/api/fraud-audit/audit-trail/export`;
+};
+
+export const exportAuditTrail = async (
+  params?: ExportAuditTrailParams,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getExportAuditTrailUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getExportAuditTrailQueryKey = (
+  params?: ExportAuditTrailParams,
+) => {
+  return [
+    `/api/fraud-audit/audit-trail/export`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getExportAuditTrailQueryOptions = <
+  TData = Awaited<ReturnType<typeof exportAuditTrail>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ExportAuditTrailParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof exportAuditTrail>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getExportAuditTrailQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof exportAuditTrail>>
+  > = ({ signal }) => exportAuditTrail(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof exportAuditTrail>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ExportAuditTrailQueryResult = NonNullable<
+  Awaited<ReturnType<typeof exportAuditTrail>>
+>;
+export type ExportAuditTrailQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Export audit trail as CSV or JSON
+ */
+
+export function useExportAuditTrail<
+  TData = Awaited<ReturnType<typeof exportAuditTrail>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ExportAuditTrailParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof exportAuditTrail>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getExportAuditTrailQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List bill amendments
+ */
+export const getListBillAmendmentsUrl = (params?: ListBillAmendmentsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/fraud-audit/amendments?${stringifiedParams}`
+    : `/api/fraud-audit/amendments`;
+};
+
+export const listBillAmendments = async (
+  params?: ListBillAmendmentsParams,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getListBillAmendmentsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListBillAmendmentsQueryKey = (
+  params?: ListBillAmendmentsParams,
+) => {
+  return [`/api/fraud-audit/amendments`, ...(params ? [params] : [])] as const;
+};
+
+export const getListBillAmendmentsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listBillAmendments>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListBillAmendmentsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listBillAmendments>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListBillAmendmentsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listBillAmendments>>
+  > = ({ signal }) => listBillAmendments(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listBillAmendments>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListBillAmendmentsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listBillAmendments>>
+>;
+export type ListBillAmendmentsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List bill amendments
+ */
+
+export function useListBillAmendments<
+  TData = Awaited<ReturnType<typeof listBillAmendments>>,
+  TError = ErrorType<unknown>,
+>(
+  params?: ListBillAmendmentsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listBillAmendments>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListBillAmendmentsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Request a bill amendment
+ */
+export const getCreateBillAmendmentUrl = () => {
+  return `/api/fraud-audit/amendments`;
+};
+
+export const createBillAmendment = async (
+  createBillAmendmentBody: CreateBillAmendmentBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getCreateBillAmendmentUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(createBillAmendmentBody),
+  });
+};
+
+export const getCreateBillAmendmentMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createBillAmendment>>,
+    TError,
+    { data: BodyType<CreateBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createBillAmendment>>,
+  TError,
+  { data: BodyType<CreateBillAmendmentBody> },
+  TContext
+> => {
+  const mutationKey = ["createBillAmendment"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createBillAmendment>>,
+    { data: BodyType<CreateBillAmendmentBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createBillAmendment(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateBillAmendmentMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createBillAmendment>>
+>;
+export type CreateBillAmendmentMutationBody = BodyType<CreateBillAmendmentBody>;
+export type CreateBillAmendmentMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Request a bill amendment
+ */
+export const useCreateBillAmendment = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createBillAmendment>>,
+    TError,
+    { data: BodyType<CreateBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createBillAmendment>>,
+  TError,
+  { data: BodyType<CreateBillAmendmentBody> },
+  TContext
+> => {
+  return useMutation(getCreateBillAmendmentMutationOptions(options));
+};
+
+/**
  * @summary Create state scheme transaction
  */
 export const getCreateStateSchemeTransactionUrl = () => {
-  return `/api/government-schemes/state/transactions`;
+  return `/api/government-schemes/state/transactions/create`;
 };
 
 export const createStateSchemeTransaction = async (
@@ -11451,7 +12646,7 @@ export const useCreateStateSchemeTransaction = <
  * @summary Update state scheme transaction
  */
 export const getUpdateStateSchemeTransactionUrl = (id: number) => {
-  return `/api/government-schemes/state/transactions/${id}`;
+  return `/api/government-schemes/state/transactions/${id}/update`;
 };
 
 export const updateStateSchemeTransaction = async (
@@ -11536,6 +12731,94 @@ export const useUpdateStateSchemeTransaction = <
   TContext
 > => {
   return useMutation(getUpdateStateSchemeTransactionMutationOptions(options));
+};
+
+/**
+ * @summary Approve a bill amendment
+ */
+export const getApproveBillAmendmentUrl = (id: number) => {
+  return `/api/fraud-audit/amendments/${id}/approve`;
+};
+
+export const approveBillAmendment = async (
+  id: number,
+  approveBillAmendmentBody: ApproveBillAmendmentBody,
+  options?: RequestInit,
+): Promise<ApproveBillAmendment200> => {
+  return customFetch<ApproveBillAmendment200>(getApproveBillAmendmentUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(approveBillAmendmentBody),
+  });
+};
+
+export const getApproveBillAmendmentMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approveBillAmendment>>,
+    TError,
+    { id: number; data: BodyType<ApproveBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof approveBillAmendment>>,
+  TError,
+  { id: number; data: BodyType<ApproveBillAmendmentBody> },
+  TContext
+> => {
+  const mutationKey = ["approveBillAmendment"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof approveBillAmendment>>,
+    { id: number; data: BodyType<ApproveBillAmendmentBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return approveBillAmendment(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApproveBillAmendmentMutationResult = NonNullable<
+  Awaited<ReturnType<typeof approveBillAmendment>>
+>;
+export type ApproveBillAmendmentMutationBody =
+  BodyType<ApproveBillAmendmentBody>;
+export type ApproveBillAmendmentMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Approve a bill amendment
+ */
+export const useApproveBillAmendment = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approveBillAmendment>>,
+    TError,
+    { id: number; data: BodyType<ApproveBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof approveBillAmendment>>,
+  TError,
+  { id: number; data: BodyType<ApproveBillAmendmentBody> },
+  TContext
+> => {
+  return useMutation(getApproveBillAmendmentMutationOptions(options));
 };
 
 /**
@@ -11886,6 +13169,244 @@ export function useGetClaimTracker<
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetClaimTrackerQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Reject a bill amendment
+ */
+export const getRejectBillAmendmentUrl = (id: number) => {
+  return `/api/fraud-audit/amendments/${id}/reject`;
+};
+
+export const rejectBillAmendment = async (
+  id: number,
+  rejectBillAmendmentBody: RejectBillAmendmentBody,
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getRejectBillAmendmentUrl(id), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(rejectBillAmendmentBody),
+  });
+};
+
+export const getRejectBillAmendmentMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rejectBillAmendment>>,
+    TError,
+    { id: number; data: BodyType<RejectBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof rejectBillAmendment>>,
+  TError,
+  { id: number; data: BodyType<RejectBillAmendmentBody> },
+  TContext
+> => {
+  const mutationKey = ["rejectBillAmendment"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof rejectBillAmendment>>,
+    { id: number; data: BodyType<RejectBillAmendmentBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return rejectBillAmendment(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RejectBillAmendmentMutationResult = NonNullable<
+  Awaited<ReturnType<typeof rejectBillAmendment>>
+>;
+export type RejectBillAmendmentMutationBody = BodyType<RejectBillAmendmentBody>;
+export type RejectBillAmendmentMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Reject a bill amendment
+ */
+export const useRejectBillAmendment = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof rejectBillAmendment>>,
+    TError,
+    { id: number; data: BodyType<RejectBillAmendmentBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof rejectBillAmendment>>,
+  TError,
+  { id: number; data: BodyType<RejectBillAmendmentBody> },
+  TContext
+> => {
+  return useMutation(getRejectBillAmendmentMutationOptions(options));
+};
+
+/**
+ * @summary List users for fraud alert assignment
+ */
+export const getListFraudAuditUsersUrl = () => {
+  return `/api/fraud-audit/users`;
+};
+
+export const listFraudAuditUsers = async (
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getListFraudAuditUsersUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListFraudAuditUsersQueryKey = () => {
+  return [`/api/fraud-audit/users`] as const;
+};
+
+export const getListFraudAuditUsersQueryOptions = <
+  TData = Awaited<ReturnType<typeof listFraudAuditUsers>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listFraudAuditUsers>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListFraudAuditUsersQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listFraudAuditUsers>>
+  > = ({ signal }) => listFraudAuditUsers({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listFraudAuditUsers>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListFraudAuditUsersQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listFraudAuditUsers>>
+>;
+export type ListFraudAuditUsersQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List users for fraud alert assignment
+ */
+
+export function useListFraudAuditUsers<
+  TData = Awaited<ReturnType<typeof listFraudAuditUsers>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listFraudAuditUsers>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListFraudAuditUsersQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Lookup insurance bills for amendment/fraud forms
+ */
+export const getLookupBillsForFraudAuditUrl = () => {
+  return `/api/fraud-audit/bills-lookup`;
+};
+
+export const lookupBillsForFraudAudit = async (
+  options?: RequestInit,
+): Promise<void> => {
+  return customFetch<void>(getLookupBillsForFraudAuditUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getLookupBillsForFraudAuditQueryKey = () => {
+  return [`/api/fraud-audit/bills-lookup`] as const;
+};
+
+export const getLookupBillsForFraudAuditQueryOptions = <
+  TData = Awaited<ReturnType<typeof lookupBillsForFraudAudit>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof lookupBillsForFraudAudit>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getLookupBillsForFraudAuditQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof lookupBillsForFraudAudit>>
+  > = ({ signal }) => lookupBillsForFraudAudit({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof lookupBillsForFraudAudit>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type LookupBillsForFraudAuditQueryResult = NonNullable<
+  Awaited<ReturnType<typeof lookupBillsForFraudAudit>>
+>;
+export type LookupBillsForFraudAuditQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Lookup insurance bills for amendment/fraud forms
+ */
+
+export function useLookupBillsForFraudAudit<
+  TData = Awaited<ReturnType<typeof lookupBillsForFraudAudit>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof lookupBillsForFraudAudit>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getLookupBillsForFraudAuditQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

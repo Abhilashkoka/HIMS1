@@ -517,6 +517,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueStats'
+  /opd/queue/{id}/nurse-assessment:
+    get:
+      operationId: getQueueNurseAssessment
+      tags:
+      - opd-queue
+      summary: Get nurse assessment for a queue entry's visit
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Nurse assessment (may be empty if not yet recorded)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NurseAssessment'
+    post:
+      operationId: saveQueueNurseAssessment
+      tags:
+      - opd-queue
+      summary: Create or update nurse assessment for a queue entry's visit
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NurseAssessmentBody'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NurseAssessment'
   /opd/visits:
     get:
       operationId: listOpdVisits
@@ -3286,6 +3329,41 @@ paths:
       responses:
         '200':
           description: List of bill amendments
+    post:
+      operationId: createBillAmendment
+      tags:
+      - fraud-audit
+      summary: Request a bill amendment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bill_id
+              - reason
+              properties:
+                bill_id:
+                  type: integer
+                amendment_type:
+                  type: string
+                field_changes:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      oldValue:
+                        type: string
+                      newValue:
+                        type: string
+                reason:
+                  type: string
+      responses:
+        '201':
+          description: Amendment request created
 
   /government-schemes/state/transactions/create:
     post:
@@ -3356,41 +3434,6 @@ paths:
                     type: string
                   data:
                     type: object
-    post:
-      operationId: createBillAmendment
-      tags:
-      - fraud-audit
-      summary: Request a bill amendment
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-              - bill_id
-              - reason
-              properties:
-                bill_id:
-                  type: integer
-                amendment_type:
-                  type: string
-                field_changes:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      field:
-                        type: string
-                      oldValue:
-                        type: string
-                      newValue:
-                        type: string
-                reason:
-                  type: string
-      responses:
-        '201':
-          description: Amendment request created
   /fraud-audit/amendments/{id}/approve:
     patch:
       operationId: approveBillAmendment
@@ -3555,12 +3598,6 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/ClaimTrackerEntry"
-              properties:
-                reviewer_notes:
-                  type: string
-      responses:
-        '200':
-          description: Amendment approved and changes applied to bill
   /fraud-audit/amendments/{id}/reject:
     patch:
       operationId: rejectBillAmendment
@@ -4092,6 +4129,23 @@ components:
           type:
           - string
           - 'null'
+        patientGender:
+          type:
+          - string
+          - 'null'
+        patientPhone:
+          type:
+          - string
+          - 'null'
+        patientDateOfBirth:
+          type:
+          - string
+          - 'null'
+          format: date
+        patientBloodGroup:
+          type:
+          - string
+          - 'null'
         caseId:
           type:
           - integer
@@ -4190,6 +4244,49 @@ components:
       required:
       - patientId
       - doctorId
+    NurseAssessmentBody:
+      type: object
+      properties:
+        bp_systolic: { type: [integer, 'null'] }
+        bp_diastolic: { type: [integer, 'null'] }
+        pulse: { type: [integer, 'null'] }
+        temperature: { type: [number, 'null'] }
+        spo2: { type: [integer, 'null'] }
+        respiratory_rate: { type: [integer, 'null'] }
+        height_cm: { type: [number, 'null'] }
+        weight_kg: { type: [number, 'null'] }
+        blood_sugar_mg: { type: [number, 'null'] }
+        pain_score: { type: [integer, 'null'] }
+        chief_complaint: { type: [string, 'null'] }
+        history_of_present_illness: { type: [string, 'null'] }
+        allergies_noted: { type: [string, 'null'] }
+        current_medications: { type: [string, 'null'] }
+        triage_category:
+          type: [string, 'null']
+          enum: [routine, urgent, emergent, critical, null]
+        nurse_notes: { type: [string, 'null'] }
+    NurseAssessment:
+      type: object
+      properties:
+        id: { type: [integer, 'null'] }
+        visit_id: { type: [integer, 'null'] }
+        bp_systolic: { type: [integer, 'null'] }
+        bp_diastolic: { type: [integer, 'null'] }
+        pulse: { type: [integer, 'null'] }
+        temperature: { type: [number, 'null'] }
+        spo2: { type: [integer, 'null'] }
+        respiratory_rate: { type: [integer, 'null'] }
+        height_cm: { type: [number, 'null'] }
+        weight_kg: { type: [number, 'null'] }
+        bmi: { type: [number, 'null'] }
+        blood_sugar_mg: { type: [number, 'null'] }
+        pain_score: { type: [integer, 'null'] }
+        chief_complaint: { type: [string, 'null'] }
+        history_of_present_illness: { type: [string, 'null'] }
+        allergies_noted: { type: [string, 'null'] }
+        current_medications: { type: [string, 'null'] }
+        triage_category: { type: [string, 'null'] }
+        nurse_notes: { type: [string, 'null'] }
     UpdateQueueEntryBody:
       type: object
       properties:

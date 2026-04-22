@@ -8,10 +8,13 @@ import {
   useUpdateQueueEntry,
   useUpdateAppointment,
   useRecordVitals,
+  useSaveQueueNurseAssessment,
+  useGetQueueNurseAssessment,
   getListOpdQueueQueryKey,
   getGetQueueStatsQueryKey,
   getListAppointmentsQueryKey,
   getGetPatientVitalsQueryKey,
+  getGetQueueNurseAssessmentQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -116,6 +119,7 @@ export default function OpdQueue() {
   const updateQueueEntry = useUpdateQueueEntry();
   const updateAppointment = useUpdateAppointment();
   const recordVitals = useRecordVitals();
+  const saveNurseAssessment = useSaveQueueNurseAssessment();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, navigate] = useLocation();
@@ -164,8 +168,31 @@ export default function OpdQueue() {
     oxygenSaturation: "",
     weight: "",
     height: "",
+    bloodSugar: "",
+    painScore: "",
+    triageCategory: "routine",
+    nurseNotes: "",
   };
   const [vitalsForm, setVitalsForm] = useState(emptyVitals);
+
+  const computedBmi = (() => {
+    const h = parseFloat(vitalsForm.height);
+    const w = parseFloat(vitalsForm.weight);
+    if (!h || !w || h <= 0) return null;
+    return parseFloat((w / ((h / 100) ** 2)).toFixed(1));
+  })();
+  const bmiCategory = (() => {
+    if (computedBmi === null) return null;
+    if (computedBmi < 18.5) return { label: "Underweight", color: "text-blue-600" };
+    if (computedBmi < 25) return { label: "Normal", color: "text-green-600" };
+    if (computedBmi < 30) return { label: "Overweight", color: "text-yellow-600" };
+    return { label: "Obese", color: "text-red-600" };
+  })();
+
+  const { data: existingAssessment } = useGetQueueNurseAssessment(
+    selectedEntry as number,
+    { query: { enabled: !!selectedEntry } },
+  );
 
   const selected = queueEntries?.find((e) => e.id === selectedEntry);
 
@@ -178,9 +205,27 @@ export default function OpdQueue() {
         consultationNotes: selected.consultationNotes || "",
         knownAllergies: selected.knownAllergies || "",
       });
-      setVitalsForm(emptyVitals);
+      const a: any = existingAssessment;
+      if (a && a.id) {
+        setVitalsForm({
+          bpSystolic: a.bp_systolic != null ? String(a.bp_systolic) : "",
+          bpDiastolic: a.bp_diastolic != null ? String(a.bp_diastolic) : "",
+          heartRate: a.pulse != null ? String(a.pulse) : "",
+          temperature: a.temperature != null ? String(a.temperature) : "",
+          respiratoryRate: a.respiratory_rate != null ? String(a.respiratory_rate) : "",
+          oxygenSaturation: a.spo2 != null ? String(a.spo2) : "",
+          weight: a.weight_kg != null ? String(a.weight_kg) : "",
+          height: a.height_cm != null ? String(a.height_cm) : "",
+          bloodSugar: a.blood_sugar_mg != null ? String(a.blood_sugar_mg) : "",
+          painScore: a.pain_score != null ? String(a.pain_score) : "",
+          triageCategory: a.triage_category || "routine",
+          nurseNotes: a.nurse_notes || "",
+        });
+      } else {
+        setVitalsForm(emptyVitals);
+      }
     }
-  }, [selectedEntry, selected?.id]);
+  }, [selectedEntry, selected?.id, (existingAssessment as any)?.id]);
 
   const handleSaveConsultation = useCallback(() => {
     if (!selectedEntry) return;
@@ -591,9 +636,19 @@ export default function OpdQueue() {
               <Separator />
 
               <div>
-                <div className="flex items-center gap-2 mb-4">
-                  <Heart className="h-4 w-4 text-red-500" />
-                  <h3 className="text-sm font-semibold">Record Vitals</h3>
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <Heart className="h-4 w-4 text-red-500" />
+                    <h3 className="text-sm font-semibold">Nurse Assessment</h3>
+                  </div>
+                  {computedBmi !== null && bmiCategory && (
+                    <div className="text-xs flex items-center gap-2" data-testid="text-bmi-display">
+                      <span className="text-muted-foreground">BMI:</span>
+                      <span className={`font-semibold ${bmiCategory.color}`}>
+                        {computedBmi} ({bmiCategory.label})
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-3">
@@ -637,38 +692,81 @@ export default function OpdQueue() {
                       <Input data-testid="input-height" type="number" step="0.1" placeholder="170" value={vitalsForm.height} onChange={(e) => setVitalsForm((p) => ({ ...p, height: e.target.value }))} />
                     </div>
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Droplets className="h-3 w-3 text-purple-500" /> Blood Sugar (mg/dL)</Label>
+                      <Input data-testid="input-blood-sugar" type="number" step="0.1" placeholder="110" value={vitalsForm.bloodSugar} onChange={(e) => setVitalsForm((p) => ({ ...p, bloodSugar: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs flex items-center gap-1"><Activity className="h-3 w-3 text-amber-500" /> Pain Score (0-10)</Label>
+                      <Input data-testid="input-pain-score" type="number" min="0" max="10" placeholder="0" value={vitalsForm.painScore} onChange={(e) => setVitalsForm((p) => ({ ...p, painScore: e.target.value }))} />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-orange-500" /> Triage Category</Label>
+                    <Select value={vitalsForm.triageCategory} onValueChange={(v) => setVitalsForm((p) => ({ ...p, triageCategory: v }))}>
+                      <SelectTrigger data-testid="select-triage-category">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="routine">Routine</SelectItem>
+                        <SelectItem value="urgent">Urgent</SelectItem>
+                        <SelectItem value="emergent">Emergent</SelectItem>
+                        <SelectItem value="critical">Critical</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs flex items-center gap-1"><FileText className="h-3 w-3 text-gray-500" /> Nurse Notes</Label>
+                    <Textarea
+                      data-testid="textarea-nurse-notes"
+                      placeholder="Observations, concerns, or notes from the nurse..."
+                      rows={3}
+                      value={vitalsForm.nurseNotes}
+                      onChange={(e) => setVitalsForm((p) => ({ ...p, nurseNotes: e.target.value }))}
+                    />
+                  </div>
 
                   <Button
                     className="w-full"
                     variant="outline"
-                    disabled={recordVitals.isPending || !Object.values(vitalsForm).some((v) => v !== "")}
+                    disabled={saveNurseAssessment.isPending}
                     data-testid="button-save-vitals"
                     onClick={() => {
                       if (!selected) return;
-                      const data: Record<string, number | string | null> = {};
-                      if (vitalsForm.bpSystolic) data.bloodPressureSystolic = parseInt(vitalsForm.bpSystolic);
-                      if (vitalsForm.bpDiastolic) data.bloodPressureDiastolic = parseInt(vitalsForm.bpDiastolic);
-                      if (vitalsForm.heartRate) data.heartRate = parseInt(vitalsForm.heartRate);
-                      if (vitalsForm.temperature) data.temperature = parseFloat(vitalsForm.temperature);
-                      if (vitalsForm.respiratoryRate) data.respiratoryRate = parseInt(vitalsForm.respiratoryRate);
-                      if (vitalsForm.oxygenSaturation) data.oxygenSaturation = parseFloat(vitalsForm.oxygenSaturation);
-                      if (vitalsForm.weight) data.weight = parseFloat(vitalsForm.weight);
-                      if (vitalsForm.height) data.height = parseFloat(vitalsForm.height);
-                      data.recordedBy = "Nurse";
-                      recordVitals.mutate(
-                        { id: selected.patientId, data },
+                      const body: Record<string, any> = {
+                        bp_systolic: vitalsForm.bpSystolic ? parseInt(vitalsForm.bpSystolic) : null,
+                        bp_diastolic: vitalsForm.bpDiastolic ? parseInt(vitalsForm.bpDiastolic) : null,
+                        pulse: vitalsForm.heartRate ? parseInt(vitalsForm.heartRate) : null,
+                        temperature: vitalsForm.temperature ? parseFloat(vitalsForm.temperature) : null,
+                        respiratory_rate: vitalsForm.respiratoryRate ? parseInt(vitalsForm.respiratoryRate) : null,
+                        spo2: vitalsForm.oxygenSaturation ? parseInt(vitalsForm.oxygenSaturation) : null,
+                        weight_kg: vitalsForm.weight ? parseFloat(vitalsForm.weight) : null,
+                        height_cm: vitalsForm.height ? parseFloat(vitalsForm.height) : null,
+                        blood_sugar_mg: vitalsForm.bloodSugar ? parseFloat(vitalsForm.bloodSugar) : null,
+                        pain_score: vitalsForm.painScore ? parseInt(vitalsForm.painScore) : null,
+                        triage_category: vitalsForm.triageCategory || "routine",
+                        nurse_notes: vitalsForm.nurseNotes || null,
+                      };
+                      saveNurseAssessment.mutate(
+                        { id: selected.id, data: body },
                         {
                           onSuccess: () => {
+                            queryClient.invalidateQueries({ queryKey: getGetQueueNurseAssessmentQueryKey(selected.id) });
                             queryClient.invalidateQueries({ queryKey: getGetPatientVitalsQueryKey(selected.patientId) });
-                            toast({ title: "Vitals recorded successfully" });
-                            setVitalsForm(emptyVitals);
+                            toast({ title: "Nurse assessment saved" });
                           },
-                        }
+                          onError: (e: any) => {
+                            toast({ title: "Failed to save assessment", description: e?.message || "Please try again", variant: "destructive" });
+                          },
+                        },
                       );
                     }}
                   >
                     <Heart className="mr-2 h-4 w-4" />
-                    {recordVitals.isPending ? "Saving..." : "Save Vitals"}
+                    {saveNurseAssessment.isPending ? "Saving..." : "Save Assessment"}
                   </Button>
                 </div>
               </div>

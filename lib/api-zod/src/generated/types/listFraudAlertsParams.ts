@@ -6,8 +6,9 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type ListStateSchemeTransactionsParams = {
+export type ListFraudAlertsParams = {
   status?: string;
+  severity?: string;
+  bill_id?: number;
   search?: string;
-  scheme_id?: number;
 };
