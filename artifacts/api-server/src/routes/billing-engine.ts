@@ -389,7 +389,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
         insurance_profile_id, tpa_id, created_by, is_draft,
         concession_reason, concession_status, referral_partner_id, branch_id
       ) VALUES (
-        ${billNumber}, ${patientId}, ${doctorId || null}, ${resolvedVisitId || null}, ${admissionId || null},
+        ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
         ${billType}, ${patientCategory || "general"},
         ${JSON.stringify(processedItems)}::jsonb,
         ${String(Math.round(subtotal * 100) / 100)},
