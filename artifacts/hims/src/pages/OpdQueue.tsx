@@ -567,6 +567,78 @@ export default function OpdQueue() {
                 {getStatusBadge(selected.status)}
               </div>
 
+              {(() => {
+                const fmtTime = (v: any) => {
+                  if (!v) return null;
+                  const d = new Date(v);
+                  return isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                };
+                const a: any = existingAssessment;
+                const hasAssessment = !!(a && (a.bp_systolic || a.pulse || a.spo2 || a.temperature || a.weight_kg || a.height_cm || a.blood_sugar_mg || a.pain_score !== null && a.pain_score !== undefined));
+                const isCompleted = selected.status === "completed";
+                const inConsult = selected.status === "in_consultation" || isCompleted;
+                const steps = [
+                  { key: "registered", label: "Registered", time: fmtTime(selected.checkInTime), done: true, active: false },
+                  { key: "token", label: `Token #${selected.tokenNumber}`, time: fmtTime(selected.checkInTime), done: !!selected.tokenNumber, active: !hasAssessment && !inConsult && !!selected.tokenNumber },
+                  { key: "nurse", label: "Nurse Assessment", time: hasAssessment ? (a?.recorded_at ? fmtTime(a.recorded_at) : "done") : null, done: hasAssessment, active: !hasAssessment && selected.status === "waiting" },
+                  { key: "consult", label: isCompleted ? "Consultation Done" : "Consultation", time: fmtTime(selected.consultationStartTime), done: isCompleted, active: selected.status === "in_consultation" },
+                  { key: "completed", label: "Completed", time: fmtTime(selected.consultationEndTime), done: isCompleted, active: false },
+                ];
+                const currentIdx = steps.findIndex((s) => s.active);
+                const triageBadge = a?.triage_category && a.triage_category !== "routine" ? a.triage_category : null;
+                return (
+                  <Card>
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="flex items-center gap-2">
+                          <Activity className="h-4 w-4 text-primary" />
+                          <h3 className="text-sm font-semibold">Patient Journey</h3>
+                        </div>
+                        {triageBadge && (
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full ${
+                              triageBadge === "critical" ? "bg-red-100 text-red-700" :
+                              triageBadge === "emergent" ? "bg-orange-100 text-orange-700" :
+                              "bg-amber-100 text-amber-700"
+                            }`}
+                            data-testid="journey-triage-badge"
+                          >
+                            {triageBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-start gap-1 overflow-x-auto pb-1" data-testid="patient-journey">
+                        {steps.map((s, i) => {
+                          const isActive = s.active || (currentIdx === -1 && i === steps.length - 1 && isCompleted);
+                          const isDone = s.done && !s.active;
+                          const dotCls = isDone
+                            ? "bg-emerald-500 text-white border-emerald-500"
+                            : isActive
+                              ? "bg-blue-500 text-white border-blue-500 ring-2 ring-blue-200 animate-pulse"
+                              : "bg-gray-100 text-gray-400 border-gray-300";
+                          const lineCls = isDone || isActive ? "bg-emerald-400" : "bg-gray-200";
+                          return (
+                            <div key={s.key} className="flex-1 min-w-[90px] flex flex-col items-center text-center">
+                              <div className="flex items-center w-full">
+                                <div className={`flex-1 h-0.5 ${i === 0 ? "bg-transparent" : lineCls}`} />
+                                <div className={`h-7 w-7 shrink-0 rounded-full border-2 flex items-center justify-center text-xs font-semibold ${dotCls}`}>
+                                  {isDone ? "✓" : i + 1}
+                                </div>
+                                <div className={`flex-1 h-0.5 ${i === steps.length - 1 ? "bg-transparent" : (steps[i + 1]?.done || steps[i + 1]?.active ? "bg-emerald-400" : "bg-gray-200")}`} />
+                              </div>
+                              <p className={`mt-1.5 text-[11px] font-medium leading-tight ${isActive ? "text-blue-700" : isDone ? "text-emerald-700" : "text-gray-500"}`}>
+                                {s.label}
+                              </p>
+                              {s.time && <p className="text-[10px] text-muted-foreground">{s.time}</p>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })()}
+
               <Card>
                 <CardContent className="p-4">
                   <div className="flex items-center gap-2 mb-3">
