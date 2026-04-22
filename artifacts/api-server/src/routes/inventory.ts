@@ -679,6 +679,55 @@ router.get("/inventory/indents/:id/items", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
+// Live budget utilisation snapshot for a department/branch (used by indent approval UI).
+router.get("/inventory/budget-utilization", requireAuth, attachBranchScope(), async (req, res) => {
+  const departmentId = req.query.departmentId ? parseInt(req.query.departmentId as string) : NaN;
+  if (!departmentId || isNaN(departmentId)) { res.status(400).json({ error: "departmentId is required" }); return; }
+  const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+  if (req.query.branchId && (branchId == null || isNaN(branchId))) { res.status(400).json({ error: "Invalid branchId" }); return; }
+  if (branchId != null && !assertBranchAllowed(req, res, branchId)) return;
+
+  let fy = (req.query.fy as string | undefined)?.trim();
+  if (!fy) {
+    const now = new Date();
+    const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    fy = `${fyYear}-${(fyYear + 1).toString().slice(2)}`;
+  }
+
+  try {
+    const result = await db.execute(sql`
+      SELECT
+        ba.id as allocation_id,
+        ba.budget_head,
+        COALESCE(ba.revised_amount, ba.allocated_amount)::numeric(14,2) as allocated_amount,
+        COALESCE(SUM(bu.amount), 0)::numeric(14,2) as utilized_amount,
+        (COALESCE(ba.revised_amount, ba.allocated_amount)::numeric - COALESCE(SUM(bu.amount), 0)::numeric)::numeric(14,2) as remaining_amount,
+        CASE
+          WHEN COALESCE(ba.revised_amount, ba.allocated_amount)::numeric > 0
+          THEN ROUND(COALESCE(SUM(bu.amount), 0)::numeric / COALESCE(ba.revised_amount, ba.allocated_amount)::numeric * 100, 2)
+          ELSE 0
+        END as utilization_pct
+      FROM budget_allocations ba
+      LEFT JOIN budget_utilization bu ON bu.allocation_id = ba.id
+      WHERE ba.department_id = ${departmentId}
+        AND ba.financial_year = ${fy}
+        AND ba.is_active = true
+        ${branchId ? sql`AND ba.branch_id = ${branchId}` : sql``}
+      GROUP BY ba.id, ba.budget_head, ba.allocated_amount, ba.revised_amount
+      ORDER BY ba.budget_head
+    `);
+    const allocations = ((result as any).rows || []).map((r: any) => ({
+      allocationId: r.allocation_id,
+      budgetHead: r.budget_head,
+      allocatedAmount: r.allocated_amount,
+      utilizedAmount: r.utilized_amount,
+      remainingAmount: r.remaining_amount,
+      utilizationPct: parseFloat(r.utilization_pct),
+    }));
+    res.json({ financialYear: fy, departmentId, branchId, allocations });
+  } catch (err) { dbError(res, err); }
+});
+
 router.get("/inventory/shortage-items", async (_req, res) => {
   try {
     const conds = [sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`, eq(invItemsTable.isActive, true)];
