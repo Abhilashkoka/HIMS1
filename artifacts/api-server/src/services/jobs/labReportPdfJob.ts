@@ -239,6 +239,7 @@ export async function runLabReportPdfJob(
     description: `PDF report auto-generated for ${
       test?.name || "Lab Test"
     } - ${order.orderNumber} (Patient: ${patient.firstName} ${patient.lastName})`,
+    branchId: patient.registrationBranchId ?? null,
   });
 
   // Mirror of the legacy inline behaviour: mark the patient-facing

@@ -36,9 +36,18 @@ The following resources are legitimately org-wide and do not require a `branch_i
 - `auth_users`, roles, permissions, and other identity/RBAC tables (users may belong to multiple branches; branch membership is modeled separately).
 - The `branches` and geography hierarchy tables themselves (organization, region, zone, branch).
 - Master/reference data shared across the organization (e.g., ICD/LOINC codes, drug master, system-defined templates).
-- System settings, feature flags, and infrastructure tables (cache, queue, migrations, audit log envelopes, API keys not tied to a branch).
+- System settings, feature flags, and infrastructure tables (cache, queue, migrations, audit log envelopes, API keys not tied to a branch). The append-only, hash-chained ABDM consent ledger (`abdm_consent_ledger`) falls under "audit log envelopes" — it is an integrity-protected compliance log of consent gateway events whose branch attribution is recoverable by joining `consent_id → abdm_consent_artefacts.patient_id → patients.registration_branch_id`.
+- The `branding_settings` table, which uses its own `(scope, scope_id)` model covering organization / branch / user scopes.
+- Org-wide scheduling and digest tables that already key on `org_id`: `report_schedules`, `admin_alert_digest_schedule`, `admin_alert_digest_log`. Push subscriptions (`push_subscriptions`) are per-user and likewise out of scope.
+- Pharmacy master/reference tables that store org-wide policy (not patient transactions): drug formulary and restriction policies, compounding worksheets/recipes, counselling templates, and PvGI (PharmacoVigilance) ADR templates submitted to the national agency. Opened multi-dose vial / package tracking is intentionally NOT included — it stores operational per-vial usage that may be branch-sensitive and is flagged for re-validation in the audit report.
+- TPA / insurer master data: insurance companies, plans, and tariff schedules (`tpa-insurance` master tables). Per-patient cashless bills, preauth and claim records remain branch-scoped via `insurance_bills.branch_id` and the documented helpers.
+- Roster master tables: `locum_pool_types`, `locum_agencies`, `locum_staff` (which carries an `eligible_branch_ids` JSON list), and `mandatory_training_master`. Per-staff roster, attendance, locum requests, and training records are branch-scoped via `staff_roster_profile.branch_id` or the parent locum request.
+- Blood-bank master tables only: `blood_bank_config`, `blood_groups`, `blood_components`, `tti_tests`, `compatibility_matrix`, `deferral_master`, `bb_storage_equipment`. Donor, donation, unit issuance, crossmatch, and request tables are NOT exempt — they store per-patient / per-branch transactions and must carry branch scope (currently flagged as a gap, see audit report).
+- Government scheme catalog only (`government_schemes`). Per-patient scheme transactions (`pmjay_transactions`, `cghs_transactions`, `echs_transactions`) are NOT exempt — they must be branch-scoped (currently flagged as a gap, see audit report).
 
 If a new module genuinely needs to be org-wide, it must be explicitly justified and added to this exceptions list in the same change.
+
+The current state of branch-isolation coverage across every existing module — including remaining gaps and the evidence behind each entry above — is documented in `docs/branch-isolation-audit.md`.
 
 ## UI/UX and Design
 The frontend features a Swiss minimalist design with a pastel color palette and clear sidebar navigation. A mobile Progressive Web App (PWA) offers offline capabilities. Branding and appearance settings are dynamic and auto-saved, supporting organization, branch, and user-level customizations.
