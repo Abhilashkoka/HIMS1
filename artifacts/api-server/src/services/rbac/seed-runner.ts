@@ -146,12 +146,25 @@ export async function runRbacSeed(orgId = 1) {
         }
       }
       if (r.grant_screens) {
+        const moduleWideEmitted = new Set<string>();
         for (const [modKey, scrKeys] of Object.entries(r.grant_screens)) {
           const modId = moduleMap[modKey]; if (!modId) continue;
           for (const scrKey of scrKeys) {
             const scrId = screenMap[`${modKey}:${scrKey}`]; if (!scrId) continue;
             for (const actKey of acts) {
               if (actionMap[actKey]) inserts.push({ roleId, moduleId: modId, screenId: scrId, tabId: null, actionId: actionMap[actKey], isAllowed: true });
+            }
+          }
+          // Also emit module-wide rows so that route-level checks like
+          // requireRbac("opd", null, null, "view") — which don't specify a
+          // screen — succeed when the role has at least one screen granted
+          // in the module.  Without this, screen-only roles (doctor, nurse,
+          // receptionist, etc.) get "No permission found" on top-level routes.
+          for (const actKey of acts) {
+            const k = `${modId}:${actionMap[actKey]}`;
+            if (actionMap[actKey] && !moduleWideEmitted.has(k)) {
+              inserts.push({ roleId, moduleId: modId, screenId: null, tabId: null, actionId: actionMap[actKey], isAllowed: true });
+              moduleWideEmitted.add(k);
             }
           }
         }
