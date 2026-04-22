@@ -919,6 +919,138 @@ router.get("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",n
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
+// AI-assisted draft generation: gathers visit context and asks the AI service
+// to produce a structured discharge summary. Does NOT persist; client decides
+// whether to save the draft.
+router.post("/opd/visits/:id/discharge-summary/ai-generate", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
+  try {
+    const visitId = parseInt(req.params.id);
+    if (!Number.isFinite(visitId)) { res.status(400).json({ error: "Invalid visit id" }); return; }
+    const bf = branchFilter(req, "v", 2);
+
+    const visitQ = await pool.query(
+      `SELECT v.id, v.patient_id, v.doctor_id, v.visit_date, v.visit_type, v.visit_status,
+              v.chief_complaint, v.notes,
+              p.first_name, p.last_name, p.uhid, p.gender, p.date_of_birth, p.allergies
+         FROM opd_visits v
+         JOIN patients p ON p.id = v.patient_id
+        WHERE v.id = $1 AND ${bf.clause}`,
+      [visitId, ...bf.params]
+    );
+    if (!visitQ.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
+    const v = visitQ.rows[0];
+
+    let age: number | null = null;
+    if (v.date_of_birth) {
+      const d = new Date(v.date_of_birth);
+      if (!isNaN(d.getTime())) {
+        const diff = Date.now() - d.getTime();
+        age = Math.floor(diff / (365.25 * 24 * 3600 * 1000));
+      }
+    }
+
+    const [clinicalQ, vitalsQ, prescQ, invQ, existingQ] = await Promise.all([
+      pool.query(
+        `SELECT chief_complaint, history_of_present_illness, allergies_noted,
+                subjective, objective, assessment, plan, provisional_diagnosis
+           FROM opd_clinical_notes WHERE visit_id = $1 LIMIT 1`,
+        [visitId]
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT * FROM patient_vitals WHERE patient_id = $1
+          ORDER BY recorded_at DESC LIMIT 5`,
+        [v.patient_id]
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT drug_name, dosage AS dose, frequency, duration, route, instructions, status
+           FROM opd_prescription_items WHERE visit_id = $1 ORDER BY id`,
+        [visitId]
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT test_name, test_type, status,
+                COALESCE(result_summary, '') AS result_summary
+           FROM opd_investigation_orders WHERE visit_id = $1 ORDER BY ordered_at DESC LIMIT 25`,
+        [visitId]
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT diagnosis_final, summary_text, advice_on_discharge, follow_up_notes
+           FROM opd_discharge_summaries WHERE visit_id = $1`,
+        [visitId]
+      ).catch(() => ({ rows: [] as any[] })),
+    ]);
+
+    const cn = clinicalQ.rows[0] || {};
+
+    const payload = {
+      patient: {
+        name: `${v.first_name || ""} ${v.last_name || ""}`.trim(),
+        uhid: v.uhid,
+        age,
+        gender: v.gender,
+        allergies: v.allergies || cn.allergies_noted || null,
+      },
+      visit: {
+        visit_type: v.visit_type,
+        visit_date: v.visit_date,
+        chief_complaint: cn.chief_complaint || v.chief_complaint || null,
+        history_of_present_illness: cn.history_of_present_illness || null,
+        provisional_diagnosis: cn.provisional_diagnosis || null,
+        notes: v.notes || null,
+      },
+      clinical_notes: {
+        subjective: cn.subjective || null,
+        objective: cn.objective || null,
+        assessment: cn.assessment || null,
+        plan: cn.plan || null,
+      },
+      vitals: vitalsQ.rows,
+      prescriptions: prescQ.rows,
+      investigations: invQ.rows,
+      existing: existingQ.rows[0] || (req.body?.existing ?? null),
+    };
+
+    const AI_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+    const aiResp = await fetch(`${AI_URL}/ai/discharge/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!aiResp.ok) {
+      const errText = await aiResp.text().catch(() => "");
+      res.status(502).json({ error: "AI service error", detail: errText.slice(0, 500) });
+      return;
+    }
+    const ai = (await aiResp.json()) as {
+      diagnosis_final?: string;
+      summary_text?: string;
+      advice_on_discharge?: string;
+      follow_up_notes?: string;
+      follow_up_in_days?: number | null;
+    };
+
+    let follow_up_date: string | null = null;
+    if (typeof ai.follow_up_in_days === "number" && ai.follow_up_in_days > 0) {
+      // Anchor to the visit date so a 7-day follow-up generated for a past visit
+      // doesn't drift forward from "today".
+      const base = v.visit_date ? new Date(v.visit_date) : new Date();
+      if (isNaN(base.getTime())) base.setTime(Date.now());
+      base.setDate(base.getDate() + ai.follow_up_in_days);
+      follow_up_date = base.toISOString().slice(0, 10);
+    }
+
+    res.json({
+      diagnosis_final: ai.diagnosis_final || "",
+      summary_text: ai.summary_text || "",
+      advice_on_discharge: ai.advice_on_discharge || "",
+      follow_up_date,
+      follow_up_notes: ai.follow_up_notes || "",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: sanitizeError(err) });
+  }
+});
+
 router.post("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const visitId = parseInt(req.params.id);

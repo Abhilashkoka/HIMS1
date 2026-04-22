@@ -26,6 +26,7 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
   });
   const [saving, setSaving] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [showForceConfirm, setShowForceConfirm] = useState(false);
@@ -76,6 +77,32 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
     finally { setSaving(false); }
   };
 
+  const generateWithAI = async () => {
+    setGenerating(true);
+    try {
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/discharge-summary/ai-generate`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({ existing: form }),
+      });
+      if (r.ok) {
+        const data = await r.json();
+        setForm(prev => ({
+          ...prev,
+          diagnosis_final: data.diagnosis_final || prev.diagnosis_final,
+          summary_text: data.summary_text || prev.summary_text,
+          advice_on_discharge: data.advice_on_discharge || prev.advice_on_discharge,
+          follow_up_date: data.follow_up_date || prev.follow_up_date,
+          follow_up_notes: data.follow_up_notes || prev.follow_up_notes,
+        }));
+        showMsg("success", "AI draft generated. Please review before saving.");
+      } else {
+        const d = await r.json().catch(() => ({}));
+        showMsg("error", d.error || "AI generation failed");
+      }
+    } catch { showMsg("error", "Network error"); }
+    finally { setGenerating(false); }
+  };
+
   const completeVisit = async (force = false) => {
     setCompleting(true);
     setShowForceConfirm(false);
@@ -113,9 +140,19 @@ export default function OPDDischarge({ visitId, visitStatus, patientName, onComp
           </h4>
           <p className="text-xs text-gray-500 mt-0.5">{patientName}</p>
         </div>
-        {isComplete && (
-          <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">Visit Complete</span>
-        )}
+        <div className="flex items-center gap-2">
+          {canEdit && (
+            <button onClick={generateWithAI} disabled={generating}
+              title="Auto-fill the discharge summary using AI based on visit data"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white rounded text-xs font-medium hover:bg-purple-700 disabled:opacity-50">
+              <span aria-hidden>✨</span>
+              {generating ? "Generating..." : "Generate with AI"}
+            </button>
+          )}
+          {isComplete && (
+            <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">Visit Complete</span>
+          )}
+        </div>
       </div>
 
       {message && (
