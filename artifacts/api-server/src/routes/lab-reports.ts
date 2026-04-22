@@ -79,13 +79,17 @@ router.post("/lab-reports", requireAuth, requireRbac("lab",null,null,"create"), 
   if (!targetPatient) { res.status(404).json({ error: "Patient not found" }); return; }
   if (targetPatient.branchId != null && !assertBranchAllowed(req, res, targetPatient.branchId)) return;
 
+  const u = (req as any).user || {};
   const [report] = await db.insert(labReportsTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
     testName: parsed.data.testName,
     testCategory: parsed.data.testCategory,
     normalRange: parsed.data.normalRange,
-  }).returning();
+    orgId: u.orgId ?? null,
+    entityId: u.entityId ?? null,
+    branchId: targetPatient.branchId ?? u.branchId ?? null,
+  } as any).returning();
 
   const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
   await db.insert(activityLogTable).values({

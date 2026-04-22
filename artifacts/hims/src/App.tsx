@@ -6,6 +6,7 @@ import { Layout } from "@/components/layout/Layout";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { AppearanceProvider } from "@/contexts/AppearanceContext";
 import { BranchProvider } from "@/contexts/BranchContext";
+import { EntityProvider } from "@/contexts/EntityContext";
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 
 setAuthTokenGetter(() =>
@@ -144,12 +145,14 @@ function App() {
       <TooltipProvider>
         <AuthProvider>
           <BranchProvider>
-            <AppearanceProvider>
-              <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-                <AppRoutes />
-              </WouterRouter>
-              <Toaster />
-            </AppearanceProvider>
+            <EntityProvider>
+              <AppearanceProvider>
+                <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+                  <AppRoutes />
+                </WouterRouter>
+                <Toaster />
+              </AppearanceProvider>
+            </EntityProvider>
           </BranchProvider>
         </AuthProvider>
       </TooltipProvider>

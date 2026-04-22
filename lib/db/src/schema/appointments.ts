@@ -17,6 +17,9 @@ export const appointmentsTable = pgTable("appointments", {
   paymentStatus: varchar("payment_status", { length: 30 }).default("not_applicable"),
   billId: integer("bill_id"),
   paymentDeadline: timestamp("payment_deadline", { withTimezone: true }),
+  orgId: integer("org_id"),
+  entityId: integer("entity_id"),
+  branchId: integer("branch_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -16,6 +16,9 @@ export const vitalsTable = pgTable("vitals", {
   height: real("height"),
   recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
   recordedBy: varchar("recorded_by", { length: 100 }),
+  orgId: integer("org_id"),
+  entityId: integer("entity_id"),
+  branchId: integer("branch_id"),
 });
 
 export const insertVitalsSchema = createInsertSchema(vitalsTable).omit({ id: true });

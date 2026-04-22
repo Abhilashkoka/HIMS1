@@ -273,10 +273,15 @@ router.post("/patients/:id/vitals", requireAuth, requireRbac("opd",null,null,"cr
     return;
   }
 
+  const u = (req as any).user || {};
+  const [pat] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, params.data.id));
   const [vitals] = await db.insert(vitalsTable).values({
     ...parsed.data,
     patientId: params.data.id,
-  }).returning();
+    orgId: u.orgId ?? null,
+    entityId: u.entityId ?? null,
+    branchId: pat?.b ?? u.branchId ?? null,
+  } as any).returning();
 
   res.status(201).json(vitals);
 });

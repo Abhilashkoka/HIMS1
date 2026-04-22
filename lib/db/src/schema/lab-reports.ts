@@ -16,6 +16,9 @@ export const labReportsTable = pgTable("lab_reports", {
   remarks: text("remarks"),
   orderedAt: timestamp("ordered_at", { withTimezone: true }).notNull().defaultNow(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
+  orgId: integer("org_id"),
+  entityId: integer("entity_id"),
+  branchId: integer("branch_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

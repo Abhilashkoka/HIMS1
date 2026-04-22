@@ -3,6 +3,7 @@ import { Sidebar } from "./Sidebar";
 import { Menu, Building2 } from "lucide-react";
 import { NotificationBell } from "@/components/NotificationBell";
 import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
+import { EntitySwitcher } from "@/components/layout/EntitySwitcher";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBranch } from "@/contexts/BranchContext";
 
@@ -91,6 +92,7 @@ export function Layout({ children }: LayoutProps) {
             </div>
           )}
           <div className="ml-auto flex items-center gap-2">
+            <EntitySwitcher />
             {canSwitch && <BranchSwitcher />}
             {showAdminBell && <NotificationBell />}
           </div>

@@ -30,6 +30,9 @@ export const prescriptionsTable = pgTable("prescriptions", {
   pathologyTests: jsonb("pathology_tests").$type<string[]>(),
   radiologyTests: jsonb("radiology_tests").$type<string[]>(),
   notifyTo: jsonb("notify_to").$type<string[]>(),
+  orgId: integer("org_id"),
+  entityId: integer("entity_id"),
+  branchId: integer("branch_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -32,6 +32,7 @@ import { lazy, Suspense } from "react";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
 const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
 const SettingsMfa = lazy(() => import("./SettingsMfa"));
+const SettingsEntities = lazy(() => import("./SettingsEntities"));
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -78,6 +79,10 @@ export default function Settings() {
           <TabsTrigger value="organization" className="text-xs" data-testid="tab-organization">
             <Globe className="h-3.5 w-3.5 mr-1.5" />
             Organization
+          </TabsTrigger>
+          <TabsTrigger value="entities" className="text-xs" data-testid="tab-entities">
+            <Building2 className="h-3.5 w-3.5 mr-1.5" />
+            Entities
           </TabsTrigger>
           <TabsTrigger value="hospital" className="text-xs" data-testid="tab-hospital">
             <Building2 className="h-3.5 w-3.5 mr-1.5" />
@@ -151,6 +156,12 @@ export default function Settings() {
               <SettingsOrganization />
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="entities">
+          <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>
+            <SettingsEntities />
+          </Suspense>
         </TabsContent>
 
         <TabsContent value="hospital">

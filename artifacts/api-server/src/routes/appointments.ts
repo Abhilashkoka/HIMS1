@@ -82,6 +82,13 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
 
   const appointmentPriority = parsed.data.priority || "normal";
 
+  // Source tenant columns from the patient (single source of truth for branch).
+  const [pTenant] = await db.select({
+    orgId: patientsTable.orgId,
+    entityId: patientsTable.entityId,
+    branchId: patientsTable.registrationBranchId,
+  }).from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
+
   const [appointment] = await db.insert(appointmentsTable).values({
     patientId: parsed.data.patientId,
     doctorId: parsed.data.doctorId,
@@ -90,7 +97,10 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
     type: parsed.data.type,
     priority: appointmentPriority,
     notes: parsed.data.notes,
-  }).returning();
+    orgId: pTenant?.orgId ?? null,
+    entityId: pTenant?.entityId ?? null,
+    branchId: pTenant?.branchId ?? null,
+  } as any).returning();
 
   const [patient] = await db.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
   const patientFullName = patient ? `${patient.firstName} ${patient.lastName}` : "Unknown";

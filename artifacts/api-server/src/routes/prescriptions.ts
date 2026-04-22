@@ -73,6 +73,9 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
     if (!(await patientInScope(req, res, parsed.data.patientId))) return;
     const { labReportsTable } = await import("@workspace/db");
 
+    const u = (req as any).user || {};
+    // Source branch from patient registration as the canonical anchor
+    const [pat] = await db.select({ b: patientsTable.registrationBranchId }).from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
     const result = await db.transaction(async (tx) => {
       const [prescription] = await tx.insert(prescriptionsTable).values({
         patientId: parsed.data.patientId,
@@ -88,7 +91,10 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
         pathologyTests: parsed.data.pathologyTests,
         radiologyTests: parsed.data.radiologyTests,
         notifyTo: parsed.data.notifyTo,
-      }).returning();
+        orgId: u.orgId ?? null,
+        entityId: u.entityId ?? null,
+        branchId: pat?.b ?? u.branchId ?? null,
+      } as any).returning();
 
       const [patient] = await tx.select().from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
       const patientName = patient ? `${patient.firstName} ${patient.lastName}` : null;
@@ -106,7 +112,10 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
             doctorId: parsed.data.doctorId,
             testName,
             testCategory: "pathology",
-          });
+            orgId: u.orgId ?? null,
+            entityId: u.entityId ?? null,
+            branchId: pat?.b ?? u.branchId ?? null,
+          } as any);
         }
 
         const matchedTests = await tx
@@ -161,7 +170,10 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
             doctorId: parsed.data.doctorId,
             testName,
             testCategory: "radiology",
-          });
+            orgId: u.orgId ?? null,
+            entityId: u.entityId ?? null,
+            branchId: pat?.b ?? u.branchId ?? null,
+          } as any);
         }
       }
 

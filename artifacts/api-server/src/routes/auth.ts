@@ -241,6 +241,50 @@ router.get("/auth/me", requireAuth, async (req, res) => {
       branchName = branch?.name || null;
     }
 
+    // Phase 2 multi-tenancy: surface org, available entities, and available branches
+    const { authOrganizationsTable, authEntitiesTable, authBranchEntityLinksTable, authUserEntityRolesTable } = await import("@workspace/db");
+    let organization: { id: number; name: string } | null = null;
+    let availableEntities: Array<{ id: number; name: string; shortCode: string; role: string; isPrimary: boolean }> = [];
+    let availableBranches: Array<{ id: number; name: string; code: string }> = [];
+
+    if (user.orgId) {
+      const [org] = await db.select().from(authOrganizationsTable).where(eq(authOrganizationsTable.id, user.orgId)).limit(1);
+      if (org) organization = { id: org.id, name: org.orgName };
+    }
+
+    const isOrgAdmin = user.role === "org_admin" || user.role === "super_admin";
+    if (isOrgAdmin) {
+      // Org admin: all entities + branches in the org
+      if (user.orgId) {
+        const ents = await db.select().from(authEntitiesTable)
+          .where(and(eq(authEntitiesTable.orgId, user.orgId), eq(authEntitiesTable.isActive, true)));
+        availableEntities = ents.map((e, i) => ({ id: e.id, name: e.name, shortCode: e.shortCode, role: user.role, isPrimary: i === 0 }));
+        const bs = await db.select().from(authBranchesTable)
+          .where(and(eq(authBranchesTable.orgId, user.orgId), eq(authBranchesTable.isActive, true)));
+        availableBranches = bs.map(b => ({ id: b.id, name: b.name, code: b.code }));
+      }
+    } else {
+      // Regular user: entities granted via auth_user_entity_roles, branches via the user's home branch + entity links
+      const grants = await db
+        .select({
+          entityId: authUserEntityRolesTable.entityId,
+          role: authUserEntityRolesTable.role,
+          name: authEntitiesTable.name,
+          shortCode: authEntitiesTable.shortCode,
+        })
+        .from(authUserEntityRolesTable)
+        .leftJoin(authEntitiesTable, eq(authEntitiesTable.id, authUserEntityRolesTable.entityId))
+        .where(and(eq(authUserEntityRolesTable.userId, user.id), eq(authUserEntityRolesTable.isActive, true)));
+      availableEntities = grants
+        .filter(g => g.name)
+        .map((g, i) => ({ id: g.entityId, name: g.name as string, shortCode: g.shortCode as string, role: g.role, isPrimary: i === 0 }));
+      // Branches: user's home branch only (single-branch users)
+      if (user.branchId) {
+        const [b] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, user.branchId)).limit(1);
+        if (b) availableBranches = [{ id: b.id, name: b.name, code: b.code }];
+      }
+    }
+
     res.json({
       id: user.id,
       username: user.username,
@@ -249,6 +293,10 @@ router.get("/auth/me", requireAuth, async (req, res) => {
       role: user.role,
       branchId: user.branchId,
       branchName,
+      orgId: user.orgId,
+      organization,
+      availableEntities,
+      availableBranches,
       permissions: ROLE_PERMISSIONS[user.role as keyof typeof ROLE_PERMISSIONS] || [],
     });
   } catch (err) { console.error(err); res.status(500).json({ error: "Failed to fetch user" }); }

@@ -2,9 +2,10 @@ import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { db } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, and } from "drizzle-orm";
 import {
   orgSettingsTable, authBranchesTable, authUsersTable,
+  authOrganizationsTable, authEntitiesTable, authBranchEntityLinksTable,
   ROLES, ROLE_PERMISSIONS,
   geoContinentsTable, geoCountriesTable, geoStatesTable, geoCitiesTable,
 } from "@workspace/db";
@@ -138,6 +139,178 @@ router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"
     res.json(row);
   } catch (err) { dbError(res, err); }
 });
+
+// ==================== ENTITIES (Phase 2 multi-tenancy) ====================
+
+const entityCreateSchema = z.object({
+  orgId: z.number().int().positive().optional(),
+  name: z.string().min(1).max(200),
+  legalName: z.string().max(300).optional().nullable(),
+  shortCode: z.string().min(1).max(20),
+  entityType: z.enum(["pvt_ltd", "public_ltd", "llp", "partnership", "proprietorship", "trust", "society", "section_8"]).optional(),
+  primaryServiceLine: z.enum(["hospital", "clinic", "diagnostic", "pharmacy", "research"]).optional(),
+  gstin: z.string().max(15).optional().nullable(),
+  pan: z.string().max(10).optional().nullable(),
+  cin: z.string().max(21).optional().nullable(),
+  drugLicenseNo: z.string().max(50).optional().nullable(),
+  nablAccreditationNo: z.string().max(50).optional().nullable(),
+  registeredAddress: z.string().optional().nullable(),
+  billingAddress: z.string().optional().nullable(),
+  invoiceNumberFormat: z.string().max(100).optional().nullable(),
+  isActive: z.boolean().optional(),
+});
+
+const entityUpdateSchema = entityCreateSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
+
+router.get("/admin/entities", ...auth, async (req, res) => {
+  try {
+    const orgId = (req as any).user?.orgId ?? null;
+    const baseQuery = db.select({
+      entity: authEntitiesTable,
+      branchCount: sql<number>`(SELECT count(DISTINCT branch_id)::int FROM auth_branch_entity_links WHERE entity_id = auth_entities.id)`,
+    }).from(authEntitiesTable);
+    const rows = orgId
+      ? await baseQuery.where(eq(authEntitiesTable.orgId, orgId)).orderBy(authEntitiesTable.id)
+      : await baseQuery.orderBy(authEntitiesTable.id);
+    res.json(rows.map(r => ({ ...r.entity, branchCount: r.branchCount })));
+  } catch (err) { dbError(res, err); }
+});
+
+// Helper: load entity, enforce org scope (super_admin can access any org).
+async function loadScopedEntity(req: any, id: number) {
+  const [entity] = await db.select().from(authEntitiesTable).where(eq(authEntitiesTable.id, id)).limit(1);
+  if (!entity) return { ok: false as const, status: 404, error: "Not found" };
+  const userOrgId = req.user?.orgId ?? null;
+  const isSuper = req.user?.role === "super_admin";
+  if (!isSuper && userOrgId && entity.orgId !== userOrgId) {
+    return { ok: false as const, status: 404, error: "Not found" };
+  }
+  return { ok: true as const, entity };
+}
+
+router.get("/admin/entities/:id", ...auth, async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const r = await loadScopedEntity(req, id);
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    const links = await db.select({
+      id: authBranchEntityLinksTable.id,
+      branchId: authBranchEntityLinksTable.branchId,
+      branchName: authBranchesTable.name,
+      branchCode: authBranchesTable.code,
+      serviceLine: authBranchEntityLinksTable.serviceLine,
+      isPrimary: authBranchEntityLinksTable.isPrimary,
+      isActive: authBranchEntityLinksTable.isActive,
+    })
+      .from(authBranchEntityLinksTable)
+      .leftJoin(authBranchesTable, eq(authBranchesTable.id, authBranchEntityLinksTable.branchId))
+      .where(eq(authBranchEntityLinksTable.entityId, id));
+    res.json({ ...r.entity, branches: links });
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/admin/entities", requireAuth, requireRbac("admin",null,null,"create"), async (req, res) => {
+  const parsed = entityCreateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const userOrgId = (req as any).user?.orgId ?? null;
+    const isSuper = (req as any).user?.role === "super_admin";
+    let targetOrgId: number | undefined = parsed.data.orgId;
+    // Non-super_admins can never specify a different orgId; always pinned to their own org.
+    if (!isSuper) targetOrgId = userOrgId ?? undefined;
+    if (!targetOrgId) {
+      const [firstOrg] = await db.select().from(authOrganizationsTable).limit(1);
+      if (!firstOrg) { res.status(400).json({ error: "No organization exists" }); return; }
+      targetOrgId = firstOrg.id;
+    }
+    (parsed.data as any).orgId = targetOrgId;
+    const [row] = await db.insert(authEntitiesTable).values(parsed.data as any).returning();
+    res.status(201).json(row);
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "Short code already exists for this org" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.patch("/admin/entities/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = entityUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const r = await loadScopedEntity(req, id);
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    const isSuper = (req as any).user?.role === "super_admin";
+    const updates: any = { ...parsed.data, updatedAt: new Date() };
+    // Prevent non-super_admins from moving entities across orgs.
+    if (!isSuper) delete updates.orgId;
+    const [row] = await db.update(authEntitiesTable)
+      .set(updates)
+      .where(eq(authEntitiesTable.id, id))
+      .returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json(row);
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "Short code already exists for this org" }); return; }
+    dbError(res, err);
+  }
+});
+
+const linkBranchSchema = z.object({
+  branchId: z.number().int().positive(),
+  serviceLine: z.enum(["hospital", "clinic", "diagnostic", "pharmacy", "research", "opd", "ipd", "lab"]).default("hospital"),
+  isPrimary: z.boolean().optional(),
+});
+
+router.post("/admin/entities/:id/branches", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const parsed = linkBranchSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const r = await loadScopedEntity(req, id);
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    // Verify branch belongs to same org as the entity.
+    const [branch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, parsed.data.branchId)).limit(1);
+    if (!branch) { res.status(404).json({ error: "Branch not found" }); return; }
+    if (branch.orgId && branch.orgId !== r.entity.orgId) {
+      res.status(403).json({ error: "Branch belongs to a different organization" });
+      return;
+    }
+    const [row] = await db.insert(authBranchEntityLinksTable).values({
+      orgId: r.entity.orgId,
+      entityId: id,
+      branchId: parsed.data.branchId,
+      serviceLine: parsed.data.serviceLine,
+      isPrimary: parsed.data.isPrimary ?? false,
+    }).returning();
+    res.status(201).json(row);
+  } catch (err: any) {
+    if (err?.code === "23505") { res.status(409).json({ error: "Branch is already linked with this service line" }); return; }
+    dbError(res, err);
+  }
+});
+
+router.delete("/admin/entities/:id/branches/:linkId", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  const linkId = validId(req.params.linkId);
+  if (!id || !linkId) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const r = await loadScopedEntity(req, id);
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    // Ensure the link belongs to the scoped entity (prevents IDOR via linkId).
+    const result = await db.delete(authBranchEntityLinksTable).where(
+      and(eq(authBranchEntityLinksTable.id, linkId), eq(authBranchEntityLinksTable.entityId, id))
+    ).returning();
+    if (!result.length) { res.status(404).json({ error: "Link not found" }); return; }
+    res.json({ success: true });
+  } catch (err) { dbError(res, err); }
+});
+
+// ==================== END ENTITIES ====================
 
 router.get("/admin/users", ...auth, async (_req, res) => {
   try {

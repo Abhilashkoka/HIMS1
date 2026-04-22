@@ -13,6 +13,9 @@ export const doctorsTable = pgTable("doctors", {
   email: varchar("email", { length: 255 }),
   licenseNumber: varchar("license_number", { length: 50 }).notNull().unique(),
   isAvailable: boolean("is_available").notNull().default(true),
+  orgId: integer("org_id"),
+  entityId: integer("entity_id"),
+  branchId: integer("branch_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
