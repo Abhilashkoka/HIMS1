@@ -76,8 +76,11 @@ export function parseAllowance(line: string, today: Date = new Date()): Allowanc
 }
 
 function scanFile(file: string, today: Date = new Date()): Finding[] {
+  return scanContent(readFileSync(file, "utf8"), file, today);
+}
+
+export function scanContent(raw: string, file: string, today: Date = new Date()): Finding[] {
   const findings: Finding[] = [];
-  const raw = readFileSync(file, "utf8");
   const lines = raw.split(/\r?\n/);
 
   // Allow an explicit per-line escape hatch if there's a justified case:
@@ -131,6 +134,18 @@ function scanFile(file: string, today: Date = new Date()): Finding[] {
     // `toBranchId || 1` — silent fallback into branch 1 via OR.
     if (/\b(branch_id|branchId|fromBranchId|toBranchId|from_branch_id|to_branch_id)\s*\|\|\s*1\b/.test(line)) {
       findings.push({ file, line: i + 1, text: line.trim(), rule: "branch_id_or_one" });
+    }
+
+    // Rule 8: transformed-coercion fallbacks. Catches `Number(branchId) || 1`,
+    // `parseInt(orgId, 10) || 1`, `parseFloat(branch_id) || 1`, and the unary
+    // plus form `+branchId || 1`. The regex matches a coercion call that
+    // contains a tenant-key identifier in its argument list, immediately
+    // followed by `|| 1`.
+    if (
+      /(?:Number|parseInt|parseFloat|String)\s*\([^)\n]*\b(org_id|orgId|branch_id|branchId|fromBranchId|toBranchId|from_branch_id|to_branch_id)\b[^)\n]*\)\s*\|\|\s*1\b/.test(line) ||
+      /(?<![\w.])\+\s*(org_id|orgId|branch_id|branchId|fromBranchId|toBranchId|from_branch_id|to_branch_id)\b\s*\|\|\s*1\b/.test(line)
+    ) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "tenant_coerced_or_one" });
     }
   }
 
@@ -271,6 +286,63 @@ describe("tenant-leak guard (CI)", () => {
           "`// tenant-leak-guard:allow-<id>-until-YYYYMMDD`; these self-expire.",
       );
     }
+  });
+});
+
+describe("tenant-leak guard: scanContent (Rule 8 — coerced fallbacks)", () => {
+  const today = new Date(Date.UTC(2026, 3, 22));
+
+  it("flags Number(branchId) || 1", () => {
+    const f = scanContent(`const b = Number(branchId) || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("flags parseInt(orgId, 10) || 1", () => {
+    const f = scanContent(`const o = parseInt(orgId, 10) || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("flags parseFloat(branch_id) || 1", () => {
+    const f = scanContent(`const b = parseFloat(branch_id) || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("flags Number(req.body.fromBranchId) || 1 with member access", () => {
+    const f = scanContent(`const x = Number(req.body.fromBranchId) || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("flags +branchId || 1 (unary plus form)", () => {
+    const f = scanContent(`const b = +branchId || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("does NOT flag Number(somethingElse) || 1 (no tenant key)", () => {
+    const f = scanContent(`const x = Number(quantity) || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(false);
+  });
+
+  it("does NOT flag Number(branchId) || 0 (safe fallback)", () => {
+    const f = scanContent(`const b = Number(branchId) || 0;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(false);
+  });
+
+  it("does NOT flag x.branchId.toString() where there is no || 1 fallback", () => {
+    const f = scanContent(`const b = String(branchId);\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(false);
+  });
+
+  it("does NOT flag a +branchId || 1 when prefix `+` is part of binary `+` (still flagged conservatively)", () => {
+    // Regex flags this because `+branchId || 1` is a real unary coercion bug
+    // pattern. We document the conservative behavior here so future changes
+    // don't accidentally relax the rule.
+    const f = scanContent(`const x = a +branchId || 1;\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(true);
+  });
+
+  it("respects an active allowance marker", () => {
+    const f = scanContent(`const b = Number(branchId) || 1; // tenant-leak-guard:allow seed\n`, "x.ts", today);
+    expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(false);
   });
 });
 

@@ -1,7 +1,10 @@
 import "./setup";
 import { describe, it, expect, beforeAll } from "vitest";
+import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 
 /**
  * Indent approve / reject / submit flow integration tests.
@@ -27,9 +30,12 @@ import { sql } from "drizzle-orm";
 let app: any;
 let request: any;
 let supertest: any;
+let authToken = "";
 
 const TAG = `__indtest__${process.pid}`;
 let branchId = 0;
+let userId = 0;
+let sessionId = 0;
 let deptIdNoBudget = 0;
 let deptIdWithBudget = 0;
 let itemId = 0;
@@ -82,7 +88,6 @@ beforeAll(async () => {
     res.status(500).json({ error: err?.message ?? "Internal error" });
   });
   supertest = (await import("supertest")).default;
-  request = () => supertest(app);
 
   // Branch
   const b = await exec(sql`
@@ -90,6 +95,31 @@ beforeAll(async () => {
     VALUES (${`${TAG}-br`}, ${`${TAG} branch`}, 'branch', true) RETURNING id
   `);
   branchId = Number((b.rows[0] as any).id);
+
+  // Auth: create org_admin user (so PATCH/GET can satisfy requireAuth +
+  // assertBranchAllowed without restricting cross-branch ops in this suite).
+  const u = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-user`}, 'x', ${`${TAG}-user`}, 'org_admin', NULL, true) RETURNING id
+  `);
+  userId = Number((u.rows[0] as any).id);
+  const s = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${userId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  sessionId = Number((s.rows[0] as any).id);
+  authToken = jwt.sign(
+    { userId, username: `${TAG}-user`, role: "org_admin", branchId: null, sessionId, orgId: 1 },
+    JWT_SECRET, { expiresIn: "1h" },
+  );
+
+  // All requests in this suite carry the org_admin auth header.
+  request = () => {
+    const agent = supertest(app);
+    const wrap = (m: "get" | "post" | "patch" | "put" | "delete") => (url: string) =>
+      (agent as any)[m](url).set("Authorization", `Bearer ${authToken}`);
+    return { get: wrap("get"), post: wrap("post"), patch: wrap("patch"), put: wrap("put"), delete: wrap("delete") };
+  };
 
   // Two departments: one without any budget (no gating) and one with a
   // budget allocation we'll deliberately overspend.

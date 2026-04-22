@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { requireRbac, attachBranchScope } from "../middleware/require-permission";
+import { requireRbac, attachBranchScope, assertBranchAllowed } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId } from "../lib/branch-scope";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
@@ -639,12 +639,16 @@ router.get("/inventory/items/:id/vendors", async (req, res) => {
 
 // ─── Indents / Purchase Requisitions ───
 
-router.get("/inventory/indents", async (req, res) => {
+router.get("/inventory/indents", requireAuth, attachBranchScope(), async (req, res) => {
   try {
     const { branchId, status } = req.query;
     const conds: any[] = [];
     if (branchId) conds.push(eq(invIndentsTable.branchId, parseInt(branchId as string)));
     if (status && status !== "all") conds.push(eq(invIndentsTable.status, status as string));
+    // Tenant guard: branch-scoped users only see indents in their allowed branches.
+    const scope = resolveRequestBranchScope(req);
+    const scopeCond = branchScopeWhere(invIndentsTable.branchId, scope);
+    if (scopeCond) conds.push(scopeCond);
 
     const rows = await db.select({
       indent: invIndentsTable,
@@ -923,7 +927,7 @@ router.post("/inventory/indents/auto-generate", async (req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-router.patch("/inventory/indents/:id", async (req, res) => {
+router.patch("/inventory/indents/:id", requireAuth, attachBranchScope(), async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -949,6 +953,16 @@ router.patch("/inventory/indents/:id", async (req, res) => {
       res.status(400).json({ error: "Rejection reason is required" });
       return;
     }
+
+    // Branch-scope check: load the existing indent first and verify caller may
+    // operate on it. Note: assertBranchAllowed is called WITHOUT `allowNull` so
+    // legacy null-branch indents are mutable only by org/super_admin (the early
+    // role check inside assertBranchAllowed). Branch-scoped users on a null
+    // branchId record are denied with 403 — fail-closed for legacy data.
+    const [existingIndent] = await db.select({ branchId: invIndentsTable.branchId })
+      .from(invIndentsTable).where(eq(invIndentsTable.id, id));
+    if (!existingIndent) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, existingIndent.branchId)) return;
 
     if (updateData.status === "approved") {
       const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, id));
@@ -1662,6 +1676,7 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
     if (!grn) { res.status(404).json({ error: "GRN not found" }); return; }
     if (grn.status === "complete") { res.status(400).json({ error: "GRN already completed" }); return; }
     if (grn.branchId == null) { res.status(409).json({ error: "GRN has no branch assigned; cannot approve" }); return; }
+    if (!assertBranchAllowed(req, res, grn.branchId)) return;
 
     const grnItems = await db.select().from(invGrnItemsTable).where(eq(invGrnItemsTable.grnId, id));
 
@@ -2412,6 +2427,7 @@ router.patch("/inventory/adjustments/:id/approve", async (req, res) => {
     if (!adj) { res.status(404).json({ error: "Adjustment not found" }); return; }
     if (adj.status !== "pending") { res.status(400).json({ error: `Cannot approve adjustment in '${adj.status}' status` }); return; }
     if (adj.branchId == null) { res.status(409).json({ error: "Adjustment has no branch assigned; cannot approve" }); return; }
+    if (!assertBranchAllowed(req, res, adj.branchId)) return;
 
     const batchConds: any[] = [eq(invStockBalanceTable.itemId, adj.itemId)];
     if (adj.batchNo) batchConds.push(eq(invStockBalanceTable.batchNo, adj.batchNo));
@@ -2470,6 +2486,7 @@ router.patch("/inventory/adjustments/:id/reject", async (req, res) => {
     const [adj] = await db.select().from(invStockAdjustmentsTable).where(eq(invStockAdjustmentsTable.id, id));
     if (!adj) { res.status(404).json({ error: "Adjustment not found" }); return; }
     if (adj.status !== "pending") { res.status(400).json({ error: `Cannot reject adjustment in '${adj.status}' status` }); return; }
+    if (!assertBranchAllowed(req, res, adj.branchId, { allowNull: true })) return;
 
     const [updated] = await db.update(invStockAdjustmentsTable).set({
       status: "rejected", approvedBy: body.data.rejectedBy, approvedAt: new Date(), rejectionReason: body.data.reason,
@@ -2561,6 +2578,14 @@ router.patch("/inventory/transfers/:id/approve", async (req, res) => {
     const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "requested") { res.status(400).json({ error: `Cannot approve transfer in '${transfer.status}' status` }); return; }
+    // Approver must own at least one of the two branches involved in the transfer.
+    {
+      const scope = resolveRequestBranchScope(req);
+      const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin" || scope === null;
+      if (!isAdmin && !isBranchAllowed(scope, transfer.fromBranchId) && !isBranchAllowed(scope, transfer.toBranchId)) {
+        res.status(403).json({ error: "Access to this transfer is not permitted" }); return;
+      }
+    }
 
     const [updated] = await db.update(invStockTransfersTable).set({
       status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date(),
@@ -2578,6 +2603,13 @@ router.patch("/inventory/transfers/:id/reject", async (req, res) => {
     const [transfer] = await db.select().from(invStockTransfersTable).where(eq(invStockTransfersTable.id, id));
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "requested") { res.status(400).json({ error: `Cannot reject transfer in '${transfer.status}' status` }); return; }
+    {
+      const scope = resolveRequestBranchScope(req);
+      const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin" || scope === null;
+      if (!isAdmin && !isBranchAllowed(scope, transfer.fromBranchId) && !isBranchAllowed(scope, transfer.toBranchId)) {
+        res.status(403).json({ error: "Access to this transfer is not permitted" }); return;
+      }
+    }
 
     const [updated] = await db.update(invStockTransfersTable).set({
       status: "rejected", approvedBy: body.data.rejectedBy, approvedAt: new Date(), rejectionReason: body.data.reason,
@@ -2596,6 +2628,7 @@ router.patch("/inventory/transfers/:id/dispatch", async (req, res) => {
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "approved") { res.status(400).json({ error: `Cannot dispatch transfer in '${transfer.status}' status` }); return; }
     if (transfer.fromBranchId == null) { res.status(409).json({ error: "Transfer has no source branch; cannot dispatch" }); return; }
+    if (!assertBranchAllowed(req, res, transfer.fromBranchId)) return;
 
     const items = (transfer.items as any[]) || [];
     for (const it of items) {
@@ -2664,6 +2697,7 @@ router.patch("/inventory/transfers/:id/receive", async (req, res) => {
     if (!transfer) { res.status(404).json({ error: "Transfer not found" }); return; }
     if (transfer.status !== "dispatched") { res.status(400).json({ error: `Cannot receive transfer in '${transfer.status}' status` }); return; }
     if (transfer.toBranchId == null) { res.status(409).json({ error: "Transfer has no destination branch; cannot receive" }); return; }
+    if (!assertBranchAllowed(req, res, transfer.toBranchId)) return;
 
     const items = (transfer.items as any[]) || [];
     for (const it of items) {
@@ -2790,6 +2824,7 @@ router.patch("/inventory/disposals/:id/approve", async (req, res) => {
     const [existing] = await db.select().from(invDisposalNotesTable).where(eq(invDisposalNotesTable.id, id));
     if (!existing) { res.status(404).json({ error: "Not found" }); return; }
     if (existing.status !== "pending") { res.status(400).json({ error: "Only pending disposals can be approved" }); return; }
+    if (!assertBranchAllowed(req, res, existing.branchId, { allowNull: true })) return;
 
     const certYear = new Date().getFullYear();
     const certCount = await db.execute(sql`
@@ -2872,6 +2907,7 @@ router.patch("/inventory/disposals/:id/reject", async (req, res) => {
     const [existing] = await db.select().from(invDisposalNotesTable).where(eq(invDisposalNotesTable.id, id));
     if (!existing) { res.status(404).json({ error: "Not found" }); return; }
     if (existing.status !== "pending") { res.status(400).json({ error: "Only pending disposals can be rejected" }); return; }
+    if (!assertBranchAllowed(req, res, existing.branchId, { allowNull: true })) return;
     const [row] = await db.update(invDisposalNotesTable).set({
       status: "rejected",
       rejectedBy: body.data.rejectedBy,
@@ -3136,6 +3172,7 @@ router.patch("/inventory/returns/:id/approve", async (req, res) => {
     if (!ret) { res.status(404).json({ error: "Return not found" }); return; }
     if (ret.status !== "pending") { res.status(400).json({ error: `Cannot approve return in '${ret.status}' status` }); return; }
     if (ret.branchId == null) { res.status(409).json({ error: "Return has no branch assigned; cannot approve" }); return; }
+    if (!assertBranchAllowed(req, res, ret.branchId)) return;
 
     const items = (ret.items || []) as any[];
     const branchId = ret.branchId;
@@ -3225,6 +3262,7 @@ router.patch("/inventory/returns/:id/reject", async (req, res) => {
     const [ret] = await db.select().from(invDepartmentReturnsTable).where(eq(invDepartmentReturnsTable.id, id));
     if (!ret) { res.status(404).json({ error: "Return not found" }); return; }
     if (ret.status !== "pending") { res.status(400).json({ error: `Cannot reject return in '${ret.status}' status` }); return; }
+    if (!assertBranchAllowed(req, res, ret.branchId, { allowNull: true })) return;
     await db.update(invDepartmentReturnsTable).set({
       status: "rejected", approvedBy: body.data.approvedBy, approvedAt: new Date(),
       remarks: body.data.remarks ? `${ret.remarks ? ret.remarks + " | " : ""}Rejected: ${body.data.remarks}` : ret.remarks,
