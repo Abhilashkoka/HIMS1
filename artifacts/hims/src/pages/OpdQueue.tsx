@@ -56,6 +56,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
+import OPDConsultation from "./OPDConsultation";
 
 const priorityOptions = [
   { value: "very_urgent", label: "Very Urgent", color: "bg-red-100 text-red-700 border-red-200" },
@@ -1066,6 +1067,37 @@ export default function OpdQueue() {
                     <Save className="mr-2 h-4 w-4" />
                     {updateQueueEntry.isPending ? "Saving..." : "Save Consultation Details"}
                   </Button>
+
+                  {(() => {
+                    const visitId = (existingAssessment as any)?.visit_id as number | null | undefined;
+                    if (!visitId) {
+                      return (
+                        <div className="mt-4 rounded-md border border-dashed border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
+                          The full doctor consultation workspace (SOAP notes, prescriptions, investigations, AI dictation) appears here once the patient is checked in to a visit.
+                        </div>
+                      );
+                    }
+                    const a: any = existingAssessment;
+                    const hasAssessmentRecord = !!(a && (a.id || a.triage_category || a.recorded_at || a.bp_systolic || a.pulse || a.spo2 || a.temperature || a.weight_kg || a.height_cm || a.blood_sugar_mg || (a.pain_score !== null && a.pain_score !== undefined)));
+                    const visitStatus =
+                      selected.status === "completed" ? "consultation_complete" :
+                      selected.status === "in_consultation" ? "in_consultation" :
+                      hasAssessmentRecord ? "nurse_assessed" :
+                      "registered_paid";
+                    return (
+                      <div className="mt-6" data-testid="embedded-doctor-consultation">
+                        <OPDConsultation
+                          visitId={visitId}
+                          visitStatus={visitStatus}
+                          patientName={selected.patientName || ""}
+                          onConsultationSaved={() => {
+                            queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+                            queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
