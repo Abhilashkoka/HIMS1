@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback } from "react";
 import PatientRegistrationForm from "../components/PatientRegistrationForm";
+import { useBranch } from "@/contexts/BranchContext";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -60,6 +61,7 @@ function calcAge(dob: string): string {
 }
 
 export default function OPDAppointments() {
+  const { selectedBranchId } = useBranch();
   const [subTab, setSubTab] = useState<SubTab>("today");
   const [stats, setStats] = useState<any>(null);
   const [appointments, setAppointments] = useState<any[]>([]);
@@ -188,6 +190,7 @@ export default function OPDAppointments() {
         patient_id: bookData.patient.id,
         doctor_id: parseInt(bookData.doctor_id),
         department_id: bookData.department_id ? parseInt(bookData.department_id) : null,
+        branch_id: selectedBranchId ?? undefined,
         appointment_date: bookData.date,
         slot_start: bookData.slot.slot_start,
         slot_end: bookData.slot.slot_end,
@@ -218,7 +221,7 @@ export default function OPDAppointments() {
   const saveSchedule = async () => {
     if (!scheduleForm) return;
     try {
-      const r = await authFetch(`${API}/api/opd/doctors/schedules`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(scheduleForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/schedules`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...scheduleForm, branch_id: selectedBranchId ?? undefined }) });
       if (r.ok) { setScheduleForm(null); loadSchedules(); setActionMsg("Schedule saved"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -234,7 +237,7 @@ export default function OPDAppointments() {
   const saveLeave = async () => {
     if (!leaveForm) return;
     try {
-      const r = await authFetch(`${API}/api/opd/doctors/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(leaveForm) });
+      const r = await authFetch(`${API}/api/opd/doctors/leaves`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...leaveForm, branch_id: selectedBranchId ?? undefined }) });
       if (r.ok) { setLeaveForm(null); loadLeaves(); setActionMsg("Leave recorded"); setTimeout(() => setActionMsg(""), 3000); }
       else { const d = await r.json(); setActionMsg(d.error || "Save failed"); }
     } catch { setActionMsg("Network error"); }
@@ -253,7 +256,7 @@ export default function OPDAppointments() {
       const r = await authFetch(`${API}/api/opd/appointments/${rescheduleAppt.id}/reschedule`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ appointment_date: rescheduleData.date, slot_start: rescheduleData.slot_start, slot_end: rescheduleData.slot_end || rescheduleData.slot_start })
+        body: JSON.stringify({ appointment_date: rescheduleData.date, slot_start: rescheduleData.slot_start, slot_end: rescheduleData.slot_end || rescheduleData.slot_start, branch_id: selectedBranchId ?? undefined })
       });
       if (r.ok) {
         const d = await r.json();
