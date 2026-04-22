@@ -1340,6 +1340,33 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
       WHERE id = ${appointmentId}
     `);
 
+    // Auto-create / reuse an OPD visit and link the bill to it so the patient
+    // appears in the OPD Visits tab once payment is collected. Best-effort:
+    // a failure here must not surface as a bill-creation failure.
+    try {
+      const autoVisitId = await ensureOpdVisitForBilling({
+        patientId: Number(patientId),
+        doctorId: Number(doctorId),
+        branchId: billBranchId,
+        userId: req.user?.userId ?? null,
+        billId: bill.id,
+        billNetAmount: Number(netAmount) || 0,
+      });
+
+      // Waived bills are already "paid" at creation time (amount_paid == netAmount,
+      // but no real payment will flow through the pay endpoint) — flip the visit
+      // straight to registered_paid so the patient still surfaces correctly.
+      if (autoVisitId && isReviewWaived) {
+        await pool.query(
+          `UPDATE opd_visits SET visit_status = 'registered_paid', billing_status = 'paid', updated_at = NOW()
+           WHERE id = $1 AND visit_status = 'registered_unpaid'`,
+          [autoVisitId]
+        );
+      }
+    } catch (e: any) {
+      console.error("[OPD auto-visit] Failed to ensure visit for appointment bill:", e?.message || e);
+    }
+
     res.status(201).json({
       billId: bill.id,
       billNumber: bill.bill_number,
