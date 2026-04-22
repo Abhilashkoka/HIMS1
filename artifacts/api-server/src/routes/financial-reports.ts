@@ -106,6 +106,8 @@ function buildWhere(parts: any[]) {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    // Phase 2c: drop legacy DEFAULT 1 on org_id from existing installs.
+    await db.execute(sql`ALTER TABLE report_schedules ALTER COLUMN org_id DROP DEFAULT`);
     await computeNextDueDates();
   } catch (_) {}
 })();

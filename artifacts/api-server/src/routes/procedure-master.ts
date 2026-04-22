@@ -36,6 +36,9 @@ async function bootstrapProcedureMaster() {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_procedure_master_active ON procedure_master(is_active)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_procedure_master_name ON procedure_master(procedure_name)`);
 
+  // Phase 2c: drop legacy DEFAULT 1 on org_id from existing installs.
+  await pool.query(`ALTER TABLE procedure_master ALTER COLUMN org_id DROP DEFAULT`);
+
   const { rows } = await pool.query(`SELECT COUNT(*) as cnt FROM procedure_master`);
   if (parseInt(rows[0].cnt) === 0) {
     await seedProcedureMaster();

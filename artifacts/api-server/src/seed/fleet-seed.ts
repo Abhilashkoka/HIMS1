@@ -709,6 +709,45 @@ export async function ensureFleetTables() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // Phase 2c: drop legacy DEFAULT 1 on org_id/branch_id from existing installs.
+  // CREATE TABLE statements above keep DEFAULT 1 for back-compat with rows
+  // already in deployed databases. ALTER ... DROP DEFAULT is idempotent and
+  // closes the silent-tenant-1 routing for any future inserts.
+  await db.execute(sql`
+    ALTER TABLE fleet_config                    ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_config                    ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_vehicles                  ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_vehicles                  ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_vehicles                  ALTER COLUMN owning_branch_id  DROP DEFAULT;
+    ALTER TABLE fleet_drivers                   ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_drivers                   ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_drivers                   ALTER COLUMN assigned_branch_id DROP DEFAULT;
+    ALTER TABLE fleet_crew_members              ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_crew_members              ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_crew_members              ALTER COLUMN assigned_branch_id DROP DEFAULT;
+    ALTER TABLE fleet_emergency_calls           ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_emergency_calls           ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_transfer_requests         ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_transfer_requests         ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_transport_bookings        ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_transport_bookings        ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_admin_bookings            ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_admin_bookings            ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_staff_transport_routes    ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_staff_transport_routes    ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_fuel_logs                 ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_fuel_logs                 ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_maintenance_records       ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_maintenance_records       ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_breakdown_reports         ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_rate_master               ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_rate_master               ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_invoices                  ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_invoices                  ALTER COLUMN branch_id         DROP DEFAULT;
+    ALTER TABLE fleet_mortuary_transport        ALTER COLUMN org_id            DROP DEFAULT;
+    ALTER TABLE fleet_mortuary_transport        ALTER COLUMN branch_id         DROP DEFAULT;
+  `);
+
   console.log("[Fleet] All fleet tables ensured.");
 }
 

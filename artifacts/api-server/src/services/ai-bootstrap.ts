@@ -154,6 +154,14 @@ export async function bootstrapVendorPortalTables(): Promise<void> {
       console.log("[VendorPortal] Default QR template seeded");
     }
 
+    // Phase 2c: drop legacy DEFAULT 1 on org_id from existing installs.
+    await pool.query(`
+      ALTER TABLE inv_vendor_portal_users    ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE inv_qr_templates           ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE inv_vendor_qr_batches      ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE inv_vendor_dispatch_notes  ALTER COLUMN org_id DROP DEFAULT;
+    `);
+
     console.log("[VendorPortal] Tables bootstrapped");
   } catch (e: any) {
     console.error("[VendorPortal] Bootstrap error:", e.message);
@@ -200,6 +208,12 @@ export async function bootstrapAiTables(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_ai_log_created ON ai_interaction_log(created_at);
       CREATE INDEX IF NOT EXISTS idx_ai_log_status ON ai_interaction_log(status);
     `);
+    // Phase 2c: drop legacy DEFAULT 1 on tenant columns.
+    await pool.query(`
+      ALTER TABLE ai_interaction_log ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE ai_interaction_log ALTER COLUMN branch_id DROP DEFAULT;
+    `);
+
     console.log("[AI Hub] ai_interaction_log table bootstrapped");
   } catch (e: any) {
     console.error("[AI Hub] Bootstrap error:", e.message);

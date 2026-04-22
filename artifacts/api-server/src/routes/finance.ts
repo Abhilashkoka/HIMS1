@@ -501,6 +501,41 @@ async function bootstrapFinanceTables() {
       CREATE INDEX IF NOT EXISTS idx_fin_purchase_invoices_supplier ON fin_purchase_invoices(supplier_id);
       CREATE INDEX IF NOT EXISTS idx_fin_fixed_assets_status ON fin_fixed_assets(status);
     `);
+
+    // Phase 2c: drop legacy DEFAULT 1 on org_id/branch_id from existing installs.
+    // The CREATE TABLE statements above retain `DEFAULT 1` for backward
+    // compatibility with already-deployed databases that have rows depending
+    // on the column not being NULL during the boot. ALTER COLUMN DROP DEFAULT
+    // is idempotent and safe to run on every boot — it removes the silent
+    // tenant-1 routing for any future inserts that fail to specify a value.
+    await client.query(`
+      ALTER TABLE fin_account_master       ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_financial_periods    ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_journal_entries      ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_journal_entries      ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_suppliers            ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_purchase_invoices    ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_purchase_invoices    ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_vendor_payments      ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_vendor_payments      ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_payroll_runs         ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_payroll_runs         ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_gst_transactions     ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_gst_transactions     ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_tds_transactions     ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_tds_transactions     ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_fixed_assets         ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_fixed_assets         ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_budgets              ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_budgets              ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_budget_actuals       ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_budget_actuals       ALTER COLUMN branch_id DROP DEFAULT;
+      ALTER TABLE fin_bank_reconciliations ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_corporate_master     ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_corporate_invoices   ALTER COLUMN org_id    DROP DEFAULT;
+      ALTER TABLE fin_corporate_invoices   ALTER COLUMN branch_id DROP DEFAULT;
+    `);
+
     console.log("[Finance] Tables bootstrapped successfully");
   } catch (e: any) {
     console.error("[Finance] Bootstrap error:", e.message);

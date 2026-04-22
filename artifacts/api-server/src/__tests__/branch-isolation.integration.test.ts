@@ -2301,3 +2301,95 @@ describe("branch isolation: operation theater bookings (/api/ot/bookings)", () =
     expect(r.status).toBe(403);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────
+// Bill-write rule (post-architect-fix): ALL new bill writes must carry a
+// concrete branch_id, including org_admin / super_admin. NULL branch_id
+// rows are globally visible to scoped readers under the legacy-row
+// compatibility rule, so this guard is what prevents admins from
+// silently creating cross-branch-readable bills.
+// ─────────────────────────────────────────────────────────────────────────
+
+describe("bill-write requires concrete branchId (incl. org_admin)", () => {
+  it("POST /billing/appointment/create-bill without branchId => 403 even for org_admin", async () => {
+    const r = await post(`/api/billing/appointment/create-bill`, orgToken, {
+      appointmentId: 999999,
+      patientId: patientAId,
+      doctorId,
+      // intentionally NO branchId
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "").toLowerCase()).toMatch(/branch/);
+  });
+
+  it("POST /billing/radiology/create-bill without branchId => 403 even for org_admin", async () => {
+    const r = await post(`/api/billing/radiology/create-bill`, orgToken, {
+      patientId: patientAId,
+      prescribedBy: doctorId,
+      investigations: [{ id: 1, name: "x", price: 100 }],
+      // intentionally NO branchId
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "").toLowerCase()).toMatch(/branch/);
+  });
+
+  it("POST /billing/lab/create-bill without branchId => 403 even for org_admin", async () => {
+    const r = await post(`/api/billing/lab/create-bill`, orgToken, {
+      patientId: patientAId,
+      labOrderId: 999999,
+      doctorId,
+      investigations: [{ id: 1, name: "x", price: 100 }],
+      // intentionally NO branchId
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "").toLowerCase()).toMatch(/branch/);
+  });
+
+  it("POST /billing/radiology/create-bill: branch-scoped user cannot target a foreign branch", async () => {
+    // branch-A user explicitly tries to write into branch B
+    const r = await post(`/api/billing/radiology/create-bill`, aToken, {
+      patientId: patientAId,
+      prescribedBy: doctorId,
+      investigations: [{ id: 1, name: "x", price: 100 }],
+      branchId: branchBId,
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("POST /billing/radiology/create-bill: org_admin WITH explicit branchId is not blocked at branch-resolution stage", async () => {
+    // We don't care if the request later 4xx's on missing patient/order
+    // wiring; we only need to confirm the branch guard does not 403.
+    const r = await post(`/api/billing/radiology/create-bill`, orgToken, {
+      patientId: patientAId,
+      prescribedBy: doctorId,
+      investigations: [{ id: 1, name: "x", price: 100 }],
+      branchId: branchAId,
+    });
+    expect(r.status).not.toBe(403);
+  });
+
+  it("POST /billing/engine/bills without branchId => 403 even for org_admin (no NULL branch_id leak)", async () => {
+    const r = await post(`/api/billing/engine/bills`, orgToken, {
+      patientId: patientAId,
+      doctorId,
+      billType: "OPD",
+      patientCategory: "GENERAL",
+      items: [{ serviceName: "consult", quantity: 1, unitRate: 100 }],
+      // intentionally NO branchId
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "").toLowerCase()).toMatch(/branch/);
+  });
+
+  it("POST /billing/engine/bills: branch-A user cannot target branch B", async () => {
+    const r = await post(`/api/billing/engine/bills`, aToken, {
+      patientId: patientAId,
+      doctorId,
+      billType: "OPD",
+      patientCategory: "GENERAL",
+      items: [{ serviceName: "consult", quantity: 1, unitRate: 100 }],
+      branchId: branchBId,
+    });
+    expect(r.status).toBe(403);
+  });
+});

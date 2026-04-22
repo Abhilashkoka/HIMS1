@@ -334,6 +334,12 @@ async function ensureRbacTables() {
       CREATE INDEX IF NOT EXISTS rbac_audit_org_idx ON rbac_audit_logs (org_id, result);
       CREATE INDEX IF NOT EXISTS rbac_audit_module_idx ON rbac_audit_logs (module_key, action_key);
     `);
+
+    // Phase 2c: drop legacy DEFAULT 1 on org_id from existing installs.
+    await client.query(`
+      ALTER TABLE roles      ALTER COLUMN org_id DROP DEFAULT;
+      ALTER TABLE user_roles ALTER COLUMN org_id DROP DEFAULT;
+    `);
   } finally {
     client.release();
   }

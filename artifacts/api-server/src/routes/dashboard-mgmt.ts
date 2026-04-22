@@ -187,6 +187,16 @@ async function bootstrapDashboardTables() {
       created_at TIMESTAMP DEFAULT NOW()
     );
   `);
+
+  // Phase 2c: drop legacy DEFAULT 1 on org_id from existing installs.
+  // Idempotent — safe to run on every boot.
+  await pool.query(`
+    ALTER TABLE dash_dashboards      ALTER COLUMN org_id DROP DEFAULT;
+    ALTER TABLE dash_assignments     ALTER COLUMN org_id DROP DEFAULT;
+    ALTER TABLE dash_custom_widgets  ALTER COLUMN org_id DROP DEFAULT;
+    ALTER TABLE dash_ai_interactions ALTER COLUMN org_id DROP DEFAULT;
+  `);
+
   console.log("[DashMgmt] Tables bootstrapped successfully");
 }
 
