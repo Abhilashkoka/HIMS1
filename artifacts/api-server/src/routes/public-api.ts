@@ -44,6 +44,7 @@ import {
   updateMapping as updateCancellationMapping,
   deleteMapping as deleteCancellationMapping,
 } from "../services/public-api/cancellation-categories";
+import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
@@ -54,6 +55,7 @@ void Promise.all([
   bootstrapApiKeys(),
   bootstrapWebhooks(),
   bootstrapCancellationCategoryMappings(),
+  bootstrapPatientBillsIndexes(),
 ]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
 );
