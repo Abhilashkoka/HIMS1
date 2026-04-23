@@ -609,21 +609,196 @@ function SuppliersTab() {
 }
 
 function PurchaseInvoicesTab() {
-  const { data: invoices } = useFetch<any[]>("/api/finance/purchase-invoices");
+  const { data: invoices, reload } = useFetch<any[]>("/api/finance/purchase-invoices");
+  const { accessToken } = useAuth();
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [match, setMatch] = useState<any>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const loadMatch = async (id: number) => {
+    setMatchLoading(true);
+    setError(null);
+    setMatch(null);
+    setOverrideReason("");
+    setSelectedId(id);
+    const r = await authFetch(`${API}/api/finance/purchase-invoices/${id}/match`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (r.ok) setMatch(await r.json());
+    else setError(`Match check failed (${r.status})`);
+    setMatchLoading(false);
+  };
+
+  const approve = async (override: boolean) => {
+    if (!selectedId) return;
+    setError(null);
+    const r = await authFetch(`${API}/api/finance/purchase-invoices/${selectedId}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify(override ? { override: true, override_reason: overrideReason } : {}),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (r.ok) {
+      setSelectedId(null);
+      setMatch(null);
+      reload();
+    } else if (r.status === 422 && body?.match) {
+      setMatch(body.match);
+      setError(body.message || body.error || "Three-way match failed");
+    } else if (r.status === 403) {
+      setError(body?.error || "You are not permitted to override this match.");
+    } else {
+      setError(body?.error || `Approval failed (${r.status})`);
+    }
+  };
+
+  const selectedInv = invoices?.find((i: any) => i.id === selectedId);
+  const matchPassed = !!match?.passed;
+  const matchApplicable = match ? match.applicable !== false : true;
+  const overrideRequired = match && matchApplicable && !matchPassed;
+  const canOverride = !!match?.can_override;
+
   return (
     <div className="space-y-4">
       <h2 className="font-semibold">Purchase Invoices</h2>
       <div className="bg-white border rounded-lg overflow-auto">
         <table className="w-full text-sm text-left">
-          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Ref</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Inv No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">Status</th></tr></thead>
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Ref</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Inv No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">3-Way</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Actions</th></tr></thead>
           <tbody>
             {invoices?.map((i: any) => (
-              <tr key={i.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{i.system_reference}</td><td className="px-3 py-2">{i.supplier_name}</td><td className="px-3 py-2">{i.invoice_number}</td><td className="px-3 py-2">{formatDate(i.invoice_date)}</td><td className="px-3 py-2 text-right">{formatINR(i.total_amount)}</td><td className="px-3 py-2 text-right">{formatINR(i.amount_outstanding)}</td><td className="px-3 py-2 capitalize">{i.status}</td></tr>
+              <tr key={i.id} className="border-b">
+                <td className="px-3 py-2 font-mono text-xs">{i.system_reference}</td>
+                <td className="px-3 py-2">{i.supplier_name}</td>
+                <td className="px-3 py-2">{i.invoice_number}</td>
+                <td className="px-3 py-2">{formatDate(i.invoice_date)}</td>
+                <td className="px-3 py-2 text-right">{formatINR(i.total_amount)}</td>
+                <td className="px-3 py-2 text-right">{formatINR(i.amount_outstanding)}</td>
+                <td className="px-3 py-2">
+                  {i.match_status ? (
+                    <span className={`text-xs px-2 py-0.5 rounded ${i.match_status === "passed" ? "bg-green-100 text-green-700" : i.match_status === "overridden" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>
+                      {i.match_status}{i.match_overridden ? " (override)" : ""}
+                    </span>
+                  ) : i.three_way_match ? <span className="text-xs text-gray-500">pending</span> : <span className="text-xs text-gray-400">—</span>}
+                </td>
+                <td className="px-3 py-2 capitalize">{i.status}</td>
+                <td className="px-3 py-2">
+                  {(i.status === "draft" || i.status === "pending_approval") && (
+                    <button onClick={() => loadMatch(i.id)} className="text-xs text-primary underline">Review &amp; Approve</button>
+                  )}
+                </td>
+              </tr>
             ))}
-            {(!invoices || invoices.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No purchase invoices</td></tr>}
+            {(!invoices || invoices.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No purchase invoices</td></tr>}
           </tbody>
         </table>
       </div>
+
+      {selectedId && (
+        <div className="bg-white border rounded-lg p-4 space-y-3">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="font-semibold text-sm">Three-Way Match Review {selectedInv ? `— ${selectedInv.system_reference}` : ""}</p>
+              {selectedInv && <p className="text-xs text-gray-500">{selectedInv.supplier_name} · {formatDate(selectedInv.invoice_date)} · Total {formatINR(selectedInv.total_amount)}</p>}
+            </div>
+            <button onClick={() => { setSelectedId(null); setMatch(null); setError(null); }} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+          </div>
+
+          {matchLoading && <p className="text-sm text-gray-400">Running match...</p>}
+
+          {match && (
+            <div className="space-y-2">
+              <div className={`px-3 py-2 rounded text-sm ${!matchApplicable ? "bg-gray-50 text-gray-700" : matchPassed ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>
+                {!matchApplicable
+                  ? "Three-way match not applicable to this invoice."
+                  : matchPassed
+                    ? "Match passed — within configured tolerances."
+                    : "Match failed — review breaches below."}
+                {match.errors?.length > 0 && <span className="block mt-1 text-xs">Errors: {match.errors.join(", ")}</span>}
+              </div>
+
+              {match.header && (
+                <div className="text-xs">
+                  <span className="font-semibold">Header:</span>{" "}
+                  <span className={match.header.passed ? "text-green-700" : "text-red-700"}>
+                    {match.header.message} (Invoice {formatINR(match.header.actual)} vs PO {formatINR(match.header.expected)})
+                  </span>
+                </div>
+              )}
+
+              {match.lines?.length > 0 && (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-gray-500 border-b">
+                      <th className="text-left py-1">Line</th>
+                      <th className="text-left py-1">Item</th>
+                      <th className="text-right py-1">Qty</th>
+                      <th className="text-right py-1">Price</th>
+                      <th className="text-left py-1">Checks</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {match.lines.map((l: any) => (
+                      <tr key={l.line_number} className="border-b align-top">
+                        <td className="py-1">{l.line_number}</td>
+                        <td className="py-1">{l.item_id ?? "—"}</td>
+                        <td className="py-1 text-right">{l.quantity}</td>
+                        <td className="py-1 text-right">{l.unit_price}</td>
+                        <td className="py-1">
+                          {l.checks?.map((c: any, idx: number) => (
+                            <div key={idx} className={c.passed ? "text-green-700" : "text-red-700"}>
+                              {c.name}: {c.message}
+                            </div>
+                          ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {match.tolerance && (
+                <p className="text-[11px] text-gray-500">
+                  Tolerances applied — Qty ±{match.tolerance.qty_tolerance_pct}% / {match.tolerance.qty_tolerance_abs} abs ·
+                  Price ±{match.tolerance.price_tolerance_pct}% / {match.tolerance.price_tolerance_abs} abs ·
+                  Total ±{match.tolerance.total_tolerance_pct}% / {match.tolerance.total_tolerance_abs} abs
+                </p>
+              )}
+            </div>
+          )}
+
+          {error && <div className="text-sm text-red-600">{error}</div>}
+
+          <div className="flex flex-col gap-2 pt-2 border-t">
+            {overrideRequired && canOverride && (
+              <textarea
+                value={overrideReason}
+                onChange={e => setOverrideReason(e.target.value)}
+                placeholder="Override reason (required, min 5 chars)"
+                className="w-full border rounded px-2 py-1 text-sm"
+                rows={2}
+              />
+            )}
+            {overrideRequired && !canOverride && (
+              <p className="text-xs text-gray-500">Override requires the “Override Match” permission. Please contact a finance administrator.</p>
+            )}
+            <div className="flex gap-2">
+              {match && (matchPassed || !matchApplicable) && (
+                <button onClick={() => approve(false)} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded">Approve</button>
+              )}
+              {overrideRequired && canOverride && (
+                <button
+                  onClick={() => approve(true)}
+                  disabled={overrideReason.trim().length < 5}
+                  className="px-3 py-1.5 text-sm bg-amber-600 text-white rounded disabled:opacity-40">
+                  Override &amp; Approve
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -17,6 +17,7 @@ export const ACTIONS_SEED: SeedAction[] = [
   { action_key: "assign", action_name: "Assign", action_category: "write", display_order: 10 },
   { action_key: "disburse", action_name: "Disburse / Pay", action_category: "financial", display_order: 11 },
   { action_key: "import", action_name: "Import / Upload", action_category: "write", display_order: 12 },
+  { action_key: "override_match", action_name: "Override Three-Way Match", action_category: "approve", display_order: 13 },
 ];
 
 const t = (k: string, n: string, o: number): SeedTab => ({ tab_key: k, tab_name: n, display_order: o });

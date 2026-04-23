@@ -3,6 +3,8 @@ import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
+import { hasPermission as rbacHasPermission } from "../services/rbac/engine";
+import { logAuditTrail } from "../lib/audit-logger";
 
 const router: IRouter = Router();
 
@@ -491,6 +493,36 @@ async function bootstrapFinanceTables() {
         UNIQUE(org_id, invoice_number)
       );
 
+      CREATE TABLE IF NOT EXISTS fin_purchase_invoice_items (
+        id SERIAL PRIMARY KEY,
+        invoice_id INTEGER NOT NULL REFERENCES fin_purchase_invoices(id) ON DELETE CASCADE,
+        line_number INTEGER NOT NULL DEFAULT 1,
+        item_id INTEGER,
+        po_item_id INTEGER,
+        description VARCHAR(300),
+        quantity NUMERIC(14,3) NOT NULL DEFAULT 0,
+        unit_price NUMERIC(14,4) NOT NULL DEFAULT 0,
+        line_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_fin_pi_items_invoice ON fin_purchase_invoice_items(invoice_id);
+
+      CREATE TABLE IF NOT EXISTS fin_match_tolerances (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL,
+        branch_id INTEGER,
+        qty_tolerance_pct NUMERIC(6,3) NOT NULL DEFAULT 2,
+        price_tolerance_pct NUMERIC(6,3) NOT NULL DEFAULT 2,
+        total_tolerance_pct NUMERIC(6,3) NOT NULL DEFAULT 1,
+        qty_tolerance_abs NUMERIC(14,3) NOT NULL DEFAULT 0,
+        price_tolerance_abs NUMERIC(14,4) NOT NULL DEFAULT 0,
+        total_tolerance_abs NUMERIC(15,2) NOT NULL DEFAULT 0,
+        updated_by INTEGER,
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(org_id, branch_id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_fin_match_tol_org_default ON fin_match_tolerances(org_id) WHERE branch_id IS NULL;
+
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_date ON fin_journal_entries(entry_date);
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_period ON fin_journal_entries(period_id);
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_status ON fin_journal_entries(status);
@@ -534,6 +566,17 @@ async function bootstrapFinanceTables() {
       ALTER TABLE fin_corporate_master     ALTER COLUMN org_id    DROP DEFAULT;
       ALTER TABLE fin_corporate_invoices   ALTER COLUMN org_id    DROP DEFAULT;
       ALTER TABLE fin_corporate_invoices   ALTER COLUMN branch_id DROP DEFAULT;
+    `);
+
+    // Three-way-match additions on fin_purchase_invoices
+    await client.query(`
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS po_id INTEGER;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS match_status VARCHAR(20);
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS match_result JSONB;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS match_overridden BOOLEAN DEFAULT false;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_reason TEXT;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_by INTEGER;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_at TIMESTAMP;
     `);
 
     console.log("[Finance] Tables bootstrapped successfully");
@@ -1424,12 +1467,13 @@ router.get("/finance/purchase-invoices", requireAuth, requireRbac("finance",null
 });
 
 router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
+  const client = await pool.connect();
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
     const now = new Date();
     const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
-    const countRes = await pool.query(`SELECT COUNT(*) FROM fin_purchase_invoices WHERE org_id = $1`, [orgId]);
+    const countRes = await client.query(`SELECT COUNT(*) FROM fin_purchase_invoices WHERE org_id = $1`, [orgId]);
     const num = parseInt(countRes.rows[0].count) + 1;
     const sysRef = `PI/${fy}/${String(num).padStart(6, '0')}`;
 
@@ -1439,27 +1483,441 @@ router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",nul
     const tds = b.tds_amount || 0;
     const netPayable = total - tds;
 
-    const result = await pool.query(
-      `INSERT INTO fin_purchase_invoices (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, tds_amount, net_payable, amount_outstanding, status, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'draft',$19) RETURNING *`,
-      [orgId, branchId, b.invoice_number, sysRef, b.supplier_id, b.invoice_date, b.due_date, period?.id, b.gross_amount, b.discount_amount || 0, taxable, b.cgst_amount || 0, b.sgst_amount || 0, b.igst_amount || 0, total, tds, netPayable, netPayable, userId]
+    const poId = b.po_id ? parseInt(b.po_id) : null;
+    const threeWay = !!b.three_way_match || poId != null;
+
+    await client.query("BEGIN");
+    const result = await client.query(
+      `INSERT INTO fin_purchase_invoices (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, tds_amount, net_payable, amount_outstanding, status, three_way_match, po_id, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'draft',$19,$20,$21) RETURNING *`,
+      [orgId, branchId, b.invoice_number, sysRef, b.supplier_id, b.invoice_date, b.due_date, period?.id, b.gross_amount, b.discount_amount || 0, taxable, b.cgst_amount || 0, b.sgst_amount || 0, b.igst_amount || 0, total, tds, netPayable, netPayable, threeWay, poId, userId]
     );
-    res.json(result.rows[0]);
+    const invoice = result.rows[0];
+
+    if (Array.isArray(b.items)) {
+      for (let i = 0; i < b.items.length; i++) {
+        const it = b.items[i];
+        const qty = Number(it.quantity || 0);
+        const price = Number(it.unit_price || 0);
+        const lineTotal = it.line_total != null ? Number(it.line_total) : qty * price;
+        await client.query(
+          `INSERT INTO fin_purchase_invoice_items (invoice_id, line_number, item_id, po_item_id, description, quantity, unit_price, line_total)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [invoice.id, i + 1, it.item_id || null, it.po_item_id || null, it.description || null, qty, price, lineTotal]
+        );
+      }
+    }
+    await client.query("COMMIT");
+    res.json(invoice);
+  } catch (e: any) {
+    await client.query("ROLLBACK").catch(() => {});
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+// ─── Three-way-match: tolerances, validator, endpoints ─────────────────────
+
+type ToleranceFields =
+  | "qty_tolerance_pct" | "price_tolerance_pct" | "total_tolerance_pct"
+  | "qty_tolerance_abs" | "price_tolerance_abs" | "total_tolerance_abs";
+
+const DEFAULT_TOLERANCE: Record<ToleranceFields, number> = {
+  qty_tolerance_pct: 2, price_tolerance_pct: 2, total_tolerance_pct: 1,
+  qty_tolerance_abs: 0, price_tolerance_abs: 0, total_tolerance_abs: 0,
+};
+
+async function getMatchTolerance(orgId: number, branchId: number | null) {
+  if (branchId != null) {
+    const r = await pool.query(
+      `SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2`,
+      [orgId, branchId],
+    );
+    if (r.rows[0]) return r.rows[0];
+  }
+  const r2 = await pool.query(
+    `SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id IS NULL`,
+    [orgId],
+  );
+  if (r2.rows[0]) return r2.rows[0];
+  return { ...DEFAULT_TOLERANCE, org_id: orgId, branch_id: null };
+}
+
+function withinTolerance(actual: number, expected: number, pct: number, abs: number): boolean {
+  // "actual" must be ≤ expected, allowing a slack of max(pct%, abs).
+  if (actual <= expected) return true;
+  const diff = actual - expected;
+  const allowed = Math.max((Math.abs(expected) * pct) / 100, abs);
+  return diff <= allowed + 1e-6;
+}
+
+type LineCheck = { name: string; passed: boolean; actual?: number; expected?: number; breach?: number; message: string };
+type LineResult = { line_number: number; item_id: number | null; quantity: number; unit_price: number; checks: LineCheck[]; passed: boolean };
+type ThreeWayMatchResult = {
+  passed: boolean;
+  applicable: boolean;
+  not_found?: boolean;
+  errors: string[];
+  lines: LineResult[];
+  header: LineCheck | { invoice_total: number; po_total: number | null } | null;
+  tolerance?: any;
+  po?: { id: number; po_number: string; grand_total: number };
+  grn_count?: number;
+  message?: string;
+};
+
+async function runThreeWayMatch(invoiceId: number, orgId: number): Promise<ThreeWayMatchResult> {
+  const inv = await pool.query(`SELECT * FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2`, [invoiceId, orgId]);
+  if (inv.rows.length === 0) return { passed: false, errors: ["invoice_not_found"], lines: [], header: null, applicable: true, not_found: true };
+  const invoice = inv.rows[0];
+
+  const tol = await getMatchTolerance(orgId, invoice.branch_id ?? null);
+  const tolNums = {
+    qtyPct: Number(tol.qty_tolerance_pct), pricePct: Number(tol.price_tolerance_pct),
+    totalPct: Number(tol.total_tolerance_pct), qtyAbs: Number(tol.qty_tolerance_abs),
+    priceAbs: Number(tol.price_tolerance_abs), totalAbs: Number(tol.total_tolerance_abs),
+  };
+
+  const errors: string[] = [];
+  const lineResults: any[] = [];
+  const invoiceBranch = invoice.branch_id ?? null;
+
+  // Three-way match is only applicable when invoice is flagged for it OR has PO linked
+  if (!invoice.po_id && !invoice.three_way_match) {
+    return {
+      passed: true, applicable: false, errors: [], lines: [],
+      header: null, tolerance: tol,
+      message: "Three-way match not applicable to this invoice",
+    };
+  }
+
+  if (!invoice.po_id) {
+    return {
+      passed: false, applicable: true,
+      header: { invoice_total: Number(invoice.total_amount), po_total: null },
+      lines: [], errors: ["no_po_linked"], tolerance: tol,
+    };
+  }
+
+  // Branch-scoped PO lookup: PO must be in same branch as invoice (or invoice has no branch)
+  const poParams: any[] = [invoice.po_id];
+  let poClause = `id=$1`;
+  if (invoiceBranch != null) {
+    poParams.push(invoiceBranch);
+    poClause += ` AND (branch_id=$2 OR branch_id IS NULL)`;
+  }
+  const poRes = await pool.query(`SELECT * FROM inv_purchase_orders WHERE ${poClause}`, poParams);
+  if (poRes.rows.length === 0) {
+    return { passed: false, applicable: true, errors: ["linked_po_not_found_or_out_of_scope"], lines: [], header: null, tolerance: tol };
+  }
+  const po = poRes.rows[0];
+
+  const poItems = await pool.query(`SELECT * FROM inv_po_items WHERE po_id=$1`, [po.id]);
+  // Branch-scope GRNs to invoice branch
+  const grnParams: any[] = [po.id];
+  let grnClause = `g.po_id=$1 AND g.status IN ('complete','approved')`;
+  if (invoiceBranch != null) {
+    grnParams.push(invoiceBranch);
+    grnClause += ` AND (g.branch_id=$2 OR g.branch_id IS NULL)`;
+  }
+  const grnRows = await pool.query(
+    `SELECT g.id FROM inv_grn g WHERE ${grnClause}`,
+    grnParams,
+  );
+  const grnIds = grnRows.rows.map((r: any) => r.id);
+  const grnItems = grnIds.length
+    ? (await pool.query(
+        `SELECT * FROM inv_grn_items WHERE grn_id = ANY($1::int[])`,
+        [grnIds],
+      )).rows
+    : [];
+
+  // Aggregate received qty per item across all GRNs for this PO
+  const receivedByItem: Record<number, number> = {};
+  for (const g of grnItems) {
+    const k = Number(g.item_id);
+    receivedByItem[k] = (receivedByItem[k] || 0) + Number(g.quantity_accepted || 0);
+  }
+
+  // Aggregate PO line price per (po_item_id) and per item_id (fallback)
+  const poByItem: Record<number, { unit_rate: number; quantity: number }> = {};
+  const poById: Record<number, { unit_rate: number; quantity: number; item_id: number }> = {};
+  for (const p of poItems.rows) {
+    const k = Number(p.item_id);
+    poByItem[k] = poByItem[k] || { unit_rate: Number(p.unit_rate), quantity: 0 };
+    poByItem[k].quantity += Number(p.quantity || 0);
+    poById[Number(p.id)] = { unit_rate: Number(p.unit_rate), quantity: Number(p.quantity || 0), item_id: k };
+  }
+
+  const piItems = await pool.query(
+    `SELECT * FROM fin_purchase_invoice_items WHERE invoice_id=$1 ORDER BY line_number`,
+    [invoiceId],
+  );
+
+  if (piItems.rows.length === 0) {
+    errors.push("no_invoice_lines");
+  }
+
+  for (const line of piItems.rows) {
+    const lineNo = line.line_number;
+    const qty = Number(line.quantity);
+    const price = Number(line.unit_price);
+    const checks: any[] = [];
+
+    let poRef = line.po_item_id ? poById[Number(line.po_item_id)] : null;
+    if (!poRef && line.item_id != null) {
+      const r = poByItem[Number(line.item_id)];
+      if (r) poRef = { unit_rate: r.unit_rate, quantity: r.quantity, item_id: Number(line.item_id) };
+    }
+    if (!poRef) {
+      checks.push({ name: "po_line_match", passed: false, message: "No matching PO line found for this invoice line" });
+    } else {
+      const priceOk = withinTolerance(price, poRef.unit_rate, tolNums.pricePct, tolNums.priceAbs);
+      checks.push({
+        name: "unit_price_vs_po", passed: priceOk,
+        actual: price, expected: poRef.unit_rate,
+        breach: priceOk ? 0 : price - poRef.unit_rate,
+        message: priceOk ? "OK" : `Invoice unit price ${price} exceeds PO price ${poRef.unit_rate} beyond tolerance`,
+      });
+    }
+
+    const itemId = line.item_id != null ? Number(line.item_id) : poRef ? poRef.item_id : null;
+    const grnQty = itemId != null ? receivedByItem[itemId] || 0 : 0;
+    const qtyOk = withinTolerance(qty, grnQty, tolNums.qtyPct, tolNums.qtyAbs);
+    checks.push({
+      name: "qty_vs_grn", passed: qtyOk,
+      actual: qty, expected: grnQty,
+      breach: qtyOk ? 0 : qty - grnQty,
+      message: qtyOk ? "OK" : `Invoice qty ${qty} exceeds GRN received qty ${grnQty} beyond tolerance`,
+    });
+
+    const linePassed = checks.every(c => c.passed);
+    lineResults.push({ line_number: lineNo, item_id: itemId, quantity: qty, unit_price: price, checks, passed: linePassed });
+  }
+
+  // Header total check
+  const invoiceTotal = Number(invoice.total_amount);
+  const poTotal = Number(po.grand_total || po.total_amount || 0);
+  const totalOk = withinTolerance(invoiceTotal, poTotal, tolNums.totalPct, tolNums.totalAbs);
+  const headerCheck = {
+    name: "invoice_total_vs_po_total", passed: totalOk,
+    actual: invoiceTotal, expected: poTotal,
+    breach: totalOk ? 0 : invoiceTotal - poTotal,
+    message: totalOk ? "OK" : `Invoice total ${invoiceTotal} exceeds PO total ${poTotal} beyond tolerance`,
+  };
+
+  const passed = errors.length === 0 && totalOk && lineResults.every((l) => l.passed);
+  return {
+    passed, applicable: true, errors, lines: lineResults, header: headerCheck,
+    tolerance: tol,
+    po: { id: po.id, po_number: po.po_number, grand_total: poTotal },
+    grn_count: grnIds.length,
+  };
+}
+
+router.get("/finance/purchase-invoices/:id/match", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    const owner = await pool.query(`SELECT branch_id FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2`, [id, orgId]);
+    if (owner.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), owner.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const result = await runThreeWayMatch(id, orgId);
+    const can_override = await callerCanOverrideMatch(req);
+    res.json({ ...result, can_override });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
 });
 
+async function callerCanOverrideMatch(req: any): Promise<boolean> {
+  const u = req.user;
+  if (!u) return false;
+  if (u.role === "super_admin" || u.role === "org_admin") return true;
+  try {
+    const r = await rbacHasPermission(u.userId, u.orgId ?? 1, "finance", null, null, "override_match");
+    return !!r.allowed;
+  } catch {
+    return false;
+  }
+}
+
 router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
   try {
-    const { userId } = getUser(req);
-    if (!(await ensureFinanceBranchAllowed(req, res, "fin_purchase_invoices", req.params.id))) return;
-    const result = await pool.query(
-      `UPDATE fin_purchase_invoices SET status='approved', approved_by=$1, approved_at=NOW(), updated_by=$1, updated_at=NOW() WHERE id=$2 AND status IN ('draft','pending_approval') RETURNING *`,
-      [userId, req.params.id]
+    const { orgId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_purchase_invoices", id))) return;
+
+    // Org-scoped existence check before any further work
+    const existing = await pool.query(
+      `SELECT id, branch_id FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2`,
+      [id, orgId],
     );
-    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
-    res.json(result.rows[0]);
+    if (existing.rows.length === 0) return res.status(404).json({ error: "Not found" });
+
+    const matchResult = await runThreeWayMatch(id, orgId);
+    const overrideRequested = !!req.body?.override;
+    const overrideReason = (req.body?.override_reason || "").toString().trim();
+    if (matchResult.not_found) return res.status(404).json({ error: "Not found" });
+    const applicable = matchResult.applicable;
+
+    if (applicable && !matchResult.passed) {
+      if (!overrideRequested) {
+        await pool.query(
+          `UPDATE fin_purchase_invoices SET match_status='failed', match_result=$1, updated_at=NOW() WHERE id=$2 AND org_id=$3`,
+          [JSON.stringify(matchResult), id, orgId],
+        );
+        const can_override = await callerCanOverrideMatch(req);
+        return res.status(422).json({
+          error: "Three-way match failed",
+          match: { ...matchResult, can_override },
+          message: "Invoice cannot be approved; lines breach configured tolerances. An override may be supplied by an authorised user.",
+        });
+      }
+      if (!overrideReason || overrideReason.length < 5) {
+        return res.status(400).json({ error: "Override reason is required (min 5 characters)" });
+      }
+      const can = await callerCanOverrideMatch(req);
+      if (!can) {
+        await logAuditTrail(req, {
+          entityType: "purchase_invoice",
+          entityId: id,
+          action: "match_override_denied",
+          changeReason: "Three-way match override attempted without permission",
+          metadata: { match: matchResult, attempted_reason: overrideReason },
+        }).catch(() => {});
+        return res.status(403).json({ error: "You do not have permission to override a failed three-way match" });
+      }
+    }
+
+    const overridden = applicable && !matchResult.passed;
+    const finalStatus = applicable ? (matchResult.passed ? "passed" : "overridden") : "not_applicable";
+    const result = await pool.query(
+      `UPDATE fin_purchase_invoices
+       SET status='approved', approved_by=$1, approved_at=NOW(),
+           match_status=$2, match_result=$3,
+           match_overridden=$4, override_reason=$5, override_by=$6, override_at=$7,
+           updated_by=$1, updated_at=NOW()
+       WHERE id=$8 AND org_id=$9 AND status IN ('draft','pending_approval') RETURNING *`,
+      [
+        userId, finalStatus, JSON.stringify(matchResult),
+        overridden, overridden ? overrideReason : null,
+        overridden ? userId : null, overridden ? new Date() : null,
+        id, orgId,
+      ],
+    );
+    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve in current status" });
+
+    await logAuditTrail(req, {
+      entityType: "purchase_invoice",
+      entityId: id,
+      action: overridden ? "match_overridden_approve" : "approve",
+      changeReason: overridden ? overrideReason : (applicable ? "Three-way match passed" : "Three-way match not applicable"),
+      metadata: { match: matchResult, overridden, status: finalStatus },
+    }).catch((e) => { console.error("[Finance] audit log failed:", e?.message); });
+
+    res.json({ ...result.rows[0], match: matchResult });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/purchase-invoices/:id/items", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    const owner = await pool.query(`SELECT branch_id FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2`, [id, orgId]);
+    if (owner.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), owner.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const r = await pool.query(
+      `SELECT i.* FROM fin_purchase_invoice_items i
+       JOIN fin_purchase_invoices p ON p.id = i.invoice_id
+       WHERE i.invoice_id=$1 AND p.org_id=$2 ORDER BY i.line_number`,
+      [id, orgId],
+    );
+    res.json(r.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const scope = resolveRequestBranchScope(req);
+    // Always include the org/system default row (branch_id IS NULL); branch rows are
+    // filtered to caller's allowed branch scope.
+    const params: any[] = [orgId];
+    let where = `org_id=$1 AND (branch_id IS NULL`;
+    if (scope === null) {
+      where += ` OR branch_id IS NOT NULL)`;
+    } else if (scope.length === 0) {
+      where += `)`;
+    } else {
+      params.push(scope);
+      where += ` OR branch_id = ANY($2::int[]))`;
+    }
+    const r = await pool.query(
+      `SELECT * FROM fin_match_tolerances WHERE ${where} ORDER BY branch_id NULLS FIRST`,
+      params,
+    );
+    const branchIdRaw = req.query.branch_id ? parseInt(String(req.query.branch_id)) : null;
+    if (branchIdRaw != null && !isBranchAllowed(scope, branchIdRaw)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const effective = await getMatchTolerance(orgId, branchIdRaw);
+    res.json({ records: r.rows, effective, defaults: DEFAULT_TOLERANCE });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const b = req.body || {};
+    const branchId = b.branch_id != null && b.branch_id !== "" ? parseInt(b.branch_id) : null;
+    if (branchId != null && !isBranchAllowed(resolveRequestBranchScope(req), branchId)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const fields = ["qty_tolerance_pct","price_tolerance_pct","total_tolerance_pct","qty_tolerance_abs","price_tolerance_abs","total_tolerance_abs"];
+    const vals: Record<string, number> = {};
+    for (const f of fields) {
+      const v = b[f];
+      const n = v == null || v === "" ? DEFAULT_TOLERANCE[f as ToleranceFields] : Number(v);
+      if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: `Invalid ${f}` });
+      vals[f] = n;
+    }
+    // Postgres NULL semantics: a UNIQUE on (org_id, branch_id) does not detect
+    // duplicates when branch_id IS NULL. We use a partial unique index for the
+    // org-default row, and target each conflict explicitly here.
+    const baseInsert = `INSERT INTO fin_match_tolerances (org_id, branch_id, qty_tolerance_pct, price_tolerance_pct, total_tolerance_pct, qty_tolerance_abs, price_tolerance_abs, total_tolerance_abs, updated_by, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())`;
+    const updateClause = `DO UPDATE SET
+         qty_tolerance_pct=EXCLUDED.qty_tolerance_pct,
+         price_tolerance_pct=EXCLUDED.price_tolerance_pct,
+         total_tolerance_pct=EXCLUDED.total_tolerance_pct,
+         qty_tolerance_abs=EXCLUDED.qty_tolerance_abs,
+         price_tolerance_abs=EXCLUDED.price_tolerance_abs,
+         total_tolerance_abs=EXCLUDED.total_tolerance_abs,
+         updated_by=EXCLUDED.updated_by, updated_at=NOW()
+       RETURNING *`;
+    const sql = branchId == null
+      ? `${baseInsert} ON CONFLICT (org_id) WHERE branch_id IS NULL ${updateClause}`
+      : `${baseInsert} ON CONFLICT (org_id, branch_id) ${updateClause}`;
+    const r = await pool.query(
+      sql,
+      [orgId, branchId, vals.qty_tolerance_pct, vals.price_tolerance_pct, vals.total_tolerance_pct, vals.qty_tolerance_abs, vals.price_tolerance_abs, vals.total_tolerance_abs, userId],
+    );
+    res.json(r.rows[0]);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
