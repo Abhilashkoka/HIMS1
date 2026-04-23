@@ -38,7 +38,9 @@ timeout) is retried with exponential backoff. The schedule is up to
 1 m, 2 m, 5 m, 15 m, 1 h, 4 h between attempts — about 5 h 24 m of
 wall-clock time before the delivery is marked `failed`. Endpoints
 that may be down longer than that should be paired with a
-reconciliation poll against the v1 read endpoints.
+reconciliation poll against the v1 read endpoints — see
+[Date-range filters](./README.md#date-range-filters) for the shared
+`from=` / `to=` rules to bound a catch-up window.
 
 ## Branch semantics
 
@@ -350,7 +352,9 @@ notes).
 Fires when a lab report is marked `completed` (results entered and
 locked). Does **not** fire on intermediate status changes such as
 `sample_collected` or `in_progress`. Result values are not included
-in the payload — fetch them via the v1 read endpoints.
+in the payload — fetch them via the v1 read endpoints (see
+[Date-range filters](./README.md#date-range-filters) if you need to
+backfill a window).
 
 ```json
 {
