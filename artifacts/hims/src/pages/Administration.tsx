@@ -318,6 +318,24 @@ function OrgTab() {
   );
 }
 
+interface BranchDeps {
+  branchId: number;
+  totalTables: number;
+  totalRows: number;
+  byCategory: Record<string, { table: string; column: string; count: number }[]>;
+}
+
+const BRANCH_DEP_CLEANUP_ORDER = [
+  "Auth & access",
+  "OPD",
+  "IPD & wards",
+  "Pharmacy",
+  "Inventory & assets",
+  "Billing & insurance",
+  "Human resources",
+  "Other",
+];
+
 function BranchesTab() {
   const { data: branches = [], isLoading } = useFetch<any[]>(["admin-branches"], "/admin/branches");
   const { toast } = useToast();
@@ -326,6 +344,24 @@ function BranchesTab() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState<Record<string, any>>({});
+  const [depsBranch, setDepsBranch] = useState<any>(null);
+  const [deps, setDeps] = useState<BranchDeps | null>(null);
+  const [depsLoading, setDepsLoading] = useState(false);
+
+  const loadDeps = async (b: any) => {
+    setDepsBranch(b); setDeps(null); setDepsLoading(true);
+    try {
+      const r = await authFetch(`${API}/admin/branches/${b.id}/dependencies`);
+      if (!r.ok) throw new Error("Failed to load dependencies");
+      const data = await r.json();
+      setDeps(data);
+    } catch (e: any) {
+      toast({ title: e.message || "Failed to load linked data", variant: "destructive" });
+      setDepsBranch(null);
+    } finally {
+      setDepsLoading(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     if (!search) return branches;
@@ -407,6 +443,16 @@ function BranchesTab() {
                     <Badge variant={b.isActive ? "default" : "secondary"} className="text-xs">{b.isActive ? "Active" : "Inactive"}</Badge>
                     <Button
                       variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
+                      onClick={(e) => { e.stopPropagation(); loadDeps(b); }}
+                      title="See what data is linked to this branch"
+                      data-testid={`button-view-deps-branch-${b.id}`}
+                    >
+                      <Eye className="h-3.5 w-3.5 mr-1" />Linked data
+                    </Button>
+                    <Button
+                      variant="ghost"
                       size="icon"
                       className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:text-destructive hover:bg-destructive/10"
                       onClick={(e) => { e.stopPropagation(); handleDelete(b); }}
@@ -463,18 +509,28 @@ function BranchesTab() {
               </div>
             )}
             <div className="flex justify-between gap-2 pt-2">
-              <div>
+              <div className="flex gap-2">
                 {editing && (
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onClick={() => handleDelete(editing)}
-                    disabled={deleteBranch.isPending}
-                    data-testid="button-delete-branch-dialog"
-                  >
-                    <Trash2 className="h-4 w-4 mr-1" />
-                    {deleteBranch.isPending ? "Deleting..." : "Delete"}
-                  </Button>
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => loadDeps(editing)}
+                      data-testid="button-view-deps-branch-dialog"
+                    >
+                      <Eye className="h-4 w-4 mr-1" /> Linked data
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => handleDelete(editing)}
+                      disabled={deleteBranch.isPending}
+                      data-testid="button-delete-branch-dialog"
+                    >
+                      <Trash2 className="h-4 w-4 mr-1" />
+                      {deleteBranch.isPending ? "Deleting..." : "Delete"}
+                    </Button>
+                  </>
                 )}
               </div>
               <div className="flex gap-2">
@@ -483,6 +539,88 @@ function BranchesTab() {
               </div>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Linked-data dependency inspector */}
+      <Dialog open={!!depsBranch} onOpenChange={(o) => { if (!o) { setDepsBranch(null); setDeps(null); } }}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Linked data for {depsBranch?.name} {depsBranch?.code ? <span className="text-muted-foreground font-normal">({depsBranch.code})</span> : null}
+            </DialogTitle>
+          </DialogHeader>
+
+          {depsLoading && <p className="text-sm text-muted-foreground py-4">Scanning all tables for references…</p>}
+
+          {!depsLoading && deps && (
+            <div className="space-y-4">
+              {deps.totalRows === 0 ? (
+                <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-900">
+                  <div className="flex items-center gap-2 font-medium mb-1"><Check className="h-4 w-4" /> Nothing is linked to this branch.</div>
+                  <p>You can safely delete it.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <div className="flex items-center gap-2 font-medium">
+                      <AlertTriangle className="h-4 w-4" />
+                      {deps.totalRows.toLocaleString()} record(s) across {deps.totalTables} table(s) reference this branch.
+                    </div>
+                    <p className="mt-1">Delete is blocked until all references are removed or reassigned. Suggested cleanup order is shown below — work top to bottom.</p>
+                  </div>
+
+                  <div className="space-y-3">
+                    {BRANCH_DEP_CLEANUP_ORDER.filter(cat => deps.byCategory[cat]?.length).map((cat, idx) => {
+                      const items = deps.byCategory[cat];
+                      const catTotal = items.reduce((a, x) => a + x.count, 0);
+                      return (
+                        <div key={cat} className="rounded-lg border bg-card">
+                          <div className="flex items-center justify-between px-3 py-2 border-b bg-muted/40">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="secondary" className="text-xs">Step {idx + 1}</Badge>
+                              <span className="font-medium text-sm">{cat}</span>
+                            </div>
+                            <span className="text-xs text-muted-foreground">{catTotal.toLocaleString()} record(s) · {items.length} table(s)</span>
+                          </div>
+                          <div className="p-2 grid grid-cols-2 gap-1 text-xs">
+                            {items.map(it => (
+                              <div key={`${it.table}.${it.column}`} className="flex items-center justify-between px-2 py-1 rounded hover:bg-muted/40">
+                                <span className="font-mono text-muted-foreground truncate" title={`${it.table}.${it.column}`}>{it.table}</span>
+                                <span className="font-medium tabular-nums">{it.count.toLocaleString()}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 space-y-1.5">
+                    <p className="font-medium">How to clean up</p>
+                    <ol className="list-decimal pl-4 space-y-0.5">
+                      <li><strong>Auth & access</strong> — reassign users to another branch (Users tab), end sessions, remove branch–entity links.</li>
+                      <li><strong>OPD / IPD / Pharmacy</strong> — close out open visits, discharge admissions, and either move historical records to another branch or archive the branch instead of deleting.</li>
+                      <li><strong>Inventory & assets</strong> — transfer remaining stock to another branch (Inventory → Stock Transfers), close open POs/GRNs/indents, then remove ledger entries.</li>
+                      <li><strong>Billing & insurance</strong> — settle or void open bills, claims, pre-auths and partner transactions.</li>
+                      <li><strong>Human resources</strong> — reassign employees, close payroll and attendance for this branch.</li>
+                      <li><strong>Other</strong> — clean up budgets, counters, alerts and remaining miscellaneous rows.</li>
+                    </ol>
+                    <p className="pt-1">If you don't actually need to remove historical data, the safer choice is to mark the branch <strong>Inactive</strong> — it keeps the audit trail intact and hides it from day-to-day workflows.</p>
+                  </div>
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <Button variant="outline" onClick={() => { setDepsBranch(null); setDeps(null); }}>Close</Button>
+                {deps.totalRows === 0 && (
+                  <Button variant="destructive" onClick={() => { const b = depsBranch; setDepsBranch(null); setDeps(null); handleDelete(b); }}>
+                    <Trash2 className="h-4 w-4 mr-1" /> Delete now
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

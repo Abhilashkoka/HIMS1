@@ -141,6 +141,76 @@ router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"
   } catch (err) { dbError(res, err); }
 });
 
+// Dependency inspector — discovers every table that FKs to auth_branches and
+// counts the rows referencing the given branch, so admins know exactly what to
+// clean up before a hard delete.
+function categoriseBranchTable(table: string): string {
+  if (table.startsWith("auth_")) return "Auth & access";
+  if (table.startsWith("hr_")) return "Human resources";
+  if (table.startsWith("inv_") || table.startsWith("pos_") || table === "auto_indents" || table === "consumption_history" || table === "dead_stock_flags" || table === "par_levels" || table === "stock_count_schedules" || table === "assets") return "Inventory & assets";
+  if (table.startsWith("pharmacy_") || table.startsWith("narcotic_") || table === "dispense_orders") return "Pharmacy";
+  if (table === "wards" || table === "ot_rooms" || table.startsWith("ipd_")) return "IPD & wards";
+  if (table.startsWith("opd_")) return "OPD";
+  if (table.startsWith("bill_") || table.startsWith("insurance_") || table === "preauth_requests" || table === "cghs_transactions" || table === "echs_transactions" || table === "pmjay_transactions" || table === "tpa_master" || table === "audit_trail_tpa" || table === "corporate_accounts" || table === "credit_accounts" || table === "fraud_alerts") return "Billing & insurance";
+  if (table === "budget_allocations" || table === "counters" || table === "risk_scores" || table === "protocol_adherence_log" || table === "recall_branch_actions") return "Other";
+  return "Other";
+}
+
+router.get("/admin/branches/:id/dependencies", requireAuth, requireRbac("admin",null,null,"view"), async (req, res) => {
+  const id = paramId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    // Discover all FK relationships pointing at auth_branches at runtime so the
+    // list stays in sync with schema changes — no hand-maintained whitelist.
+    const fkRows = await db.execute(sql`
+      SELECT tc.table_name AS table_name, kcu.column_name AS column_name
+      FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage kcu
+        ON tc.constraint_name = kcu.constraint_name
+       AND tc.table_schema = kcu.table_schema
+      JOIN information_schema.constraint_column_usage ccu
+        ON ccu.constraint_name = tc.constraint_name
+       AND ccu.table_schema = tc.table_schema
+      WHERE tc.constraint_type = 'FOREIGN KEY'
+        AND ccu.table_name = 'auth_branches'
+        AND ccu.table_schema = 'public'
+      ORDER BY tc.table_name, kcu.column_name
+    `);
+
+    const fks: { table_name: string; column_name: string }[] = (fkRows as any).rows ?? (fkRows as any);
+    type Dep = { table: string; column: string; count: number; category: string };
+    const deps: Dep[] = [];
+
+    const { pool } = await import("@workspace/db");
+    await Promise.all(fks.map(async (row) => {
+      const table = String(row.table_name);
+      const column = String(row.column_name);
+      try {
+        // Identifiers come from information_schema (Postgres-validated names),
+        // so quoting them is safe; the branch id is still a bound parameter.
+        const r = await pool.query(`SELECT COUNT(*)::int AS c FROM "${table}" WHERE "${column}" = $1`, [id]);
+        const count = Number(r.rows?.[0]?.c ?? 0);
+        if (count > 0) {
+          deps.push({ table, column, count, category: categoriseBranchTable(table) });
+        }
+      } catch (e) {
+        console.error(`[branch-deps] count failed for ${table}.${column}:`, e);
+      }
+    }));
+
+    // Group by category for the UI
+    const byCategory: Record<string, { table: string; column: string; count: number }[]> = {};
+    for (const d of deps) {
+      (byCategory[d.category] ||= []).push({ table: d.table, column: d.column, count: d.count });
+    }
+    for (const k of Object.keys(byCategory)) byCategory[k].sort((a, b) => b.count - a.count);
+
+    const totalRows = deps.reduce((acc, d) => acc + d.count, 0);
+    const totalTables = deps.length;
+    res.json({ branchId: id, totalTables, totalRows, byCategory });
+  } catch (err) { dbError(res, err); }
+});
+
 router.delete("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"delete"), async (req, res) => {
   const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
