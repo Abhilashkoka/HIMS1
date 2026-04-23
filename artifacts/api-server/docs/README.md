@@ -25,9 +25,10 @@ HIMS. Everything here is part of the public contract.
 | Surface                          | Auth          | Purpose                              |
 | -------------------------------- | ------------- | ------------------------------------ |
 | `GET  /api/v1/me`                | API key       | Introspect the calling key           |
-| `GET  /api/v1/patients`          | API key       | List patients (paginated, cursor)    |
+| `GET  /api/v1/patients`          | API key       | List patients (cursor + `from`/`to` by registration date) |
 | `GET  /api/v1/patients/:id`      | API key       | Read a single patient                |
-| `GET  /api/v1/visits`            | API key       | List visits by patient or doctor     |
+| `GET  /api/v1/visits`            | API key       | List visits by patient or doctor (cursor + `from`/`to` by visit date) |
+| `GET  /api/v1/bills`             | API key       | List bills (cursor + `from`/`to` by effective date) |
 | `POST /api/public-api/webhooks`  | Staff JWT     | Create a subscription                |
 | `GET  /api/public-api/webhooks`  | Staff JWT     | List subscriptions                   |
 | `POST /api/public-api/webhooks/test` | Staff JWT | Emit a `ping.test` event             |

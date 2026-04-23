@@ -27,6 +27,7 @@ import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireApiKey, requireScope } from "../middleware/api-key";
 import { requireUserBranchId, resolveRequestBranchScope } from "../lib/branch-scope";
+import { parseDateRangeQuery } from "../lib/iso-date-range";
 import {
   createApiKey, revokeApiKey, listApiKeys, bootstrapApiKeys,
 } from "../services/public-api/api-keys";
@@ -1062,11 +1063,27 @@ router.get(
     const limit = Math.min(Number(req.query.limit) || 50, 200);
     const cursor = Number(req.query.cursor) || 0;
     const scope = orgScopeClause(req);
+    // Optional `from=` / `to=` ISO date bounds on the patient's
+    // registration date (`created_at`). Same validation rules as the
+    // bills route — see ../lib/iso-date-range.
+    const range = parseDateRangeQuery(req.query.from, req.query.to);
+    if (!range.ok) {
+      res.status(range.status).json({ error: range.error });
+      return;
+    }
+    const fromFilter = range.from
+      ? sql`AND p.created_at >= ${range.from.toISOString()}`
+      : sql``;
+    const toFilter = range.to
+      ? sql`AND p.created_at <= ${range.to.toISOString()}`
+      : sql``;
     const rows = await db.execute(sql`
       SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
              p.phone, p.email, p.blood_group, p.abha_id, p.status, p.created_at
       FROM patients p
       WHERE p.id > ${cursor} ${scope}
+        ${fromFilter}
+        ${toFilter}
       ORDER BY p.id ASC
       LIMIT ${limit}
     `);
@@ -1114,6 +1131,20 @@ router.get(
     const branchFilter = k.branchId != null
       ? sql`AND p.org_id = ${k.orgId} AND p.registration_branch_id = ${k.branchId}`
       : sql`AND p.org_id = ${k.orgId}`;
+    // Optional `from=` / `to=` ISO date bounds on the visit date
+    // (`opd_visits.visit_date`). Same validation rules as the bills
+    // route — see ../lib/iso-date-range.
+    const range = parseDateRangeQuery(req.query.from, req.query.to);
+    if (!range.ok) {
+      res.status(range.status).json({ error: range.error });
+      return;
+    }
+    const fromFilter = range.from
+      ? sql`AND v.visit_date >= ${range.from.toISOString()}`
+      : sql``;
+    const toFilter = range.to
+      ? sql`AND v.visit_date <= ${range.to.toISOString()}`
+      : sql``;
     const rows = await db.execute(sql`
       SELECT v.id, v.patient_id, v.doctor_id, v.case_id, v.visit_date,
              v.chief_complaint, v.diagnosis, v.status, v.created_at
@@ -1122,6 +1153,8 @@ router.get(
       WHERE v.id > ${cursor}
         ${patientId ? sql`AND v.patient_id = ${patientId}` : sql``}
         ${doctorId  ? sql`AND v.doctor_id  = ${doctorId}`  : sql``}
+        ${fromFilter}
+        ${toFilter}
         ${branchFilter}
       ORDER BY v.id ASC
       LIMIT ${limit}
@@ -1258,51 +1291,11 @@ router.get(
     // effective date — `cancelled_at` when set, otherwise `bill_date` —
     // so that "all duplicate cancellations last month" buckets by when
     // the cancellation actually happened rather than when the original
-    // bill was raised. Both bounds are inclusive.
-    const parseISODate = (raw: string): Date | null => {
-      // Require an ISO-shaped string up front; `new Date()` will happily
-      // parse "1" or "garbage" on some runtimes which we don't want here.
-      const m = /^(\d{4})-(\d{2})-(\d{2})([T\s][\d:.+\-Z]+)?$/.exec(raw);
-      if (!m) return null;
-      const y = Number(m[1]);
-      const mo = Number(m[2]);
-      const d = Number(m[3]);
-      // Strict calendar check — reject e.g. 2026-02-31 instead of letting
-      // `new Date` silently roll over to March.
-      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-      const probe = new Date(Date.UTC(y, mo - 1, d));
-      if (
-        probe.getUTCFullYear() !== y ||
-        probe.getUTCMonth() !== mo - 1 ||
-        probe.getUTCDate() !== d
-      ) return null;
-      const parsed = new Date(raw);
-      return Number.isNaN(parsed.getTime()) ? null : parsed;
-    };
-    const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
-    const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
-    let fromDate: Date | null = null;
-    let toDate: Date | null = null;
-    if (fromRaw !== "") {
-      fromDate = parseISODate(fromRaw);
-      if (!fromDate) {
-        res.status(400).json({ error: "invalid 'from' date; expected ISO 8601 (e.g. 2026-04-01 or 2026-04-01T00:00:00Z)" });
-        return;
-      }
-    }
-    if (toRaw !== "") {
-      toDate = parseISODate(toRaw);
-      if (!toDate) {
-        res.status(400).json({ error: "invalid 'to' date; expected ISO 8601 (e.g. 2026-04-30 or 2026-04-30T23:59:59Z)" });
-        return;
-      }
-      // Date-only `to` should include the entire day (treat as end-of-day).
-      if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
-        toDate = new Date(toDate.getTime() + 24 * 60 * 60 * 1000 - 1);
-      }
-    }
-    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
-      res.status(400).json({ error: "'from' must be on or before 'to'" });
+    // bill was raised. Both bounds are inclusive. See
+    // ../lib/iso-date-range for the exact validation rules.
+    const range = parseDateRangeQuery(req.query.from, req.query.to);
+    if (!range.ok) {
+      res.status(range.status).json({ error: range.error });
       return;
     }
     // Pick which timestamp the from/to bounds apply to. Default
@@ -1324,11 +1317,11 @@ router.get(
     const dateColumn = dateField === "created_at"
       ? sql`b.created_at`
       : sql`COALESCE(b.cancelled_at, b.bill_date)`;
-    const fromFilter = fromDate
-      ? sql`AND ${dateColumn} >= ${fromDate.toISOString()}`
+    const fromFilter = range.from
+      ? sql`AND ${dateColumn} >= ${range.from.toISOString()}`
       : sql``;
-    const toFilter = toDate
-      ? sql`AND ${dateColumn} <= ${toDate.toISOString()}`
+    const toFilter = range.to
+      ? sql`AND ${dateColumn} <= ${range.to.toISOString()}`
       : sql``;
 
     const rows = await db.execute(sql`
