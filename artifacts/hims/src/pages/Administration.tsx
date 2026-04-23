@@ -343,6 +343,27 @@ function BranchesTab() {
     onError: (err: any) => { toast({ title: err.message || "Failed to save", variant: "destructive" }); },
   });
 
+  const deleteBranch = useMutation({
+    mutationFn: (id: number) =>
+      authFetch(`${API}/admin/branches/${id}`, { method: "DELETE" }).then(async r => {
+        if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed to delete"); }
+        return r.json();
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-branches"] });
+      setDialogOpen(false); setEditing(null); setForm({});
+      toast({ title: "Branch deleted" });
+    },
+    onError: (err: any) => { toast({ title: err.message || "Failed to delete", variant: "destructive" }); },
+  });
+
+  const handleDelete = (b: any) => {
+    if (!b?.id) return;
+    const ok = window.confirm(`Permanently delete branch "${b.name}" (${b.code})?\n\nThis cannot be undone. If the branch is referenced by users, doctors, patients, visits, beds, or other records, the delete will be blocked — reassign them first or mark the branch inactive instead.`);
+    if (!ok) return;
+    deleteBranch.mutate(b.id);
+  };
+
   const openCreate = () => { setEditing(null); setForm({ code: "", name: "", branchType: "branch", isCentralWarehouse: false, address: "", city: "", state: "", phone: "", email: "" }); setDialogOpen(true); };
   const openEdit = (b: any) => { setEditing(b); setForm({ code: b.code, name: b.name, branchType: b.branchType || "branch", isCentralWarehouse: b.isCentralWarehouse || false, address: b.address || "", city: b.city || "", state: b.state || "", phone: b.phone || "", email: b.email || "" }); setDialogOpen(true); };
   const upd = (k: string, v: any) => setForm(p => ({ ...p, [k]: v }));
@@ -362,8 +383,8 @@ function BranchesTab() {
       ) : (
         <div className="grid gap-3">
           {filtered.map((b: any) => (
-            <Card key={b.id} className="hover:shadow-sm transition-shadow cursor-pointer" onClick={() => openEdit(b)}>
-              <CardContent className="p-4">
+            <Card key={b.id} className="hover:shadow-sm transition-shadow group">
+              <CardContent className="p-4 cursor-pointer" onClick={() => openEdit(b)}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-4">
                     <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center">
@@ -384,6 +405,17 @@ function BranchesTab() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant={b.isActive ? "default" : "secondary"} className="text-xs">{b.isActive ? "Active" : "Inactive"}</Badge>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:text-destructive hover:bg-destructive/10"
+                      onClick={(e) => { e.stopPropagation(); handleDelete(b); }}
+                      disabled={deleteBranch.isPending}
+                      title="Permanently delete branch"
+                      data-testid={`button-delete-branch-${b.id}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
                     <ChevronRight className="h-4 w-4 text-muted-foreground" />
                   </div>
                 </div>
@@ -430,9 +462,25 @@ function BranchesTab() {
                 <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
               </div>
             )}
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-              <Button onClick={() => saveBranch.mutate(form)} disabled={saveBranch.isPending}>{saveBranch.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+            <div className="flex justify-between gap-2 pt-2">
+              <div>
+                {editing && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => handleDelete(editing)}
+                    disabled={deleteBranch.isPending}
+                    data-testid="button-delete-branch-dialog"
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" />
+                    {deleteBranch.isPending ? "Deleting..." : "Delete"}
+                  </Button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+                <Button onClick={() => saveBranch.mutate(form)} disabled={saveBranch.isPending}>{saveBranch.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+              </div>
             </div>
           </div>
         </DialogContent>

@@ -141,6 +141,25 @@ router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"
   } catch (err) { dbError(res, err); }
 });
 
+router.delete("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"delete"), async (req, res) => {
+  const id = paramId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.delete(authBranchesTable).where(eq(authBranchesTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json({ success: true, id });
+  } catch (err: any) {
+    const pgCode = err?.code ?? err?.cause?.code;
+    const pgTable = err?.table ?? err?.cause?.table;
+    if (pgCode === "23503") {
+      const ref = pgTable ? ` (referenced by ${pgTable})` : "";
+      res.status(409).json({ error: `Cannot delete: branch is still in use${ref}. Reassign or remove the linked records (users, doctors, patients, visits, beds, etc.) first, or mark the branch inactive instead.` });
+      return;
+    }
+    dbError(res, err);
+  }
+});
+
 // ==================== ENTITIES (Phase 2 multi-tenancy) ====================
 
 const entityCreateSchema = z.object({
