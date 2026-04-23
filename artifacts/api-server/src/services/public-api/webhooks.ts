@@ -903,3 +903,109 @@ export function startWebhookFlusher(intervalMs = 15_000): void {
   if (typeof flushTimer.unref === "function") flushTimer.unref();
   console.log(`[Webhooks] periodic flusher armed (every ${intervalMs}ms)`);
 }
+
+// ─── Delivery body retention ──────────────────────────────────────────
+// The flusher captures up to 8 KB of partner response body and an
+// allow-list of response headers on every delivery attempt. That's
+// invaluable for triaging recent failures, but for orgs subscribed
+// to high-volume events those rows add up fast. Older deliveries
+// rarely need their bodies — the row metadata (status /
+// response_code / last_error / timestamps) is enough for audit.
+// So on a schedule we NULL out the heavy response columns for any
+// delivery older than the configured retention window. The row
+// itself (and `request_body`) is preserved.
+//
+// Tunables (env):
+//   WEBHOOK_DELIVERY_BODY_RETENTION_DAYS      — default 30
+//   WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS   — default 3_600_000 (1h)
+//   WEBHOOK_DELIVERY_BODY_PURGE_BATCH         — default 5000
+//
+// We cap the per-tick batch so a backlog can never lock the table
+// for too long; the scheduler will simply chip away at it over
+// successive ticks.
+export const DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS = 30;
+export const DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS = 60 * 60 * 1000;
+export const DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH = 5000;
+
+function readRetentionDays(): number {
+  const raw = process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS;
+  return Math.floor(n);
+}
+function readPurgeBatch(): number {
+  const raw = process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH;
+  return Math.min(Math.floor(n), 50_000);
+}
+
+/**
+ * Null out `response_body` and `response_headers` for
+ * `webhook_deliveries` rows older than `retentionDays`. The row
+ * itself (status, attempts, response_code, last_error, timestamps,
+ * request_body) is preserved for audit. Skips rows already cleared
+ * so repeated runs are cheap. Returns the number of rows cleared
+ * this tick.
+ */
+export async function purgeOldDeliveryBodies(opts: {
+  retentionDays?: number;
+  batch?: number;
+} = {}): Promise<{ cleared: number; retentionDays: number }> {
+  await bootstrapWebhooks();
+  const retentionDays = opts.retentionDays ?? readRetentionDays();
+  const batch = opts.batch ?? readPurgeBatch();
+  // Use a CTE + bigint cast so the LIMIT is enforceable in a single
+  // statement — without this Postgres does not allow LIMIT on a bare
+  // UPDATE. The "still has a body" predicate avoids re-clearing
+  // already-purged rows on every tick.
+  const r = await db.execute(sql`
+    WITH victims AS (
+      SELECT id FROM webhook_deliveries
+      WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+        AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
+      ORDER BY id ASC
+      LIMIT ${batch}
+    )
+    UPDATE webhook_deliveries d
+    SET response_body = NULL,
+        response_headers = NULL
+    FROM victims
+    WHERE d.id = victims.id
+    RETURNING d.id
+  `);
+  const cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+  return { cleared, retentionDays };
+}
+
+let purgeTimer: NodeJS.Timeout | null = null;
+export function startWebhookDeliveryBodyPurger(intervalMs?: number): void {
+  if (purgeTimer) return;
+  const envIv = Number(process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"]);
+  const iv = intervalMs ?? (Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS);
+  const retentionDays = readRetentionDays();
+  purgeTimer = setInterval(() => {
+    void purgeOldDeliveryBodies()
+      .then((res) => {
+        if (res.cleared > 0) {
+          console.log(
+            `[Webhooks] retention purge cleared ${res.cleared} delivery bodies older than ${res.retentionDays}d`,
+          );
+        }
+      })
+      .catch((e) => console.error("[Webhooks] retention purge error:", e));
+  }, iv);
+  if (typeof purgeTimer.unref === "function") purgeTimer.unref();
+  console.log(
+    `[Webhooks] delivery-body retention purger armed (every ${iv}ms, retention ${retentionDays}d)`,
+  );
+}
+
+export function stopWebhookDeliveryBodyPurger(): void {
+  if (purgeTimer) {
+    clearInterval(purgeTimer);
+    purgeTimer = null;
+  }
+}
