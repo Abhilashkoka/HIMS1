@@ -1783,7 +1783,22 @@ function MatchTolerancesTab() {
 
       {tolData?.effective && (
         <div className="bg-gray-50 border rounded-lg p-4">
-          <h3 className="font-semibold text-sm mb-2">Currently Effective (your branch)</h3>
+          <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+            <h3 className="font-semibold text-sm">Currently Effective (your branch)</h3>
+            <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
+              tolData.effective.source === "branch_override"
+                ? "bg-blue-100 text-blue-700"
+                : tolData.effective.source === "org_default"
+                  ? "bg-purple-100 text-purple-700"
+                  : "bg-gray-200 text-gray-700"
+            }`}>
+              {tolData.effective.source === "branch_override"
+                ? "Branch override"
+                : tolData.effective.source === "org_default"
+                  ? "Org default"
+                  : "System default"}
+            </span>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm">
             {TOL_FIELDS.map(f => (
               <div key={f.key as string}>
