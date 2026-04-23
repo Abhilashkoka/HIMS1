@@ -14,7 +14,7 @@
  *    /api/v1/patients                  list (paginated)
  *    /api/v1/patients/:id              read
  *    /api/v1/visits                    list by patientId or doctorId
- *    /api/v1/bills                     list (paginated, filterable by cancelled)
+ *    /api/v1/bills                     list (paginated, filterable by cancelled + category)
  *
  * The partner API is intentionally read-only in this phase. Mutations
  * stay on the staff surface where workflow + audit trail are richer.
@@ -702,7 +702,7 @@ router.get(
 );
 
 /**
- * GET /api/v1/bills?limit=&cursor=&cancelled=
+ * GET /api/v1/bills?limit=&cursor=&cancelled=&category=
  *
  * Lists `patient_bills` for the API key's tenant. When `cancelled=true`
  * is supplied, only cancelled rows are returned and the response always
@@ -713,6 +713,14 @@ router.get(
  * as live `billing.cancelled` webhook events. Historical rows that
  * pre-date the column are backfilled at boot via
  * `backfillBillCancellationCategories`.
+ *
+ * The optional `category=` filter narrows the result set to a single
+ * cancellation category so partner reports can fetch e.g. "all duplicate
+ * cancellations last month" in one call. Invalid values return 400 with
+ * the allowed vocabulary (built-in categories plus any per-org admin-
+ * defined categories from `cancellation_category_mappings`). Supplying
+ * `category` implicitly restricts the query to cancelled rows since
+ * non-cancelled bills have NULL `cancellation_category`.
  */
 router.get(
   "/v1/bills",
@@ -723,10 +731,37 @@ router.get(
     const cursor = Number(req.query.cursor) || 0;
     const cancelledOnly = String(req.query.cancelled ?? "") === "true";
     const k = req.apiKey!;
+
+    const categoryRaw = typeof req.query.category === "string"
+      ? req.query.category.trim().toLowerCase()
+      : "";
+    let categoryFilter = sql``;
+    if (categoryRaw !== "") {
+      // Build the allowed vocabulary: built-ins + any custom categories
+      // the org admins have defined via the cancellation-mappings table.
+      const customRows = (await db.execute(sql`
+        SELECT DISTINCT category
+        FROM cancellation_category_mappings
+        WHERE org_id = ${k.orgId}
+      `)) as unknown as { rows: { category: string }[] };
+      const allowed = Array.from(new Set([
+        ...BUILTIN_CANCELLATION_CATEGORIES,
+        ...customRows.rows.map((r) => r.category),
+      ]));
+      if (!allowed.includes(categoryRaw)) {
+        res.status(400).json({
+          error: "invalid category",
+          allowed,
+        });
+        return;
+      }
+      categoryFilter = sql`AND b.cancellation_category = ${categoryRaw}`;
+    }
+
     const branchFilter = k.branchId != null
       ? sql`AND b.org_id = ${k.orgId} AND b.branch_id = ${k.branchId}`
       : sql`AND b.org_id = ${k.orgId}`;
-    const cancelledFilter = cancelledOnly
+    const cancelledFilter = cancelledOnly || categoryRaw !== ""
       ? sql`AND b.is_cancelled = true`
       : sql``;
     const rows = await db.execute(sql`
@@ -737,6 +772,7 @@ router.get(
       FROM patient_bills b
       WHERE b.id > ${cursor}
         ${cancelledFilter}
+        ${categoryFilter}
         ${branchFilter}
       ORDER BY b.id ASC
       LIMIT ${limit}
