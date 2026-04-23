@@ -5,6 +5,7 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { globalApiLimiter } from "./middleware/rate-limit";
+import { rejectDuplicateQueryParams } from "./middleware/no-duplicate-query";
 import { InvalidQueryParamError } from "./lib/query";
 
 const app: Express = express();
@@ -65,7 +66,7 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.use("/api", globalApiLimiter, router);
+app.use("/api", globalApiLimiter, rejectDuplicateQueryParams(), router);
 
 // Convert query-param coercion errors (qInt/qStr seeing array values) to 400.
 const queryParamErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
