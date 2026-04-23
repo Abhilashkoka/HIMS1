@@ -264,6 +264,38 @@ discharge attempts (e.g. blocked by unpaid balance) do not emit.
 }
 ```
 
+### `admission.transferred`  *(branch)*
+
+Fires when an in-stay admission is reassigned to a different bed via
+`PATCH /ipd/admissions/:id` (the bed-reassignment branch). Captures
+both intra-ward bed swaps (e.g. ICU → ICU bed change), inter-ward
+moves (e.g. ICU step-down to general ward), and inter-branch
+transfers when the new bed lives in a different branch. Status-only
+edits or other field updates that leave `bedId` unchanged do **not**
+emit this event.
+
+Fan-out is pinned to the **old** branch (where the patient was
+before the transfer) plus org-wide subscribers. If you need to
+react to incoming patients for a specific destination branch,
+inspect `newBranchId` from an org-wide subscription. `oldBranchId`
+or `newBranchId` may be `null` for bed-less or org-scoped
+admissions.
+
+```json
+{
+  "id": 312,
+  "patientId": 4821,
+  "doctorId": 17,
+  "caseId": 7720,
+  "oldBedId": 88,
+  "newBedId": 142,
+  "oldBranchId": 3,
+  "newBranchId": 5,
+  "admittedAt": "2026-04-23T09:00:00.000Z",
+  "transferredAt": "2026-04-24T14:20:00.000Z"
+}
+```
+
 ### `ping.test`  *(branch or org — caller's choice)*
 
 Synthetic event emitted by the `POST /api/public-api/webhooks/test`

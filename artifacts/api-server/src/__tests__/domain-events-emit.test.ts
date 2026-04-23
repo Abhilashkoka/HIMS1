@@ -17,6 +17,7 @@ import {
   emitRadiologyResultFinalised,
   emitAdmissionCreated,
   emitAdmissionDischarged,
+  emitAdmissionTransferred,
 } from "../services/public-api/domain-events";
 
 describe("domain-event emits", () => {
@@ -349,6 +350,67 @@ describe("domain-event emits", () => {
       branchId: 3,
       admittedAt: "2026-04-23T09:00:00.000Z",
       dischargedAt: "2026-04-26T11:30:00.000Z",
+    });
+  });
+
+  it("emits admission.transferred with old/new bed and branch ids", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: {
+        id: 312,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7720,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+      },
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 5,
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.transferred");
+    expect(arg.eventId).toBe(
+      "admission.transferred:312:2026-04-24T14:20:00.000Z",
+    );
+    // Source branch is the OLD branch — fan-out goes to old-branch + org-wide.
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 312,
+      patientId: 42,
+      doctorId: 17,
+      caseId: 7720,
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 5,
+      admittedAt: "2026-04-23T09:00:00.000Z",
+      transferredAt: "2026-04-24T14:20:00.000Z",
+    });
+  });
+
+  it("admission.transferred handles bed clearing (newBedId/newBranchId null)", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 313, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: null,
+      oldBranchId: 3,
+      newBranchId: null,
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.transferred");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 313,
+      oldBedId: 88,
+      newBedId: null,
+      oldBranchId: 3,
+      newBranchId: null,
     });
   });
 

@@ -303,6 +303,51 @@ export function emitAdmissionDischarged(opts: {
   });
 }
 
+export function emitAdmissionTransferred(opts: {
+  orgId: number;
+  admission: {
+    id: number;
+    patient_id?: number | null;
+    doctor_id?: number | null;
+    case_id?: number | null;
+    admission_date?: string | Date | null;
+  };
+  oldBedId: number | null;
+  newBedId: number | null;
+  oldBranchId: number | null;
+  newBranchId: number | null;
+  transferredAt?: string | Date | null;
+}): void {
+  const a = opts.admission;
+  const oldBranch = opts.oldBranchId == null ? null : Number(opts.oldBranchId);
+  const newBranch = opts.newBranchId == null ? null : Number(opts.newBranchId);
+  const oldBed = opts.oldBedId == null ? null : Number(opts.oldBedId);
+  const newBed = opts.newBedId == null ? null : Number(opts.newBedId);
+  const transferredAt = opts.transferredAt
+    ? new Date(opts.transferredAt).toISOString()
+    : new Date().toISOString();
+  fire({
+    orgId: opts.orgId,
+    eventType: "admission.transferred",
+    eventId: `admission.transferred:${a.id}:${transferredAt}`,
+    sourceBranchId: oldBranch,
+    payload: {
+      id: a.id,
+      patientId: a.patient_id ?? null,
+      doctorId: a.doctor_id ?? null,
+      caseId: a.case_id ?? null,
+      oldBedId: oldBed,
+      newBedId: newBed,
+      oldBranchId: oldBranch,
+      newBranchId: newBranch,
+      admittedAt: a.admission_date
+        ? new Date(a.admission_date).toISOString()
+        : null,
+      transferredAt,
+    },
+  });
+}
+
 export function emitBillingPosted(opts: {
   orgId: number;
   bill: {

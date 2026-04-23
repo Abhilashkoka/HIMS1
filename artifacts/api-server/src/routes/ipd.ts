@@ -8,6 +8,7 @@ import { checkBillingClearanceForDischarge } from "./ipd-advance-deposits";
 import {
   emitAdmissionCreated,
   emitAdmissionDischarged,
+  emitAdmissionTransferred,
 } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
 
@@ -283,13 +284,17 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   if (!assertBranchAllowed(req, res, existingAdm.branchId)) return;
 
   // If the update reassigns the bed, the new bed's branch must also be in scope.
-  if (parsed.data.bedId !== undefined && parsed.data.bedId !== existingAdm.bedId) {
+  const isBedReassignment =
+    parsed.data.bedId !== undefined && parsed.data.bedId !== existingAdm.bedId;
+  let newBranchIdForTransfer: number | null = null;
+  if (isBedReassignment) {
     if (parsed.data.bedId == null) {
       const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin";
       if (!isAdmin) {
         res.status(400).json({ error: "Cannot clear bedId on a branch-scoped admission" });
         return;
       }
+      newBranchIdForTransfer = null;
     } else {
       const [newBed] = await db
         .select({ branchId: wardsTable.branchId })
@@ -301,6 +306,7 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
         return;
       }
       if (!assertBranchAllowed(req, res, newBed.branchId)) return;
+      newBranchIdForTransfer = newBed.branchId ?? null;
     }
   }
 
@@ -332,6 +338,23 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   if (!admission) {
     res.status(404).json({ error: "Admission not found" });
     return;
+  }
+
+  if (isBedReassignment) {
+    emitAdmissionTransferred({
+      orgId: Number(req.user?.orgId ?? 0),
+      admission: {
+        id: admission.id,
+        patient_id: admission.patientId,
+        doctor_id: admission.doctorId,
+        case_id: admission.caseId,
+        admission_date: admission.admissionDate,
+      },
+      oldBedId: existingAdm.bedId ?? null,
+      newBedId: admission.bedId ?? null,
+      oldBranchId: existingAdm.branchId ?? null,
+      newBranchId: newBranchIdForTransfer,
+    });
   }
 
   if (parsed.data.status === "discharged") {

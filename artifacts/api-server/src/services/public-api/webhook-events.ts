@@ -60,6 +60,7 @@ export const WebhookEvents = {
   RADIOLOGY_RESULT_FINALISED:   "radiology.result.finalised",
   ADMISSION_CREATED:            "admission.created",
   ADMISSION_DISCHARGED:         "admission.discharged",
+  ADMISSION_TRANSFERRED:        "admission.transferred",
   PING_TEST:                    "ping.test",
 } as const;
 
@@ -102,6 +103,7 @@ export const WEBHOOK_EVENT_SCOPE: Record<WebhookEventName, "branch" | "org" | "e
   "radiology.result.finalised": "branch",
   "admission.created":          "branch",
   "admission.discharged":       "branch",
+  "admission.transferred":      "branch",
   // ping.test scope is decided per-call by the admin issuing the
   // test: branch-scoped admins pin it to their own branch; org /
   // super admins may either pin it to a branchId or omit branchId
