@@ -316,6 +316,45 @@ describe("HR org-wide config masters (task #115)", () => {
   }
 });
 
+describe("HR list endpoints — ?branchId query-param policy", () => {
+  const cases: Array<{ name: string; path: string; idA: () => number; idB: () => number }> = [
+    { name: "employees",    path: "/api/hr/employees",    idA: () => empAId,         idB: () => empBId },
+    { name: "leaves",       path: "/api/hr/leaves",       idA: () => leaveAId,       idB: () => leaveBId },
+    { name: "payroll",      path: "/api/hr/payroll",      idA: () => payrollAId,     idB: () => payrollBId },
+    { name: "recruitment",  path: "/api/hr/recruitment",  idA: () => recruitmentAId, idB: () => recruitmentBId },
+    { name: "compliance",   path: "/api/hr/compliance",   idA: () => complianceAId,  idB: () => complianceBId },
+    { name: "separations",  path: "/api/hr/separations",  idA: () => separationAId,  idB: () => separationBId },
+    { name: "attendance",   path: "/api/hr/attendance",   idA: () => attendanceAId,  idB: () => attendanceBId },
+  ];
+
+  for (const c of cases) {
+    describe(`GET ${c.path}?branchId=N`, () => {
+      it("400 on non-numeric branchId", async () => {
+        await request().get(`${c.path}?branchId=abc`)
+          .set("Authorization", `Bearer ${tokenA}`).expect(400);
+      });
+      it("403 when branch A user requests branch B's branchId", async () => {
+        await request().get(`${c.path}?branchId=${branchBId}`)
+          .set("Authorization", `Bearer ${tokenA}`).expect(403);
+      });
+      it("200 when branch A user requests their own branchId, returns only own rows", async () => {
+        const r = await request().get(`${c.path}?branchId=${branchAId}`)
+          .set("Authorization", `Bearer ${tokenA}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.idA());
+        expect(ids).not.toContain(c.idB());
+      });
+      it("200 when org_admin requests a specific branchId, returns only that branch's rows", async () => {
+        const r = await request().get(`${c.path}?branchId=${branchBId}`)
+          .set("Authorization", `Bearer ${tokenAdmin}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.idB());
+        expect(ids).not.toContain(c.idA());
+      });
+    });
+  }
+});
+
 describe("HR cross-branch read/mutate denial", () => {
   it("GET /api/hr/employees/:id — branch A user cannot read branch B employee (404)", async () => {
     await request().get(`/api/hr/employees/${empBId}`).set("Authorization", `Bearer ${tokenA}`).expect(404);

@@ -18,7 +18,8 @@
 // future admin path.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId } from "../lib/branch-scope";
+import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId } from "../lib/branch-scope";
+import { qStr, qInt, paramId } from "../lib/query";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -39,7 +40,7 @@ import {
 } from "@workspace/db";
 
 const router = Router();
-const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
+const validId = (v: unknown) => paramId(v);
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 const emptyToNull = (v: string | undefined | null) => (v === "" || v === undefined) ? null : v;
 const optDate = z.string().optional().transform(v => emptyToNull(v));
@@ -49,7 +50,7 @@ const stripNulls = (obj: Record<string, any>) => Object.fromEntries(Object.entri
 // ─── HR Dashboard Stats ───
 router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
     const sLv = branchScopeWhere(hrLeavesTable.branchId, scope);
     const sRec = branchScopeWhere(hrRecruitmentTable.branchId, scope);
@@ -73,7 +74,7 @@ router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (
 // ─── HR Analytics ───
 router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
     const sLv = branchScopeWhere(hrLeavesTable.branchId, scope);
     const sPay = branchScopeWhere(hrPayrollTable.branchId, scope);
@@ -247,7 +248,7 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
 // ─── Designations ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db.select().from(hrDesignationsTable)
       .where(branchScopeWhereNullable(hrDesignationsTable.branchId, scope))
       .orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
@@ -269,10 +270,10 @@ router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"
 // ─── Employees ───
 router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const search = req.query.search as string | undefined;
-    const status = req.query.status as string | undefined;
-    const deptId = req.query.departmentId ? parseInt(req.query.departmentId as string) : undefined;
-    const empType = req.query.employmentType as string | undefined;
+    const search = qStr(req.query.search);
+    const status = qStr(req.query.status);
+    const deptId = qInt(req.query.departmentId);
+    const empType = qStr(req.query.employmentType);
 
     let query = db
       .select({
@@ -287,7 +288,7 @@ router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), asy
       .$dynamic();
 
     const conditions: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrEmployeesTable.branchId, scope);
     if (sCond) conditions.push(sCond);
     if (status) conditions.push(eq(hrEmployeesTable.status, status));
@@ -384,9 +385,9 @@ router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"
 
 // ─── HR Roles ───
 router.get("/hr/roles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const empId = qInt(req.query.employeeId);
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
     const s = branchScopeWhere(hrRolesTable.branchId, scope);
     if (s) conds.push(s);
@@ -411,7 +412,7 @@ router.post("/hr/roles", requireAuth, requireRbac("hr",null,null,"create"), asyn
 // ─── Shifts ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     res.json(await db.select().from(hrShiftsTable)
       .where(branchScopeWhereNullable(hrShiftsTable.branchId, scope))
       .orderBy(hrShiftsTable.startTime));
@@ -431,9 +432,10 @@ router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), asy
 
 // ─── Attendance ───
 router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = req.query.date as string | undefined;
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const dateStr = qStr(req.query.date);
+  const empId = qInt(req.query.employeeId);
   try {
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db
       .select({ attendance: hrAttendanceTable, employeeName: sql<string>`hr_employees.first_name || ' ' || hr_employees.last_name`, employeeCode: hrEmployeesTable.employeeCode, shiftName: hrShiftsTable.name })
       .from(hrAttendanceTable)
@@ -442,7 +444,6 @@ router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), as
       .orderBy(desc(hrAttendanceTable.date))
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
     const sCond = branchScopeWhere(hrAttendanceTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (dateStr) conds.push(eq(hrAttendanceTable.date, dateStr));
@@ -484,16 +485,17 @@ router.patch("/hr/attendance/:id", requireAuth, requireRbac("hr",null,null,"edit
 // ─── Leave Types ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     res.json(await db.select().from(hrLeaveTypesTable).where(branchScopeWhereNullable(hrLeaveTypesTable.branchId, scope)));
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Leaves ───
 router.get("/hr/leaves", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
-  const status = req.query.status as string | undefined;
+  const empId = qInt(req.query.employeeId);
+  const status = qStr(req.query.status);
   try {
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db
       .select({
         leave: hrLeavesTable,
@@ -507,7 +509,6 @@ router.get("/hr/leaves", requireAuth, requireRbac("hr",null,null,"view"), async 
       .orderBy(desc(hrLeavesTable.appliedAt))
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
     const sCond = branchScopeWhere(hrLeavesTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (empId) conds.push(eq(hrLeavesTable.employeeId, empId));
@@ -562,9 +563,9 @@ router.patch("/hr/leaves/:id/reject", requireAuth, requireRbac("hr",null,null,"e
 
 // ─── Duty Roster ───
 router.get("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateFrom = req.query.from as string | undefined;
-  const dateTo = req.query.to as string | undefined;
-  const deptId = req.query.departmentId ? parseInt(req.query.departmentId as string) : undefined;
+  const dateFrom = qStr(req.query.from);
+  const dateTo = qStr(req.query.to);
+  const deptId = qInt(req.query.departmentId);
   try {
     let q = db
       .select({
@@ -582,7 +583,7 @@ router.get("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"view"), a
       .orderBy(hrDutyRosterTable.date)
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrDutyRosterTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (dateFrom) conds.push(gte(hrDutyRosterTable.date, dateFrom));
@@ -614,7 +615,7 @@ router.post("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"create")
 // ─── Payroll ───
 router.get("/hr/payroll", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     res.json(await db.select().from(hrPayrollTable)
       .where(branchScopeWhere(hrPayrollTable.branchId, scope))
       .orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month)));
@@ -687,8 +688,8 @@ router.patch("/hr/payroll/:id/process", requireAuth, requireRbac("hr",null,null,
 
 // ─── Payslips ───
 router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
-  const payrollId = req.query.payrollId ? parseInt(req.query.payrollId as string) : undefined;
+  const empId = qInt(req.query.employeeId);
+  const payrollId = qInt(req.query.payrollId);
   try {
     let q = db
       .select({
@@ -701,7 +702,7 @@ router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), asyn
       .orderBy(desc(hrPayslipsTable.createdAt))
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrPayslipsTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (empId) conds.push(eq(hrPayslipsTable.employeeId, empId));
@@ -715,7 +716,7 @@ router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), asyn
 // ─── Recruitment ───
 router.get("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db
       .select({ job: hrRecruitmentTable, departmentName: departmentsTable.name, designationTitle: hrDesignationsTable.title })
       .from(hrRecruitmentTable)
@@ -758,9 +759,9 @@ router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edi
 
 // ─── Applicants ───
 router.get("/hr/applicants", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const jobId = req.query.recruitmentId ? parseInt(req.query.recruitmentId as string) : undefined;
+  const jobId = qInt(req.query.recruitmentId);
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
     const sCond = branchScopeWhere(hrApplicantsTable.branchId, scope);
     if (sCond) conds.push(sCond);
@@ -801,7 +802,7 @@ router.patch("/hr/applicants/:id", requireAuth, requireRbac("hr",null,null,"edit
 // ─── Training Programs ───
 router.get("/hr/training", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db
       .select({ program: hrTrainingProgramsTable, departmentName: departmentsTable.name })
       .from(hrTrainingProgramsTable)
@@ -829,8 +830,8 @@ router.post("/hr/training", requireAuth, requireRbac("hr",null,null,"create"), a
 
 // ─── Training Assignments ───
 router.get("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const progId = req.query.programId ? parseInt(req.query.programId as string) : undefined;
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const progId = qInt(req.query.programId);
+  const empId = qInt(req.query.employeeId);
   try {
     let q = db
       .select({
@@ -843,7 +844,7 @@ router.get("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"
       .leftJoin(hrTrainingProgramsTable, eq(hrTrainingAssignmentsTable.programId, hrTrainingProgramsTable.id))
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrTrainingAssignmentsTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (progId) conds.push(eq(hrTrainingAssignmentsTable.programId, progId));
@@ -867,9 +868,9 @@ router.post("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,
 
 // ─── Certifications ───
 router.get("/hr/certifications", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
+  const empId = qInt(req.query.employeeId);
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
     const sCond = branchScopeWhere(hrCertificationsTable.branchId, scope);
     if (sCond) conds.push(sCond);
@@ -905,11 +906,11 @@ router.post("/hr/certifications", requireAuth, requireRbac("hr",null,null,"creat
 
 // ─── Compliance ───
 router.get("/hr/compliance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const status = req.query.status as string | undefined;
-  const type = req.query.type as string | undefined;
+  const status = qStr(req.query.status);
+  const type = qStr(req.query.type);
   try {
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db.select().from(hrComplianceRecordsTable).orderBy(desc(hrComplianceRecordsTable.createdAt)).$dynamic();
-    const scope = resolveRequestBranchScope(req);
     const conds: any[] = [];
     const sCond = branchScopeWhere(hrComplianceRecordsTable.branchId, scope);
     if (sCond) conds.push(sCond);
@@ -966,8 +967,8 @@ const DEFAULT_CLEARANCE_ITEMS = [
 
 router.get("/hr/separations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const statusFilter = req.query.status as string | undefined;
-    const scope = resolveRequestBranchScope(req);
+    const statusFilter = qStr(req.query.status);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db.select({
       separation: hrSeparationsTable,
       employeeFirstName: hrEmployeesTable.firstName,
@@ -1149,7 +1150,7 @@ router.patch("/hr/fnf/:id", requireAuth, requireRbac("hr",null,null,"edit"), asy
 // ─── Appraisal Cycles ───
 router.get("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db.select().from(hrAppraisalCyclesTable)
       .where(branchScopeWhere(hrAppraisalCyclesTable.branchId, scope))
       .orderBy(desc(hrAppraisalCyclesTable.createdAt));
@@ -1192,8 +1193,8 @@ router.patch("/hr/appraisal-cycles/:id", requireAuth, requireRbac("hr",null,null
 // ─── Appraisals ───
 router.get("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
-    const status = req.query.status as string | undefined;
+    const cycleId = qInt(req.query.cycleId);
+    const status = qStr(req.query.status);
 
     let query = db.select({
       appraisal: hrAppraisalsTable,
@@ -1208,7 +1209,7 @@ router.get("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"view"), as
       .$dynamic();
 
     const conditions: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrAppraisalsTable.branchId, scope);
     if (sCond) conditions.push(sCond);
     if (cycleId) conditions.push(eq(hrAppraisalsTable.cycleId, cycleId));
@@ -1378,9 +1379,9 @@ router.patch("/hr/appraisals/:id/hod-signoff", requireAuth, requireRbac("hr",nul
 // ─── KRAs ───
 router.get("/hr/kras", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const employeeId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
-    const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
-    const scope = resolveRequestBranchScope(req);
+    const employeeId = qInt(req.query.employeeId);
+    const cycleId = qInt(req.query.cycleId);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let query = db.select().from(hrKrasTable).orderBy(hrKrasTable.id).$dynamic();
     const conditions: any[] = [];
     const sCond = branchScopeWhere(hrKrasTable.branchId, scope);
@@ -1441,7 +1442,7 @@ router.delete("/hr/kras/:id", requireAuth, requireRbac("hr",null,null,"void"), a
 // ─── Biometric Devices ───
 router.get("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db
       .select({
         device: hrBiometricDevicesTable,
@@ -1502,9 +1503,9 @@ router.post("/hr/biometric-devices/:id/sync", requireAuth, requireRbac("hr",null
 
 // ─── Biometric Logs ───
 router.get("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = req.query.date as string | undefined;
-  const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
-  const deviceId = req.query.deviceId ? parseInt(req.query.deviceId as string) : undefined;
+  const dateStr = qStr(req.query.date);
+  const empId = qInt(req.query.employeeId);
+  const deviceId = qInt(req.query.deviceId);
   try {
     let q = db
       .select({
@@ -1520,7 +1521,7 @@ router.get("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"view")
       .orderBy(desc(hrBiometricLogsTable.punchTime))
       .$dynamic();
     const conds: any[] = [];
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sCond = branchScopeWhere(hrBiometricLogsTable.branchId, scope);
     if (sCond) conds.push(sCond);
     if (dateStr) {
@@ -1561,9 +1562,9 @@ router.post("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"creat
 
 // ─── Attendance Dashboard (real-time stats) ───
 router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
+  const dateStr = qStr(req.query.date) || new Date().toISOString().split("T")[0];
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
     const sAtt = branchScopeWhere(hrAttendanceTable.branchId, scope);
     const sLog = branchScopeWhere(hrBiometricLogsTable.branchId, scope);
@@ -1669,9 +1670,9 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
 
 // ─── Shift-wise attendance summary ───
 router.get("/hr/attendance-by-shift", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
+  const dateStr = qStr(req.query.date) || new Date().toISOString().split("T")[0];
   try {
-    const scope = resolveRequestBranchScope(req);
+    const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db
       .select({
         shiftId: hrAttendanceTable.shiftId,

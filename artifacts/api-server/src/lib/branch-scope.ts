@@ -133,6 +133,27 @@ export function parseBranchIdQuery(
 }
 
 /**
+ * Combine `resolveRequestBranchScope` with the `?branchId=N` query-param
+ * policy in one call. Returns the effective scope to apply on a list endpoint:
+ *   - no `?branchId` → caller's full scope
+ *   - valid in-scope `?branchId=N` → single-branch scope `[N]`
+ *   - invalid (non-numeric) → 400 (already sent), `{ ok: false }`
+ *   - out-of-scope         → 403 (already sent), `{ ok: false }`
+ *
+ * Use everywhere a list endpoint would call `resolveRequestBranchScope` so
+ * the optional `?branchId` filter behaves identically across the API.
+ */
+export function resolveScopeWithQuery(
+  req: Request, res: Response,
+): { ok: true; scope: BranchScope } | { ok: false } {
+  const scope = resolveRequestBranchScope(req);
+  const parsed = parseBranchIdQuery(req, res, scope);
+  if (!parsed.ok) return { ok: false };
+  if (parsed.branchId !== undefined) return { ok: true, scope: [parsed.branchId] };
+  return { ok: true, scope };
+}
+
+/**
  * Resolve the concrete branch_id this caller is writing to, with strict tenant
  * tagging. Branch-scoped users always use their JWT branch (any body override
  * would be a branch-injection attempt and is ignored). Org/super admins may
