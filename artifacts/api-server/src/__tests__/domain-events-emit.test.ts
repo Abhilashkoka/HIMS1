@@ -15,6 +15,7 @@ import {
   emitBillingPaymentReceived,
   emitBillingRefunded,
   emitBillingCancelled,
+  categoriseCancellationReason,
   emitVisitCancelled,
   emitLabResultFinalised,
   emitRadiologyResultFinalised,
@@ -402,7 +403,7 @@ describe("domain-event emits", () => {
     expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.refunded:9912");
   });
 
-  it("emits billing.cancelled with stable eventId, branch, reason and actor", async () => {
+  it("emits billing.cancelled with stable eventId, branch, reason, actor, and resolved name/role", async () => {
     emitBillingCancelled({
       orgId: 7,
       bill: {
@@ -418,6 +419,8 @@ describe("domain-event emits", () => {
       },
       reason: "Duplicate bill raised in error",
       cancelledBy: 27,
+      cancelledByName: "Dr Asha Rao",
+      cancelledByRole: "billing_manager",
       cancelledAt: new Date("2026-04-23T16:05:00Z"),
     });
     await Promise.resolve();
@@ -438,13 +441,67 @@ describe("domain-event emits", () => {
       balanceDue: "500.00",
       paymentStatus: "refunded",
       reason: "Duplicate bill raised in error",
+      cancellationCategory: "duplicate",
       cancelledBy: 27,
+      cancelledByName: "Dr Asha Rao",
+      cancelledByRole: "billing_manager",
       cancelledAt: "2026-04-23T16:05:00.000Z",
     });
-    // PII must not leak
+    // PII guard: only the canceller's staff name should appear; no patient
+    // name, contact info, or aadhaar may leak.
     expect(JSON.stringify(arg.payload)).not.toMatch(
-      /aadhaar|phone|address|email|first_?name|last_?name|patientName/i,
+      /aadhaar|phone|address|email|patientName/i,
     );
+  });
+
+  it("billing.cancelled defaults name/role to null when not resolved", async () => {
+    emitBillingCancelled({
+      orgId: 7,
+      bill: { id: 600, branch_id: 3, payment_status: "refunded" } as any,
+      reason: "Operator error",
+      cancelledBy: 27,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload.cancelledByName).toBeNull();
+    expect(arg.payload.cancelledByRole).toBeNull();
+    // Free-form reason that doesn't match any category falls back to "other".
+    expect(arg.payload.cancellationCategory).toBe("other");
+  });
+
+  it("billing.cancelled lets the caller override the category", async () => {
+    emitBillingCancelled({
+      orgId: 7,
+      bill: { id: 601, branch_id: 3, payment_status: "refunded" } as any,
+      // Reason text matches "duplicate" — but the appointment-cancel flow
+      // overrides with the canonical category for that route.
+      reason: "Duplicate bill raised in error",
+      cancellationCategory: "appointment_cancelled",
+      cancelledBy: 27,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload.cancellationCategory).toBe("appointment_cancelled");
+  });
+
+  it("categoriseCancellationReason maps free-text to the controlled vocabulary", () => {
+    expect(categoriseCancellationReason(null)).toBe("other");
+    expect(categoriseCancellationReason("")).toBe("other");
+    expect(categoriseCancellationReason("   ")).toBe("other");
+    expect(categoriseCancellationReason("Duplicate bill raised in error")).toBe(
+      "duplicate",
+    );
+    expect(categoriseCancellationReason("dup bill")).toBe("duplicate");
+    expect(categoriseCancellationReason("Appointment cancelled")).toBe(
+      "appointment_cancelled",
+    );
+    expect(
+      categoriseCancellationReason("Cancelled at patient's request"),
+    ).toBe("patient_request");
+    expect(categoriseCancellationReason("Patient requested cancel")).toBe(
+      "patient_request",
+    );
+    expect(categoriseCancellationReason("Wrong department")).toBe("other");
   });
 
   it("skips billing.cancelled when the bill was already cancelled", async () => {

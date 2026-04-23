@@ -206,7 +206,10 @@ id and consumers can dedupe.
   "balanceDue": "0",
   "paymentStatus": "refunded",
   "reason": "Duplicate bill raised in error",
+  "cancellationCategory": "duplicate",
   "cancelledBy": 27,
+  "cancelledByName": "Dr Asha Rao",
+  "cancelledByRole": "billing_manager",
   "cancelledAt": "2026-04-23T16:05:00.000Z"
 }
 ```
@@ -217,9 +220,31 @@ from the appointment refund flow set `paymentStatus` to `refunded`
 and zero out `balanceDue`). When the cancellation also issues a
 refund receipt, the refund itself is delivered as a separate
 `billing.refunded` event in addition to this one. `reason` is the
-free-text reason captured at cancel time. `cancelledBy` is the user
-id that performed the cancel, or `null` when the cancel was
-triggered by a system flow without a logged-in actor.
+free-text reason captured at cancel time (often blank or a generic
+phrase like `"Appointment cancelled"`). `cancelledBy` is the user id
+that performed the cancel, or `null` when the cancel was triggered
+by a system flow without a logged-in actor.
+
+`cancelledByName` and `cancelledByRole` are the resolved display name
+and HIMS role (`billing_manager`, `org_admin`, etc.) of the canceller,
+so partner dashboards don't have to translate the user id themselves.
+Both fall back to `null` when the user record is missing or no logged-in
+actor performed the cancel.
+
+`cancellationCategory` is a short controlled vocabulary derived from
+the free-text reason (or set explicitly by the originating flow):
+
+| Value                    | When it's used                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `duplicate`              | Reason mentions "duplicate" / "dup" (operator marked it as a re-keyed bill).   |
+| `appointment_cancelled`  | Cancel originated from the appointment cancel/refund flow.                     |
+| `patient_request`        | Reason mentions a patient request ("at patient's request", etc.).              |
+| `other`                  | No keyword matched, or reason was blank.                                       |
+
+The vocabulary is intentionally small and stable — new categories will
+be added in future releases, but existing values will not be renamed
+or removed. Treat `cancellationCategory` as forward-compatible: handle
+unknown values as `other`.
 
 Fan-out is pinned to the bill's branch (branch-pinned subscribers
 for that branch + org-wide subscribers receive it).

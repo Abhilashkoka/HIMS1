@@ -687,6 +687,23 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
       WHERE id = ${id}
     `);
 
+    // Resolve the canceller's display name and role so partner consumers
+    // don't have to translate the user id themselves.
+    let cancelledByName: string | null = null;
+    let cancelledByRole: string | null = null;
+    try {
+      const u = await db.execute(sql`
+        SELECT full_name, role FROM auth_users WHERE id = ${req.user.userId} LIMIT 1
+      `);
+      const row = u.rows[0] as any;
+      if (row) {
+        cancelledByName = row.full_name ?? null;
+        cancelledByRole = row.role ?? null;
+      }
+    } catch (e: any) {
+      console.error("[billing.cancel] user lookup failed:", e?.message || e);
+    }
+
     emitBillingCancelled({
       orgId: Number(req.user?.orgId ?? target.org_id ?? 0),
       bill: {
@@ -702,6 +719,8 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
       },
       reason,
       cancelledBy: req.user.userId,
+      cancelledByName,
+      cancelledByRole,
       wasAlreadyCancelled,
     });
 
@@ -1744,6 +1763,24 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
     const wasAlreadyCancelled = ab.pb_is_cancelled === true;
     const cancelReason = reason || 'Appointment cancelled';
 
+    // Resolve canceller name/role once for the partner payload.
+    let cancelledByName: string | null = null;
+    let cancelledByRole: string | null = null;
+    if (req.user?.userId) {
+      try {
+        const u = await db.execute(sql`
+          SELECT full_name, role FROM auth_users WHERE id = ${req.user.userId} LIMIT 1
+        `);
+        const row = u.rows[0] as any;
+        if (row) {
+          cancelledByName = row.full_name ?? null;
+          cancelledByRole = row.role ?? null;
+        }
+      } catch (e: any) {
+        console.error("[billing.appointment-cancel] user lookup failed:", e?.message || e);
+      }
+    }
+
     const emitCancelled = (paymentStatusAfter: string, balanceDueAfter: string, amountPaidAfter: string) => {
       emitBillingCancelled({
         orgId: Number(req.user?.orgId ?? ab.pb_org_id ?? 0),
@@ -1759,7 +1796,12 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
           payment_status: paymentStatusAfter,
         },
         reason: cancelReason,
+        // This route only fires from appointment cancellations, so the
+        // category is always known regardless of what operator typed.
+        cancellationCategory: "appointment_cancelled",
         cancelledBy: req.user?.userId ?? null,
+        cancelledByName,
+        cancelledByRole,
         wasAlreadyCancelled,
       });
     };

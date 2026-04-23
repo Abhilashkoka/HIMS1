@@ -242,6 +242,36 @@ export function emitBillingRefunded(opts: {
   });
 }
 
+export type CancellationCategory =
+  | "duplicate"
+  | "appointment_cancelled"
+  | "patient_request"
+  | "other";
+
+/**
+ * Map a free-text cancellation reason into the controlled vocabulary partners
+ * can branch on. Operator text is noisy ("dup bill", "Appointment cancelled",
+ * blanks) so we use simple keyword checks; if nothing matches we fall back to
+ * `"other"` rather than guessing.
+ */
+export function categoriseCancellationReason(
+  reason?: string | null,
+): CancellationCategory {
+  const text = (reason ?? "").toLowerCase().trim();
+  if (!text) return "other";
+  if (/\bdup(licate|e)?\b/.test(text)) return "duplicate";
+  if (text.includes("appointment cancel")) return "appointment_cancelled";
+  if (
+    text.includes("patient request") ||
+    text.includes("patient requested") ||
+    text.includes("patient asked") ||
+    text.includes("at patient") // e.g. "at patient's request"
+  ) {
+    return "patient_request";
+  }
+  return "other";
+}
+
 export function emitBillingCancelled(opts: {
   orgId: number;
   bill: {
@@ -257,12 +287,17 @@ export function emitBillingCancelled(opts: {
   };
   reason?: string | null;
   cancelledBy?: number | null;
+  cancelledByName?: string | null;
+  cancelledByRole?: string | null;
+  cancellationCategory?: CancellationCategory | null;
   cancelledAt?: string | Date | null;
   wasAlreadyCancelled?: boolean;
 }): void {
   if (opts.wasAlreadyCancelled) return;
   const b = opts.bill;
   const branch = b.branch_id == null ? null : Number(b.branch_id);
+  const category =
+    opts.cancellationCategory ?? categoriseCancellationReason(opts.reason);
   fire({
     orgId: opts.orgId,
     eventType: "billing.cancelled",
@@ -279,7 +314,10 @@ export function emitBillingCancelled(opts: {
       balanceDue: b.balance_due == null ? null : String(b.balance_due),
       paymentStatus: b.payment_status ?? null,
       reason: opts.reason ?? null,
+      cancellationCategory: category,
       cancelledBy: opts.cancelledBy ?? null,
+      cancelledByName: opts.cancelledByName ?? null,
+      cancelledByRole: opts.cancelledByRole ?? null,
       cancelledAt: opts.cancelledAt
         ? new Date(opts.cancelledAt).toISOString()
         : new Date().toISOString(),
