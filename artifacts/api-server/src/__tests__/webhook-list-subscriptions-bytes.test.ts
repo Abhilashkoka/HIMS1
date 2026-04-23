@@ -107,6 +107,16 @@ vi.mock("@workspace/db", () => ({
             bytes_held: bytesBySub.get(s.id) ?? 0,
             delivery_rows: rowsBySub.get(s.id) ?? 0,
           }));
+        // Honour LIMIT/OFFSET when the production query includes them
+        // (parameterised, so they appear in `params` in the order they
+        // were appended to the SQL — after orgId and any branch-scope
+        // array literal).
+        const limMatch = text.match(/limit \? offset \?/);
+        if (limMatch) {
+          const lim = Number(params[params.length - 2]);
+          const off = Number(params[params.length - 1]);
+          return { rows: filtered.slice(off, off + lim) };
+        }
         return { rows: filtered };
       }
 
@@ -181,6 +191,37 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
     const out = await listSubscriptions(7);
     const rows = out.rows as Array<{ id: number; bytes_held: number }>;
     expect(Number(rows[0]!.bytes_held)).toBe(0);
+  });
+
+  it("paginates with limit/offset and exposes filteredTotal", async () => {
+    // 5 subs, no thresholds active → filteredTotal == total == 5,
+    // and the page slice respects limit/offset.
+    for (let i = 1; i <= 5; i++) {
+      subs.push({ id: i, org_id: 7, branch_id: null, url: `https://e${i}.example/hook` });
+    }
+    const page1 = await listSubscriptions(7, null, { limit: 2, offset: 0 });
+    expect(page1.total).toBe(5);
+    expect(page1.filteredTotal).toBe(5);
+    expect(page1.limit).toBe(2);
+    expect(page1.offset).toBe(0);
+    expect((page1.rows as Array<{ id: number }>).map(r => r.id)).toEqual([5, 4]);
+
+    const page2 = await listSubscriptions(7, null, { limit: 2, offset: 2 });
+    expect((page2.rows as Array<{ id: number }>).map(r => r.id)).toEqual([3, 2]);
+
+    const page3 = await listSubscriptions(7, null, { limit: 2, offset: 4 });
+    expect((page3.rows as Array<{ id: number }>).map(r => r.id)).toEqual([1]);
+  });
+
+  it("returns all rows when limit is omitted (backwards compatible)", async () => {
+    for (let i = 1; i <= 3; i++) {
+      subs.push({ id: i, org_id: 7, branch_id: null, url: `https://e${i}.example/hook` });
+    }
+    const out = await listSubscriptions(7);
+    expect((out.rows as unknown[]).length).toBe(3);
+    expect(out.limit).toBeNull();
+    expect(out.offset).toBe(0);
+    expect(out.filteredTotal).toBe(3);
   });
 
   it("scopes per-subscription bytes to the caller's branches", async () => {

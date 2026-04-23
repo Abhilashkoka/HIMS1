@@ -319,12 +319,37 @@ export default function WebhookSubscriptions() {
   const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
   const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
 
+  // Pagination for the Active subscriptions table. Pushed to the
+  // server via limit/offset so orgs with hundreds of subscriptions
+  // never download the full set in one shot. Page size is persisted
+  // in localStorage; page index is intentionally not (a remembered
+  // page can land out-of-bounds after a delete and look broken).
+  const SUB_PAGE_SIZE_KEY = "hims.webhookSubs.pageSize";
+  const SUB_PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
+  const [subPageSize, setSubPageSize] = useState<number>(() => {
+    const raw = readLS(SUB_PAGE_SIZE_KEY);
+    const n = Number(raw);
+    return (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(n) ? n : 25;
+  });
+  const [subPage, setSubPage] = useState(0);
+
   useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
+  useEffect(() => { writeLS(SUB_PAGE_SIZE_KEY, String(subPageSize)); }, [subPageSize]);
+  // Reset to the first page whenever the sort/filter/page-size change
+  // — otherwise an admin who was on page 7 and then narrows the filter
+  // to two matching rows would see an empty table.
+  useEffect(() => { setSubPage(0); }, [subSort, minMb, minRows, subPageSize]);
 
-  const subsQuery = useQuery<{ rows: Subscription[]; total?: number }>({
-    queryKey: ["public-api-webhooks", subSort, minMb, minRows],
+  const subsQuery = useQuery<{
+    rows: Subscription[];
+    total?: number;
+    filteredTotal?: number;
+    limit?: number | null;
+    offset?: number | null;
+  }>({
+    queryKey: ["public-api-webhooks", subSort, minMb, minRows, subPageSize, subPage],
     queryFn: () => {
       const qs = new URLSearchParams();
       // Only the bytes/rows storage sorts are understood by the server;
@@ -343,10 +368,12 @@ export default function WebhookSubscriptions() {
       if (minRows.trim() !== "" && Number.isFinite(mr) && mr > 0) {
         qs.set("minRows", String(Math.floor(mr)));
       }
-      const q = qs.toString();
-      return jsonFetch<{ rows: Subscription[]; total?: number }>(
-        q ? `/public-api/webhooks?${q}` : "/public-api/webhooks",
-      );
+      qs.set("limit", String(subPageSize));
+      qs.set("offset", String(subPage * subPageSize));
+      return jsonFetch<{
+        rows: Subscription[]; total?: number; filteredTotal?: number;
+        limit?: number | null; offset?: number | null;
+      }>(`/public-api/webhooks?${qs.toString()}`);
     },
   });
 
@@ -597,14 +624,31 @@ export default function WebhookSubscriptions() {
 
   // Server now applies the storage (bytes/rows) sort and threshold
   // filters (see listSubscriptions). `rawSubs` is the post-filter
-  // slice the partner returned; `subsTotal` is the pre-filter org-wide
-  // count used in the "X of Y match the filter" description. Sort +
-  // filter inputs are persisted in localStorage at the state
-  // declarations above so the admin's chosen view survives reloads.
-  // The URL and Branch sorts (#272) are layered on client-side below
-  // since the server doesn't know about those modes.
+  // page slice the partner returned; `subsTotal` is the pre-filter
+  // org-wide count used in the "X of Y match the filter" description.
+  // `subsFilteredTotal` is the post-threshold-filter count and drives
+  // the pager. Sort + filter inputs are persisted in localStorage at
+  // the state declarations above so the admin's chosen view survives
+  // reloads. The URL and Branch sorts (#272) are layered on
+  // client-side below since the server doesn't know about those modes
+  // — note they only sort within the current page, since pagination
+  // happens server-side before the rows reach us.
   const rawSubs = subsQuery.data?.rows ?? [];
   const subsTotal = Number(subsQuery.data?.total ?? rawSubs.length);
+  const subsFilteredTotal = Number(
+    subsQuery.data?.filteredTotal ?? subsQuery.data?.total ?? rawSubs.length,
+  );
+  const subTotalPages = Math.max(1, Math.ceil(subsFilteredTotal / subPageSize));
+  // Clamp the page index back into range when something off-screen
+  // changes the total (e.g. a delete shrinks the filtered count). Done
+  // in an effect so we avoid setState-during-render warnings.
+  useEffect(() => {
+    if (subPage > 0 && subPage >= subTotalPages) {
+      setSubPage(subTotalPages - 1);
+    }
+  }, [subPage, subTotalPages]);
+  const subPageStart = subsFilteredTotal === 0 ? 0 : subPage * subPageSize + 1;
+  const subPageEnd = Math.min(subsFilteredTotal, (subPage + 1) * subPageSize);
   // Pre-compute the branch-name lookup once so the branch sort doesn't
   // do an O(n) `branches.find` per comparison.
   const branchNameById = useMemo(() => {
@@ -648,6 +692,7 @@ export default function WebhookSubscriptions() {
     // server in the right order — no client-side reshuffle needed.
     return rawSubs;
   }, [rawSubs, subSort, branchNameById]);
+
 
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
@@ -1140,7 +1185,7 @@ export default function WebhookSubscriptions() {
             {subsQuery.isLoading
               ? "Loading..."
               : (minMb.trim() !== "" || minRows.trim() !== "")
-              ? `${subs.length} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
+              ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
           <div className="flex flex-wrap items-end gap-3 pt-2">
@@ -1387,6 +1432,77 @@ export default function WebhookSubscriptions() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {subsFilteredTotal > 0 && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t text-sm"
+              data-testid="block-subs-pagination"
+            >
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <span data-testid="text-subs-page-range">
+                  {subPageStart}–{subPageEnd} of {subsFilteredTotal}
+                </span>
+                <span className="text-xs">·</span>
+                <Label htmlFor="select-subs-page-size" className="text-xs">
+                  Rows per page
+                </Label>
+                <select
+                  id="select-subs-page-size"
+                  value={subPageSize}
+                  onChange={(e) => setSubPageSize(Number(e.target.value))}
+                  className="h-8 rounded-md border bg-background px-2 text-xs"
+                  data-testid="select-subs-page-size"
+                >
+                  {SUB_PAGE_SIZE_OPTIONS.map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSubPage(0)}
+                  disabled={subPage === 0 || subsQuery.isFetching}
+                  data-testid="button-subs-page-first"
+                >
+                  « First
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSubPage((p) => Math.max(0, p - 1))}
+                  disabled={subPage === 0 || subsQuery.isFetching}
+                  data-testid="button-subs-page-prev"
+                >
+                  ‹ Prev
+                </Button>
+                <span
+                  className="text-xs text-muted-foreground tabular-nums"
+                  data-testid="text-subs-page-indicator"
+                >
+                  Page {subPage + 1} of {subTotalPages}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSubPage((p) => Math.min(subTotalPages - 1, p + 1))}
+                  disabled={subPage >= subTotalPages - 1 || subsQuery.isFetching}
+                  data-testid="button-subs-page-next"
+                >
+                  Next ›
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSubPage(subTotalPages - 1)}
+                  disabled={subPage >= subTotalPages - 1 || subsQuery.isFetching}
+                  data-testid="button-subs-page-last"
+                >
+                  Last »
+                </Button>
+              </div>
             </div>
           )}
         </CardContent>

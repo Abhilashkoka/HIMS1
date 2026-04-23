@@ -207,12 +207,25 @@ router.get(
       .find((s) => s === sortRaw) ?? null;
     const minBytesRaw = typeof req.query.minBytes === "string" ? Number(req.query.minBytes) : NaN;
     const minRowsRaw  = typeof req.query.minRows  === "string" ? Number(req.query.minRows)  : NaN;
+    // Optional limit/offset pagination. Anything missing/non-finite
+    // falls back to the historical "all rows" behaviour so older
+    // partner integrations and scripts keep working.
+    const limitRaw = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
+    const offsetRaw = typeof req.query.offset === "string" ? Number(req.query.offset) : NaN;
     const out = await listSubscriptions(orgIdOf(req), scope, {
       sort,
       minBytes: Number.isFinite(minBytesRaw) ? minBytesRaw : null,
       minRows:  Number.isFinite(minRowsRaw)  ? minRowsRaw  : null,
+      limit:    Number.isFinite(limitRaw)    ? limitRaw    : null,
+      offset:   Number.isFinite(offsetRaw)   ? offsetRaw   : null,
     });
-    res.json({ rows: out.rows, total: out.total });
+    res.json({
+      rows: out.rows,
+      total: out.total,
+      filteredTotal: out.filteredTotal,
+      limit: out.limit,
+      offset: out.offset,
+    });
   }
 );
 

@@ -254,7 +254,17 @@ export interface ListSubscriptionsOptions {
   // Matches the previous client-side filter behaviour.
   minBytes?: number | null;
   minRows?: number | null;
+  // Limit/offset pagination so orgs with hundreds of subscriptions
+  // don't ship the full list (and render one giant table) on every
+  // load. `limit` is clamped to [1, 200]; `null`/missing keeps the
+  // historical "all rows" behaviour for backwards compatibility with
+  // callers that haven't been updated. `offset` is floored at 0.
+  limit?: number | null;
+  offset?: number | null;
 }
+
+export const DEFAULT_SUBSCRIPTIONS_PAGE_SIZE = 25;
+export const MAX_SUBSCRIPTIONS_PAGE_SIZE = 200;
 
 const ALLOWED_SUB_SORTS = new Set<SubscriptionSort>([
   "bytes_desc", "bytes_asc", "rows_desc", "rows_asc",
@@ -317,6 +327,20 @@ export async function listSubscriptions(
     ? sql`AND delivery_rows > ${Math.floor(minRows)}`
     : sql``;
 
+  // Pagination. `limit == null` keeps the historical "all rows"
+  // behaviour for backwards compatibility (older callers, tests).
+  // When the caller does pass a limit, clamp to a sane window so a
+  // misconfigured client can't ask for the world.
+  const rawLimit = opts.limit;
+  const paginated = rawLimit != null && Number.isFinite(Number(rawLimit));
+  const limit = paginated
+    ? Math.min(Math.max(Math.floor(Number(rawLimit)), 1), MAX_SUBSCRIPTIONS_PAGE_SIZE)
+    : null;
+  const offset = paginated
+    ? Math.max(Math.floor(Number(opts.offset) || 0), 0)
+    : 0;
+  const limitClause = limit != null ? sql`LIMIT ${limit} OFFSET ${offset}` : sql``;
+
   const rowsRes = await db.execute(sql`
     SELECT id, branch_id, url, event_types, active, created_at,
            bytes_held, delivery_rows
@@ -341,6 +365,7 @@ export async function listSubscriptions(
       ${minBytesClause}
       ${minRowsClause}
     ${orderClause}
+    ${limitClause}
   `);
 
   // Pre-filter total so the UI can render "X of Y match the filter"
@@ -355,9 +380,49 @@ export async function listSubscriptions(
   const totalRow = (totalRes as unknown as { rows: { total: number | string }[] }).rows[0];
   const total = totalRow ? Number(totalRow.total) || 0 : 0;
 
+  // Post-filter total — i.e. the count after minBytes/minRows are
+  // applied. Required so the pager knows how many pages exist when
+  // a threshold filter is active. When no thresholds are set this is
+  // the same as `total` and we skip the second COUNT to keep the
+  // common (unfiltered) listing single-COUNT cheap.
+  let filteredTotal = total;
+  const hasThresholdFilter =
+    (Number.isFinite(minBytes) && minBytes > 0) ||
+    (Number.isFinite(minRows) && minRows > 0);
+  if (hasThresholdFilter) {
+    const filteredRes = await db.execute(sql`
+      SELECT COUNT(*)::bigint AS total
+      FROM (
+        SELECT s.id,
+               COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
+               COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
+        FROM webhook_subscriptions s
+        LEFT JOIN (
+          SELECT subscription_id,
+                 SUM(COALESCE(octet_length(response_body), 0))
+                   + SUM(COALESCE(octet_length(response_headers::text), 0))
+                   AS bytes_held,
+                 COUNT(*) AS delivery_rows
+          FROM webhook_deliveries
+          GROUP BY subscription_id
+        ) b ON b.subscription_id = s.id
+        WHERE s.org_id = ${orgId}
+          ${branchClause}
+      ) s
+      WHERE TRUE
+        ${minBytesClause}
+        ${minRowsClause}
+    `);
+    const fRow = (filteredRes as unknown as { rows: { total: number | string }[] }).rows[0];
+    filteredTotal = fRow ? Number(fRow.total) || 0 : 0;
+  }
+
   return {
     rows: (rowsRes as unknown as { rows: unknown[] }).rows,
     total,
+    filteredTotal,
+    limit,
+    offset,
   };
 }
 
