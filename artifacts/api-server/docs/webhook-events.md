@@ -180,6 +180,50 @@ settlement that drops `balanceDue` to `0`.
 `paymentMode` is the single tender used (e.g. `cash`, `card`, `upi`,
 `cashless`) or `mixed` when the settlement combined multiple tenders.
 
+### `billing.cancelled`  *(branch)*
+
+Fires when a bill is voided/cancelled — i.e. when `is_cancelled` flips
+to `true`. Covers both billing-manager voids
+(`POST /billing/engine/bills/:id/cancel`) and appointment cancellation
+flows that cancel the underlying bill
+(`POST /billing/appointment/cancel-refund`, both the no-payment and
+the refunded paths).
+
+Already-cancelled bills do **not** re-emit: the event only fires on
+the `false → true` transition. The `eventId` is
+`billing.cancelled:<billId>`, so any retried delivery carries the same
+id and consumers can dedupe.
+
+```json
+{
+  "id": 73210,
+  "billNumber": "BILL/2026/B3/0073",
+  "patientId": 4821,
+  "billType": "OPD_consultation",
+  "branchId": 3,
+  "netAmount": "1942.50",
+  "amountPaid": "0",
+  "balanceDue": "0",
+  "paymentStatus": "refunded",
+  "reason": "Duplicate bill raised in error",
+  "cancelledBy": 27,
+  "cancelledAt": "2026-04-23T16:05:00.000Z"
+}
+```
+
+`amountPaid`, `balanceDue` and `paymentStatus` reflect the bill state
+**after** the cancellation is applied (e.g. cancellations triggered
+from the appointment refund flow set `paymentStatus` to `refunded`
+and zero out `balanceDue`). When the cancellation also issues a
+refund receipt, the refund itself is delivered as a separate
+`billing.refunded` event in addition to this one. `reason` is the
+free-text reason captured at cancel time. `cancelledBy` is the user
+id that performed the cancel, or `null` when the cancel was
+triggered by a system flow without a logged-in actor.
+
+Fan-out is pinned to the bill's branch (branch-pinned subscribers
+for that branch + org-wide subscribers receive it).
+
 ### `billing.payment_received`  *(branch)*
 
 Fires once for **every** successful receipt recorded by the billing

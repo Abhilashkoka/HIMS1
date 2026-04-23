@@ -242,6 +242,51 @@ export function emitBillingRefunded(opts: {
   });
 }
 
+export function emitBillingCancelled(opts: {
+  orgId: number;
+  bill: {
+    id: number;
+    bill_number?: string | null;
+    patient_id?: number | null;
+    bill_type?: string | null;
+    branch_id?: number | null;
+    net_amount?: string | number | null;
+    amount_paid?: string | number | null;
+    balance_due?: string | number | null;
+    payment_status?: string | null;
+  };
+  reason?: string | null;
+  cancelledBy?: number | null;
+  cancelledAt?: string | Date | null;
+  wasAlreadyCancelled?: boolean;
+}): void {
+  if (opts.wasAlreadyCancelled) return;
+  const b = opts.bill;
+  const branch = b.branch_id == null ? null : Number(b.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "billing.cancelled",
+    eventId: `billing.cancelled:${b.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: b.id,
+      billNumber: b.bill_number ?? null,
+      patientId: b.patient_id ?? null,
+      billType: b.bill_type ?? null,
+      branchId: branch,
+      netAmount: b.net_amount == null ? null : String(b.net_amount),
+      amountPaid: b.amount_paid == null ? null : String(b.amount_paid),
+      balanceDue: b.balance_due == null ? null : String(b.balance_due),
+      paymentStatus: b.payment_status ?? null,
+      reason: opts.reason ?? null,
+      cancelledBy: opts.cancelledBy ?? null,
+      cancelledAt: opts.cancelledAt
+        ? new Date(opts.cancelledAt).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
 export function emitVisitCancelled(opts: {
   orgId: number;
   visit: {

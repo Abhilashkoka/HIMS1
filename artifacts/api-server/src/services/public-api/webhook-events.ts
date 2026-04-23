@@ -38,6 +38,7 @@ export const WebhookEvents = {
   BILL_CREATED:                 "bill.created",
   BILL_UPDATED:                 "bill.updated",
   BILL_PAID:                    "bill.paid",
+  BILLING_CANCELLED:            "billing.cancelled",
   /**
    * @deprecated Use {@link WebhookEvents.BILL_CREATED} (`bill.created`).
    * Retained for one release as an alias so existing subscriptions
@@ -97,6 +98,7 @@ export const WEBHOOK_EVENT_SCOPE: Record<WebhookEventName, "branch" | "org" | "e
   "bill.created":     "branch",
   "bill.updated":     "branch",
   "bill.paid":        "branch",
+  "billing.cancelled": "branch",
   // Deprecated aliases — same scope as their canonical counterparts.
   "billing.posted":   "branch",
   "billing.paid":     "branch",

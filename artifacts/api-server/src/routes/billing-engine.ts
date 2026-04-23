@@ -10,6 +10,7 @@ import {
   emitBillingPaid,
   emitBillingPaymentReceived,
   emitBillingRefunded,
+  emitBillingCancelled,
 } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
 
@@ -665,9 +666,16 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
       return;
     }
     // Branch-scope write enforcement.
-    const [target] = await db.select({ branchId: patientBillsTable.branchId }).from(patientBillsTable).where(eq(patientBillsTable.id, id));
+    const targetRes = await db.execute(sql`
+      SELECT id, branch_id, bill_number, patient_id, bill_type, net_amount,
+             amount_paid, balance_due, payment_status, is_cancelled, org_id
+      FROM patient_bills WHERE id = ${id}
+    `);
+    const target = targetRes.rows[0] as any;
     if (!target) { res.status(404).json({ error: "Bill not found" }); return; }
-    if (!assertBranchAllowed(req, res, target.branchId ?? null, { allowNull: true })) return;
+    if (!assertBranchAllowed(req, res, target.branch_id ?? null, { allowNull: true })) return;
+
+    const wasAlreadyCancelled = target.is_cancelled === true;
 
     await db.execute(sql`
       UPDATE patient_bills SET
@@ -678,6 +686,25 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
         last_updated_at = NOW()
       WHERE id = ${id}
     `);
+
+    emitBillingCancelled({
+      orgId: Number(req.user?.orgId ?? target.org_id ?? 0),
+      bill: {
+        id: Number(target.id),
+        bill_number: target.bill_number,
+        patient_id: target.patient_id,
+        bill_type: target.bill_type,
+        branch_id: target.branch_id,
+        net_amount: target.net_amount,
+        amount_paid: target.amount_paid,
+        balance_due: target.balance_due,
+        payment_status: "refunded",
+      },
+      reason,
+      cancelledBy: req.user.userId,
+      wasAlreadyCancelled,
+    });
+
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1697,9 +1724,10 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
     if (!appointmentId) { res.status(400).json({ error: "appointmentId required" }); return; }
 
     const abResult = await db.execute(sql`
-      SELECT ab.*, pb.payment_status, pb.amount_paid, pb.net_amount, pb.id as pb_id,
-        pb.bill_number as pb_bill_number, pb.bill_type as pb_bill_type,
-        pb.branch_id as pb_branch_id, pb.org_id as pb_org_id,
+      SELECT ab.*, pb.payment_status, pb.amount_paid, pb.net_amount, pb.balance_due,
+        pb.id as pb_id, pb.bill_number as pb_bill_number, pb.bill_type as pb_bill_type,
+        pb.branch_id as pb_branch_id, pb.is_cancelled as pb_is_cancelled,
+        pb.org_id as pb_org_id,
         a.appointment_date, a.patient_id
       FROM appointment_bills ab
       JOIN patient_bills pb ON ab.bill_id = pb.id
@@ -1713,14 +1741,41 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
     }
 
     const ab = abResult.rows[0] as any;
+    const wasAlreadyCancelled = ab.pb_is_cancelled === true;
+    const cancelReason = reason || 'Appointment cancelled';
+
+    const emitCancelled = (paymentStatusAfter: string, balanceDueAfter: string, amountPaidAfter: string) => {
+      emitBillingCancelled({
+        orgId: Number(req.user?.orgId ?? ab.pb_org_id ?? 0),
+        bill: {
+          id: Number(ab.pb_id),
+          bill_number: ab.pb_bill_number,
+          patient_id: ab.patient_id,
+          bill_type: ab.pb_bill_type,
+          branch_id: ab.pb_branch_id,
+          net_amount: ab.net_amount,
+          amount_paid: amountPaidAfter,
+          balance_due: balanceDueAfter,
+          payment_status: paymentStatusAfter,
+        },
+        reason: cancelReason,
+        cancelledBy: req.user?.userId ?? null,
+        wasAlreadyCancelled,
+      });
+    };
 
     if (ab.payment_status !== "paid" && ab.payment_status !== "partial") {
       await db.execute(sql`
-        UPDATE patient_bills SET is_cancelled = true, cancellation_reason = ${reason || 'Appointment cancelled'} WHERE id = ${ab.pb_id}
+        UPDATE patient_bills SET is_cancelled = true, cancellation_reason = ${cancelReason} WHERE id = ${ab.pb_id}
       `);
       await db.execute(sql`
         UPDATE appointments SET status = 'cancelled', payment_status = 'not_applicable' WHERE id = ${appointmentId}
       `);
+      emitCancelled(
+        ab.payment_status ?? "pending",
+        String(ab.balance_due ?? "0"),
+        String(ab.amount_paid ?? "0"),
+      );
       res.json({ refundAmount: 0, message: "Bill cancelled (no payment was made)" });
       return;
     }
@@ -1760,7 +1815,7 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
           amount_paid = ${String(newAmountPaid)},
           balance_due = '0',
           is_cancelled = true,
-          cancellation_reason = ${reason || 'Appointment cancelled'}
+          cancellation_reason = ${cancelReason}
         WHERE id = ${ab.pb_id}
       `);
 
@@ -1795,6 +1850,12 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
         balanceDueAfter: "0",
         paymentStatusAfter: "refunded",
       });
+
+      emitCancelled(
+        "refunded",
+        "0",
+        String(newAmountPaid),
+      );
     }
 
     await db.execute(sql`

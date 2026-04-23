@@ -14,6 +14,7 @@ import {
   emitBillingPaid,
   emitBillingPaymentReceived,
   emitBillingRefunded,
+  emitBillingCancelled,
   emitVisitCancelled,
   emitLabResultFinalised,
   emitRadiologyResultFinalised,
@@ -399,6 +400,81 @@ describe("domain-event emits", () => {
     expect(emitMock).toHaveBeenCalledTimes(2);
     expect(emitMock.mock.calls[0]![0]!.eventId).toBe("billing.refunded:9912");
     expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.refunded:9912");
+  });
+
+  it("emits billing.cancelled with stable eventId, branch, reason and actor", async () => {
+    emitBillingCancelled({
+      orgId: 7,
+      bill: {
+        id: 555,
+        bill_number: "BILL/26/0001",
+        patient_id: 42,
+        bill_type: "OPD_consultation",
+        branch_id: 3,
+        net_amount: "500.00",
+        amount_paid: "0",
+        balance_due: "500.00",
+        payment_status: "refunded",
+      },
+      reason: "Duplicate bill raised in error",
+      cancelledBy: 27,
+      cancelledAt: new Date("2026-04-23T16:05:00Z"),
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.orgId).toBe(7);
+    expect(arg.eventType).toBe("billing.cancelled");
+    expect(arg.eventId).toBe("billing.cancelled:555");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 555,
+      billNumber: "BILL/26/0001",
+      patientId: 42,
+      billType: "OPD_consultation",
+      branchId: 3,
+      netAmount: "500.00",
+      amountPaid: "0",
+      balanceDue: "500.00",
+      paymentStatus: "refunded",
+      reason: "Duplicate bill raised in error",
+      cancelledBy: 27,
+      cancelledAt: "2026-04-23T16:05:00.000Z",
+    });
+    // PII must not leak
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|first_?name|last_?name|patientName/i,
+    );
+  });
+
+  it("skips billing.cancelled when the bill was already cancelled", async () => {
+    emitBillingCancelled({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3 } as any,
+      reason: "second cancel attempt",
+      wasAlreadyCancelled: true,
+    });
+    await Promise.resolve();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("uses bill id as billing.cancelled eventId for idempotency", async () => {
+    const opts = {
+      orgId: 7,
+      bill: {
+        id: 555,
+        branch_id: 3,
+        net_amount: "500.00",
+        payment_status: "refunded",
+      } as any,
+      reason: "Duplicate",
+    };
+    emitBillingCancelled(opts);
+    emitBillingCancelled(opts);
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.eventId).toBe("billing.cancelled:555");
+    expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.cancelled:555");
   });
 
   it("emits visit.cancelled with stable eventId and source branch", async () => {
