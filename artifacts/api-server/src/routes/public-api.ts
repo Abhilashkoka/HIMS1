@@ -14,6 +14,7 @@
  *    /api/v1/patients                  list (paginated)
  *    /api/v1/patients/:id              read
  *    /api/v1/visits                    list by patientId or doctorId
+ *    /api/v1/bills                     list (paginated, filterable by cancelled)
  *
  * The partner API is intentionally read-only in this phase. Mutations
  * stay on the staff surface where workflow + audit trail are richer.
@@ -692,6 +693,52 @@ router.get(
         ${doctorId  ? sql`AND v.doctor_id  = ${doctorId}`  : sql``}
         ${branchFilter}
       ORDER BY v.id ASC
+      LIMIT ${limit}
+    `);
+    const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;
+    const nextCursor = data.length === limit ? data[data.length - 1].id : null;
+    res.json({ data, nextCursor });
+  }
+);
+
+/**
+ * GET /api/v1/bills?limit=&cursor=&cancelled=
+ *
+ * Lists `patient_bills` for the API key's tenant. When `cancelled=true`
+ * is supplied, only cancelled rows are returned and the response always
+ * carries `cancellationReason` + `cancellationCategory` so partner
+ * reports that bucket cancellations by reason can render historical
+ * rows with the same controlled vocabulary
+ * (`duplicate` / `appointment_cancelled` / `patient_request` / `other`)
+ * as live `billing.cancelled` webhook events. Historical rows that
+ * pre-date the column are backfilled at boot via
+ * `backfillBillCancellationCategories`.
+ */
+router.get(
+  "/v1/bills",
+  requireApiKey,
+  requireScope("bills:read"),
+  async (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const cursor = Number(req.query.cursor) || 0;
+    const cancelledOnly = String(req.query.cancelled ?? "") === "true";
+    const k = req.apiKey!;
+    const branchFilter = k.branchId != null
+      ? sql`AND b.org_id = ${k.orgId} AND b.branch_id = ${k.branchId}`
+      : sql`AND b.org_id = ${k.orgId}`;
+    const cancelledFilter = cancelledOnly
+      ? sql`AND b.is_cancelled = true`
+      : sql``;
+    const rows = await db.execute(sql`
+      SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
+             b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
+             b.payment_status, b.is_cancelled, b.cancellation_reason,
+             b.cancellation_category, b.cancelled_by, b.created_at
+      FROM patient_bills b
+      WHERE b.id > ${cursor}
+        ${cancelledFilter}
+        ${branchFilter}
+      ORDER BY b.id ASC
       LIMIT ${limit}
     `);
     const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;

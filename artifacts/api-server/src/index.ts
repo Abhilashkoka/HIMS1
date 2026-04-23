@@ -29,6 +29,7 @@ import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
 import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
+import { backfillBillCancellationCategories } from "./services/cancellation-category-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
 import { backfillHrBranches } from "./services/hr-branch-backfill";
 import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
@@ -55,6 +56,7 @@ seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
+backfillBillCancellationCategories().catch(e => console.error("[Bill Cancellation Category Backfill] Failed:", e));
 bootstrapTpaBranchColumns()
   .then(() => bootstrapGovFraudBranchColumns())
   .catch(e => console.error("[GovFraud Branch Bootstrap] Failed:", e));

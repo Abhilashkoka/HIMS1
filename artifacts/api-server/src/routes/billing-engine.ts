@@ -11,6 +11,7 @@ import {
   emitBillingPaymentReceived,
   emitBillingRefunded,
   emitBillingCancelled,
+  categoriseCancellationReason,
 } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
 
@@ -676,11 +677,13 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
     if (!assertBranchAllowed(req, res, target.branch_id ?? null, { allowNull: true })) return;
 
     const wasAlreadyCancelled = target.is_cancelled === true;
+    const cancellationCategory = categoriseCancellationReason(reason);
 
     await db.execute(sql`
       UPDATE patient_bills SET
         is_cancelled = true,
         cancellation_reason = ${reason},
+        cancellation_category = ${cancellationCategory},
         cancelled_by = ${req.user.userId},
         payment_status = 'refunded',
         last_updated_at = NOW()
@@ -1808,7 +1811,11 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
 
     if (ab.payment_status !== "paid" && ab.payment_status !== "partial") {
       await db.execute(sql`
-        UPDATE patient_bills SET is_cancelled = true, cancellation_reason = ${cancelReason} WHERE id = ${ab.pb_id}
+        UPDATE patient_bills SET
+          is_cancelled = true,
+          cancellation_reason = ${cancelReason},
+          cancellation_category = 'appointment_cancelled'
+        WHERE id = ${ab.pb_id}
       `);
       await db.execute(sql`
         UPDATE appointments SET status = 'cancelled', payment_status = 'not_applicable' WHERE id = ${appointmentId}
@@ -1857,7 +1864,8 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
           amount_paid = ${String(newAmountPaid)},
           balance_due = '0',
           is_cancelled = true,
-          cancellation_reason = ${cancelReason}
+          cancellation_reason = ${cancelReason},
+          cancellation_category = 'appointment_cancelled'
         WHERE id = ${ab.pb_id}
       `);
 

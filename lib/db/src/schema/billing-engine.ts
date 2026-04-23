@@ -88,6 +88,7 @@ export const patientBillsTable = pgTable("patient_bills", {
   lastUpdatedAt: timestamp("last_updated_at", { withTimezone: true }).notNull().defaultNow(),
   isCancelled: boolean("is_cancelled").notNull().default(false),
   cancellationReason: text("cancellation_reason"),
+  cancellationCategory: varchar("cancellation_category", { length: 30 }),
   cancelledBy: integer("cancelled_by"),
   isDraft: boolean("is_draft").notNull().default(false),
   concessionReason: varchar("concession_reason", { length: 100 }),
