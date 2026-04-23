@@ -44,7 +44,11 @@ interface Delivery {
 }
 
 interface DeliveryDetail {
-  row: Delivery & { payload: unknown };
+  row: Delivery & {
+    payload: unknown;
+    response_body: string | null;
+    response_headers: Record<string, string> | null;
+  };
   requestHeaders: Record<string, string>;
   requestBody: string;
 }
@@ -700,6 +704,50 @@ export default function WebhookSubscriptions() {
               </div>
 
               <div>
+                <Label className="text-xs text-muted-foreground">Response body</Label>
+                {detailQuery.data.row.response_body !== null && detailQuery.data.row.response_body !== undefined ? (
+                  <details className="mt-1" data-testid="details-response-body">
+                    <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                      Show response body ({detailQuery.data.row.response_body.length.toLocaleString()} chars)
+                    </summary>
+                    <pre
+                      className="mt-2 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
+                      data-testid="text-detail-response-body"
+                    >
+                      {detailQuery.data.row.response_body}
+                    </pre>
+                  </details>
+                ) : (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-body-empty">
+                    No response body recorded.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Response headers</Label>
+                {detailQuery.data.row.response_headers && Object.keys(detailQuery.data.row.response_headers).length > 0 ? (
+                  <details className="mt-1" data-testid="details-response-headers">
+                    <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                      Show {Object.keys(detailQuery.data.row.response_headers).length} header{Object.keys(detailQuery.data.row.response_headers).length === 1 ? "" : "s"}
+                    </summary>
+                    <pre
+                      className="mt-2 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                      data-testid="text-detail-response-headers"
+                    >
+                      {Object.entries(detailQuery.data.row.response_headers)
+                        .map(([k, v]) => `${k}: ${v}`)
+                        .join("\n")}
+                    </pre>
+                  </details>
+                ) : (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-headers-empty">
+                    No response headers recorded.
+                  </p>
+                )}
+              </div>
+
+              <div>
                 <Label className="text-xs text-muted-foreground">Event payload</Label>
                 <pre
                   className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
@@ -711,7 +759,7 @@ export default function WebhookSubscriptions() {
             </div>
           ) : null}
           <DialogFooter>
-            {detailQuery.data && (detailQuery.data.status === "failed" || detailQuery.data.status === "cancelled") ? (
+            {detailQuery.data && (detailQuery.data.row.status === "failed" || detailQuery.data.row.status === "cancelled") ? (
               <Button
                 variant="default"
                 onClick={() => { if (detailId !== null) retry.mutate(detailId); }}

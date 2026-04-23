@@ -5,6 +5,46 @@ import { validateEgressUrl } from "../abdm/gateway";
 
 let bootstrapped = false;
 
+// Cap captured response body at 8KB. Partner endpoints can return
+// arbitrarily large payloads (HTML error pages, stack traces, etc.) and
+// we don't want to bloat the deliveries table or leak unbounded memory
+// into the row update. Truncation is marked so admins know it happened.
+const MAX_RESPONSE_BODY_BYTES = 8 * 1024;
+function capResponseBody(text: string): string | null {
+  if (text == null) return null;
+  if (text.length === 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= MAX_RESPONSE_BODY_BYTES) return text;
+  const buf = Buffer.from(text, "utf8").subarray(0, MAX_RESPONSE_BODY_BYTES);
+  return buf.toString("utf8") + "\n…[truncated]";
+}
+
+// Allow-list of response headers we persist. Deliberately narrow:
+// avoids storing cookies, auth tokens, or anything else the partner
+// might echo back that would be sensitive to keep on disk. These are
+// the headers actually useful for triage (correlation, content type,
+// retry hints, server identity).
+const ALLOWED_RESPONSE_HEADERS = new Set([
+  "content-type",
+  "content-length",
+  "date",
+  "server",
+  "retry-after",
+  "x-request-id",
+  "x-correlation-id",
+  "x-trace-id",
+  "x-amzn-requestid",
+]);
+function pickAllowedHeaders(h: Headers): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  h.forEach((value, key) => {
+    const k = key.toLowerCase();
+    if (ALLOWED_RESPONSE_HEADERS.has(k)) {
+      out[k] = value.length > 512 ? value.slice(0, 512) + "…" : value;
+    }
+  });
+  return Object.keys(out).length === 0 ? null : out;
+}
+
 export async function bootstrapWebhooks(): Promise<void> {
   if (bootstrapped) return;
   await db.execute(sql`
@@ -38,8 +78,9 @@ export async function bootstrapWebhooks(): Promise<void> {
       delivered_at    TIMESTAMPTZ,
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body TEXT;
-    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body  TEXT;
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body     TEXT;
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body    TEXT;
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_headers JSONB;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -489,10 +530,11 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       const sig = signPayload(r.secret, body, ts);
       const checksum = createHash("sha256").update(body).digest("hex");
       let ok = false; let respCode: number | null = null; let errStr: string | null = null;
-      // Capture up to ~4 KB of the response body (truncated) so admins
-      // can debug 4xx/5xx responses from the partner without us having
-      // to query the DB. Stored on every attempt, success or failure.
+      // Capture the partner response body (capped) and an allow-list of
+      // response headers so admins can debug 4xx/5xx responses without
+      // querying the DB. Stored on every attempt, success or failure.
       let respBody: string | null = null;
+      let respHeaders: Record<string, string> | null = null;
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 10_000);
@@ -511,9 +553,10 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         clearTimeout(t);
         respCode = resp.status;
         ok = resp.status >= 200 && resp.status < 300;
-        const bodyText = await resp.text().catch(() => "");
-        respBody = bodyText.slice(0, 4096);
-        if (!ok) errStr = `HTTP ${resp.status}: ${bodyText.slice(0, 200)}`;
+        const text = await resp.text().catch(() => "");
+        respBody = capResponseBody(text);
+        respHeaders = pickAllowedHeaders(resp.headers);
+        if (!ok) errStr = `HTTP ${resp.status}: ${text.slice(0, 200)}`;
       } catch (e) {
         errStr = (e as Error).message.slice(0, 200);
       }
@@ -522,19 +565,24 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       // included). Truncated to 4 KB so a partner shipping huge events
       // can't blow up our row size.
       const reqBody = body.slice(0, 4096);
+      const respHeadersJson = respHeaders ? JSON.stringify(respHeaders) : null;
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
-                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
-                 delivered_at=NOW(), last_error=NULL
+                 response_code=${respCode}, delivered_at=NOW(), last_error=NULL,
+                 request_body=${reqBody},
+                 response_body=${respBody},
+                 response_headers=${respHeadersJson}::jsonb
           WHERE id=${r.id}
         `);
         delivered++;
       } else if (newAttempts >= MAX_ATTEMPTS) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='failed', attempts=${newAttempts},
-                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
-                 last_error=${errStr}
+                 response_code=${respCode}, last_error=${errStr},
+                 request_body=${reqBody},
+                 response_body=${respBody},
+                 response_headers=${respHeadersJson}::jsonb
           WHERE id=${r.id}
         `);
         failed++;
@@ -542,8 +590,10 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         const backoff = BACKOFF_SECONDS[Math.min(newAttempts - 1, BACKOFF_SECONDS.length - 1)];
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='retry', attempts=${newAttempts},
-                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
-                 last_error=${errStr},
+                 response_code=${respCode}, last_error=${errStr},
+                 request_body=${reqBody},
+                 response_body=${respBody},
+                 response_headers=${respHeadersJson}::jsonb,
                  next_attempt_at=NOW() + (${backoff} || ' seconds')::interval
           WHERE id=${r.id}
         `);
@@ -574,7 +624,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
 export async function getDelivery(
   orgId: number, deliveryId: number, branchScope?: number[] | null,
 ): Promise<
-  | { ok: true; row: Record<string, unknown>; requestHeaders: Record<string, string>; requestBody: string }
+  | { ok: true; row: Record<string, unknown> & { response_body: string | null; response_headers: Record<string, string> | null }; requestHeaders: Record<string, string>; requestBody: string }
   | { ok: false; reason: "not_found" }
 > {
   await bootstrapWebhooks();
@@ -587,6 +637,7 @@ export async function getDelivery(
   const found = await db.execute(sql`
     SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
            d.attempts, d.response_code, d.last_error,
+           d.response_body, d.response_headers,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
            s.url, s.branch_id, s.secret
@@ -598,7 +649,9 @@ export async function getDelivery(
   const rows = (found as unknown as { rows: Array<{
     id: number; subscription_id: number; event_id: string; event_type: string;
     status: string; attempts: number; response_code: number | null;
-    last_error: string | null; next_attempt_at: string | null;
+    last_error: string | null;
+    response_body: string | null; response_headers: Record<string, string> | null;
+    next_attempt_at: string | null;
     delivered_at: string | null; created_at: string;
     payload: Record<string, unknown>;
     url: string; branch_id: number | null; secret: string;
