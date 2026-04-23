@@ -936,11 +936,29 @@ function PurchaseInvoicesTab() {
               )}
 
               {match.tolerance && (
-                <p className="text-[11px] text-gray-500">
-                  Tolerances applied — Qty ±{match.tolerance.qty_tolerance_pct}% / {match.tolerance.qty_tolerance_abs} abs ·
-                  Price ±{match.tolerance.price_tolerance_pct}% / {match.tolerance.price_tolerance_abs} abs ·
-                  Total ±{match.tolerance.total_tolerance_pct}% / {match.tolerance.total_tolerance_abs} abs
-                </p>
+                <div className="text-[11px] text-gray-500 space-y-0.5">
+                  <p>
+                    Tolerances applied — Qty ±{match.tolerance.qty_tolerance_pct}% / {match.tolerance.qty_tolerance_abs} abs ·
+                    Price ±{match.tolerance.price_tolerance_pct}% / {match.tolerance.price_tolerance_abs} abs ·
+                    Total ±{match.tolerance.total_tolerance_pct}% / {match.tolerance.total_tolerance_abs} abs
+                  </p>
+                  <p>
+                    Source:{" "}
+                    <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                      match.tolerance.source === "branch_override"
+                        ? "bg-blue-100 text-blue-700"
+                        : match.tolerance.source === "org_default"
+                          ? "bg-purple-100 text-purple-700"
+                          : "bg-gray-200 text-gray-700"
+                    }`}>
+                      {match.tolerance.source === "branch_override"
+                        ? "Branch override"
+                        : match.tolerance.source === "org_default"
+                          ? "Org default"
+                          : "System default"}
+                    </span>
+                  </p>
+                </div>
               )}
             </div>
           )}

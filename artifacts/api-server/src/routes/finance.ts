@@ -1607,14 +1607,14 @@ async function getMatchTolerance(orgId: number, branchId: number | null) {
       `SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2`,
       [orgId, branchId],
     );
-    if (r.rows[0]) return r.rows[0];
+    if (r.rows[0]) return { ...r.rows[0], source: "branch_override" as const };
   }
   const r2 = await pool.query(
     `SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id IS NULL`,
     [orgId],
   );
-  if (r2.rows[0]) return r2.rows[0];
-  return { ...DEFAULT_TOLERANCE, org_id: orgId, branch_id: null };
+  if (r2.rows[0]) return { ...r2.rows[0], source: "org_default" as const };
+  return { ...DEFAULT_TOLERANCE, org_id: orgId, branch_id: null, source: "system_default" as const };
 }
 
 function withinTolerance(actual: number, expected: number, pct: number, abs: number): boolean {
