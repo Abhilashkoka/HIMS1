@@ -436,27 +436,61 @@ export default function WebhookSubscriptions() {
 
   // Sort state for the Active subscriptions table. `null` keeps the
   // server's default newest-first ordering; clicking the Storage header
-  // cycles bytes-desc → bytes-asc → back to default. Letting admins
-  // jump straight to the biggest contributor when triaging the
-  // retention card's bytesHeld total.
-  const [subSort, setSubSort] = useState<null | "bytes_desc" | "bytes_asc">(null);
+  // cycles through sorting by bytes then by row count (desc, then asc
+  // for each) before clearing. Letting admins jump straight to the
+  // biggest contributor — whether that's a giant payload (bytes) or a
+  // chatty partner (rows) — when triaging the retention card's
+  // bytesHeld total.
+  type SubSort = null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
+  const [subSort, setSubSort] = useState<SubSort>(null);
   function toggleStorageSort() {
-    setSubSort((prev) =>
-      prev === "bytes_desc" ? "bytes_asc" : prev === "bytes_asc" ? null : "bytes_desc",
-    );
+    setSubSort((prev) => {
+      switch (prev) {
+        case null: return "bytes_desc";
+        case "bytes_desc": return "bytes_asc";
+        case "bytes_asc": return "rows_desc";
+        case "rows_desc": return "rows_asc";
+        case "rows_asc": return null;
+      }
+    });
   }
+
+  // Threshold filter for the Active subscriptions table. Empty string
+  // = no filter; otherwise we hide subscriptions below the chosen
+  // threshold so admins can focus on the worst offenders. Both
+  // filters are applied together (AND) — set just one if you only
+  // care about one dimension.
+  const [minMb, setMinMb] = useState<string>("");
+  const [minRows, setMinRows] = useState<string>("");
 
   const rawSubs = subsQuery.data?.rows ?? [];
   const subs = useMemo(() => {
-    if (!subSort) return rawSubs;
-    const dir = subSort === "bytes_desc" ? -1 : 1;
-    return [...rawSubs].sort((a, b) => {
-      const av = Number(a.bytes_held ?? a.bytesHeld ?? 0) || 0;
-      const bv = Number(b.bytes_held ?? b.bytesHeld ?? 0) || 0;
+    const minBytes = minMb.trim() === "" ? null : Number(minMb) * 1024 * 1024;
+    const minRowsNum = minRows.trim() === "" ? null : Number(minRows);
+    const filtered = rawSubs.filter((s) => {
+      const bytes = Number(s.bytes_held ?? s.bytesHeld ?? 0) || 0;
+      const rows = Number(s.delivery_rows ?? s.deliveryRows ?? 0) || 0;
+      // Strict ">" semantics to match the task wording ("show only
+      // subs with > N rows" / "> N MB"): a sub at exactly the
+      // threshold is considered acceptable and hidden.
+      if (minBytes != null && Number.isFinite(minBytes) && bytes <= minBytes) return false;
+      if (minRowsNum != null && Number.isFinite(minRowsNum) && rows <= minRowsNum) return false;
+      return true;
+    });
+    if (!subSort) return filtered;
+    const useRows = subSort === "rows_desc" || subSort === "rows_asc";
+    const dir = subSort === "bytes_desc" || subSort === "rows_desc" ? -1 : 1;
+    return [...filtered].sort((a, b) => {
+      const av = useRows
+        ? Number(a.delivery_rows ?? a.deliveryRows ?? 0) || 0
+        : Number(a.bytes_held ?? a.bytesHeld ?? 0) || 0;
+      const bv = useRows
+        ? Number(b.delivery_rows ?? b.deliveryRows ?? 0) || 0
+        : Number(b.bytes_held ?? b.bytesHeld ?? 0) || 0;
       if (av === bv) return 0;
       return av < bv ? -1 * dir : 1 * dir;
     });
-  }, [rawSubs, subSort]);
+  }, [rawSubs, subSort, minMb, minRows]);
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
   // Delivery body retention stats — surfaces the auto-purge policy so
@@ -945,12 +979,67 @@ export default function WebhookSubscriptions() {
         <CardHeader>
           <CardTitle>Active subscriptions</CardTitle>
           <CardDescription>
-            {subsQuery.isLoading ? "Loading..." : `${subs.length} subscription${subs.length === 1 ? "" : "s"}.`}
+            {subsQuery.isLoading
+              ? "Loading..."
+              : (minMb.trim() !== "" || minRows.trim() !== "")
+              ? `${subs.length} of ${rawSubs.length} subscription${rawSubs.length === 1 ? "" : "s"} match the filter.`
+              : `${subs.length} subscription${subs.length === 1 ? "" : "s"}.`}
           </CardDescription>
+          <div className="flex flex-wrap items-end gap-3 pt-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="filter-min-mb" className="text-xs text-muted-foreground">
+                Storage &gt; (MB)
+              </Label>
+              <Input
+                id="filter-min-mb"
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="0.1"
+                placeholder="e.g. 10"
+                value={minMb}
+                onChange={(e) => setMinMb(e.target.value)}
+                className="h-8 w-32"
+                data-testid="input-filter-min-mb"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="filter-min-rows" className="text-xs text-muted-foreground">
+                Rows &gt;
+              </Label>
+              <Input
+                id="filter-min-rows"
+                type="number"
+                inputMode="numeric"
+                min="0"
+                step="1"
+                placeholder="e.g. 100"
+                value={minRows}
+                onChange={(e) => setMinRows(e.target.value)}
+                className="h-8 w-32"
+                data-testid="input-filter-min-rows"
+              />
+            </div>
+            {(minMb.trim() !== "" || minRows.trim() !== "") && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => { setMinMb(""); setMinRows(""); }}
+                data-testid="button-clear-subs-filter"
+              >
+                Clear filter
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           {subs.length === 0 && !subsQuery.isLoading ? (
-            <p className="text-sm text-muted-foreground text-center py-8">No subscriptions yet.</p>
+            <p className="text-sm text-muted-foreground text-center py-8">
+              {rawSubs.length > 0 && (minMb.trim() !== "" || minRows.trim() !== "")
+                ? "No subscriptions match the current filters."
+                : "No subscriptions yet."}
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -963,9 +1052,9 @@ export default function WebhookSubscriptions() {
                       className="text-right font-medium px-4 py-2"
                       title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers), and how many delivery rows make up that total. A large size with few rows usually means one giant payload from a misbehaving partner; a smaller size with many rows is a chatty partner that may need shorter retention."
                       aria-sort={
-                        subSort === "bytes_desc"
+                        subSort === "bytes_desc" || subSort === "rows_desc"
                           ? "descending"
-                          : subSort === "bytes_asc"
+                          : subSort === "bytes_asc" || subSort === "rows_asc"
                           ? "ascending"
                           : "none"
                       }
@@ -978,16 +1067,23 @@ export default function WebhookSubscriptions() {
                           subSort === "bytes_desc"
                             ? "Sorted by storage (largest first). Click to sort smallest first."
                             : subSort === "bytes_asc"
-                            ? "Sorted by storage (smallest first). Click to clear sort."
+                            ? "Sorted by storage (smallest first). Click to sort by row count (largest first)."
+                            : subSort === "rows_desc"
+                            ? "Sorted by row count (largest first). Click to sort smallest first."
+                            : subSort === "rows_asc"
+                            ? "Sorted by row count (smallest first). Click to clear sort."
                             : "Click to sort by storage (largest first)."
                         }
                         data-testid="button-sort-webhook-storage"
                         data-sort={subSort ?? "none"}
                       >
                         Storage
-                        {subSort === "bytes_desc" ? (
+                        {subSort === "rows_desc" || subSort === "rows_asc" ? (
+                          <span className="text-[10px] normal-case text-muted-foreground">(rows)</span>
+                        ) : null}
+                        {subSort === "bytes_desc" || subSort === "rows_desc" ? (
                           <ArrowDown className="h-3 w-3" />
-                        ) : subSort === "bytes_asc" ? (
+                        ) : subSort === "bytes_asc" || subSort === "rows_asc" ? (
                           <ArrowUp className="h-3 w-3" />
                         ) : (
                           <ArrowUpDown className="h-3 w-3 opacity-50" />
