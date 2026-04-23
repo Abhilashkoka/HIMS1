@@ -523,6 +523,28 @@ async function bootstrapFinanceTables() {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_fin_match_tol_org_default ON fin_match_tolerances(org_id) WHERE branch_id IS NULL;
 
+      CREATE TABLE IF NOT EXISTS fin_match_tolerances_history (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL,
+        branch_id INTEGER,
+        action VARCHAR(20) NOT NULL,
+        prev_qty_tolerance_pct NUMERIC(6,3),
+        prev_price_tolerance_pct NUMERIC(6,3),
+        prev_total_tolerance_pct NUMERIC(6,3),
+        prev_qty_tolerance_abs NUMERIC(14,3),
+        prev_price_tolerance_abs NUMERIC(14,4),
+        prev_total_tolerance_abs NUMERIC(15,2),
+        new_qty_tolerance_pct NUMERIC(6,3),
+        new_price_tolerance_pct NUMERIC(6,3),
+        new_total_tolerance_pct NUMERIC(6,3),
+        new_qty_tolerance_abs NUMERIC(14,3),
+        new_price_tolerance_abs NUMERIC(14,4),
+        new_total_tolerance_abs NUMERIC(15,2),
+        changed_by INTEGER,
+        changed_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_fin_match_tol_hist_scope ON fin_match_tolerances_history(org_id, branch_id, changed_at DESC);
+
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_date ON fin_journal_entries(entry_date);
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_period ON fin_journal_entries(period_id);
       CREATE INDEX IF NOT EXISTS idx_fin_journal_entries_status ON fin_journal_entries(status);
@@ -1975,6 +1997,47 @@ router.delete("/finance/match-tolerances", requireAuth, requireRbac("finance",nu
   }
 });
 
+router.get("/finance/match-tolerances/history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const scope = resolveRequestBranchScope(req);
+    const params: any[] = [orgId];
+    let where = `h.org_id=$1 AND (h.branch_id IS NULL`;
+    if (scope === null) {
+      where += ` OR h.branch_id IS NOT NULL)`;
+    } else if (scope.length === 0) {
+      where += `)`;
+    } else {
+      params.push(scope);
+      where += ` OR h.branch_id = ANY($2::int[]))`;
+    }
+    const branchIdRaw = req.query.branch_id;
+    if (branchIdRaw === "org" || branchIdRaw === "null") {
+      where += ` AND h.branch_id IS NULL`;
+    } else if (branchIdRaw != null && branchIdRaw !== "") {
+      const bid = parseInt(String(branchIdRaw));
+      if (!Number.isFinite(bid)) return res.status(400).json({ error: "Invalid branch_id" });
+      if (!isBranchAllowed(scope, bid)) return res.status(403).json({ error: "Forbidden: out of branch scope" });
+      params.push(bid);
+      where += ` AND h.branch_id=$${params.length}`;
+    }
+    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit ?? "50")) || 50));
+    params.push(limit);
+    const r = await pool.query(
+      `SELECT h.*, u.full_name AS changed_by_name
+       FROM fin_match_tolerances_history h
+       LEFT JOIN users u ON u.id = h.changed_by
+       WHERE ${where}
+       ORDER BY h.changed_at DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    res.json({ records: r.rows });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);
@@ -2008,11 +2071,45 @@ router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
     const sql = branchId == null
       ? `${baseInsert} ON CONFLICT (org_id) WHERE branch_id IS NULL ${updateClause}`
       : `${baseInsert} ON CONFLICT (org_id, branch_id) ${updateClause}`;
-    const r = await pool.query(
-      sql,
-      [orgId, branchId, vals.qty_tolerance_pct, vals.price_tolerance_pct, vals.total_tolerance_pct, vals.qty_tolerance_abs, vals.price_tolerance_abs, vals.total_tolerance_abs, userId],
-    );
-    res.json(r.rows[0]);
+    const client = await pool.connect();
+    let saved: any;
+    try {
+      await client.query("BEGIN");
+      const prevQ = branchId == null
+        ? await client.query(`SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id IS NULL`, [orgId])
+        : await client.query(`SELECT * FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2`, [orgId, branchId]);
+      const prev = prevQ.rows[0] || null;
+      const r = await client.query(
+        sql,
+        [orgId, branchId, vals.qty_tolerance_pct, vals.price_tolerance_pct, vals.total_tolerance_pct, vals.qty_tolerance_abs, vals.price_tolerance_abs, vals.total_tolerance_abs, userId],
+      );
+      saved = r.rows[0];
+      await client.query(
+        `INSERT INTO fin_match_tolerances_history (
+           org_id, branch_id, action,
+           prev_qty_tolerance_pct, prev_price_tolerance_pct, prev_total_tolerance_pct,
+           prev_qty_tolerance_abs, prev_price_tolerance_abs, prev_total_tolerance_abs,
+           new_qty_tolerance_pct, new_price_tolerance_pct, new_total_tolerance_pct,
+           new_qty_tolerance_abs, new_price_tolerance_abs, new_total_tolerance_abs,
+           changed_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [
+          orgId, branchId, prev ? "update" : "create",
+          prev?.qty_tolerance_pct ?? null, prev?.price_tolerance_pct ?? null, prev?.total_tolerance_pct ?? null,
+          prev?.qty_tolerance_abs ?? null, prev?.price_tolerance_abs ?? null, prev?.total_tolerance_abs ?? null,
+          vals.qty_tolerance_pct, vals.price_tolerance_pct, vals.total_tolerance_pct,
+          vals.qty_tolerance_abs, vals.price_tolerance_abs, vals.total_tolerance_abs,
+          userId,
+        ],
+      );
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json(saved);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }

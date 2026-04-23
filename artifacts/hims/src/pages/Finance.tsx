@@ -1542,10 +1542,32 @@ const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
   { key: "total_tolerance_abs", label: "Total Abs", suffix: "" },
 ];
 
+type ToleranceHistory = {
+  id: number;
+  branch_id: number | null;
+  action: string;
+  prev_qty_tolerance_pct: number | null;
+  prev_price_tolerance_pct: number | null;
+  prev_total_tolerance_pct: number | null;
+  prev_qty_tolerance_abs: number | null;
+  prev_price_tolerance_abs: number | null;
+  prev_total_tolerance_abs: number | null;
+  new_qty_tolerance_pct: number | null;
+  new_price_tolerance_pct: number | null;
+  new_total_tolerance_pct: number | null;
+  new_qty_tolerance_abs: number | null;
+  new_price_tolerance_abs: number | null;
+  new_total_tolerance_abs: number | null;
+  changed_by: number | null;
+  changed_by_name: string | null;
+  changed_at: string;
+};
+
 function MatchTolerancesTab() {
   const { accessToken } = useAuth();
   const { data: tolData, loading, error, reload } = useFetch<{ records: Tolerance[]; effective: any; defaults: any }>("/api/finance/match-tolerances");
   const { data: branches } = useFetch<any[]>("/api/auth/branches");
+  const { data: historyData, reload: reloadHistory } = useFetch<{ records: ToleranceHistory[] }>("/api/finance/match-tolerances/history?limit=50");
   const [drafts, setDrafts] = useState<Record<string, Tolerance>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -1605,6 +1627,7 @@ function MatchTolerancesTab() {
       if (r.ok) {
         setMsg(branch_id == null ? "Org defaults saved" : "Branch override saved");
         reload();
+        reloadHistory();
       } else {
         const e = await r.json().catch(() => ({}));
         setMsg(e.error || `Failed to save (${r.status})`);
@@ -1809,6 +1832,70 @@ function MatchTolerancesTab() {
           </div>
         </div>
       )}
+
+      <div className="bg-white border rounded-lg p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-sm">Recent Changes</h3>
+          <span className="text-xs text-gray-400">Audit trail of who changed tolerances and when</span>
+        </div>
+        {(() => {
+          const records = historyData?.records || [];
+          if (records.length === 0) {
+            return <p className="text-sm text-gray-400">No changes recorded yet.</p>;
+          }
+          const branchName = (id: number | null) => {
+            if (id == null) return "Org default";
+            const b = (branches || []).find((x: any) => x.id === id);
+            return b?.branch_name || b?.name || `Branch #${id}`;
+          };
+          const fmt = (v: any) => v == null ? "—" : Number(v).toString();
+          const diffParts = (h: ToleranceHistory) => {
+            const parts: string[] = [];
+            for (const f of TOL_FIELDS) {
+              const prev = (h as any)[`prev_${f.key}`];
+              const next = (h as any)[`new_${f.key}`];
+              const same = prev != null && next != null && Number(prev) === Number(next);
+              if (h.action === "create" || !same) {
+                parts.push(`${f.label}: ${fmt(prev)} → ${fmt(next)}${f.suffix}`);
+              }
+            }
+            return parts;
+          };
+          return (
+            <div className="overflow-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-gray-500 border-b">
+                    <th className="text-left py-1.5 px-2">When</th>
+                    <th className="text-left py-1.5 px-2">Who</th>
+                    <th className="text-left py-1.5 px-2">Scope</th>
+                    <th className="text-left py-1.5 px-2">Action</th>
+                    <th className="text-left py-1.5 px-2">Changes (before → after)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {records.map(h => {
+                    const parts = diffParts(h);
+                    return (
+                      <tr key={h.id} className="border-b align-top">
+                        <td className="py-1.5 px-2 whitespace-nowrap">{new Date(h.changed_at).toLocaleString()}</td>
+                        <td className="py-1.5 px-2">{h.changed_by_name || (h.changed_by ? `User #${h.changed_by}` : "System")}</td>
+                        <td className="py-1.5 px-2">{branchName(h.branch_id)}</td>
+                        <td className="py-1.5 px-2 capitalize">{h.action}</td>
+                        <td className="py-1.5 px-2 text-xs text-gray-700">
+                          {parts.length === 0 ? <span className="text-gray-400">No value changes</span> : (
+                            <ul className="space-y-0.5">{parts.map((p, i) => <li key={i}>{p}</li>)}</ul>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
+      </div>
     </div>
   );
 }
