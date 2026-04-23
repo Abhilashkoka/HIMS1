@@ -200,11 +200,12 @@ export default function WebhookSubscriptions() {
   const retry = useMutation({
     mutationFn: (id: number) =>
       jsonFetch<{ ok: true; row: Delivery }>(`/public-api/webhooks/deliveries/${id}/retry`, { method: "POST" }),
-    onSuccess: (data) => {
+    onSuccess: (data, id) => {
       qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery", id] });
       const status = data?.row?.status;
       toast({
-        title: status === "delivered" ? "Delivery retried successfully" : "Delivery re-queued",
+        title: "Delivery re-queued",
         description: status ? `New status: ${status}` : undefined,
       });
     },
@@ -474,7 +475,7 @@ export default function WebhookSubscriptions() {
                 </thead>
                 <tbody>
                   {deliveries.map((d) => {
-                    const canRetry = d.status !== "delivered" && d.status !== "sending";
+                    const canRetry = d.status === "failed" || d.status === "cancelled";
                     return (
                     <tr
                       key={d.id}
@@ -636,6 +637,17 @@ export default function WebhookSubscriptions() {
             </div>
           ) : null}
           <DialogFooter>
+            {detailQuery.data && (detailQuery.data.status === "failed" || detailQuery.data.status === "cancelled") ? (
+              <Button
+                variant="default"
+                onClick={() => { if (detailId !== null) retry.mutate(detailId); }}
+                disabled={retry.isPending && retry.variables === detailId}
+                data-testid="button-retry-delivery-detail"
+              >
+                <RotateCw className={`h-4 w-4 mr-2 ${retry.isPending && retry.variables === detailId ? "animate-spin" : ""}`} />
+                Retry now
+              </Button>
+            ) : null}
             <Button variant="ghost" onClick={() => setDetailId(null)}>Close</Button>
           </DialogFooter>
         </DialogContent>

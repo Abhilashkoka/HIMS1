@@ -353,7 +353,7 @@ router.post(
       return;
     }
     const scope = resolveRequestBranchScope(req);
-    const result = await retryDelivery(orgIdOf(req), id, scope);
+    const result = await retryDelivery(orgIdOf(req), id, scope, userIdOf(req));
     if (!result.ok) {
       const status = result.reason === "not_retryable" ? 409 : 404;
       res.status(status).json({ error: result.reason ?? "not_found" });
