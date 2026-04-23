@@ -790,6 +790,243 @@ router.delete(
   }
 );
 
+// ── Admin: bills query plan introspection ─────────────────────────────────
+//
+// Task #232. We added an expression index on
+// `patient_bills (org_id, COALESCE(cancelled_at, bill_date))` to keep
+// `/v1/bills?from=&to=` fast for partners. There's no built-in way for
+// operators to confirm a real org's data shape actually benefits — a
+// large enough partner could push the planner back to a seq scan and we
+// wouldn't notice until they complained. This admin-only route runs
+// `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on the canonical bounded
+// `/v1/bills` query for the caller's org and returns the chosen plan
+// plus a small extracted summary (planning + execution time, top-level
+// node type, indexes the planner picked, and total rows). Branch-scoped
+// admins are pinned to their own branch via `resolveRequestBranchScope`,
+// matching the API key behaviour. The query itself is read-only so
+// running ANALYZE here cannot mutate state, and we cap LIMIT at 200 to
+// match the partner endpoint's hard cap.
+function parseExplainISODate(raw: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})([T\s][\d:.+\-Z]+)?$/.exec(raw);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== mo - 1 ||
+    probe.getUTCDate() !== d
+  ) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+type PlanNode = {
+  "Node Type"?: string;
+  "Index Name"?: string;
+  "Actual Total Time"?: number;
+  "Actual Rows"?: number;
+  "Plans"?: PlanNode[];
+};
+
+function summarizePlan(root: PlanNode): {
+  topNodeType: string | null;
+  indexesUsed: string[];
+  totalRows: number | null;
+} {
+  const indexes = new Set<string>();
+  let topRows: number | null = null;
+  const walk = (n: PlanNode) => {
+    if (typeof n["Index Name"] === "string" && n["Index Name"]) {
+      indexes.add(n["Index Name"]);
+    }
+    if (Array.isArray(n.Plans)) for (const c of n.Plans) walk(c);
+  };
+  walk(root);
+  if (typeof root["Actual Rows"] === "number") topRows = root["Actual Rows"];
+  return {
+    topNodeType: typeof root["Node Type"] === "string" ? root["Node Type"] : null,
+    indexesUsed: Array.from(indexes).sort(),
+    totalRows: topRows,
+  };
+}
+
+router.get(
+  "/public-api/bills/explain",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+
+    // Branch scope mirrors the partner key behaviour: branch-scoped
+    // admins are pinned to their own branch; org/super admins may
+    // optionally pass branchId=<n> to simulate a branch-scoped key.
+    const scope = resolveRequestBranchScope(req);
+    let branchId: number | null = null;
+    if (scope === null) {
+      const raw = typeof req.query.branchId === "string" ? req.query.branchId.trim() : "";
+      if (raw !== "") {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0) {
+          res.status(400).json({ error: "invalid branchId" });
+          return;
+        }
+        branchId = n;
+      }
+    } else if (scope.length === 1) {
+      branchId = scope[0]!;
+    } else if (scope.length === 0) {
+      // Branch admin with no resolvable branch — match the partner-key
+      // contract by returning an empty plan rather than leaking org-wide.
+      res.status(403).json({ error: "no branch in scope" });
+      return;
+    } else {
+      // Branch admin with multiple branches: pick the first if no
+      // explicit branchId was supplied, otherwise honour the request
+      // when it falls inside the allowed set.
+      const raw = typeof req.query.branchId === "string" ? req.query.branchId.trim() : "";
+      if (raw === "") {
+        branchId = scope[0]!;
+      } else {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0 || !scope.includes(n)) {
+          res.status(403).json({ error: "branchId not in scope" });
+          return;
+        }
+        branchId = n;
+      }
+    }
+
+    const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
+    const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
+    let fromDate: Date | null = null;
+    let toDate: Date | null = null;
+    if (fromRaw !== "") {
+      fromDate = parseExplainISODate(fromRaw);
+      if (!fromDate) {
+        res.status(400).json({ error: "invalid 'from' date; expected ISO 8601" });
+        return;
+      }
+    }
+    if (toRaw !== "") {
+      toDate = parseExplainISODate(toRaw);
+      if (!toDate) {
+        res.status(400).json({ error: "invalid 'to' date; expected ISO 8601" });
+        return;
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
+        toDate = new Date(toDate.getTime() + 24 * 60 * 60 * 1000 - 1);
+      }
+    }
+    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
+      res.status(400).json({ error: "'from' must be on or before 'to'" });
+      return;
+    }
+
+    const categoryRaw = typeof req.query.category === "string"
+      ? req.query.category.trim().toLowerCase()
+      : "";
+    let categoryFilter = sql``;
+    let cancelledFilter = sql``;
+    let cancelledOnly = false;
+    if (categoryRaw !== "") {
+      const customRows = (await db.execute(sql`
+        SELECT DISTINCT category FROM cancellation_category_mappings
+        WHERE org_id = ${orgId}
+      `)) as unknown as { rows: { category: string }[] };
+      const allowed = Array.from(new Set([
+        ...BUILTIN_CANCELLATION_CATEGORIES,
+        ...customRows.rows.map((r) => r.category),
+      ]));
+      if (!allowed.includes(categoryRaw)) {
+        res.status(400).json({ error: "invalid category", allowed });
+        return;
+      }
+      categoryFilter = sql`AND b.cancellation_category = ${categoryRaw}`;
+      cancelledFilter = sql`AND b.is_cancelled = true`;
+      cancelledOnly = true;
+    } else if (String(req.query.cancelled ?? "") === "true") {
+      cancelledFilter = sql`AND b.is_cancelled = true`;
+      cancelledOnly = true;
+    }
+
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const branchClause = branchId != null
+      ? sql`AND b.org_id = ${orgId} AND b.branch_id = ${branchId}`
+      : sql`AND b.org_id = ${orgId}`;
+    const effectiveDate = sql`COALESCE(b.cancelled_at, b.bill_date)`;
+    const fromFilter = fromDate
+      ? sql`AND ${effectiveDate} >= ${fromDate.toISOString()}`
+      : sql``;
+    const toFilter = toDate
+      ? sql`AND ${effectiveDate} <= ${toDate.toISOString()}`
+      : sql``;
+
+    let planRows: { rows: Array<{ "QUERY PLAN": unknown }> };
+    try {
+      planRows = (await db.execute(sql`
+        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+        SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
+               b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
+               b.payment_status, b.is_cancelled, b.cancellation_reason,
+               b.cancellation_category, b.cancelled_by, b.created_at
+        FROM patient_bills b
+        WHERE b.id > 0
+          ${cancelledFilter}
+          ${categoryFilter}
+          ${fromFilter}
+          ${toFilter}
+          ${branchClause}
+        ORDER BY b.id ASC
+        LIMIT ${limit}
+      `)) as unknown as { rows: Array<{ "QUERY PLAN": unknown }> };
+    } catch (e) {
+      res.status(500).json({ error: "explain_failed", detail: (e as Error).message });
+      return;
+    }
+
+    const raw = planRows.rows[0]?.["QUERY PLAN"];
+    // Postgres returns the JSON plan either as a parsed array or a
+    // JSON-encoded string depending on the driver — handle both.
+    let parsed: any = raw;
+    if (typeof raw === "string") {
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+    }
+    const top = Array.isArray(parsed) && parsed[0] ? parsed[0] : null;
+    const planNode: PlanNode | null = top?.Plan ?? null;
+    const summary = planNode ? summarizePlan(planNode) : {
+      topNodeType: null, indexesUsed: [], totalRows: null,
+    };
+
+    res.json({
+      orgId,
+      branchId,
+      filters: {
+        from: fromDate ? fromDate.toISOString() : null,
+        to: toDate ? toDate.toISOString() : null,
+        category: categoryRaw || null,
+        cancelled: cancelledOnly,
+        limit,
+      },
+      summary: {
+        topNodeType: summary.topNodeType,
+        indexesUsed: summary.indexesUsed,
+        totalRows: summary.totalRows,
+        planningTimeMs: typeof top?.["Planning Time"] === "number" ? top["Planning Time"] : null,
+        executionTimeMs: typeof top?.["Execution Time"] === "number" ? top["Execution Time"] : null,
+        usesBillsDateRangeIndex: summary.indexesUsed.includes("patient_bills_org_effective_date_idx"),
+      },
+      plan: parsed,
+    });
+  }
+);
+
 // ── Partner v1 (API key auth) ─────────────────────────────────────────────
 
 router.get("/v1/me", requireApiKey, (req, res) => {
