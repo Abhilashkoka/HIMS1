@@ -4,8 +4,25 @@ vi.mock("../services/public-api/webhooks", () => ({
   emitEvent: vi.fn(async () => ({ subscriptions: 0, eventId: "x" })),
 }));
 
+// `emitBillingCancelled` consults the per-org admin-defined phrase mapping
+// table (async DB lookup) before the built-in keyword categoriser. These
+// tests exercise the built-in fallback and the explicit-override path, so
+// stub the lookup to "no mapping" to keep them deterministic and DB-free.
+vi.mock("../services/public-api/cancellation-categories", () => ({
+  lookupCancellationCategoryFromMappings: vi.fn(async () => null),
+}));
+
 import { emitEvent } from "../services/public-api/webhooks";
 const emitMock = emitEvent as unknown as ReturnType<typeof vi.fn>;
+
+// `emitBillingCancelled` runs an async IIFE before calling `emitEvent`,
+// because category resolution may consult the per-org mapping table.
+// Helper: yield enough microtasks for that IIFE to settle before assertions.
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
 
 import {
   emitPatientCreated,
@@ -423,7 +440,7 @@ describe("domain-event emits", () => {
       cancelledByRole: "billing_manager",
       cancelledAt: new Date("2026-04-23T16:05:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(emitMock).toHaveBeenCalledTimes(1);
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.orgId).toBe(7);
@@ -461,7 +478,7 @@ describe("domain-event emits", () => {
       reason: "Operator error",
       cancelledBy: 27,
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload.cancelledByName).toBeNull();
     expect(arg.payload.cancelledByRole).toBeNull();
@@ -479,7 +496,7 @@ describe("domain-event emits", () => {
       cancellationCategory: "appointment_cancelled",
       cancelledBy: 27,
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload.cancellationCategory).toBe("appointment_cancelled");
   });
@@ -511,7 +528,7 @@ describe("domain-event emits", () => {
       reason: "second cancel attempt",
       wasAlreadyCancelled: true,
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(emitMock).not.toHaveBeenCalled();
   });
 
@@ -528,7 +545,7 @@ describe("domain-event emits", () => {
     };
     emitBillingCancelled(opts);
     emitBillingCancelled(opts);
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(emitMock).toHaveBeenCalledTimes(2);
     expect(emitMock.mock.calls[0]![0]!.eventId).toBe("billing.cancelled:555");
     expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.cancelled:555");

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags } from "lucide-react";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -280,13 +280,22 @@ export default function WebhookSubscriptions() {
 
   return (
     <div className="p-8 max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-          <Webhook className="h-6 w-6" /> Webhook Subscriptions
-        </h1>
-        <p className="text-muted-foreground">
-          Push outbound HTTP events to partner systems. Subscriptions can be org-wide or pinned to a single branch.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
+            <Webhook className="h-6 w-6" /> Webhook Subscriptions
+          </h1>
+          <p className="text-muted-foreground">
+            Push outbound HTTP events to partner systems. Subscriptions can be org-wide or pinned to a single branch.
+          </p>
+        </div>
+        {isOrgAdmin ? (
+          <Link href="/admin/webhooks/cancellation-mappings">
+            <Button variant="outline" size="sm" data-testid="link-cancellation-mappings">
+              <Tags className="h-4 w-4 mr-1" /> Cancellation phrase mappings
+            </Button>
+          </Link>
+        ) : null}
       </div>
 
       <Card>

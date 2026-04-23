@@ -37,6 +37,7 @@ import Administration from "@/pages/Administration";
 import RbacModule from "@/pages/admin/RbacModule";
 import WebhookSubscriptions from "@/pages/admin/WebhookSubscriptions";
 import WebhookSubscriptionDetail from "@/pages/admin/WebhookSubscriptionDetail";
+import CancellationMappings from "@/pages/admin/CancellationMappings";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
@@ -119,6 +120,7 @@ function ProtectedRoutes() {
             <Route path="/admin/rbac/users" component={RbacModule} />
             <Route path="/admin/rbac/audit" component={RbacModule} />
             <Route path="/admin/webhooks" component={WebhookSubscriptions} />
+            <Route path="/admin/webhooks/cancellation-mappings" component={CancellationMappings} />
             <Route path="/admin/webhooks/:id" component={WebhookSubscriptionDetail} />
             <Route path="/admin" component={Administration} />
             <Route path="/referral-management" component={ReferralManagement} />

@@ -246,6 +246,17 @@ be added in future releases, but existing values will not be renamed
 or removed. Treat `cancellationCategory` as forward-compatible: handle
 unknown values as `other`.
 
+**Org-defined categories.** Org admins can also maintain a per-org
+phrase → category mapping table from the admin UI under
+*Webhooks → Cancellation phrase mappings*. When a cancel reason matches
+one of those phrases (case-insensitive substring; longest match wins),
+that mapping wins over the built-in keyword list and the configured
+category — which may be one of the built-ins or a custom slug
+(`re_billed`, `wrong_dept`, `walked_out`, …) — is sent on the wire.
+Mapping changes take effect on the next emit without a deploy.
+Consumers should therefore treat any unknown value as `other` and not
+hard-code the closed list above.
+
 Fan-out is pinned to the bill's branch (branch-pinned subscribers
 for that branch + org-wide subscribers receive it).
 

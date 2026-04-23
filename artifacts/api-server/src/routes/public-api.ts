@@ -33,12 +33,24 @@ import {
   getSubscription, listDeliveriesForSubscription, redeliverDelivery,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
+import {
+  bootstrapCancellationCategoryMappings,
+  listMappings as listCancellationMappings,
+  createMapping as createCancellationMapping,
+  updateMapping as updateCancellationMapping,
+  deleteMapping as deleteCancellationMapping,
+} from "../services/public-api/cancellation-categories";
+import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
 // Bootstrap tables at first import — best-effort; the per-call
 // helpers also bootstrap, so this just primes the boot path.
-void Promise.all([bootstrapApiKeys(), bootstrapWebhooks()]).catch((e) =>
+void Promise.all([
+  bootstrapApiKeys(),
+  bootstrapWebhooks(),
+  bootstrapCancellationCategoryMappings(),
+]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
 );
 
@@ -474,6 +486,112 @@ router.post(
       orgId: orgIdOf(req), eventType, payload, sourceBranchId,
     });
     res.json(out);
+  }
+);
+
+// ── Admin: Cancellation phrase → category mappings ───────────────────────
+//
+// The `cancellationCategory` on the `billing.cancelled` webhook payload is
+// derived from a small built-in keyword list. Hospitals routinely use their
+// own operator vocabulary ("re-billed", "PT walked out", "wrong dept") so
+// most real reasons fall into the catch-all `other` bucket. These routes let
+// org admins maintain a per-org phrase → category mapping (and invent new
+// categories beyond the built-ins). Mappings are consulted before the
+// built-in keyword fallback and changes take effect on the next emit
+// without a deploy. Branch-scoped admins are intentionally excluded —
+// cancellation taxonomy is org-wide configuration.
+
+router.get(
+  "/public-api/cancellation-mappings",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const rows = await listCancellationMappings(orgIdOf(req));
+    res.json({
+      rows,
+      builtinCategories: BUILTIN_CANCELLATION_CATEGORIES,
+    });
+  }
+);
+
+router.post(
+  "/public-api/cancellation-mappings",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const phrase = String(req.body?.phrase ?? "");
+    const category = String(req.body?.category ?? "");
+    try {
+      const row = await createCancellationMapping({
+        orgId: orgIdOf(req),
+        phrase,
+        category,
+        createdBy: userIdOf(req),
+      });
+      res.status(201).json(row);
+    } catch (e) {
+      const msg = (e as Error).message ?? "";
+      // Translate the unique-index violation into a friendlier 409 so the
+      // UI can surface it as "this phrase is already mapped".
+      if (/duplicate key|unique/i.test(msg)) {
+        res.status(409).json({ error: "phrase already mapped" });
+        return;
+      }
+      res.status(400).json({ error: msg || "invalid input" });
+    }
+  }
+);
+
+router.put(
+  "/public-api/cancellation-mappings/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    try {
+      const row = await updateCancellationMapping({
+        orgId: orgIdOf(req),
+        id,
+        phrase: req.body?.phrase !== undefined ? String(req.body.phrase) : undefined,
+        category:
+          req.body?.category !== undefined ? String(req.body.category) : undefined,
+      });
+      if (!row) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json(row);
+    } catch (e) {
+      const msg = (e as Error).message ?? "";
+      if (/duplicate key|unique/i.test(msg)) {
+        res.status(409).json({ error: "phrase already mapped" });
+        return;
+      }
+      res.status(400).json({ error: msg || "invalid input" });
+    }
+  }
+);
+
+router.delete(
+  "/public-api/cancellation-mappings/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const ok = await deleteCancellationMapping(orgIdOf(req), id);
+    if (!ok) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ ok: true });
   }
 );
 

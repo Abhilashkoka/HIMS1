@@ -1,4 +1,5 @@
 import { emitEvent } from "./webhooks";
+import { lookupCancellationCategoryFromMappings } from "./cancellation-categories";
 
 function fire(opts: {
   orgId: number;
@@ -242,21 +243,35 @@ export function emitBillingRefunded(opts: {
   });
 }
 
-export type CancellationCategory =
-  | "duplicate"
-  | "appointment_cancelled"
-  | "patient_request"
-  | "other";
+/**
+ * Built-in cancellation categories. Admins may extend this set with their
+ * own per-org categories via the cancellation-mappings admin UI; therefore
+ * the wire-format type is a plain `string` rather than a closed union.
+ * Partner consumers should treat unknown values as `"other"`.
+ */
+export const BUILTIN_CANCELLATION_CATEGORIES = [
+  "duplicate",
+  "appointment_cancelled",
+  "patient_request",
+  "other",
+] as const;
+export type BuiltinCancellationCategory =
+  typeof BUILTIN_CANCELLATION_CATEGORIES[number];
+export type CancellationCategory = string;
 
 /**
  * Map a free-text cancellation reason into the controlled vocabulary partners
- * can branch on. Operator text is noisy ("dup bill", "Appointment cancelled",
- * blanks) so we use simple keyword checks; if nothing matches we fall back to
- * `"other"` rather than guessing.
+ * can branch on, using only the built-in keyword list. Operator text is noisy
+ * ("dup bill", "Appointment cancelled", blanks) so we use simple keyword
+ * checks; if nothing matches we fall back to `"other"` rather than guessing.
+ *
+ * Production code should prefer {@link resolveCancellationCategory}, which
+ * additionally consults the per-org admin-defined phrase mapping table
+ * before falling back to this categoriser.
  */
 export function categoriseCancellationReason(
   reason?: string | null,
-): CancellationCategory {
+): BuiltinCancellationCategory {
   const text = (reason ?? "").toLowerCase().trim();
   if (!text) return "other";
   if (/\bdup(licate|e)?\b/.test(text)) return "duplicate";
@@ -270,6 +285,31 @@ export function categoriseCancellationReason(
     return "patient_request";
   }
   return "other";
+}
+
+/**
+ * Resolve a cancellation reason to a category, consulting the per-org
+ * admin-defined phrase mapping table first and falling back to the built-in
+ * keyword categoriser when nothing matches. Mapping lookups are cached
+ * in-memory and invalidated on admin mutations, so changes take effect on
+ * the next emit without a deploy.
+ */
+export async function resolveCancellationCategory(
+  orgId: number,
+  reason?: string | null,
+): Promise<CancellationCategory> {
+  try {
+    const mapped = await lookupCancellationCategoryFromMappings(orgId, reason);
+    if (mapped) return mapped;
+  } catch (e) {
+    // Mapping lookup failures must never block webhook emission. Fall
+    // through to the built-in categoriser and log for triage.
+    console.error(
+      "[domain-events] cancellation mapping lookup failed:",
+      (e as Error).message,
+    );
+  }
+  return categoriseCancellationReason(reason);
 }
 
 export function emitBillingCancelled(opts: {
@@ -296,32 +336,44 @@ export function emitBillingCancelled(opts: {
   if (opts.wasAlreadyCancelled) return;
   const b = opts.bill;
   const branch = b.branch_id == null ? null : Number(b.branch_id);
-  const category =
-    opts.cancellationCategory ?? categoriseCancellationReason(opts.reason);
-  fire({
-    orgId: opts.orgId,
-    eventType: "billing.cancelled",
-    eventId: `billing.cancelled:${b.id}`,
-    sourceBranchId: branch,
-    payload: {
-      id: b.id,
-      billNumber: b.bill_number ?? null,
-      patientId: b.patient_id ?? null,
-      billType: b.bill_type ?? null,
-      branchId: branch,
-      netAmount: b.net_amount == null ? null : String(b.net_amount),
-      amountPaid: b.amount_paid == null ? null : String(b.amount_paid),
-      balanceDue: b.balance_due == null ? null : String(b.balance_due),
-      paymentStatus: b.payment_status ?? null,
-      reason: opts.reason ?? null,
-      cancellationCategory: category,
-      cancelledBy: opts.cancelledBy ?? null,
-      cancelledByName: opts.cancelledByName ?? null,
-      cancelledByRole: opts.cancelledByRole ?? null,
-      cancelledAt: opts.cancelledAt
-        ? new Date(opts.cancelledAt).toISOString()
-        : new Date().toISOString(),
-    },
+  // Categorisation may consult the per-org admin-defined phrase mapping
+  // table (async DB lookup, in-memory cached). Resolve it before the
+  // fan-out so the wire payload always carries the final category. The
+  // overall emit remains fire-and-forget — callers do not await us.
+  void (async () => {
+    const category =
+      opts.cancellationCategory ??
+      (await resolveCancellationCategory(opts.orgId, opts.reason));
+    fire({
+      orgId: opts.orgId,
+      eventType: "billing.cancelled",
+      eventId: `billing.cancelled:${b.id}`,
+      sourceBranchId: branch,
+      payload: {
+        id: b.id,
+        billNumber: b.bill_number ?? null,
+        patientId: b.patient_id ?? null,
+        billType: b.bill_type ?? null,
+        branchId: branch,
+        netAmount: b.net_amount == null ? null : String(b.net_amount),
+        amountPaid: b.amount_paid == null ? null : String(b.amount_paid),
+        balanceDue: b.balance_due == null ? null : String(b.balance_due),
+        paymentStatus: b.payment_status ?? null,
+        reason: opts.reason ?? null,
+        cancellationCategory: category,
+        cancelledBy: opts.cancelledBy ?? null,
+        cancelledByName: opts.cancelledByName ?? null,
+        cancelledByRole: opts.cancelledByRole ?? null,
+        cancelledAt: opts.cancelledAt
+          ? new Date(opts.cancelledAt).toISOString()
+          : new Date().toISOString(),
+      },
+    });
+  })().catch((e) => {
+    console.error(
+      "[domain-events] emitBillingCancelled failed:",
+      (e as Error).message,
+    );
   });
 }
 
