@@ -135,7 +135,16 @@ router.get(
       if (refresh) {
         await publishUnassignedOtRoomsAlert().catch(() => undefined);
       }
-      const alerts = await listActiveAdminAlerts();
+      // Scope alerts to the caller's tenant: org-tagged alerts (e.g. AP
+      // invoice override) carry supplier/invoice details and would leak
+      // across tenants if returned globally. We always pass `opts` (never
+      // omit it) so the service uses its tenant-aware path; when the token
+      // has no org context (legacy admin tokens) we pass `orgId: null`
+      // which fail-closes to only untagged (org_id IS NULL) infra alerts.
+      const u = (req as unknown as { user?: { orgId?: number; org_id?: number } }).user;
+      const orgIdRaw = u?.orgId ?? u?.org_id;
+      const orgId: number | null = typeof orgIdRaw === "number" && Number.isFinite(orgIdRaw) ? orgIdRaw : null;
+      const alerts = await listActiveAdminAlerts({ orgId });
       res.json({ alerts });
     } catch (e: unknown) {
       const err = e as Error;

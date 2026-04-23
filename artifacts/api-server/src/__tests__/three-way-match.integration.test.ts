@@ -374,6 +374,97 @@ describe("Three-way match: override permission gate", () => {
     expect(ok.body.override_reason).toBe("Vendor invoice authorised by CFO");
   });
 
+  it("raises a finance admin alert when an override is approved (so finance leads are notified via the existing digest)", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "650",
+      lines: [{ poItemId, itemId, qty: 10, price: "65" }], // 30% breach
+    });
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ override: true, override_reason: "CFO approved variance for emergency procurement" });
+    expect(ok.status).toBe(200);
+    expect(ok.body.match_overridden).toBe(true);
+
+    const code = `finance.ap_invoice_override.1.${invId}`;
+    const r = await pool.query(
+      `SELECT code, title, severity, payload, status, org_id FROM admin_alerts WHERE code = $1`,
+      [code],
+    );
+    expect(r.rows.length).toBe(1);
+    const row = r.rows[0];
+    expect(row.status).toBe("active");
+    expect(row.severity).toBe("warning");
+    expect(String(row.title)).toContain("override");
+    const payload = row.payload as Record<string, unknown>;
+    expect(payload.kind).toBe("ap_invoice_override");
+    expect(payload.invoice_id).toBe(invId);
+    expect(payload.supplier_id).toBe(supplierId);
+    expect(payload.override_reason).toBe("CFO approved variance for emergency procurement");
+    expect(Number(payload.breach_count)).toBeGreaterThan(0);
+    expect(Array.isArray(payload.breach_summary)).toBe(true);
+    expect((payload.breach_summary as string[]).length).toBeGreaterThan(0);
+    expect(payload.approver_id).toBe(adminUserId);
+
+    // Org-scoped read: alerts for org=1 surface; alerts for a foreign org
+    // do NOT leak (verifies the multi-tenant scoping on listActiveAdminAlerts).
+    const { listActiveAdminAlerts } = await import("../services/admin-alerts");
+    expect(row.org_id).toBe(1);
+    const inOrg = await listActiveAdminAlerts({ orgId: 1 });
+    expect(inOrg.some(a => a.code === code)).toBe(true);
+    const inOtherOrg = await listActiveAdminAlerts({ orgId: 999_999 });
+    expect(inOtherOrg.some(a => a.code === code)).toBe(false);
+    // Fail-closed: a request with no org context only sees untagged alerts.
+    const noOrg = await listActiveAdminAlerts({ orgId: null });
+    expect(noOrg.some(a => a.code === code)).toBe(false);
+
+    // End-to-end: GET /notifications/admin-alerts must enforce the same
+    // tenant scoping when called via the route (org=1 admin sees it, a
+    // foreign-org admin does not).
+    const inboxOrg1 = await request()
+      .get(`/api/notifications/admin-alerts`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(inboxOrg1.status).toBe(200);
+    expect(inboxOrg1.body.alerts.some((a: { code: string }) => a.code === code)).toBe(true);
+
+    const foreignToken = jwt.sign(
+      { userId: adminUserId, username: `${TAG}-adm`, role: "org_admin", branchId: null, sessionId: adminSessionId, orgId: 999_999 },
+      JWT_SECRET,
+      { expiresIn: "1h" },
+    );
+    const inboxForeign = await request()
+      .get(`/api/notifications/admin-alerts`)
+      .set("Authorization", `Bearer ${foreignToken}`);
+    expect(inboxForeign.status).toBe(200);
+    expect(inboxForeign.body.alerts.some((a: { code: string }) => a.code === code)).toBe(false);
+
+    // Cleanup so subsequent runs don't accumulate.
+    await pool.query(`DELETE FROM admin_alerts WHERE code = $1`, [code]);
+  });
+
+  it("does NOT raise an admin alert on a normal (non-overridden) approval", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.match_overridden).toBe(false);
+
+    const code = `finance.ap_invoice_override.1.${invId}`;
+    const r = await pool.query(`SELECT 1 FROM admin_alerts WHERE code = $1`, [code]);
+    expect(r.rows.length).toBe(0);
+  });
+
   it("non-privileged user gets 403 when attempting to override", async () => {
     // Deny the override_match permission for this test only; allow everything else.
     (rbacEngine.hasPermission as any).mockImplementation(async (

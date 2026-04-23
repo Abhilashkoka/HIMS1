@@ -286,7 +286,19 @@ export async function updateDigestSettings(
   return await getDigestSettings();
 }
 
-async function getAdminEmails(): Promise<string[]> {
+/**
+ * Resolve admin email recipients.
+ *
+ * `orgId === null` (default) returns all admins — used for genuinely
+ * cross-tenant infra alerts (e.g. unassigned OT rooms) and to preserve
+ * historical behaviour where the digest had no tenant context.
+ *
+ * `orgId === <number>` returns ONLY admins assigned to that org via
+ * `user_roles.org_id`. The legacy `auth_users.role` path is intentionally
+ * NOT used for org-scoped digests because that column has no org binding
+ * and would leak one tenant's alert content to every legacy admin.
+ */
+async function getAdminEmails(orgId: number | null = null): Promise<string[]> {
   const usersTbl = await db.execute(sql`
     SELECT 1 FROM information_schema.tables WHERE table_name='auth_users'
   `);
@@ -299,20 +311,25 @@ async function getAdminEmails(): Promise<string[]> {
 
   const emails = new Set<string>();
 
-  const roleCol = await db.execute(sql`
-    SELECT 1 FROM information_schema.columns
-    WHERE table_name='auth_users' AND column_name='role'
-  `);
-  if (roleCol.rows.length > 0) {
-    const r = await db.execute(sql`
-      SELECT DISTINCT email FROM auth_users
-      WHERE is_active = true
-        AND email IS NOT NULL AND email <> ''
-        AND role = ANY(${[...ADMIN_ROLE_KEYS] as string[]})
+  // Legacy `auth_users.role` admins — included only for the cross-tenant
+  // (orgId == null) digest. The column has no org binding so we cannot
+  // safely include these recipients in an org-scoped digest.
+  if (orgId === null) {
+    const roleCol = await db.execute(sql`
+      SELECT 1 FROM information_schema.columns
+      WHERE table_name='auth_users' AND column_name='role'
     `);
-    for (const row of r.rows) {
-      const e = (row as { email: string }).email;
-      if (e) emails.add(e.trim().toLowerCase());
+    if (roleCol.rows.length > 0) {
+      const r = await db.execute(sql`
+        SELECT DISTINCT email FROM auth_users
+        WHERE is_active = true
+          AND email IS NOT NULL AND email <> ''
+          AND role IN ('super_admin','hospital_admin','org_admin','admin')
+      `);
+      for (const row of r.rows) {
+        const e = (row as { email: string }).email;
+        if (e) emails.add(e.trim().toLowerCase());
+      }
     }
   }
 
@@ -323,15 +340,26 @@ async function getAdminEmails(): Promise<string[]> {
     SELECT 1 FROM information_schema.tables WHERE table_name='user_roles'
   `);
   if (rolesTbl.rows.length > 0 && userRolesTbl.rows.length > 0) {
-    const r = await db.execute(sql`
-      SELECT DISTINCT u.email
-        FROM auth_users u
-        JOIN user_roles ur ON ur.user_id = u.id AND ur.is_active = true
-        JOIN roles r ON r.id = ur.role_id
-       WHERE u.is_active = true
-         AND u.email IS NOT NULL AND u.email <> ''
-         AND r.role_key = ANY(${[...ADMIN_ROLE_KEYS] as string[]})
-    `);
+    const r = orgId === null
+      ? await db.execute(sql`
+          SELECT DISTINCT u.email
+            FROM auth_users u
+            JOIN user_roles ur ON ur.user_id = u.id AND ur.is_active = true
+            JOIN roles r ON r.id = ur.role_id
+           WHERE u.is_active = true
+             AND u.email IS NOT NULL AND u.email <> ''
+             AND r.role_key IN ('super_admin','hospital_admin','org_admin','admin')
+        `)
+      : await db.execute(sql`
+          SELECT DISTINCT u.email
+            FROM auth_users u
+            JOIN user_roles ur ON ur.user_id = u.id AND ur.is_active = true
+            JOIN roles r ON r.id = ur.role_id
+           WHERE u.is_active = true
+             AND u.email IS NOT NULL AND u.email <> ''
+             AND r.role_key IN ('super_admin','hospital_admin','org_admin','admin')
+             AND ur.org_id = ${orgId}
+        `);
     for (const row of r.rows) {
       const e = (row as { email: string }).email;
       if (e) emails.add(e.trim().toLowerCase());
@@ -419,6 +447,14 @@ async function recordSent(periodId: string | null, when: Date): Promise<void> {
  * legacy daily fingerprint) are bypassed — used by the "send test now" admin
  * action and by the scheduled `cadence` flow which has already verified
  * dueness.
+ *
+ * Tenant scoping (important for AP override and any other org-tagged alert):
+ * active alerts are grouped by `org_id`. Each org gets its own digest email
+ * sent only to admins of that org (resolved via `user_roles.org_id`). The
+ * `org_id IS NULL` bucket holds genuinely cross-tenant infra alerts and is
+ * sent to all admins as before. The `recipientCount` / `alertCount` in the
+ * result are summed across buckets; `sent` is reported when at least one
+ * bucket actually delivered.
  */
 export async function runAdminAlertDigest(opts?: {
   force?: boolean;
@@ -431,58 +467,96 @@ export async function runAdminAlertDigest(opts?: {
   if (alerts.length === 0) {
     return { status: "skipped_no_alerts", alertCount: 0, recipientCount: 0 };
   }
-  const recipients = await getAdminEmails();
-  if (recipients.length === 0) {
-    return {
-      status: "skipped_no_recipients",
-      alertCount: alerts.length,
-      recipientCount: 0,
-    };
+
+  // Group by org_id (NULL bucket = cross-tenant infra alerts).
+  const buckets = new Map<number | null, AdminAlertRow[]>();
+  for (const a of alerts) {
+    const key = a.orgId;
+    const bucket = buckets.get(key) ?? [];
+    bucket.push(a);
+    buckets.set(key, bucket);
   }
 
   await ensureLogTable();
-  const fingerprint = fingerprintAlerts(alerts);
   const today = new Date().toISOString().slice(0, 10);
+  let totalSent = 0;
+  let totalRecipients = 0;
+  let totalAlertsInSent = 0;
+  let anyDeliveryAttempted = false;
+  let anyAlreadySent = false;
+  let anyHadRecipients = false;
 
-  if (!opts?.force && !opts?.cadence) {
-    const already = await db.execute(sql`
-      SELECT 1 FROM admin_alert_digest_log
-       WHERE digest_date = ${today}::date AND fingerprint = ${fingerprint}
-    `);
-    if (already.rows.length > 0) {
-      return {
-        status: "skipped_already_sent",
-        alertCount: alerts.length,
-        recipientCount: recipients.length,
-      };
+  for (const [orgId, bucketAlerts] of buckets) {
+    const recipients = await getAdminEmails(orgId);
+    if (recipients.length === 0) continue;
+    anyHadRecipients = true;
+    const fingerprint = `${orgId ?? "null"}::${fingerprintAlerts(bucketAlerts)}`;
+
+    if (!opts?.force && !opts?.cadence) {
+      const already = await db.execute(sql`
+        SELECT 1 FROM admin_alert_digest_log
+         WHERE digest_date = ${today}::date AND fingerprint = ${fingerprint}
+      `);
+      if (already.rows.length > 0) {
+        anyAlreadySent = true;
+        continue;
+      }
     }
+
+    const { subject, text, html } = renderDigest(bucketAlerts);
+    anyDeliveryAttempted = true;
+    const ok = await sendMail({ to: recipients, subject, text, html });
+    if (!ok) continue;
+
+    await db.execute(sql`
+      INSERT INTO admin_alert_digest_log (digest_date, fingerprint, recipients, alert_count)
+      VALUES (${today}::date, ${fingerprint}, ${recipients.length}, ${bucketAlerts.length})
+      ON CONFLICT (digest_date, fingerprint) DO NOTHING
+    `);
+    totalSent += 1;
+    totalRecipients += recipients.length;
+    totalAlertsInSent += bucketAlerts.length;
   }
 
-  const { subject, text, html } = renderDigest(alerts);
-  const ok = await sendMail({ to: recipients, subject, text, html });
-  if (!ok) {
-    return {
-      status: "skipped_disabled",
-      alertCount: alerts.length,
-      recipientCount: recipients.length,
-    };
-  }
-
-  await db.execute(sql`
-    INSERT INTO admin_alert_digest_log (digest_date, fingerprint, recipients, alert_count)
-    VALUES (${today}::date, ${fingerprint}, ${recipients.length}, ${alerts.length})
-    ON CONFLICT (digest_date, fingerprint) DO NOTHING
-  `);
-
-  if (opts?.cadence !== undefined) {
+  // Only advance cadence period state when at least one bucket actually
+  // delivered. If every bucket failed (e.g. sendMail returned false), leave
+  // the period unchanged so the next scheduler tick retries instead of
+  // silently swallowing the failure.
+  if (opts?.cadence !== undefined && totalSent > 0) {
     await ensureSettingsTable();
     await recordSent(opts.cadence.periodId, new Date());
   }
 
+  if (totalSent > 0) {
+    return {
+      status: "sent",
+      alertCount: totalAlertsInSent,
+      recipientCount: totalRecipients,
+    };
+  }
+  if (anyDeliveryAttempted) {
+    // Tried to send but every attempt returned false (transport disabled or
+    // failed). Surface as skipped_disabled to mirror the legacy single-bucket
+    // semantics for operational dashboards.
+    return {
+      status: "skipped_disabled",
+      alertCount: alerts.length,
+      recipientCount: 0,
+    };
+  }
+  if (anyHadRecipients && anyAlreadySent) {
+    // Every eligible bucket was already delivered for this period — this is
+    // the per-org analogue of the legacy aggregate `skipped_already_sent`.
+    return {
+      status: "skipped_already_sent",
+      alertCount: alerts.length,
+      recipientCount: 0,
+    };
+  }
   return {
-    status: "sent",
+    status: "skipped_no_recipients",
     alertCount: alerts.length,
-    recipientCount: recipients.length,
+    recipientCount: 0,
   };
 }
 

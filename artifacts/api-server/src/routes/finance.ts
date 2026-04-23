@@ -5,6 +5,7 @@ import { pool } from "@workspace/db";
 import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope";
 import { hasPermission as rbacHasPermission } from "../services/rbac/engine";
 import { logAuditTrail } from "../lib/audit-logger";
+import { upsertAdminAlert } from "../services/admin-alerts";
 
 const router: IRouter = Router();
 
@@ -2177,6 +2178,63 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
       changeReason: overridden ? overrideReason : (applicable ? "Three-way match passed" : "Three-way match not applicable"),
       metadata: { match: matchResult, overridden, status: finalStatus },
     }).catch((e) => { console.error("[Finance] audit log failed:", e?.message); });
+
+    // When an authorised user overrides a failed three-way match, raise a
+    // finance admin alert so leadership has near real-time visibility into
+    // the override (in addition to the audit trail). The alert reuses the
+    // existing admin alert digest plumbing — recipients are configurable
+    // there, no new channel introduced.
+    if (overridden) {
+      try {
+        const inv = result.rows[0];
+        const meta = await pool.query(
+          `SELECT s.supplier_name, u.full_name AS approver_name, u.username AS approver_username
+             FROM fin_purchase_invoices pi
+             JOIN fin_suppliers s ON s.id = pi.supplier_id
+             LEFT JOIN auth_users u ON u.id = $2
+            WHERE pi.id = $1`,
+          [id, userId],
+        );
+        const supplierName = meta.rows[0]?.supplier_name ?? "Unknown supplier";
+        const approverName = meta.rows[0]?.approver_name || meta.rows[0]?.approver_username || `user#${userId}`;
+        const breaches: string[] = [];
+        for (const line of matchResult.lines ?? []) {
+          for (const c of line.checks ?? []) {
+            if (!c.passed) {
+              breaches.push(`line ${line.line_number}: ${c.message}`);
+            }
+          }
+        }
+        const header = matchResult.header;
+        if (header !== null && "passed" in header && header.passed === false) {
+          breaches.push(`header: ${header.message ?? "invoice total exceeds PO total"}`);
+        }
+        const invoiceRef = inv.invoice_number || inv.system_reference || `#${id}`;
+        await upsertAdminAlert({
+          code: `finance.ap_invoice_override.${orgId}.${id}`,
+          title: `AP invoice ${invoiceRef} approved with three-way match override (${supplierName})`,
+          severity: "warning",
+          orgId,
+          payload: {
+            kind: "ap_invoice_override",
+            org_id: orgId,
+            invoice_id: id,
+            invoice_ref: invoiceRef,
+            supplier_id: inv.supplier_id,
+            supplier_name: supplierName,
+            approver_id: userId,
+            approver_name: approverName,
+            override_reason: overrideReason,
+            breach_count: breaches.length,
+            breach_summary: breaches.slice(0, 10),
+            total_amount: inv.total_amount,
+            approved_at: inv.approved_at,
+          },
+        });
+      } catch (e: any) {
+        console.error("[Finance] override alert failed:", e?.message);
+      }
+    }
 
     res.json({ ...result.rows[0], match: matchResult });
   } catch (e: any) {
