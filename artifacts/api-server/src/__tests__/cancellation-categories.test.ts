@@ -137,6 +137,7 @@ import {
   updateMapping,
   deleteMapping,
   lookupCancellationCategoryFromMappings,
+  previewCancellationMatch,
   validateCategory,
   validatePhrase,
   _resetCacheForTests,
@@ -265,5 +266,57 @@ describe("cancellation-categories", () => {
   it("update returns null for unknown ids", async () => {
     expect(await updateMapping({ orgId: 7, id: 999, category: "x" })).toBeNull();
     expect(await deleteMapping(7, 999)).toBe(false);
+  });
+
+  describe("previewCancellationMatch", () => {
+    it("reports the winning mapping when one matches", async () => {
+      await createMapping({ orgId: 7, phrase: "re-billed", category: "re_billed" });
+      const r = await previewCancellationMatch(7, "Bill was Re-Billed today");
+      expect(r).toEqual({
+        source: "mapping",
+        matchedPhrase: "re-billed",
+        category: "re_billed",
+      });
+    });
+
+    it("returns the original phrase casing as stored, not lowercased", async () => {
+      await createMapping({
+        orgId: 7,
+        phrase: "PT Walked Out",
+        category: "walked_out",
+      });
+      const r = await previewCancellationMatch(7, "patient pt walked out today");
+      expect(r).toEqual({
+        source: "mapping",
+        matchedPhrase: "PT Walked Out",
+        category: "walked_out",
+      });
+    });
+
+    it("falls back to the built-in categoriser when no mapping matches", async () => {
+      await createMapping({ orgId: 7, phrase: "re-billed", category: "re_billed" });
+      const r = await previewCancellationMatch(7, "Duplicate bill raised in error");
+      expect(r).toEqual({ source: "builtin", category: "duplicate" });
+    });
+
+    it("falls back to built-in 'other' when nothing recognises the reason", async () => {
+      const r = await previewCancellationMatch(7, "totally unrecognised text");
+      expect(r).toEqual({ source: "builtin", category: "other" });
+    });
+
+    it("prefers the longer matching phrase, mirroring lookup behaviour", async () => {
+      await createMapping({ orgId: 7, phrase: "wrong dept", category: "wrong_dept" });
+      await createMapping({
+        orgId: 7,
+        phrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+      const r = await previewCancellationMatch(7, "Booked under WRONG dept billing");
+      expect(r).toEqual({
+        source: "mapping",
+        matchedPhrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+    });
   });
 });

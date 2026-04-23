@@ -88,6 +88,7 @@ export function validatePhrase(phrase: string): string | null {
 // Matching is case-insensitive substring; longer phrases win on tie so
 // admins can layer specific overrides on top of broader catch-alls.
 interface CachedMapping {
+  phrase: string;
   phraseLower: string;
   category: string;
 }
@@ -106,10 +107,33 @@ async function loadCache(orgId: number): Promise<CachedMapping[]> {
   `)) as unknown as { rows: { phrase: string; category: string }[] };
   // Sort longest phrase first so the most specific match wins.
   const sorted = rows.rows
-    .map((r) => ({ phraseLower: r.phrase.toLowerCase(), category: r.category }))
+    .map((r) => ({
+      phrase: r.phrase,
+      phraseLower: r.phrase.toLowerCase(),
+      category: r.category,
+    }))
     .sort((a, b) => b.phraseLower.length - a.phraseLower.length);
   cache.set(orgId, sorted);
   return sorted;
+}
+
+/**
+ * Internal: find the winning mapping for a reason, or null. Shared by the
+ * production lookup and the admin preview endpoint so both behave
+ * identically.
+ */
+async function findMappingMatch(
+  orgId: number,
+  reason: string | null | undefined,
+): Promise<CachedMapping | null> {
+  if (!Number.isInteger(orgId) || orgId <= 0) return null;
+  const text = (reason ?? "").toLowerCase().trim();
+  if (!text) return null;
+  const list = cache.get(orgId) ?? (await loadCache(orgId));
+  for (const m of list) {
+    if (m.phraseLower && text.includes(m.phraseLower)) return m;
+  }
+  return null;
 }
 
 /**
@@ -121,14 +145,36 @@ export async function lookupCancellationCategoryFromMappings(
   orgId: number,
   reason: string | null | undefined,
 ): Promise<string | null> {
-  if (!Number.isInteger(orgId) || orgId <= 0) return null;
-  const text = (reason ?? "").toLowerCase().trim();
-  if (!text) return null;
-  const list = cache.get(orgId) ?? (await loadCache(orgId));
-  for (const m of list) {
-    if (m.phraseLower && text.includes(m.phraseLower)) return m.category;
+  const match = await findMappingMatch(orgId, reason);
+  return match ? match.category : null;
+}
+
+/**
+ * Admin-facing preview: explain which mapping (if any) would win for a
+ * given cancel reason, or that the built-in keyword categoriser would be
+ * used as a fallback. Reuses the exact same matching logic as
+ * `lookupCancellationCategoryFromMappings` so the preview is guaranteed
+ * to match production behaviour.
+ */
+export async function previewCancellationMatch(
+  orgId: number,
+  reason: string | null | undefined,
+): Promise<
+  | { source: "mapping"; matchedPhrase: string; category: string }
+  | { source: "builtin"; category: string }
+> {
+  const match = await findMappingMatch(orgId, reason);
+  if (match) {
+    return {
+      source: "mapping",
+      matchedPhrase: match.phrase,
+      category: match.category,
+    };
   }
-  return null;
+  // Defer to the built-in keyword categoriser. Imported lazily to avoid a
+  // module-load cycle (domain-events imports from this file).
+  const { categoriseCancellationReason } = await import("./domain-events");
+  return { source: "builtin", category: categoriseCancellationReason(reason) };
 }
 
 export async function listMappings(

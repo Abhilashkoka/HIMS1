@@ -58,6 +58,33 @@ export default function CancellationMappings() {
   const [editPhrase, setEditPhrase] = useState("");
   const [editCategory, setEditCategory] = useState("");
 
+  const [previewReason, setPreviewReason] = useState("");
+  const [previewResult, setPreviewResult] = useState<
+    | { source: "mapping"; matchedPhrase: string; category: string }
+    | { source: "builtin"; category: string }
+    | null
+  >(null);
+  const preview = useMutation({
+    mutationFn: (reason: string) =>
+      jsonFetch<
+        | { source: "mapping"; matchedPhrase: string; category: string }
+        | { source: "builtin"; category: string }
+      >("/public-api/cancellation-mappings/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      }),
+    onSuccess: (r) => setPreviewResult(r),
+    onError: (e: Error) => {
+      setPreviewResult(null);
+      toast({
+        title: "Could not preview",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   const create = useMutation({
     mutationFn: () =>
       jsonFetch<Mapping>("/public-api/cancellation-mappings", {
@@ -187,6 +214,76 @@ export default function CancellationMappings() {
             <Plus className="h-4 w-4 mr-1" />
             {create.isPending ? "Adding…" : "Add mapping"}
           </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Test a reason</CardTitle>
+          <CardDescription>
+            Paste a real cancel reason to see which mapping (or built-in
+            fallback) would win. Uses the exact same matching as the live
+            <code> billing.cancelled</code> webhook.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label>Cancel reason</Label>
+            <Input
+              value={previewReason}
+              onChange={(e) => setPreviewReason(e.target.value)}
+              placeholder='e.g. "Patient walked out before billing"'
+              data-testid="input-preview-reason"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && previewReason.trim()) {
+                  preview.mutate(previewReason);
+                }
+              }}
+            />
+          </div>
+          <Button
+            onClick={() => preview.mutate(previewReason)}
+            disabled={preview.isPending || !previewReason.trim()}
+            data-testid="button-preview-mapping"
+          >
+            {preview.isPending ? "Checking…" : "Preview category"}
+          </Button>
+          {previewResult && (
+            <div
+              className="rounded-md border p-3 text-sm space-y-1"
+              data-testid="preview-result"
+            >
+              {previewResult.source === "mapping" ? (
+                <>
+                  <div>
+                    Matched mapping phrase{" "}
+                    <span className="font-mono text-xs bg-muted px-1 py-0.5 rounded">
+                      {previewResult.matchedPhrase}
+                    </span>
+                  </div>
+                  <div>
+                    Webhook would send category{" "}
+                    <Badge variant="default" data-testid="preview-category">
+                      {previewResult.category}
+                    </Badge>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    No mapping matched — would fall back to the built-in
+                    keyword categoriser.
+                  </div>
+                  <div>
+                    Webhook would send category{" "}
+                    <Badge variant="secondary" data-testid="preview-category">
+                      {previewResult.category}
+                    </Badge>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

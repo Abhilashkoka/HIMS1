@@ -45,6 +45,7 @@ import {
   createMapping as createCancellationMapping,
   updateMapping as updateCancellationMapping,
   deleteMapping as deleteCancellationMapping,
+  previewCancellationMatch,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
@@ -631,6 +632,26 @@ router.get(
       rows,
       builtinCategories: BUILTIN_CANCELLATION_CATEGORIES,
     });
+  }
+);
+
+// Admin "test a reason" preview: given a free-text cancel reason, run the
+// exact same lookup as production and report which org mapping wins (or
+// that the built-in keyword categoriser would be used as a fallback). Lets
+// admins validate new/edited mappings without waiting for a real
+// cancellation. Read-only so it sits before the create route.
+router.post(
+  "/public-api/cancellation-mappings/preview",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const reason = String(req.body?.reason ?? "");
+    if (!reason.trim()) {
+      res.status(400).json({ error: "reason required" });
+      return;
+    }
+    const result = await previewCancellationMatch(orgIdOf(req), reason);
+    res.json(result);
   }
 );
 
