@@ -127,6 +127,16 @@ export async function bootstrapWebhooks(): Promise<void> {
       actor_user_id   INTEGER,
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    -- Outcome of a manual_replay: HTTP status code the partner
+    -- returned (or NULL if the request never completed) and a short
+    -- error string when the send failed locally (timeout / SSRF /
+    -- connection refused). Surfaced in the delivery drawer's audit
+    -- list so admins can see at a glance how each replay was
+    -- received without diving into server logs. NULL on
+    -- manual_retry rows since those just re-queue the delivery and
+    -- have no immediate outcome.
+    ALTER TABLE webhook_delivery_audit ADD COLUMN IF NOT EXISTS response_code INTEGER;
+    ALTER TABLE webhook_delivery_audit ADD COLUMN IF NOT EXISTS error TEXT;
     CREATE INDEX IF NOT EXISTS webhook_audit_delivery_idx ON webhook_delivery_audit (delivery_id);
     CREATE INDEX IF NOT EXISTS webhook_audit_org_idx ON webhook_delivery_audit (org_id, created_at DESC);
 
@@ -783,6 +793,53 @@ export async function getDelivery(
 }
 
 /**
+ * List the audit trail for a single delivery — every manual_retry and
+ * manual_replay event recorded against it, in chronological order
+ * (oldest first). RBAC mirrors getDelivery: the parent subscription
+ * must belong to `orgId`, and when `branchScope` is provided the
+ * subscription's branch_id must be in the caller's list.
+ *
+ * Returns `null` when the delivery is out of scope (treat as 404) so
+ * the caller distinguishes "no rows" from "not allowed".
+ */
+export interface DeliveryAuditRow {
+  id: number;
+  action: string;
+  previous_status: string | null;
+  previous_attempts: number | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  response_code: number | null;
+  error: string | null;
+  created_at: string;
+}
+
+export async function listDeliveryAudit(
+  orgId: number, deliveryId: number, branchScope?: number[] | null,
+): Promise<DeliveryAuditRow[] | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(deliveryId) || deliveryId <= 0) return null;
+  // Re-use the existing scope check on the parent delivery — keeps
+  // the RBAC story identical to GET /deliveries/:id and avoids
+  // re-implementing the branch_id filter here.
+  const detail = await getDelivery(orgId, deliveryId, branchScope);
+  if (!detail.ok) return null;
+  const r = await db.execute(sql`
+    SELECT a.id, a.action, a.previous_status, a.previous_attempts,
+           a.actor_user_id,
+           COALESCE(u.full_name, u.username) AS actor_name,
+           a.response_code, a.error, a.created_at
+    FROM webhook_delivery_audit a
+    LEFT JOIN auth_users u ON u.id = a.actor_user_id
+    WHERE a.delivery_id = ${deliveryId}
+      AND a.org_id = ${orgId}
+      AND a.action IN ('manual_retry', 'manual_replay')
+    ORDER BY a.created_at ASC, a.id ASC
+  `);
+  return (r as unknown as { rows: DeliveryAuditRow[] }).rows;
+}
+
+/**
  * Replay a past delivery byte-for-byte against its original URL using
  * the exact stored body and a freshly-recomputed (but deterministic)
  * x-hims-signature derived from the stored `signed_at_ts`. Does NOT
@@ -844,13 +901,19 @@ export async function replayDelivery(
     errorStr = (e as Error).message.slice(0, 200);
   }
   // Audit the replay regardless of outcome so admins have a record.
+  // Persist the partner's HTTP status (or NULL if the request never
+  // completed) and the local error string when the send failed —
+  // this is what the delivery drawer surfaces in its audit history.
+  const auditStatus = errorStr === null && status > 0 ? status : null;
   await db.execute(sql`
     INSERT INTO webhook_delivery_audit
       (org_id, branch_id, delivery_id, subscription_id, action,
-       previous_status, previous_attempts, actor_user_id)
+       previous_status, previous_attempts, actor_user_id,
+       response_code, error)
     VALUES (${orgId}, ${branchId}, ${deliveryId}, ${subscriptionId},
             'manual_replay', ${String(detail.row.status ?? "")},
-            ${Number(detail.row.attempts ?? 0)}, ${actorUserId ?? null})
+            ${Number(detail.row.attempts ?? 0)}, ${actorUserId ?? null},
+            ${auditStatus}, ${errorStr})
   `);
   if (errorStr !== null) {
     return { ok: false, reason: "send_failed", error: errorStr };

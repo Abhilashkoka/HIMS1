@@ -59,6 +59,18 @@ interface DeliveryDetail {
   signedAtTs: number | null;
 }
 
+interface DeliveryAuditRow {
+  id: number;
+  action: string;
+  previous_status: string | null;
+  previous_attempts: number | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  response_code: number | null;
+  error: string | null;
+  created_at: string;
+}
+
 interface Branch { id: number; name: string }
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -167,6 +179,16 @@ export default function WebhookSubscriptions() {
     queryFn: () => jsonFetch<DeliveryDetail>(`/public-api/webhooks/deliveries/${detailId}`),
     enabled: detailId !== null,
   });
+  // Audit trail for the open delivery — every manual_retry / manual_replay
+  // recorded against it so admins can see who replayed what and how the
+  // partner responded each time.
+  const auditQuery = useQuery<{ rows: DeliveryAuditRow[] }>({
+    queryKey: ["public-api-webhook-delivery-audit", detailId],
+    queryFn: () => jsonFetch<{ rows: DeliveryAuditRow[] }>(
+      `/public-api/webhooks/deliveries/${detailId}/audit`,
+    ),
+    enabled: detailId !== null,
+  });
 
   // Test-event dialog (org admins). branchSel: "" = org-wide, otherwise stringified id.
   const [testTarget, setTestTarget] = useState<Subscription | null>(null);
@@ -214,7 +236,8 @@ export default function WebhookSubscriptions() {
       jsonFetch<{ ok: true; status: number; responseBody: string | null }>(
         `/public-api/webhooks/deliveries/${id}/replay`, { method: "POST" },
       ),
-    onSuccess: (data) => {
+    onSuccess: (data, id) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-audit", id] });
       const ok2xx = data.status >= 200 && data.status < 300;
       toast({
         title: ok2xx ? `Replay sent (HTTP ${data.status})` : `Replay sent (HTTP ${data.status})`,
@@ -224,7 +247,10 @@ export default function WebhookSubscriptions() {
         variant: ok2xx ? "default" : "destructive",
       });
     },
-    onError: (e: Error) => toast({ title: "Replay failed", description: e.message, variant: "destructive" }),
+    onError: (e: Error, id) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-audit", id] });
+      toast({ title: "Replay failed", description: e.message, variant: "destructive" });
+    },
   });
 
   const retry = useMutation({
@@ -233,6 +259,7 @@ export default function WebhookSubscriptions() {
     onSuccess: (data, id) => {
       qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
       qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery", id] });
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-audit", id] });
       const status = data?.row?.status;
       toast({
         title: "Delivery re-queued",
@@ -953,6 +980,96 @@ export default function WebhookSubscriptions() {
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-headers-empty">
                     No response headers recorded.
                   </p>
+                )}
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Replay & retry history</Label>
+                {auditQuery.isLoading ? (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-audit-loading">
+                    Loading history...
+                  </p>
+                ) : auditQuery.error ? (
+                  <p className="text-xs text-destructive mt-1" data-testid="text-audit-error">
+                    {(auditQuery.error as Error).message}
+                  </p>
+                ) : (auditQuery.data?.rows.length ?? 0) === 0 ? (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-audit-empty">
+                    No manual replays or retries recorded for this delivery.
+                  </p>
+                ) : (
+                  <ul className="mt-1 space-y-2" data-testid="list-delivery-audit">
+                    {auditQuery.data!.rows.map((a) => {
+                      const isReplay = a.action === "manual_replay";
+                      const ok2xx = a.response_code != null && a.response_code >= 200 && a.response_code < 300;
+                      const actor = a.actor_name ?? (a.actor_user_id != null ? `User #${a.actor_user_id}` : "system");
+                      return (
+                        <li
+                          key={a.id}
+                          className="rounded-md border bg-muted/30 p-2 text-xs"
+                          data-testid={`row-audit-${a.id}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Badge variant={isReplay ? "secondary" : "outline"} className="text-[10px]">
+                                {isReplay ? "Send a copy" : "Retry"}
+                              </Badge>
+                              {isReplay ? (
+                                a.response_code != null ? (
+                                  <Badge
+                                    variant={ok2xx ? "default" : "destructive"}
+                                    className="text-[10px] font-mono"
+                                    data-testid={`badge-audit-status-${a.id}`}
+                                  >
+                                    HTTP {a.response_code}
+                                  </Badge>
+                                ) : a.error ? (
+                                  <Badge
+                                    variant="destructive"
+                                    className="text-[10px]"
+                                    data-testid={`badge-audit-status-${a.id}`}
+                                  >
+                                    Send failed
+                                  </Badge>
+                                ) : (
+                                  // Legacy rows recorded before the
+                                  // outcome columns existed have neither
+                                  // a response code nor an error string.
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px]"
+                                    data-testid={`badge-audit-status-${a.id}`}
+                                  >
+                                    Outcome unavailable
+                                  </Badge>
+                                )
+                              ) : null}
+                            </div>
+                            <span className="text-[10px] text-muted-foreground tabular-nums">
+                              {new Date(a.created_at).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-muted-foreground">
+                            by <span className="font-medium text-foreground" data-testid={`text-audit-actor-${a.id}`}>{actor}</span>
+                            {a.previous_status ? (
+                              <> · was <span className="font-mono">{a.previous_status}</span></>
+                            ) : null}
+                            {!isReplay && a.previous_attempts != null ? (
+                              <> after <span className="font-mono">{a.previous_attempts}</span> attempt{a.previous_attempts === 1 ? "" : "s"}</>
+                            ) : null}
+                          </div>
+                          {a.error ? (
+                            <div
+                              className="mt-1 text-destructive break-all"
+                              data-testid={`text-audit-error-${a.id}`}
+                            >
+                              {a.error}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
               </div>
 

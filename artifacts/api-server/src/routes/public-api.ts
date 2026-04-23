@@ -34,7 +34,7 @@ import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
-  getDeliveryBodyRetentionStats,
+  getDeliveryBodyRetentionStats, listDeliveryAudit,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 import {
@@ -379,6 +379,29 @@ router.get(
       requestBodyTooLarge: result.requestBodyTooLarge,
       signedAtTs: result.signedAtTs,
     });
+  }
+);
+
+// Audit trail for a single delivery — every manual_retry / manual_replay
+// row recorded against it, so admins can see who triggered what and how
+// the partner responded. RBAC mirrors the single-delivery GET.
+router.get(
+  "/public-api/webhooks/deliveries/:id/audit",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const rows = await listDeliveryAudit(orgIdOf(req), id, scope);
+    if (rows === null) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ rows });
   }
 );
 
