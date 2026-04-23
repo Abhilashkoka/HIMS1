@@ -16,7 +16,7 @@ import { PasswordPolicyHint, passwordMeetsPolicy } from "@/components/PasswordPo
 import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
-  Check, X, ChevronRight, Mail, Send, AlertTriangle,
+  Check, X, ChevronRight, Mail, Send, AlertTriangle, Trash2,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -686,6 +686,27 @@ function DepartmentsTab() {
     onError: (err: any) => { toast({ title: err.message || "Failed to save", variant: "destructive" }); },
   });
 
+  const deleteDept = useMutation({
+    mutationFn: (id: number) =>
+      authFetch(`${API}/admin/departments/${id}`, { method: "DELETE" }).then(async r => {
+        if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed to delete"); }
+        return r.json();
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-departments"] });
+      setDialogOpen(false); setEditing(null); setForm({});
+      toast({ title: "Department deleted" });
+    },
+    onError: (err: any) => { toast({ title: err.message || "Failed to delete", variant: "destructive" }); },
+  });
+
+  const handleDelete = (d: any) => {
+    if (!d?.id) return;
+    const ok = window.confirm(`Permanently delete department "${d.name}"?\n\nThis cannot be undone. If the department is referenced by doctors or employees, the delete will be blocked — reassign them first or mark it inactive instead.`);
+    if (!ok) return;
+    deleteDept.mutate(d.id);
+  };
+
   const openCreate = () => { setEditing(null); setForm({ name: "", description: "" }); setDialogOpen(true); };
   const openEdit = (d: any) => { setEditing(d); setForm({ name: d.name, description: d.description || "", isActive: d.isActive }); setDialogOpen(true); };
 
@@ -709,11 +730,24 @@ function DepartmentsTab() {
       ) : (
         <div className="grid grid-cols-3 gap-3">
           {filtered.map((d: any) => (
-            <Card key={d.id} className={`hover:shadow-sm transition-shadow cursor-pointer ${!d.isActive ? "opacity-60" : ""}`} onClick={() => openEdit(d)}>
-              <CardContent className="p-4">
+            <Card key={d.id} className={`hover:shadow-sm transition-shadow group ${!d.isActive ? "opacity-60" : ""}`}>
+              <CardContent className="p-4 cursor-pointer" onClick={() => openEdit(d)}>
                 <div className="flex items-center justify-between mb-1">
                   <span className="font-medium text-sm">{d.name}</span>
-                  {d.isActive ? <Check className="h-3.5 w-3.5 text-green-600" /> : <X className="h-3.5 w-3.5 text-muted-foreground" />}
+                  <div className="flex items-center gap-1">
+                    {d.isActive ? <Check className="h-3.5 w-3.5 text-green-600" /> : <X className="h-3.5 w-3.5 text-muted-foreground" />}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:text-destructive hover:bg-destructive/10"
+                      onClick={(e) => { e.stopPropagation(); handleDelete(d); }}
+                      disabled={deleteDept.isPending}
+                      title="Permanently delete department"
+                      data-testid={`button-delete-department-${d.id}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
                 <p className="text-xs text-muted-foreground line-clamp-2">{d.description || "No description"}</p>
               </CardContent>
@@ -735,9 +769,25 @@ function DepartmentsTab() {
                 <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
               </div>
             )}
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-              <Button onClick={() => saveDept.mutate(form)} disabled={saveDept.isPending}>{saveDept.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+            <div className="flex justify-between gap-2 pt-2">
+              <div>
+                {editing && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => handleDelete(editing)}
+                    disabled={deleteDept.isPending}
+                    data-testid="button-delete-department-dialog"
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" />
+                    {deleteDept.isPending ? "Deleting..." : "Delete"}
+                  </Button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+                <Button onClick={() => saveDept.mutate(form)} disabled={saveDept.isPending}>{saveDept.isPending ? "Saving..." : editing ? "Update" : "Create"}</Button>
+              </div>
             </div>
           </div>
         </DialogContent>

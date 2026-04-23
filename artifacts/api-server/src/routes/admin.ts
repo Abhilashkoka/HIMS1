@@ -455,6 +455,22 @@ router.patch("/admin/departments/:id", requireAuth, requireRbac("admin",null,nul
   } catch (err) { dbError(res, err); }
 });
 
+router.delete("/admin/departments/:id", requireAuth, requireRbac("admin",null,null,"delete"), async (req, res) => {
+  const id = paramId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    const [row] = await db.delete(departmentsTable).where(eq(departmentsTable.id, id)).returning();
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    res.json({ success: true, id });
+  } catch (err: any) {
+    if (err?.code === "23503") {
+      res.status(409).json({ error: "Cannot delete: department is referenced by doctors, employees, or other records. Reassign or remove them first, or mark the department inactive." });
+      return;
+    }
+    dbError(res, err);
+  }
+});
+
 // ── Geography Hierarchy CRUD ──
 
 router.get("/admin/geo/continents", ...auth, async (_req, res) => {
