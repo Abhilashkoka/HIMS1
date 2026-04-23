@@ -80,9 +80,27 @@ export default function WebhookSubscriptions() {
     queryFn: () => jsonFetch<{ rows: Subscription[] }>("/public-api/webhooks"),
   });
 
-  const deliveriesQuery = useQuery<{ rows: Delivery[] }>({
-    queryKey: ["public-api-webhook-deliveries"],
-    queryFn: () => jsonFetch<{ rows: Delivery[] }>("/public-api/webhooks/deliveries?limit=50"),
+  // Filters for the deliveries log
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [eventFilter, setEventFilter] = useState("");
+  const [urlFilter, setUrlFilter] = useState("");
+  const [branchFilter, setBranchFilter] = useState<string>("any");
+  const [pageSize, setPageSize] = useState(50);
+
+  const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; limit: number; offset: number }>({
+    queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      qs.set("limit", String(pageSize));
+      qs.set("offset", "0");
+      if (statusFilter !== "all") qs.set("status", statusFilter);
+      if (eventFilter.trim()) qs.set("eventType", eventFilter.trim());
+      if (urlFilter.trim()) qs.set("url", urlFilter.trim());
+      if (branchFilter !== "any") qs.set("branchId", branchFilter);
+      return jsonFetch<{ rows: Delivery[]; total: number; limit: number; offset: number }>(
+        `/public-api/webhooks/deliveries?${qs.toString()}`,
+      );
+    },
   });
 
   // Org admins need the branch list to choose a target. Branch admins do not.
@@ -273,12 +291,81 @@ export default function WebhookSubscriptions() {
         <CardHeader>
           <CardTitle>Recent deliveries</CardTitle>
           <CardDescription>
-            Last {deliveries.length} delivery attempt{deliveries.length === 1 ? "" : "s"}.
+            {deliveriesQuery.isLoading
+              ? "Loading deliveries..."
+              : `Showing ${deliveries.length} of ${deliveriesQuery.data?.total ?? deliveries.length} matching deliver${(deliveriesQuery.data?.total ?? deliveries.length) === 1 ? "y" : "ies"}.`}
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 px-4 pt-2">
+            <div className="space-y-1">
+              <Label className="text-xs">Status</Label>
+              <Select
+                value={statusFilter}
+                onValueChange={(v) => { setStatusFilter(v); setPageSize(50); }}
+              >
+                <SelectTrigger data-testid="select-delivery-status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  <SelectItem value="delivered">Delivered</SelectItem>
+                  <SelectItem value="failed">Failed</SelectItem>
+                  <SelectItem value="pending">Pending</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Event type contains</Label>
+              <Input
+                value={eventFilter}
+                onChange={(e) => { setEventFilter(e.target.value); setPageSize(50); }}
+                placeholder="patient.created"
+                data-testid="input-delivery-event"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">URL contains</Label>
+              <Input
+                value={urlFilter}
+                onChange={(e) => { setUrlFilter(e.target.value); setPageSize(50); }}
+                placeholder="example.com/hooks"
+                data-testid="input-delivery-url"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Branch</Label>
+              {isOrgAdmin ? (
+                <Select
+                  value={branchFilter}
+                  onValueChange={(v) => { setBranchFilter(v); setPageSize(50); }}
+                >
+                  <SelectTrigger data-testid="select-delivery-branch">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="any">Any branch</SelectItem>
+                    <SelectItem value="__all__">Org-wide subs only</SelectItem>
+                    {(branchesQuery.data ?? []).map((b) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className="text-xs rounded-md border bg-muted/40 px-3 py-2 flex items-center gap-2">
+                  <GitBranch className="h-3.5 w-3.5" />
+                  {user?.branchName ?? "Your branch"}
+                </div>
+              )}
+            </div>
+          </div>
+
           {deliveries.length === 0 && !deliveriesQuery.isLoading ? (
-            <p className="text-sm text-muted-foreground text-center py-8">No deliveries recorded yet.</p>
+            <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-no-deliveries">
+              {statusFilter !== "all" || eventFilter || urlFilter || branchFilter !== "any"
+                ? "No deliveries match the current filters."
+                : "No deliveries recorded yet."}
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -318,6 +405,20 @@ export default function WebhookSubscriptions() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {deliveriesQuery.data && deliveries.length < (deliveriesQuery.data.total ?? 0) && (
+            <div className="flex justify-center pb-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPageSize((n) => n + 50)}
+                disabled={deliveriesQuery.isFetching}
+                data-testid="button-load-more-deliveries"
+              >
+                {deliveriesQuery.isFetching ? "Loading..." : `Load 50 more (${(deliveriesQuery.data.total ?? 0) - deliveries.length} remaining)`}
+              </Button>
             </div>
           )}
         </CardContent>

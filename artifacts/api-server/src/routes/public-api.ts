@@ -168,14 +168,64 @@ router.get(
   requireAuth,
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
-    const limit = Math.min(Number(req.query.limit) || 50, 500);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
     const orgId = orgIdOf(req);
     const scope = resolveRequestBranchScope(req);
-    const branchClause = scope === null
+
+    // Branch-scope clause (RBAC: branch admins only see their own branch's
+    // deliveries). This is independent of the optional user-supplied
+    // branchId filter below, which further narrows within the allowed scope.
+    const branchScopeClause = scope === null
       ? sql``
       : scope.length === 0
         ? sql`AND FALSE`
         : sql`AND s.branch_id = ANY(${`{${scope.map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
+
+    // Optional status filter: delivered | failed | pending
+    const statusRaw = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "";
+    const statusClause = ["delivered", "failed", "pending"].includes(statusRaw)
+      ? sql`AND d.status = ${statusRaw}`
+      : sql``;
+
+    // Optional event-type substring search (case-insensitive)
+    const eventQ = typeof req.query.eventType === "string" ? req.query.eventType.trim() : "";
+    const eventClause = eventQ
+      ? sql`AND d.event_type ILIKE ${"%" + eventQ + "%"}`
+      : sql``;
+
+    // Optional explicit branchId filter ("__all__" = org-wide / NULL only,
+    // numeric = that branch). Empty = no filter.
+    const branchRaw = typeof req.query.branchId === "string" ? req.query.branchId.trim() : "";
+    let branchFilterClause = sql``;
+    if (branchRaw === "__all__") {
+      branchFilterClause = sql`AND s.branch_id IS NULL`;
+    } else if (branchRaw !== "") {
+      const n = Number(branchRaw);
+      if (Number.isInteger(n) && n > 0) {
+        branchFilterClause = sql`AND s.branch_id = ${n}`;
+      }
+    }
+
+    // Optional subscription-URL substring search
+    const urlQ = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    const urlClause = urlQ
+      ? sql`AND s.url ILIKE ${"%" + urlQ + "%"}`
+      : sql``;
+
+    const countRows = await db.execute(sql`
+      SELECT COUNT(*)::int AS total
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+      WHERE s.org_id = ${orgId}
+      ${branchScopeClause}
+      ${statusClause}
+      ${eventClause}
+      ${branchFilterClause}
+      ${urlClause}
+    `);
+    const total = Number(((countRows as unknown as { rows: { total: number }[] }).rows[0]?.total) ?? 0);
+
     const rows = await db.execute(sql`
       SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
              d.attempts, d.response_code, d.last_error,
@@ -184,11 +234,20 @@ router.get(
       FROM webhook_deliveries d
       JOIN webhook_subscriptions s ON s.id = d.subscription_id
       WHERE s.org_id = ${orgId}
-      ${branchClause}
+      ${branchScopeClause}
+      ${statusClause}
+      ${eventClause}
+      ${branchFilterClause}
+      ${urlClause}
       ORDER BY d.id DESC
-      LIMIT ${limit}
+      LIMIT ${limit} OFFSET ${offset}
     `);
-    res.json({ rows: (rows as unknown as { rows: unknown[] }).rows });
+    res.json({
+      rows: (rows as unknown as { rows: unknown[] }).rows,
+      total,
+      limit,
+      offset,
+    });
   }
 );
 
