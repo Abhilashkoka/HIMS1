@@ -3,6 +3,7 @@ import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 import { branchFilterRaw as branchFilter, resolveRequestBranchScope } from "../lib/branch-scope";
+import { emitVisitCreated } from "../services/public-api/domain-events";
 
 const router = Router();
 
@@ -146,6 +147,11 @@ router.post("/opd/visits/register", requireAuth, requireRbac("opd",null,null,"cr
       const doctorRes = await pool.query(
         "SELECT first_name, last_name FROM doctors WHERE id = $1", [doctor_id]
       );
+
+      emitVisitCreated({
+        orgId: Number((req as any).user?.orgId ?? 0),
+        visit,
+      });
 
       res.status(201).json({
         ...visit,

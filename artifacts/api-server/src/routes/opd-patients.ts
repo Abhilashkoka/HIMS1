@@ -6,6 +6,7 @@ import { pool } from "@workspace/db";
 const router = Router();
 
 import { branchFilterRaw } from "../lib/branch-scope";
+import { emitPatientCreated } from "../services/public-api/domain-events";
 function branchFilter(req: Request, alias = "", paramOffset = 1) {
   return branchFilterRaw(req, alias, paramOffset, "registration_branch_id");
 }
@@ -238,7 +239,12 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
       ]
     );
 
-    res.status(201).json(r.rows[0]);
+    const created = r.rows[0];
+    emitPatientCreated({
+      orgId: Number((u as any)?.orgId ?? created?.org_id ?? 0),
+      patient: created,
+    });
+    res.status(201).json(created);
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 

@@ -16,6 +16,7 @@ import {
   activityLogTable,
 } from "@workspace/db";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed, patientInScope } from "../lib/branch-scope";
+import { emitBillingPosted } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
@@ -210,6 +211,10 @@ router.post("/billing/health-checkup", requireRbac("billing",null,null,"create")
     `);
 
     const bill = billResult.rows[0] as any;
+    emitBillingPosted({
+      orgId: Number((req as any).user?.orgId ?? bill?.org_id ?? 0),
+      bill: { ...bill, branch_id: req.user?.branchId ?? bill?.branch_id ?? null },
+    });
 
     const [checkupBill] = await db.insert(healthCheckupBillsTable).values({
       billId: bill.id,

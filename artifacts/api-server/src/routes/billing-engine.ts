@@ -5,6 +5,7 @@ import { requireRbac, assertBranchAllowed } from "../middleware/require-permissi
 import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
+import { emitBillingPosted } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
@@ -481,6 +482,10 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     `);
 
     const createdBill = result.rows[0] as any;
+    emitBillingPosted({
+      orgId: Number(req.user?.orgId ?? createdBill?.org_id ?? 0),
+      bill: createdBill,
+    });
 
     // Auto-link an OPD visit when a consultation bill is raised without one,
     // so the patient appears in the OPD Visits tab after payment. Done after
@@ -1396,6 +1401,10 @@ router.post("/billing/appointment/create-bill", requireRbac("billing",null,null,
     `);
 
     const bill = billResult.rows[0] as any;
+    emitBillingPosted({
+      orgId: Number(req.user?.orgId ?? bill?.org_id ?? 0),
+      bill,
+    });
 
     await db.insert(appointmentBillsTable).values({
       billId: bill.id,
@@ -1808,6 +1817,10 @@ router.post("/billing/radiology/create-bill", requireAuth, async (req: Request, 
       RETURNING id, bill_number, net_amount, payment_status
     `);
     const bill = billResult.rows[0] as any;
+    emitBillingPosted({
+      orgId: Number(orgId),
+      bill: { ...bill, branch_id: branchId, bill_type: "radiology" },
+    });
 
     await db.execute(sql`
       INSERT INTO radiology_order_bills (bill_id, radiology_order_id, patient_id, prescribed_by,
@@ -2118,6 +2131,10 @@ router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: R
     `);
 
     const bill = billResult.rows[0] as any;
+    emitBillingPosted({
+      orgId: Number(orgId),
+      bill: { ...bill, branch_id: branchId, bill_type: "lab", payment_status: "pending" },
+    });
     res.json({ success: true, billId: bill.id, billNumber: bill.bill_number, netAmount: bill.net_amount, balanceDue: bill.balance_due });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
