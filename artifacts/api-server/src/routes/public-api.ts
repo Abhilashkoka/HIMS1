@@ -298,6 +298,46 @@ router.get(
   }
 );
 
+// Fetch a single delivery (including event payload + last_error) for the
+// triage drawer in the admin UI. Same RBAC as the list endpoint.
+router.get(
+  "/public-api/webhooks/deliveries/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid id" });
+      return;
+    }
+    const orgId = orgIdOf(req);
+    const scope = resolveRequestBranchScope(req);
+
+    // Same RBAC clause as the list endpoint: branch admins must only
+    // see deliveries for subscriptions in their own branch(es).
+    const branchScopeClause = scope === null
+      ? sql``
+      : scope.length === 0
+        ? sql`AND FALSE`
+        : sql`AND s.branch_id = ANY(${`{${scope.map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
+
+    const rows = await db.execute(sql`
+      SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
+             d.attempts, d.response_code, d.last_error, d.payload,
+             d.next_attempt_at, d.delivered_at, d.created_at,
+             s.url, s.branch_id
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+      WHERE d.id = ${id} AND s.org_id = ${orgId}
+      ${branchScopeClause}
+      LIMIT 1
+    `);
+    const row = (rows as unknown as { rows: unknown[] }).rows[0];
+    if (!row) { res.status(404).json({ error: "not_found" }); return; }
+    res.json(row);
+  }
+);
+
 // Re-queue a single delivery for an immediate retry. RBAC mirrors the
 // list endpoint: branch admins can only retry deliveries whose
 // subscription is pinned to one of their branches; org/super admins

@@ -43,6 +43,10 @@ interface Delivery {
   branch_id: number | null;
 }
 
+interface DeliveryDetail extends Delivery {
+  payload: unknown;
+}
+
 interface Branch { id: number; name: string }
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -142,6 +146,14 @@ export default function WebhookSubscriptions() {
       toast({ title: "Subscription created" });
     },
     onError: (e: Error) => toast({ title: "Failed to create subscription", description: e.message, variant: "destructive" }),
+  });
+
+  // Delivery details drawer
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const detailQuery = useQuery<DeliveryDetail>({
+    queryKey: ["public-api-webhook-delivery", detailId],
+    queryFn: () => jsonFetch<DeliveryDetail>(`/public-api/webhooks/deliveries/${detailId}`),
+    enabled: detailId !== null,
   });
 
   // Test-event dialog (org admins). branchSel: "" = org-wide, otherwise stringified id.
@@ -464,7 +476,12 @@ export default function WebhookSubscriptions() {
                   {deliveries.map((d) => {
                     const canRetry = d.status !== "delivered" && d.status !== "sending";
                     return (
-                    <tr key={d.id} className="border-t align-top" data-testid={`row-delivery-${d.id}`}>
+                    <tr
+                      key={d.id}
+                      className="border-t align-top cursor-pointer hover:bg-muted/40"
+                      onClick={() => setDetailId(d.id)}
+                      data-testid={`row-delivery-${d.id}`}
+                    >
                       <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
                         {new Date(d.created_at).toLocaleString()}
                       </td>
@@ -488,7 +505,7 @@ export default function WebhookSubscriptions() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => retry.mutate(d.id)}
+                            onClick={(e) => { e.stopPropagation(); retry.mutate(d.id); }}
                             disabled={retry.isPending && retry.variables === d.id}
                             data-testid={`button-retry-delivery-${d.id}`}
                           >
@@ -520,6 +537,109 @@ export default function WebhookSubscriptions() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={detailId !== null} onOpenChange={(open) => { if (!open) setDetailId(null); }}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" data-testid="dialog-delivery-detail">
+          <DialogHeader>
+            <DialogTitle>Delivery #{detailId}</DialogTitle>
+            <DialogDescription>
+              Full delivery record including event payload and last error response.
+            </DialogDescription>
+          </DialogHeader>
+          {detailQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Loading...</p>
+          ) : detailQuery.error ? (
+            <p className="text-sm text-destructive py-6 text-center" data-testid="text-delivery-detail-error">
+              {(detailQuery.error as Error).message}
+            </p>
+          ) : detailQuery.data ? (
+            <div className="space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                <div>
+                  <Label className="text-xs text-muted-foreground">Status</Label>
+                  <div data-testid="text-detail-status">
+                    <Badge
+                      variant={detailQuery.data.status === "delivered" ? "default" : detailQuery.data.status === "failed" ? "destructive" : "secondary"}
+                      className="text-xs"
+                    >
+                      {detailQuery.data.status}
+                    </Badge>
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">HTTP response</Label>
+                  <div className="font-mono" data-testid="text-detail-response-code">
+                    {detailQuery.data.response_code ?? "—"}
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Event type</Label>
+                  <div className="font-mono text-xs">{detailQuery.data.event_type}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Event ID</Label>
+                  <div className="font-mono text-xs break-all">{detailQuery.data.event_id}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Attempts</Label>
+                  <div>{detailQuery.data.attempts}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Branch</Label>
+                  <div><BranchCell branchId={detailQuery.data.branch_id} branches={branches} /></div>
+                </div>
+                <div className="col-span-2">
+                  <Label className="text-xs text-muted-foreground">Destination URL</Label>
+                  <div className="font-mono text-xs break-all" data-testid="text-detail-url">{detailQuery.data.url}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Created at</Label>
+                  <div className="text-xs">{new Date(detailQuery.data.created_at).toLocaleString()}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Delivered at</Label>
+                  <div className="text-xs">
+                    {detailQuery.data.delivered_at ? new Date(detailQuery.data.delivered_at).toLocaleString() : "—"}
+                  </div>
+                </div>
+                <div className="col-span-2">
+                  <Label className="text-xs text-muted-foreground">Next attempt at</Label>
+                  <div className="text-xs" data-testid="text-detail-next-attempt">
+                    {detailQuery.data.next_attempt_at ? new Date(detailQuery.data.next_attempt_at).toLocaleString() : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Last error</Label>
+                {detailQuery.data.last_error ? (
+                  <pre
+                    className="mt-1 rounded-md border bg-destructive/10 text-destructive p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
+                    data-testid="text-detail-last-error"
+                  >
+                    {detailQuery.data.last_error}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-last-error">No error recorded.</p>
+                )}
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Event payload</Label>
+                <pre
+                  className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
+                  data-testid="text-detail-payload"
+                >
+                  {JSON.stringify(detailQuery.data.payload, null, 2)}
+                </pre>
+              </div>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDetailId(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={testTarget !== null} onOpenChange={(open) => { if (!open) setTestTarget(null); }}>
         <DialogContent data-testid="dialog-send-test">
