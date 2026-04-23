@@ -1880,6 +1880,28 @@ router.get("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
   }
 });
 
+router.delete("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const branchIdRaw = req.query.branch_id;
+    if (branchIdRaw == null || branchIdRaw === "") {
+      return res.status(400).json({ error: "branch_id is required to clear an override" });
+    }
+    const branchId = parseInt(String(branchIdRaw));
+    if (!Number.isFinite(branchId)) return res.status(400).json({ error: "Invalid branch_id" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), branchId)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const r = await pool.query(
+      `DELETE FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2 RETURNING id`,
+      [orgId, branchId],
+    );
+    res.json({ deleted: r.rowCount });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
     const { orgId, userId } = getUser(req);

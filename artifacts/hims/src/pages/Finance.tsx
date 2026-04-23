@@ -38,7 +38,7 @@ function formatDate(d: string) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai";
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -59,6 +59,7 @@ export default function Finance() {
     { id: "bank-recon", label: "Bank Recon" },
     { id: "corporate", label: "Corporate" },
     { id: "ai", label: "AI Insights" },
+    { id: "match-tolerances", label: "Match Tolerances" },
   ];
 
   return (
@@ -87,6 +88,7 @@ export default function Finance() {
       {tab === "bank-recon" && <BankReconTab />}
       {tab === "corporate" && <CorporateTab />}
       {tab === "ai" && <AiInsightsTab />}
+      {tab === "match-tolerances" && <MatchTolerancesTab />}
     </div>
   );
 }
@@ -1169,6 +1171,283 @@ function AiInsightsTab() {
           ) : <p className="text-sm text-gray-400">Loading...</p>}
         </div>
       </div>
+    </div>
+  );
+}
+
+type Tolerance = {
+  id?: number;
+  org_id?: number;
+  branch_id: number | null;
+  qty_tolerance_pct: number | string;
+  price_tolerance_pct: number | string;
+  total_tolerance_pct: number | string;
+  qty_tolerance_abs: number | string;
+  price_tolerance_abs: number | string;
+  total_tolerance_abs: number | string;
+};
+
+const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
+  { key: "qty_tolerance_pct", label: "Qty %", suffix: "%" },
+  { key: "qty_tolerance_abs", label: "Qty Abs", suffix: "" },
+  { key: "price_tolerance_pct", label: "Price %", suffix: "%" },
+  { key: "price_tolerance_abs", label: "Price Abs", suffix: "" },
+  { key: "total_tolerance_pct", label: "Total %", suffix: "%" },
+  { key: "total_tolerance_abs", label: "Total Abs", suffix: "" },
+];
+
+function MatchTolerancesTab() {
+  const { accessToken } = useAuth();
+  const { data: tolData, loading, error, reload } = useFetch<{ records: Tolerance[]; effective: any; defaults: any }>("/api/finance/match-tolerances");
+  const { data: branches } = useFetch<any[]>("/api/auth/branches");
+  const [drafts, setDrafts] = useState<Record<string, Tolerance>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const keyFor = (b: number | null) => (b == null ? "org" : `b-${b}`);
+
+  useEffect(() => {
+    if (!tolData) return;
+    const next: Record<string, Tolerance> = {};
+    for (const r of tolData.records) next[keyFor(r.branch_id)] = { ...r };
+    setDrafts(next);
+  }, [tolData]);
+
+  const blankFromDefaults = (branch_id: number | null): Tolerance => ({
+    branch_id,
+    qty_tolerance_pct: tolData?.defaults?.qty_tolerance_pct ?? 0,
+    price_tolerance_pct: tolData?.defaults?.price_tolerance_pct ?? 0,
+    total_tolerance_pct: tolData?.defaults?.total_tolerance_pct ?? 0,
+    qty_tolerance_abs: tolData?.defaults?.qty_tolerance_abs ?? 0,
+    price_tolerance_abs: tolData?.defaults?.price_tolerance_abs ?? 0,
+    total_tolerance_abs: tolData?.defaults?.total_tolerance_abs ?? 0,
+  });
+
+  const getDraft = (branch_id: number | null): Tolerance => {
+    const k = keyFor(branch_id);
+    return drafts[k] || blankFromDefaults(branch_id);
+  };
+
+  const updateField = (branch_id: number | null, field: keyof Tolerance, value: string) => {
+    const k = keyFor(branch_id);
+    const cur = drafts[k] || blankFromDefaults(branch_id);
+    setDrafts({ ...drafts, [k]: { ...cur, [field]: value } });
+  };
+
+  const save = async (branch_id: number | null) => {
+    const k = keyFor(branch_id);
+    const d = drafts[k];
+    if (!d) return;
+    setSavingKey(k);
+    setMsg(null);
+    try {
+      const body: any = { branch_id };
+      for (const { key } of TOL_FIELDS) {
+        const v = (d as any)[key];
+        body[key] = v === "" || v == null ? null : Number(v);
+        if (body[key] != null && (!Number.isFinite(body[key]) || body[key] < 0)) {
+          setMsg(`Invalid value for ${String(key)}`);
+          setSavingKey(null);
+          return;
+        }
+      }
+      const r = await authFetch(`${API}/api/finance/match-tolerances`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) {
+        setMsg(branch_id == null ? "Org defaults saved" : "Branch override saved");
+        reload();
+      } else {
+        const e = await r.json().catch(() => ({}));
+        setMsg(e.error || `Failed to save (${r.status})`);
+      }
+    } catch (e: any) {
+      setMsg(e.message || "Network error");
+    }
+    setSavingKey(null);
+  };
+
+  const remove = async (branch_id: number) => {
+    if (!confirm("Remove this branch override? The branch will fall back to the org-level default.")) return;
+    const k = keyFor(branch_id);
+    setSavingKey(k);
+    setMsg(null);
+    try {
+      const r = await authFetch(`${API}/api/finance/match-tolerances?branch_id=${branch_id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (r.ok) {
+        setDrafts(prev => { const next = { ...prev }; delete next[k]; return next; });
+        setMsg("Branch override removed; org default will apply");
+        reload();
+      } else {
+        const e = await r.json().catch(() => ({}));
+        setMsg(e.error || `Failed (${r.status})`);
+      }
+    } catch (e: any) { setMsg(e.message || "Network error"); }
+    setSavingKey(null);
+  };
+
+  const orgDraft = getDraft(null);
+  const branchRecords = (tolData?.records || []).filter(r => r.branch_id != null);
+  const overriddenIds = new Set(branchRecords.map(r => r.branch_id as number));
+  const availableBranches = (branches || []).filter((b: any) => !overriddenIds.has(b.id));
+  const [addBranchId, setAddBranchId] = useState<string>("");
+
+  if (loading) return <p className="text-sm text-gray-400">Loading...</p>;
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="font-semibold">Three-Way Match Tolerances</h2>
+        <p className="text-xs text-gray-500 mt-1">Set acceptable variance between PO, GRN and invoice. Branch overrides take precedence over org-level defaults; if neither is set, system defaults apply.</p>
+      </div>
+      {msg && <div className="text-sm px-3 py-2 rounded bg-blue-50 text-blue-700 border border-blue-200">{msg}</div>}
+
+      <div className="bg-white border rounded-lg p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-sm">Org-Level Defaults</h3>
+          <span className="text-xs text-gray-400">Applies when no branch override exists</span>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          {TOL_FIELDS.map(f => (
+            <div key={f.key as string}>
+              <label className="text-xs text-gray-500">{f.label}</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={(orgDraft as any)[f.key] ?? ""}
+                onChange={e => updateField(null, f.key, e.target.value)}
+                className="w-full border rounded px-2 py-1.5 text-sm"
+              />
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button
+            onClick={() => save(null)}
+            disabled={savingKey === keyFor(null)}
+            className="px-4 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-50"
+          >
+            {savingKey === keyFor(null) ? "Saving..." : "Save Org Defaults"}
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-white border rounded-lg p-4 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h3 className="font-semibold text-sm">Branch Overrides</h3>
+          <div className="flex items-center gap-2">
+            <select
+              value={addBranchId}
+              onChange={e => setAddBranchId(e.target.value)}
+              className="border rounded px-2 py-1 text-sm"
+            >
+              <option value="">Add branch override...</option>
+              {availableBranches.map((b: any) => (
+                <option key={b.id} value={b.id}>{b.branch_name || b.name}</option>
+              ))}
+            </select>
+            <button
+              disabled={!addBranchId}
+              onClick={() => {
+                const id = parseInt(addBranchId);
+                setDrafts({ ...drafts, [keyFor(id)]: blankFromDefaults(id) });
+                setAddBranchId("");
+              }}
+              className="px-3 py-1 text-sm bg-gray-100 rounded disabled:opacity-50"
+            >+ Add</button>
+          </div>
+        </div>
+
+        {(() => {
+          const rows: { branch_id: number; name: string }[] = [];
+          for (const r of branchRecords) {
+            const b = (branches || []).find((x: any) => x.id === r.branch_id);
+            rows.push({ branch_id: r.branch_id as number, name: b?.branch_name || b?.name || `Branch #${r.branch_id}` });
+          }
+          for (const k of Object.keys(drafts)) {
+            if (!k.startsWith("b-")) continue;
+            const id = parseInt(k.slice(2));
+            if (rows.find(x => x.branch_id === id)) continue;
+            const b = (branches || []).find((x: any) => x.id === id);
+            rows.push({ branch_id: id, name: b?.branch_name || b?.name || `Branch #${id}` });
+          }
+          if (rows.length === 0) {
+            return <p className="text-sm text-gray-400">No branch overrides configured. All branches use org-level defaults.</p>;
+          }
+          return (
+            <div className="overflow-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-gray-500 border-b">
+                    <th className="text-left py-1.5 px-2">Branch</th>
+                    {TOL_FIELDS.map(f => <th key={f.key as string} className="text-right py-1.5 px-2">{f.label}</th>)}
+                    <th className="py-1.5 px-2"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(row => {
+                    const d = getDraft(row.branch_id);
+                    const k = keyFor(row.branch_id);
+                    const isSaved = overriddenIds.has(row.branch_id);
+                    return (
+                      <tr key={row.branch_id} className="border-b">
+                        <td className="py-1.5 px-2 font-medium">{row.name}{!isSaved && <span className="ml-2 text-xs text-amber-600">(unsaved)</span>}</td>
+                        {TOL_FIELDS.map(f => (
+                          <td key={f.key as string} className="py-1 px-1">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={(d as any)[f.key] ?? ""}
+                              onChange={e => updateField(row.branch_id, f.key, e.target.value)}
+                              className="w-full border rounded px-2 py-1 text-sm text-right"
+                            />
+                          </td>
+                        ))}
+                        <td className="py-1 px-2 text-right whitespace-nowrap">
+                          <button
+                            onClick={() => save(row.branch_id)}
+                            disabled={savingKey === k}
+                            className="px-2 py-1 text-xs bg-primary text-white rounded disabled:opacity-50"
+                          >Save</button>
+                          {isSaved && (
+                            <button
+                              onClick={() => remove(row.branch_id)}
+                              disabled={savingKey === k}
+                              className="ml-1 px-2 py-1 text-xs bg-gray-100 rounded disabled:opacity-50"
+                            >Reset</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
+      </div>
+
+      {tolData?.effective && (
+        <div className="bg-gray-50 border rounded-lg p-4">
+          <h3 className="font-semibold text-sm mb-2">Currently Effective (your branch)</h3>
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm">
+            {TOL_FIELDS.map(f => (
+              <div key={f.key as string}>
+                <p className="text-xs text-gray-500">{f.label}</p>
+                <p className="font-medium">{tolData.effective[f.key]}{f.suffix}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
