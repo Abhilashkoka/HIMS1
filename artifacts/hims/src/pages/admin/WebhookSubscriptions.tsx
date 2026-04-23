@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database } from "lucide-react";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -278,6 +278,20 @@ export default function WebhookSubscriptions() {
   const subs = subsQuery.data?.rows ?? [];
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
+  // Delivery body retention stats — surfaces the auto-purge policy so
+  // admins can reason about it and tune the env var with confidence.
+  const retentionQuery = useQuery<{
+    retentionDays: number;
+    lastPurgeAt: string | null;
+    lastPurgeCleared: number;
+    purgedCount: number;
+    totalDeliveries: number;
+  }>({
+    queryKey: ["public-api-webhook-retention-stats"],
+    queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
+    refetchInterval: 60_000,
+  });
+
   return (
     <div className="p-8 max-w-6xl space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -297,6 +311,62 @@ export default function WebhookSubscriptions() {
           </Link>
         ) : null}
       </div>
+
+      <Card data-testid="card-webhook-retention">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Database className="h-5 w-5" /> Delivery body retention
+          </CardTitle>
+          <CardDescription>
+            Response bodies and headers on delivery rows older than the
+            retention window are automatically nulled out to reclaim
+            storage. Row metadata (status, timestamps, errors) is kept
+            for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {retentionQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground">Loading retention stats...</p>
+          ) : retentionQuery.isError ? (
+            <p className="text-sm text-destructive" data-testid="text-retention-error">
+              Failed to load retention stats.
+            </p>
+          ) : retentionQuery.data ? (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div>
+                <div className="text-xs text-muted-foreground uppercase tracking-wide">Retention window</div>
+                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-days">
+                  {retentionQuery.data.retentionDays}d
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground uppercase tracking-wide">Bodies purged</div>
+                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-purged">
+                  {retentionQuery.data.purgedCount.toLocaleString()}
+                  <span className="text-sm font-normal text-muted-foreground">
+                    {" / "}{retentionQuery.data.totalDeliveries.toLocaleString()}
+                  </span>
+                </div>
+                <div className="text-xs text-muted-foreground">rows with bodies cleared</div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground uppercase tracking-wide">Last purge</div>
+                <div className="text-sm font-medium" data-testid="text-retention-last-purge">
+                  {retentionQuery.data.lastPurgeAt
+                    ? new Date(retentionQuery.data.lastPurgeAt).toLocaleString()
+                    : "Not yet run since startup"}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground uppercase tracking-wide">Cleared on last tick</div>
+                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-last-cleared">
+                  {retentionQuery.data.lastPurgeCleared.toLocaleString()}
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

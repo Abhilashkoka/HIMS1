@@ -32,6 +32,7 @@ import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery,
+  getDeliveryBodyRetentionStats,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 import {
@@ -441,6 +442,20 @@ router.post(
       orgId, branchScope: scope, ids, filters,
     });
     res.json({ ok: true, ...result });
+  }
+);
+
+// Surfaces retention/purge stats for the admin Webhooks UI: configured
+// retention window, last purge tick (timestamp + rows cleared), and
+// how many old rows have already had their bodies reclaimed vs. total
+// deliveries in this org. Read-only; safe for branch_admin too since
+// the underlying query is org-scoped.
+router.get(
+  "/public-api/webhooks/retention-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
   }
 );
 

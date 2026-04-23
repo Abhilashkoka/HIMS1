@@ -42,6 +42,20 @@ vi.mock("@workspace/db", () => ({
         text.includes("create index") || text.includes("create unique index")
       ) return { rows: [] };
 
+      // getDeliveryBodyRetentionStats: counts purged vs total for an org.
+      // We ignore the org join (the in-memory table has no joins) and
+      // just compute over the seeded deliveries.
+      if (text.includes("count(*) filter") && text.includes("from webhook_deliveries d")) {
+        const retentionDays = Number(params[0]);
+        const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+        const total = deliveries.length;
+        const purged = deliveries.filter(d =>
+          new Date(d.created_at).getTime() < cutoff &&
+          d.response_body === null && d.response_headers === null,
+        ).length;
+        return { rows: [{ total, purged }] };
+      }
+
       // purgeOldDeliveryBodies CTE+UPDATE
       if (text.includes("with victims") && text.includes("update webhook_deliveries")) {
         // First param: retentionDays, second: batch limit
@@ -70,7 +84,7 @@ vi.mock("../services/abdm/gateway", () => ({
   validateEgressUrl: () => ({ ok: true }),
 }));
 
-import { purgeOldDeliveryBodies } from "../services/public-api/webhooks";
+import { purgeOldDeliveryBodies, getDeliveryBodyRetentionStats } from "../services/public-api/webhooks";
 
 function seed(daysAgo: number, hasBody = true): Delivery {
   const d: Delivery = {
@@ -149,5 +163,32 @@ describe("purgeOldDeliveryBodies", () => {
     } finally {
       delete process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
     }
+  });
+});
+
+describe("getDeliveryBodyRetentionStats", () => {
+  it("reports retention window, total, and purged-row count", async () => {
+    seed(5);                       // recent, has body
+    seed(60, /* hasBody */ false); // old + already cleared → purged
+    seed(60, /* hasBody */ false); // old + already cleared → purged
+    seed(60);                      // old + still has body → NOT counted as purged
+    const stats = await getDeliveryBodyRetentionStats(123);
+    expect(stats.retentionDays).toBe(30);
+    expect(stats.totalDeliveries).toBe(4);
+    expect(stats.purgedCount).toBe(2);
+  });
+
+  it("records lastPurgeAt and lastPurgeCleared after a purge tick", async () => {
+    seed(60); seed(60); seed(60);
+    const before = await getDeliveryBodyRetentionStats(1);
+    // lastPurgeAt may be non-null carried from a prior test, so just
+    // assert that running the purger populates a fresh timestamp.
+    void before;
+    const t0 = Date.now();
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    const after = await getDeliveryBodyRetentionStats(1);
+    expect(after.lastPurgeCleared).toBe(3);
+    expect(after.lastPurgeAt).not.toBeNull();
+    expect(new Date(after.lastPurgeAt!).getTime()).toBeGreaterThanOrEqual(t0);
   });
 });

@@ -940,6 +940,15 @@ function readPurgeBatch(): number {
   return Math.min(Math.floor(n), 50_000);
 }
 
+// In-memory record of the most recent purge tick. Surfaces to the admin
+// UI via getDeliveryBodyRetentionStats so operators can confirm the
+// purger is alive and see how much it cleared on its last sweep. Reset
+// on process restart — the persistent counts (purgedCount /
+// totalDeliveries) are derived from the table itself, so a fresh
+// process still shows meaningful numbers even before the first tick.
+let lastPurgeAt: Date | null = null;
+let lastPurgeCleared = 0;
+
 /**
  * Null out `response_body` and `response_headers` for
  * `webhook_deliveries` rows older than `retentionDays`. The row
@@ -975,7 +984,53 @@ export async function purgeOldDeliveryBodies(opts: {
     RETURNING d.id
   `);
   const cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+  lastPurgeAt = new Date();
+  lastPurgeCleared = cleared;
   return { cleared, retentionDays };
+}
+
+/**
+ * Stats surface for the admin Webhooks UI: the configured retention
+ * window, when the purger last ran (and how many rows it cleared
+ * that tick), plus a snapshot of how many old deliveries currently
+ * have purged bodies vs. the total count for the org. Org-scoped so
+ * branch-admin tenants only see their own slice.
+ *
+ * `purgedCount` counts deliveries past the retention window whose
+ * body+headers are already NULL — that's the closest proxy for
+ * "rows the purger has reclaimed". (Newer-than-retention rows with
+ * legitimately empty bodies are excluded so the number reflects
+ * the policy, not partner behaviour.)
+ */
+export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
+  retentionDays: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  purgedCount: number;
+  totalDeliveries: number;
+}> {
+  await bootstrapWebhooks();
+  const retentionDays = readRetentionDays();
+  const r = await db.execute(sql`
+    SELECT
+      COUNT(*)::bigint AS total,
+      COUNT(*) FILTER (
+        WHERE d.created_at < NOW() - (${retentionDays} || ' days')::interval
+          AND d.response_body IS NULL
+          AND d.response_headers IS NULL
+      )::bigint AS purged
+    FROM webhook_deliveries d
+    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+    WHERE s.org_id = ${orgId}
+  `);
+  const row = (r as unknown as { rows: { total: string | number; purged: string | number }[] }).rows[0];
+  return {
+    retentionDays,
+    lastPurgeAt: lastPurgeAt ? lastPurgeAt.toISOString() : null,
+    lastPurgeCleared,
+    purgedCount: Number(row?.purged ?? 0),
+    totalDeliveries: Number(row?.total ?? 0),
+  };
 }
 
 let purgeTimer: NodeJS.Timeout | null = null;
