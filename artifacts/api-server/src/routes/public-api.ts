@@ -777,6 +777,49 @@ router.get(
 );
 
 /**
+ * GET /api/v1/bills/cancellation-categories
+ *
+ * Returns the full vocabulary of cancellation categories the caller's org
+ * accepts on the `category=` filter of `GET /api/v1/bills` — i.e. the
+ * built-in categories plus any admin-defined custom categories from
+ * `cancellation_category_mappings`. This is the same list the bills route
+ * surfaces in its 400 `allowed` array, but exposed as a first-class read
+ * so partner integrations can render dropdowns / validate input upfront
+ * instead of having to deliberately fail a request to discover it.
+ *
+ * API-key-scoped (`bills:read`) and tenant-scoped to the caller's org.
+ */
+router.get(
+  "/v1/bills/cancellation-categories",
+  requireApiKey,
+  requireScope("bills:read"),
+  async (req, res) => {
+    const k = req.apiKey!;
+    const customRows = (await db.execute(sql`
+      SELECT DISTINCT category
+      FROM cancellation_category_mappings
+      WHERE org_id = ${k.orgId}
+      ORDER BY category ASC
+    `)) as unknown as { rows: { category: string }[] };
+    const builtin = [...BUILTIN_CANCELLATION_CATEGORIES];
+    const custom = customRows.rows.map((r) => r.category);
+    // Dedupe in case an admin re-defined a built-in name; preserve a
+    // stable order: built-ins first (in their canonical order), then
+    // custom categories alphabetically.
+    const seen = new Set<string>(builtin);
+    const customOnly: string[] = [];
+    for (const c of custom) {
+      if (!seen.has(c)) { seen.add(c); customOnly.push(c); }
+    }
+    res.json({
+      categories: [...builtin, ...customOnly],
+      builtin,
+      custom: customOnly,
+    });
+  }
+);
+
+/**
  * GET /api/v1/bills?limit=&cursor=&cancelled=&category=&from=&to=
  *
  * Lists `patient_bills` for the API key's tenant. When `cancelled=true`
