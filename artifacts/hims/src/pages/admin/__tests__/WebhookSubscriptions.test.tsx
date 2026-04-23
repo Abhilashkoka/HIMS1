@@ -9,9 +9,32 @@ interface RetentionStats {
   lastPurgeAt: string | null;
   lastPurgeCleared: number;
   purgeIntervalMs: number;
+  lastPurgeBytesCleared: number;
+  cumulativeBytesReclaimed: number;
   purgedCount: number;
   totalDeliveries: number;
+  stalls24h: number;
+  recentTicks: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    success: boolean;
+  }>;
+  bytesHeld: number;
+  bytesHeldWarnThreshold: number;
 }
+
+const baseRetentionStats: Omit<
+  RetentionStats,
+  "lastPurgeAt" | "lastPurgeCleared" | "purgeIntervalMs" | "purgedCount" | "totalDeliveries" | "retentionDays"
+> = {
+  lastPurgeBytesCleared: 0,
+  cumulativeBytesReclaimed: 0,
+  stalls24h: 0,
+  recentTicks: [],
+  bytesHeld: 0,
+  bytesHeldWarnThreshold: 1_000_000_000,
+};
 
 let retentionStats: RetentionStats;
 
@@ -81,6 +104,7 @@ describe("WebhookSubscriptions retention staleness", () => {
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
     const lastPurge = new Date(NOW - 5 * 60_000); // 5 minutes ago
     retentionStats = {
+      ...baseRetentionStats,
       retentionDays: 30,
       lastPurgeAt: lastPurge.toISOString(),
       lastPurgeCleared: 12,
@@ -102,6 +126,7 @@ describe("WebhookSubscriptions retention staleness", () => {
 
   it("renders the amber staleness warning when the last tick is older than 2× the interval", async () => {
     retentionStats = {
+      ...baseRetentionStats,
       retentionDays: 30,
       // 90 minutes ago, with a 30 minute interval (threshold = 60 minutes).
       lastPurgeAt: new Date(NOW - 90 * 60_000).toISOString(),
@@ -121,8 +146,52 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(warning).toHaveAttribute("role", "status");
   });
 
+  it("initialises the storage sort + minMb filter from the URL and ignores localStorage", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Pre-populate localStorage with conflicting values that should be ignored
+    // because the URL takes precedence whenever any of our params are present.
+    window.localStorage.setItem("hims.webhookSubs.sort", "bytes_desc");
+    window.localStorage.setItem("hims.webhookSubs.minMb", "1");
+
+    window.history.replaceState(null, "", "/?subSort=rows_desc&minMb=50");
+
+    try {
+      renderPage();
+
+      // Wait for the page to settle so the table header has rendered.
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const minMbInput = screen.getByTestId("input-filter-min-mb") as HTMLInputElement;
+      expect(minMbInput.value).toBe("50");
+
+      const minRowsInput = screen.getByTestId("input-filter-min-rows") as HTMLInputElement;
+      // localStorage had no minRows entry and the URL didn't set one either,
+      // so the input should be empty rather than picking up the bytes/minMb localStorage values.
+      expect(minRowsInput.value).toBe("");
+
+      // The page mirrors active state back into the URL, so the persisted
+      // `bytes_desc` would have leaked into the URL had localStorage won.
+      // Confirm the URL still reflects the rows_desc sort it was initialised with.
+      expect(window.location.search).toContain("subSort=rows_desc");
+      expect(window.location.search).not.toContain("bytes_desc");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
+      ...baseRetentionStats,
       retentionDays: 30,
       lastPurgeAt: new Date(NOW - 10 * 60_000).toISOString(), // 10 min ago, well under 60 min threshold
       lastPurgeCleared: 0,
