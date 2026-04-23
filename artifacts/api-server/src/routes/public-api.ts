@@ -49,6 +49,7 @@ import {
   previewCancellationMatch,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
+import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
 import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
@@ -60,6 +61,7 @@ void Promise.all([
   bootstrapWebhooks(),
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
+  bootstrapVisitsPatientsIndexes(),
 ]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
 );
