@@ -13,6 +13,54 @@ export interface AuditLogEntry {
   metadata?: Record<string, any>;
 }
 
+/**
+ * Resolve the branch a given insurance bill belongs to.
+ * Returns the branch id, `null` if the bill exists but has no branch tagged,
+ * and `undefined` if the bill does not exist.
+ */
+export async function resolveBranchForBill(billId: number): Promise<number | null | undefined> {
+  const r = await db.execute(sql`SELECT branch_id FROM insurance_bills WHERE id = ${billId}`);
+  if (!r.rows[0]) return undefined;
+  const v = (r.rows[0] as any).branch_id;
+  return v == null ? null : Number(v);
+}
+
+async function deriveAuditBranchId(entry: AuditLogEntry, billId: number | null, preauthId: number | null, admissionId: number | null, patientId: number | null, fallbackUserBranch?: number | null): Promise<number | null> {
+  if (entry.metadata?.branchId != null) return Number(entry.metadata.branchId);
+  if (billId) {
+    const r = await db.execute(sql`SELECT branch_id FROM insurance_bills WHERE id = ${billId}`);
+    const v = (r.rows[0] as any)?.branch_id;
+    if (v != null) return Number(v);
+  }
+  if (preauthId) {
+    const r = await db.execute(sql`SELECT branch_id FROM preauth_requests WHERE id = ${preauthId}`);
+    const v = (r.rows[0] as any)?.branch_id;
+    if (v != null) return Number(v);
+  }
+  // For fraud_alert / bill_amendment entity types, look up the row itself.
+  if (entry.entityType === "fraud_alert") {
+    const r = await db.execute(sql`SELECT branch_id FROM fraud_alerts WHERE id = ${entry.entityId}`);
+    const v = (r.rows[0] as any)?.branch_id;
+    if (v != null) return Number(v);
+  }
+  if (entry.entityType === "bill_amendment") {
+    const r = await db.execute(sql`SELECT branch_id FROM bill_amendments WHERE id = ${entry.entityId}`);
+    const v = (r.rows[0] as any)?.branch_id;
+    if (v != null) return Number(v);
+  }
+  if (admissionId) {
+    const r = await db.execute(sql`SELECT branch_id FROM ipd_admissions WHERE id = ${admissionId}`);
+    const v = (r.rows[0] as any)?.branch_id;
+    if (v != null) return Number(v);
+  }
+  if (patientId) {
+    const r = await db.execute(sql`SELECT registration_branch_id FROM patients WHERE id = ${patientId}`);
+    const v = (r.rows[0] as any)?.registration_branch_id;
+    if (v != null) return Number(v);
+  }
+  return fallbackUserBranch ?? null;
+}
+
 export async function logAuditTrail(req: Request, entry: AuditLogEntry) {
   try {
     const billId = entry.entityType === "insurance_bill" || entry.entityType === "insurance_bill_item" || entry.entityType === "bill_non_payable" ? (entry.metadata?.billId || (entry.entityType === "insurance_bill" ? entry.entityId : null)) : null;
@@ -20,11 +68,13 @@ export async function logAuditTrail(req: Request, entry: AuditLogEntry) {
     const patientId = entry.metadata?.patientId || null;
     const admissionId = entry.metadata?.admissionId || null;
 
+    const branchId = await deriveAuditBranchId(entry, billId, preauthId, admissionId, patientId, req.user?.branchId ?? null);
+
     await db.execute(sql`
-      INSERT INTO audit_trail_tpa (entity_type, entity_id, action, field_name, old_value, new_value,
+      INSERT INTO audit_trail_tpa (branch_id, entity_type, entity_id, action, field_name, old_value, new_value,
         change_reason, bill_id, preauth_id, admission_id, patient_id,
         user_id, user_name, ip_address, session_id, metadata)
-      VALUES (${entry.entityType}, ${entry.entityId}, ${entry.action}, ${entry.fieldName || null},
+      VALUES (${branchId}, ${entry.entityType}, ${entry.entityId}, ${entry.action}, ${entry.fieldName || null},
         ${entry.oldValue || null}, ${entry.newValue || null}, ${entry.changeReason || null},
         ${billId}, ${preauthId}, ${admissionId}, ${patientId},
         ${req.user?.userId || null}, ${req.user?.username || null},
@@ -216,9 +266,9 @@ export async function runFraudDetectionEngine(billId: number): Promise<{ alertsG
       const seq = await db.execute(sql`SELECT nextval(pg_get_serial_sequence('fraud_alerts', 'id')) as n`);
       const alertNumber = `FRA-${String(seq.rows[0].n).padStart(5, "0")}`;
       await db.execute(sql`
-        INSERT INTO fraud_alerts (id, alert_number, alert_type, severity, status, source,
+        INSERT INTO fraud_alerts (id, branch_id, alert_number, alert_type, severity, status, source,
           bill_id, admission_id, patient_id, description, detected_values, rule_details)
-        VALUES (${Number(seq.rows[0].n)}, ${alertNumber}, ${alert.alert_type}, ${alert.severity}, 'open', 'automated',
+        VALUES (${Number(seq.rows[0].n)}, ${b.branch_id ?? null}, ${alertNumber}, ${alert.alert_type}, ${alert.severity}, 'open', 'automated',
           ${billId}, ${b.admission_id}, ${b.patient_id}, ${alert.description},
           ${JSON.stringify(alert.detected_values)}::jsonb, ${"Automated detection on bill finalization"})
       `);

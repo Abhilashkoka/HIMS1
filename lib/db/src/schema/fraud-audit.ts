@@ -5,10 +5,11 @@ import { patientsTable } from "./patients";
 import { ipdAdmissionsTable } from "./ipd";
 import { insuranceBillsTable } from "./cashless-billing";
 import { preauthRequestsTable } from "./preauth";
-import { authUsersTable } from "./auth";
+import { authUsersTable, authBranchesTable } from "./auth";
 
 export const fraudAlertsTable = pgTable("fraud_alerts", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   alertNumber: varchar("alert_number", { length: 30 }).notNull().unique(),
   alertType: varchar("alert_type", { length: 40 }).notNull(),
   severity: varchar("severity", { length: 20 }).notNull().default("medium"),
@@ -36,6 +37,7 @@ export const fraudAlertsTable = pgTable("fraud_alerts", {
 
 export const auditTrailTpaTable = pgTable("audit_trail_tpa", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   entityType: varchar("entity_type", { length: 30 }).notNull(),
   entityId: integer("entity_id").notNull(),
   action: varchar("action", { length: 20 }).notNull(),
@@ -57,6 +59,7 @@ export const auditTrailTpaTable = pgTable("audit_trail_tpa", {
 
 export const billAmendmentsTable = pgTable("bill_amendments", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   billId: integer("bill_id").notNull().references(() => insuranceBillsTable.id),
   amendmentNumber: varchar("amendment_number", { length: 30 }).notNull().unique(),
   status: varchar("status", { length: 20 }).notNull().default("pending"),

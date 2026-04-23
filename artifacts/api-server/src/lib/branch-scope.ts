@@ -65,6 +65,20 @@ export function branchScopeWhereNullable(column: AnyColumn, scope: BranchScope):
   return sql`(${column} IS NULL OR ${column} = ANY(ARRAY[${sql.join(scope.map(id => sql`${id}`), sql`, `)}]::int[]))`;
 }
 
+/**
+ * Build a Drizzle `sql` fragment that filters a raw (aliased) column by the
+ * caller's branch scope. Returns `undefined` for org/super admins so callers
+ * can simply drop the clause when there's nothing to filter on.
+ *
+ *   const bf = branchScopeSql(scope, "fa.branch_id");
+ *   if (bf) conds.push(bf);
+ */
+export function branchScopeSql(scope: BranchScope, columnExpr: string): SQL | undefined {
+  if (scope === null) return undefined;
+  if (scope.length === 0) return sql`FALSE`;
+  return sql`${sql.raw(columnExpr)} = ANY(ARRAY[${sql.join(scope.map(id => sql`${id}`), sql`, `)}]::int[])`;
+}
+
 export function branchScopeRawClause(scope: BranchScope, columnExpr = "branch_id"): string {
   if (scope === null) return "TRUE";
   if (scope.length === 0) return "FALSE";

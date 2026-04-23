@@ -351,10 +351,12 @@ beforeAll(async () => {
   // run in this test environment.
   const { bootstrapTpaBranchColumns } = await import("../services/tpa-branch-bootstrap");
   const { bootstrapOtRoomBranchColumn } = await import("../services/ot-branch-bootstrap");
+  const { bootstrapGovFraudBranchColumns } = await import("../services/gov-fraud-branch-bootstrap");
   const { ensurePreauthTables } = await import("../seed/tpa-seed");
   await ensurePreauthTables();
   await bootstrapTpaBranchColumns();
   await bootstrapOtRoomBranchColumn();
+  await bootstrapGovFraudBranchColumns();
 
   const preA = await exec(sql`
     INSERT INTO preauth_requests (preauth_number, patient_id, branch_id, status, admission_type)
@@ -2391,5 +2393,250 @@ describe("bill-write requires concrete branchId (incl. org_admin)", () => {
       branchId: branchBId,
     });
     expect(r.status).toBe(403);
+  });
+});
+
+// ─── Task #106: Government schemes & fraud-audit branch isolation ─────────
+describe("branch isolation: government schemes & fraud-audit (Task #106)", () => {
+  let pmA = 0, pmB = 0;
+  let cgA = 0, cgB = 0;
+  let ecA = 0, ecB = 0;
+  let faA = 0, faB = 0;
+  let amA = 0, amB = 0;
+
+  beforeAll(async () => {
+    // Seed one row per branch in each of the six newly-scoped tables. Use
+    // raw SQL so we don't depend on routes — the routes are precisely what
+    // we are about to verify. branch_id is set explicitly on each row.
+    const pmA_r = await exec(sql`
+      INSERT INTO pmjay_transactions (branch_id, patient_id, pmjay_id, claim_status)
+      VALUES (${branchAId}, ${patientAId}, ${TAG + "-pmA"}, 'submitted') RETURNING id
+    `);
+    pmA = Number((pmA_r.rows[0] as any).id);
+    const pmB_r = await exec(sql`
+      INSERT INTO pmjay_transactions (branch_id, patient_id, pmjay_id, claim_status)
+      VALUES (${branchBId}, ${patientBId}, ${TAG + "-pmB"}, 'submitted') RETURNING id
+    `);
+    pmB = Number((pmB_r.rows[0] as any).id);
+
+    const cgA_r = await exec(sql`
+      INSERT INTO cghs_transactions (branch_id, patient_id, cghs_card_number, claim_status)
+      VALUES (${branchAId}, ${patientAId}, ${TAG + "-cgA"}, 'submitted') RETURNING id
+    `);
+    cgA = Number((cgA_r.rows[0] as any).id);
+    const cgB_r = await exec(sql`
+      INSERT INTO cghs_transactions (branch_id, patient_id, cghs_card_number, claim_status)
+      VALUES (${branchBId}, ${patientBId}, ${TAG + "-cgB"}, 'submitted') RETURNING id
+    `);
+    cgB = Number((cgB_r.rows[0] as any).id);
+
+    const ecA_r = await exec(sql`
+      INSERT INTO echs_transactions (branch_id, patient_id, echs_card_number, claim_status)
+      VALUES (${branchAId}, ${patientAId}, ${TAG + "-ecA"}, 'submitted') RETURNING id
+    `);
+    ecA = Number((ecA_r.rows[0] as any).id);
+    const ecB_r = await exec(sql`
+      INSERT INTO echs_transactions (branch_id, patient_id, echs_card_number, claim_status)
+      VALUES (${branchBId}, ${patientBId}, ${TAG + "-ecB"}, 'submitted') RETURNING id
+    `);
+    ecB = Number((ecB_r.rows[0] as any).id);
+
+    const seqA = await exec(sql`SELECT nextval(pg_get_serial_sequence('fraud_alerts','id')) AS n`);
+    faA = Number((seqA.rows[0] as any).n);
+    await exec(sql`
+      INSERT INTO fraud_alerts (id, branch_id, alert_number, alert_type, severity, status, source,
+        bill_id, patient_id, description)
+      VALUES (${faA}, ${branchAId}, ${TAG + "-faA"}, 'duplicate_claim', 'medium', 'open', 'manual',
+        ${insBillAId}, ${patientAId}, ${TAG + "-fraudA"})
+    `);
+    const seqB = await exec(sql`SELECT nextval(pg_get_serial_sequence('fraud_alerts','id')) AS n`);
+    faB = Number((seqB.rows[0] as any).n);
+    await exec(sql`
+      INSERT INTO fraud_alerts (id, branch_id, alert_number, alert_type, severity, status, source,
+        bill_id, patient_id, description)
+      VALUES (${faB}, ${branchBId}, ${TAG + "-faB"}, 'duplicate_claim', 'medium', 'open', 'manual',
+        ${insBillBId}, ${patientBId}, ${TAG + "-fraudB"})
+    `);
+
+    const aSeqA = await exec(sql`SELECT nextval(pg_get_serial_sequence('bill_amendments','id')) AS n`);
+    amA = Number((aSeqA.rows[0] as any).n);
+    await exec(sql`
+      INSERT INTO bill_amendments (id, branch_id, bill_id, amendment_number, status, reason)
+      VALUES (${amA}, ${branchAId}, ${insBillAId}, ${TAG + "-amA"}, 'pending', ${TAG + "-amA-reason"})
+    `);
+    const aSeqB = await exec(sql`SELECT nextval(pg_get_serial_sequence('bill_amendments','id')) AS n`);
+    amB = Number((aSeqB.rows[0] as any).n);
+    await exec(sql`
+      INSERT INTO bill_amendments (id, branch_id, bill_id, amendment_number, status, reason)
+      VALUES (${amB}, ${branchBId}, ${insBillBId}, ${TAG + "-amB"}, 'pending', ${TAG + "-amB-reason"})
+    `);
+
+    // Seed a branch-A and branch-B audit_trail_tpa row directly so the list
+    // endpoint has cross-branch data to filter.
+    await exec(sql`
+      INSERT INTO audit_trail_tpa (branch_id, entity_type, entity_id, action, user_id, user_name, change_reason)
+      VALUES (${branchAId}, 'fraud_alert', ${faA}, 'create', ${branchAUserId}, ${TAG + "-aud-A"}, ${TAG + "-audA"})
+    `);
+    await exec(sql`
+      INSERT INTO audit_trail_tpa (branch_id, entity_type, entity_id, action, user_id, user_name, change_reason)
+      VALUES (${branchBId}, 'fraud_alert', ${faB}, 'create', ${branchBUserId}, ${TAG + "-aud-B"}, ${TAG + "-audB"})
+    `);
+  }, 30000);
+
+  afterAll(async () => {
+    const cleanup = [
+      sql`DELETE FROM bill_amendments WHERE id IN (${amA}, ${amB})`,
+      sql`DELETE FROM fraud_alerts WHERE id IN (${faA}, ${faB})`,
+      sql`DELETE FROM pmjay_transactions WHERE id IN (${pmA}, ${pmB})`,
+      sql`DELETE FROM cghs_transactions WHERE id IN (${cgA}, ${cgB})`,
+      sql`DELETE FROM echs_transactions WHERE id IN (${ecA}, ${ecB})`,
+      // audit_trail_tpa has DELETE-blocking trigger; drop & recreate just for cleanup.
+      sql`DROP TRIGGER IF EXISTS audit_trail_immutable ON audit_trail_tpa`,
+      sql`DELETE FROM audit_trail_tpa WHERE change_reason LIKE ${TAG + "%"}`,
+      sql`CREATE TRIGGER audit_trail_immutable BEFORE UPDATE OR DELETE ON audit_trail_tpa
+          FOR EACH ROW EXECUTE FUNCTION prevent_audit_trail_mutation()`,
+    ];
+    for (const q of cleanup) { try { await exec(q); } catch (_e) { /* swallow */ } }
+  }, 30000);
+
+  it("PMJAY transactions list isolates by branch; org_admin sees both", async () => {
+    const ra = await get(`/api/government-schemes/pmjay/transactions`, aToken).expect(200);
+    const rb = await get(`/api/government-schemes/pmjay/transactions`, bToken).expect(200);
+    const rorg = await get(`/api/government-schemes/pmjay/transactions`, orgToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(pmA);
+    expect(ids(ra.body)).not.toContain(pmB);
+    expect(ids(rb.body)).toContain(pmB);
+    expect(ids(rb.body)).not.toContain(pmA);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([pmA, pmB]));
+  });
+
+  it("PATCH PMJAY transaction in another branch is rejected (403)", async () => {
+    const r = await patch(`/api/government-schemes/pmjay/transactions/${pmB}`, aToken, { notes: "tampered" });
+    expect([403, 404]).toContain(r.status);
+  });
+
+  it("CGHS transactions list isolates by branch", async () => {
+    const ra = await get(`/api/government-schemes/cghs/transactions`, aToken).expect(200);
+    const rb = await get(`/api/government-schemes/cghs/transactions`, bToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(cgA);
+    expect(ids(ra.body)).not.toContain(cgB);
+    expect(ids(rb.body)).toContain(cgB);
+    expect(ids(rb.body)).not.toContain(cgA);
+  });
+
+  it("ECHS transactions list isolates by branch", async () => {
+    const ra = await get(`/api/government-schemes/echs/transactions`, aToken).expect(200);
+    const rb = await get(`/api/government-schemes/echs/transactions`, bToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(ecA);
+    expect(ids(ra.body)).not.toContain(ecB);
+    expect(ids(rb.body)).toContain(ecB);
+    expect(ids(rb.body)).not.toContain(ecA);
+  });
+
+  it("government-schemes claim-tracker filters across all schemes by branch", async () => {
+    const ra = await get(`/api/government-schemes/claim-tracker`, aToken).expect(200);
+    const rb = await get(`/api/government-schemes/claim-tracker`, bToken).expect(200);
+    const tagged = (rows: any[]) => rows.filter(r => String(r.beneficiary_id || "").startsWith(TAG));
+    const beneA = tagged(ra.body).map(r => r.beneficiary_id);
+    const beneB = tagged(rb.body).map(r => r.beneficiary_id);
+    expect(beneA).toEqual(expect.arrayContaining([TAG + "-pmA", TAG + "-cgA", TAG + "-ecA"]));
+    for (const x of [TAG + "-pmB", TAG + "-cgB", TAG + "-ecB"]) expect(beneA).not.toContain(x);
+    expect(beneB).toEqual(expect.arrayContaining([TAG + "-pmB", TAG + "-cgB", TAG + "-ecB"]));
+    for (const x of [TAG + "-pmA", TAG + "-cgA", TAG + "-ecA"]) expect(beneB).not.toContain(x);
+  });
+
+  it("fraud-audit alerts list isolates by branch; cross-branch GET by id is 403/404", async () => {
+    const ra = await get(`/api/fraud-audit/alerts`, aToken).expect(200);
+    const rb = await get(`/api/fraud-audit/alerts`, bToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(faA);
+    expect(ids(ra.body)).not.toContain(faB);
+    expect(ids(rb.body)).toContain(faB);
+    expect(ids(rb.body)).not.toContain(faA);
+
+    const cross = await get(`/api/fraud-audit/alerts/${faB}`, aToken);
+    expect([403, 404]).toContain(cross.status);
+    const own = await get(`/api/fraud-audit/alerts/${faA}`, aToken).expect(200);
+    expect(Number(own.body.id)).toBe(faA);
+  });
+
+  it("manual fraud alert POST against a bill in another branch is rejected", async () => {
+    const r = await post(`/api/fraud-audit/alerts/manual`, aToken, {
+      alert_type: "manual_review",
+      description: TAG + "-cross-branch-manual",
+      bill_id: insBillBId,
+      patient_id: patientBId,
+    });
+    expect([403, 404]).toContain(r.status);
+  });
+
+  it("manual fraud alert POST in own branch is tagged with caller's branch_id", async () => {
+    const r = await post(`/api/fraud-audit/alerts/manual`, aToken, {
+      alert_type: "manual_review",
+      description: TAG + "-own-branch-manual",
+      bill_id: insBillAId,
+      patient_id: patientAId,
+    });
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branch_id)).toBe(branchAId);
+    // Cleanup the row we just created.
+    await exec(sql`DELETE FROM fraud_alerts WHERE id = ${Number(r.body.id)}`);
+  });
+
+  it("audit-trail list filters by branch", async () => {
+    const ra = await get(`/api/fraud-audit/audit-trail`, aToken).expect(200);
+    const rb = await get(`/api/fraud-audit/audit-trail`, bToken).expect(200);
+    const reasons = (rows: any[]) => rows.map(r => r.change_reason);
+    expect(reasons(ra.body)).toContain(TAG + "-audA");
+    expect(reasons(ra.body)).not.toContain(TAG + "-audB");
+    expect(reasons(rb.body)).toContain(TAG + "-audB");
+    expect(reasons(rb.body)).not.toContain(TAG + "-audA");
+  });
+
+  it("NULL branch_id rows are denied for branch-scoped users (fail-closed)", async () => {
+    // Create a legacy fraud_alert with branch_id IS NULL and verify scoped
+    // users cannot see, fetch by id, or PATCH it.
+    // Bootstrap promotes branch_id to NOT NULL in fully-tagged environments;
+    // temporarily drop it so we can simulate a legacy NULL row, then restore.
+    await exec(sql`ALTER TABLE fraud_alerts ALTER COLUMN branch_id DROP NOT NULL`);
+    const sq = await exec(sql`SELECT nextval(pg_get_serial_sequence('fraud_alerts','id')) AS n`);
+    const nullId = Number((sq.rows[0] as any).n);
+    await exec(sql`
+      INSERT INTO fraud_alerts (id, branch_id, alert_number, alert_type, severity, status, source, description)
+      VALUES (${nullId}, NULL, ${TAG + "-faNULL"}, 'duplicate_claim', 'medium', 'open', 'manual', ${TAG + "-fraudNULL"})
+    `);
+    try {
+      const list = await get(`/api/fraud-audit/alerts`, aToken).expect(200);
+      expect((list.body as any[]).map(r => Number(r.id))).not.toContain(nullId);
+      const detail = await get(`/api/fraud-audit/alerts/${nullId}`, aToken);
+      expect([403, 404]).toContain(detail.status);
+      const upd = await patch(`/api/fraud-audit/alerts/${nullId}/assign`, aToken, { assigned_to: branchAUserId });
+      expect([403, 404]).toContain(upd.status);
+      // org_admin can still see legacy NULL rows.
+      const orgList = await get(`/api/fraud-audit/alerts`, orgToken).expect(200);
+      expect((orgList.body as any[]).map(r => Number(r.id))).toContain(nullId);
+    } finally {
+      await exec(sql`DELETE FROM fraud_alerts WHERE id = ${nullId}`);
+      await exec(sql`ALTER TABLE fraud_alerts ALTER COLUMN branch_id SET NOT NULL`).catch(() => {});
+    }
+  });
+
+  it("amendments list filters by branch; cross-branch approve is rejected", async () => {
+    const ra = await get(`/api/fraud-audit/amendments`, aToken).expect(200);
+    const rb = await get(`/api/fraud-audit/amendments`, bToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(amA);
+    expect(ids(ra.body)).not.toContain(amB);
+    expect(ids(rb.body)).toContain(amB);
+    expect(ids(rb.body)).not.toContain(amA);
+
+    // Cross-branch approval (uses billing_manager role token; simulate by
+    // minting a branch-A token with billing_manager and pointing at amB).
+    const billingManagerAToken = tokenFor(branchAUserId, `${TAG}-a`, "billing_manager", branchAId, branchAUserSessionId);
+    const cross = await patch(`/api/fraud-audit/amendments/${amB}/approve`, billingManagerAToken, {});
+    expect([403, 404]).toContain(cross.status);
   });
 });

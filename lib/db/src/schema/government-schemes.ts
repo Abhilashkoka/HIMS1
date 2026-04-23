@@ -3,6 +3,7 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { patientsTable } from "./patients";
 import { ipdAdmissionsTable } from "./ipd";
+import { authBranchesTable } from "./auth";
 
 export const governmentSchemesTable = pgTable("government_schemes", {
   id: serial("id").primaryKey(),
@@ -29,6 +30,7 @@ export const governmentSchemesTable = pgTable("government_schemes", {
 
 export const pmjayTransactionsTable = pgTable("pmjay_transactions", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   admissionId: integer("admission_id").references(() => ipdAdmissionsTable.id),
   schemeId: integer("scheme_id").references(() => governmentSchemesTable.id),
@@ -65,6 +67,7 @@ export const pmjayTransactionsTable = pgTable("pmjay_transactions", {
 
 export const cghsTransactionsTable = pgTable("cghs_transactions", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   admissionId: integer("admission_id").references(() => ipdAdmissionsTable.id),
   schemeId: integer("scheme_id").references(() => governmentSchemesTable.id),
@@ -97,6 +100,7 @@ export const cghsTransactionsTable = pgTable("cghs_transactions", {
 
 export const echsTransactionsTable = pgTable("echs_transactions", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   admissionId: integer("admission_id").references(() => ipdAdmissionsTable.id),
   schemeId: integer("scheme_id").references(() => governmentSchemesTable.id),

@@ -30,6 +30,7 @@ import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
 import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
+import { bootstrapGovFraudBranchColumns } from "./services/gov-fraud-branch-bootstrap";
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
@@ -51,7 +52,9 @@ seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
-bootstrapTpaBranchColumns().catch(e => console.error("[TPA Branch Bootstrap] Failed:", e));
+bootstrapTpaBranchColumns()
+  .then(() => bootstrapGovFraudBranchColumns())
+  .catch(e => console.error("[GovFraud Branch Bootstrap] Failed:", e));
 bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
