@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
@@ -442,7 +442,30 @@ export default function WebhookSubscriptions() {
   // chatty partner (rows) — when triaging the retention card's
   // bytesHeld total.
   type SubSort = null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
-  const [subSort, setSubSort] = useState<SubSort>(null);
+  // Persist the admin's chosen sort + threshold filters in localStorage so
+  // an admin who always wants "subs over 50 MB sorted by row count" doesn't
+  // have to set it up again after every reload. We use lazy initial state
+  // (synchronous read on first render) instead of a post-mount useEffect so
+  // there's no flash of unsorted/unfiltered data on first paint.
+  const SUB_SORT_KEY = "hims.webhookSubs.sort";
+  const SUB_MIN_MB_KEY = "hims.webhookSubs.minMb";
+  const SUB_MIN_ROWS_KEY = "hims.webhookSubs.minRows";
+  function readLS(key: string): string | null {
+    if (typeof window === "undefined") return null;
+    try { return window.localStorage.getItem(key); } catch { return null; }
+  }
+  function writeLS(key: string, value: string | null) {
+    if (typeof window === "undefined") return;
+    try {
+      if (value == null || value === "") window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch { /* quota / disabled storage — fall back to in-memory only */ }
+  }
+  const VALID_SORTS: SubSort[] = ["bytes_desc", "bytes_asc", "rows_desc", "rows_asc"];
+  const [subSort, setSubSort] = useState<SubSort>(() => {
+    const raw = readLS(SUB_SORT_KEY);
+    return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
+  });
   function toggleStorageSort() {
     setSubSort((prev) => {
       switch (prev) {
@@ -460,8 +483,21 @@ export default function WebhookSubscriptions() {
   // threshold so admins can focus on the worst offenders. Both
   // filters are applied together (AND) — set just one if you only
   // care about one dimension.
-  const [minMb, setMinMb] = useState<string>("");
-  const [minRows, setMinRows] = useState<string>("");
+  // Keep raw strings (rather than numbers) so we can faithfully restore
+  // partial input like "" or "0.5" without round-tripping through Number().
+  // Anything not parseable as a finite number is dropped on read.
+  function readNumericLS(key: string): string {
+    const raw = readLS(key);
+    if (raw == null || raw === "") return "";
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? raw : "";
+  }
+  const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
+  const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
+
+  useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
+  useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
+  useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
 
   const rawSubs = subsQuery.data?.rows ?? [];
   const subs = useMemo(() => {
