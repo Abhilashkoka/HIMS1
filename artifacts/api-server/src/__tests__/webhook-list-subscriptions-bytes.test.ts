@@ -46,6 +46,27 @@ vi.mock("@workspace/db", () => ({
         text.includes("create index") || text.includes("create unique index")
       ) return { rows: [] };
 
+      // listSubscriptions pre-filter total — a plain COUNT(*) over the
+      // org/branch scope, no LEFT JOIN. Must come before the row-query
+      // branch since both touch webhook_subscriptions.
+      if (
+        text.includes("select count(*)") &&
+        text.includes("from webhook_subscriptions s") &&
+        !text.includes("left join")
+      ) {
+        const orgId = Number(params[0]);
+        const branchScoped = text.includes("= any(");
+        const branchIds = branchScoped
+          ? String(params[1] ?? "").replace(/[{}]/g, "").split(",").filter(Boolean).map(Number)
+          : null;
+        const total = subs
+          .filter(s => s.org_id === orgId)
+          .filter(s => branchIds == null
+            || (s.branch_id != null && branchIds.includes(s.branch_id)))
+          .length;
+        return { rows: [{ total }] };
+      }
+
       // listSubscriptions — recognise by the new LEFT JOIN aggregation
       // selecting bytes_held grouped from webhook_deliveries.
       if (
@@ -127,7 +148,9 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       response_headers: null,
     });
 
-    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
+    const out = await listSubscriptions(7);
+    const rows = out.rows as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
+    expect(out.total).toBe(2);
     const bySub = new Map(rows.map(r => [r.id, { bytes: Number(r.bytes_held), rows: Number(r.delivery_rows) }]));
 
     const sub1Headers = Buffer.byteLength(JSON.stringify({ "content-type": "application/json" }), "utf8");
@@ -140,8 +163,10 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
   it("returns 0 for subscriptions with no deliveries", async () => {
     subs.push({ id: 9, org_id: 7, branch_id: null, url: "https://lonely.example/hook" });
 
-    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
+    const out = await listSubscriptions(7);
+    const rows = out.rows as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
     expect(rows).toHaveLength(1);
+    expect(out.total).toBe(1);
     expect(Number(rows[0]!.bytes_held)).toBe(0);
     expect(Number(rows[0]!.delivery_rows)).toBe(0);
   });
@@ -153,7 +178,8 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       response_body: null, response_headers: null,
     });
 
-    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number }>;
+    const out = await listSubscriptions(7);
+    const rows = out.rows as Array<{ id: number; bytes_held: number }>;
     expect(Number(rows[0]!.bytes_held)).toBe(0);
   });
 
@@ -169,8 +195,10 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       response_body: "y".repeat(99), response_headers: null,
     });
 
-    const rows = await listSubscriptions(7, [100]) as Array<{ id: number; bytes_held: number }>;
+    const out = await listSubscriptions(7, [100]);
+    const rows = out.rows as Array<{ id: number; bytes_held: number }>;
     expect(rows.map(r => r.id)).toEqual([1]);
+    expect(out.total).toBe(1);
     expect(Number(rows[0]!.bytes_held)).toBe(10);
   });
 });

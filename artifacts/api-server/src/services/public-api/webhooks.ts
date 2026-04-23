@@ -238,8 +238,33 @@ export async function createSubscription(opts: {
  * caller is branch-scoped) only subscriptions pinned to one of those
  * branches are returned — org-wide (NULL) subscriptions are intentionally
  * hidden from branch admins so they cannot tamper with org-level config.
+ *
+ * `opts` lets callers push the Active subscriptions table's sort and
+ * threshold filters down to the database. Without these, large orgs
+ * (hundreds of subscriptions) would download the full payload only to
+ * filter most rows out client-side. `total` in the return shape is the
+ * pre-filter count for the org/branch scope so the UI can render
+ * "X of Y match the filter" without an extra round trip.
  */
-export async function listSubscriptions(orgId: number, branchScope?: number[] | null) {
+export type SubscriptionSort =
+  | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
+export interface ListSubscriptionsOptions {
+  sort?: SubscriptionSort | null;
+  // Strict ">" semantics — a sub at exactly the threshold is hidden.
+  // Matches the previous client-side filter behaviour.
+  minBytes?: number | null;
+  minRows?: number | null;
+}
+
+const ALLOWED_SUB_SORTS = new Set<SubscriptionSort>([
+  "bytes_desc", "bytes_asc", "rows_desc", "rows_asc",
+]);
+
+export async function listSubscriptions(
+  orgId: number,
+  branchScope?: number[] | null,
+  opts: ListSubscriptionsOptions = {},
+): Promise<{ rows: unknown[]; total: number }> {
   await bootstrapWebhooks();
   // bytes_held: per-subscription approximation of disk used by un-purged
   // delivery rows. Mirrors the org-wide bytesHeld figure surfaced by
@@ -257,8 +282,45 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
   // a 3 MB sub with 12,000 rows is a chatty partner, while a 3 MB sub
   // with 2 rows is a misbehaving one. Computed in the same grouped
   // aggregation so it stays single-query.
-  if (branchScope === undefined || branchScope === null) {
-    const rows = await db.execute(sql`
+  // Build the branch-scope clause once and reuse it for both the row
+  // query and the pre-filter total. Branch admins with an empty scope
+  // legitimately see nothing — return early so we don't issue SQL with
+  // an empty IN list.
+  let branchClause = sql``;
+  if (branchScope !== undefined && branchScope !== null) {
+    if (branchScope.length === 0) return { rows: [], total: 0 };
+    const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return { rows: [], total: 0 };
+    const arrLit = `{${ids.join(",")}}`;
+    branchClause = sql`AND s.branch_id = ANY(${arrLit}::int[])`;
+  }
+
+  // Sort: validated against an allow-list so the ORDER BY can never be
+  // attacker-controlled. `null` keeps the historical newest-first order.
+  const sortKey = opts.sort && ALLOWED_SUB_SORTS.has(opts.sort) ? opts.sort : null;
+  let orderClause = sql`ORDER BY id DESC`;
+  if (sortKey === "bytes_desc") orderClause = sql`ORDER BY bytes_held DESC, id DESC`;
+  else if (sortKey === "bytes_asc") orderClause = sql`ORDER BY bytes_held ASC, id DESC`;
+  else if (sortKey === "rows_desc") orderClause = sql`ORDER BY delivery_rows DESC, id DESC`;
+  else if (sortKey === "rows_asc") orderClause = sql`ORDER BY delivery_rows ASC, id DESC`;
+
+  // Threshold filters: applied in the outer SELECT so they can reference
+  // the bytes_held / delivery_rows aliases. Strict ">" matches the
+  // previous client-side behaviour. Non-finite/negative values are
+  // treated as "no filter".
+  const minBytes = Number(opts.minBytes);
+  const minRows = Number(opts.minRows);
+  const minBytesClause = Number.isFinite(minBytes) && minBytes > 0
+    ? sql`AND bytes_held > ${Math.floor(minBytes)}`
+    : sql``;
+  const minRowsClause = Number.isFinite(minRows) && minRows > 0
+    ? sql`AND delivery_rows > ${Math.floor(minRows)}`
+    : sql``;
+
+  const rowsRes = await db.execute(sql`
+    SELECT id, branch_id, url, event_types, active, created_at,
+           bytes_held, delivery_rows
+    FROM (
       SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
              COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
              COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
@@ -273,32 +335,30 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
         GROUP BY subscription_id
       ) b ON b.subscription_id = s.id
       WHERE s.org_id = ${orgId}
-      ORDER BY s.id DESC
-    `);
-    return (rows as unknown as { rows: unknown[] }).rows;
-  }
-  if (branchScope.length === 0) return [];
-  const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
-  if (ids.length === 0) return [];
-  const arrLit = `{${ids.join(",")}}`;
-  const rows = await db.execute(sql`
-    SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
-           COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
-           COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
-    FROM webhook_subscriptions s
-    LEFT JOIN (
-      SELECT subscription_id,
-             SUM(COALESCE(octet_length(response_body), 0))
-               + SUM(COALESCE(octet_length(response_headers::text), 0))
-               AS bytes_held,
-             COUNT(*) AS delivery_rows
-      FROM webhook_deliveries
-      GROUP BY subscription_id
-    ) b ON b.subscription_id = s.id
-    WHERE s.org_id = ${orgId} AND s.branch_id = ANY(${arrLit}::int[])
-    ORDER BY s.id DESC
+        ${branchClause}
+    ) s
+    WHERE TRUE
+      ${minBytesClause}
+      ${minRowsClause}
+    ${orderClause}
   `);
-  return (rows as unknown as { rows: unknown[] }).rows;
+
+  // Pre-filter total so the UI can render "X of Y match the filter"
+  // without an extra round trip. Cheap COUNT(*) over the same scope —
+  // no LEFT JOIN needed since thresholds are not applied here.
+  const totalRes = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total
+    FROM webhook_subscriptions s
+    WHERE s.org_id = ${orgId}
+      ${branchClause}
+  `);
+  const totalRow = (totalRes as unknown as { rows: { total: number | string }[] }).rows[0];
+  const total = totalRow ? Number(totalRow.total) || 0 : 0;
+
+  return {
+    rows: (rowsRes as unknown as { rows: unknown[] }).rows,
+    total,
+  };
 }
 
 /**

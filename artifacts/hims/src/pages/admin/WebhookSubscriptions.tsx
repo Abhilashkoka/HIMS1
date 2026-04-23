@@ -213,9 +213,89 @@ export default function WebhookSubscriptions() {
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const subsQuery = useQuery<{ rows: Subscription[] }>({
-    queryKey: ["public-api-webhooks"],
-    queryFn: () => jsonFetch<{ rows: Subscription[] }>("/public-api/webhooks"),
+  // Sort state for the Active subscriptions table. `null` keeps the
+  // server's default newest-first ordering; clicking the Storage header
+  // cycles through sorting by bytes then by row count (desc, then asc
+  // for each) before clearing. Letting admins jump straight to the
+  // biggest contributor — whether that's a giant payload (bytes) or a
+  // chatty partner (rows) — when triaging the retention card's
+  // bytesHeld total. Pushed down to the server (see listSubscriptions)
+  // so orgs with hundreds of subscriptions don't pay a download/render
+  // cost for rows they immediately filter out.
+  type SubSort = null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
+  // Persist the admin's chosen sort + threshold filters in localStorage
+  // so an admin who always wants "subs over 50 MB sorted by row count"
+  // doesn't have to set it up again after every reload. Lazy initial
+  // state (synchronous read on first render) instead of a post-mount
+  // useEffect so the first paint already reflects the persisted choice
+  // and there's no flash of unsorted/unfiltered data.
+  const SUB_SORT_KEY = "hims.webhookSubs.sort";
+  const SUB_MIN_MB_KEY = "hims.webhookSubs.minMb";
+  const SUB_MIN_ROWS_KEY = "hims.webhookSubs.minRows";
+  function readLS(key: string): string | null {
+    if (typeof window === "undefined") return null;
+    try { return window.localStorage.getItem(key); } catch { return null; }
+  }
+  function writeLS(key: string, value: string | null) {
+    if (typeof window === "undefined") return;
+    try {
+      if (value == null || value === "") window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch { /* quota / disabled storage — fall back to in-memory only */ }
+  }
+  const VALID_SORTS: SubSort[] = ["bytes_desc", "bytes_asc", "rows_desc", "rows_asc"];
+  const [subSort, setSubSort] = useState<SubSort>(() => {
+    const raw = readLS(SUB_SORT_KEY);
+    return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
+  });
+  function toggleStorageSort() {
+    setSubSort((prev) => {
+      switch (prev) {
+        case null: return "bytes_desc";
+        case "bytes_desc": return "bytes_asc";
+        case "bytes_asc": return "rows_desc";
+        case "rows_desc": return "rows_asc";
+        case "rows_asc": return null;
+      }
+    });
+  }
+  // Threshold filter for the Active subscriptions table. Empty string
+  // = no filter. Pushed to the server alongside the sort. Keep raw
+  // strings (rather than numbers) so we can faithfully restore partial
+  // input like "" or "0.5" without round-tripping through Number();
+  // anything not parseable as a finite non-negative number is dropped
+  // on read so garbage in localStorage falls back to "no filter".
+  function readNumericLS(key: string): string {
+    const raw = readLS(key);
+    if (raw == null || raw === "") return "";
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? raw : "";
+  }
+  const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
+  const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
+
+  useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
+  useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
+  useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
+
+  const subsQuery = useQuery<{ rows: Subscription[]; total?: number }>({
+    queryKey: ["public-api-webhooks", subSort, minMb, minRows],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (subSort) qs.set("sort", subSort);
+      const mb = Number(minMb);
+      if (minMb.trim() !== "" && Number.isFinite(mb) && mb > 0) {
+        qs.set("minBytes", String(Math.floor(mb * 1024 * 1024)));
+      }
+      const mr = Number(minRows);
+      if (minRows.trim() !== "" && Number.isFinite(mr) && mr > 0) {
+        qs.set("minRows", String(Math.floor(mr)));
+      }
+      const q = qs.toString();
+      return jsonFetch<{ rows: Subscription[]; total?: number }>(
+        q ? `/public-api/webhooks?${q}` : "/public-api/webhooks",
+      );
+    },
   });
 
   // Filters for the deliveries log
@@ -434,99 +514,14 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to remove", description: e.message, variant: "destructive" }),
   });
 
-  // Sort state for the Active subscriptions table. `null` keeps the
-  // server's default newest-first ordering; clicking the Storage header
-  // cycles through sorting by bytes then by row count (desc, then asc
-  // for each) before clearing. Letting admins jump straight to the
-  // biggest contributor — whether that's a giant payload (bytes) or a
-  // chatty partner (rows) — when triaging the retention card's
-  // bytesHeld total.
-  type SubSort = null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
-  // Persist the admin's chosen sort + threshold filters in localStorage so
-  // an admin who always wants "subs over 50 MB sorted by row count" doesn't
-  // have to set it up again after every reload. We use lazy initial state
-  // (synchronous read on first render) instead of a post-mount useEffect so
-  // there's no flash of unsorted/unfiltered data on first paint.
-  const SUB_SORT_KEY = "hims.webhookSubs.sort";
-  const SUB_MIN_MB_KEY = "hims.webhookSubs.minMb";
-  const SUB_MIN_ROWS_KEY = "hims.webhookSubs.minRows";
-  function readLS(key: string): string | null {
-    if (typeof window === "undefined") return null;
-    try { return window.localStorage.getItem(key); } catch { return null; }
-  }
-  function writeLS(key: string, value: string | null) {
-    if (typeof window === "undefined") return;
-    try {
-      if (value == null || value === "") window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, value);
-    } catch { /* quota / disabled storage — fall back to in-memory only */ }
-  }
-  const VALID_SORTS: SubSort[] = ["bytes_desc", "bytes_asc", "rows_desc", "rows_asc"];
-  const [subSort, setSubSort] = useState<SubSort>(() => {
-    const raw = readLS(SUB_SORT_KEY);
-    return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
-  });
-  function toggleStorageSort() {
-    setSubSort((prev) => {
-      switch (prev) {
-        case null: return "bytes_desc";
-        case "bytes_desc": return "bytes_asc";
-        case "bytes_asc": return "rows_desc";
-        case "rows_desc": return "rows_asc";
-        case "rows_asc": return null;
-      }
-    });
-  }
-
-  // Threshold filter for the Active subscriptions table. Empty string
-  // = no filter; otherwise we hide subscriptions below the chosen
-  // threshold so admins can focus on the worst offenders. Both
-  // filters are applied together (AND) — set just one if you only
-  // care about one dimension.
-  // Keep raw strings (rather than numbers) so we can faithfully restore
-  // partial input like "" or "0.5" without round-tripping through Number().
-  // Anything not parseable as a finite number is dropped on read.
-  function readNumericLS(key: string): string {
-    const raw = readLS(key);
-    if (raw == null || raw === "") return "";
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? raw : "";
-  }
-  const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
-  const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
-
-  useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
-  useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
-  useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
-
-  const rawSubs = subsQuery.data?.rows ?? [];
-  const subs = useMemo(() => {
-    const minBytes = minMb.trim() === "" ? null : Number(minMb) * 1024 * 1024;
-    const minRowsNum = minRows.trim() === "" ? null : Number(minRows);
-    const filtered = rawSubs.filter((s) => {
-      const bytes = Number(s.bytes_held ?? s.bytesHeld ?? 0) || 0;
-      const rows = Number(s.delivery_rows ?? s.deliveryRows ?? 0) || 0;
-      // Strict ">" semantics to match the task wording ("show only
-      // subs with > N rows" / "> N MB"): a sub at exactly the
-      // threshold is considered acceptable and hidden.
-      if (minBytes != null && Number.isFinite(minBytes) && bytes <= minBytes) return false;
-      if (minRowsNum != null && Number.isFinite(minRowsNum) && rows <= minRowsNum) return false;
-      return true;
-    });
-    if (!subSort) return filtered;
-    const useRows = subSort === "rows_desc" || subSort === "rows_asc";
-    const dir = subSort === "bytes_desc" || subSort === "rows_desc" ? -1 : 1;
-    return [...filtered].sort((a, b) => {
-      const av = useRows
-        ? Number(a.delivery_rows ?? a.deliveryRows ?? 0) || 0
-        : Number(a.bytes_held ?? a.bytesHeld ?? 0) || 0;
-      const bv = useRows
-        ? Number(b.delivery_rows ?? b.deliveryRows ?? 0) || 0
-        : Number(b.bytes_held ?? b.bytesHeld ?? 0) || 0;
-      if (av === bv) return 0;
-      return av < bv ? -1 * dir : 1 * dir;
-    });
-  }, [rawSubs, subSort, minMb, minRows]);
+  // Server now applies the sort and threshold filters (see
+  // listSubscriptions). `subs` is the post-filter slice the partner
+  // returned; `subsTotal` is the pre-filter org-wide count used in the
+  // "X of Y match the filter" description. Sort + filter inputs are
+  // persisted in localStorage at the state declarations above so the
+  // admin's chosen view survives reloads.
+  const subs = subsQuery.data?.rows ?? [];
+  const subsTotal = Number(subsQuery.data?.total ?? subs.length);
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
   // Delivery body retention stats — surfaces the auto-purge policy so
@@ -1018,8 +1013,8 @@ export default function WebhookSubscriptions() {
             {subsQuery.isLoading
               ? "Loading..."
               : (minMb.trim() !== "" || minRows.trim() !== "")
-              ? `${subs.length} of ${rawSubs.length} subscription${rawSubs.length === 1 ? "" : "s"} match the filter.`
-              : `${subs.length} subscription${subs.length === 1 ? "" : "s"}.`}
+              ? `${subs.length} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
+              : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
           <div className="flex flex-wrap items-end gap-3 pt-2">
             <div className="flex flex-col gap-1">
@@ -1072,7 +1067,7 @@ export default function WebhookSubscriptions() {
         <CardContent className="p-0">
           {subs.length === 0 && !subsQuery.isLoading ? (
             <p className="text-sm text-muted-foreground text-center py-8">
-              {rawSubs.length > 0 && (minMb.trim() !== "" || minRows.trim() !== "")
+              {subsTotal > 0 && (minMb.trim() !== "" || minRows.trim() !== "")
                 ? "No subscriptions match the current filters."
                 : "No subscriptions yet."}
             </p>

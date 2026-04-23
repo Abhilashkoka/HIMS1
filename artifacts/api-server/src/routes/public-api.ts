@@ -198,7 +198,21 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     const scope = resolveRequestBranchScope(req);
-    res.json({ rows: await listSubscriptions(orgIdOf(req), scope) });
+    // Optional server-side sort/threshold filters. Validation lives in
+    // the service (allow-list for sort, finite/positive for thresholds);
+    // anything else is treated as "no filter" so a malformed query
+    // string just falls back to the default unfiltered listing.
+    const sortRaw = typeof req.query.sort === "string" ? req.query.sort : "";
+    const sort = (["bytes_desc", "bytes_asc", "rows_desc", "rows_asc"] as const)
+      .find((s) => s === sortRaw) ?? null;
+    const minBytesRaw = typeof req.query.minBytes === "string" ? Number(req.query.minBytes) : NaN;
+    const minRowsRaw  = typeof req.query.minRows  === "string" ? Number(req.query.minRows)  : NaN;
+    const out = await listSubscriptions(orgIdOf(req), scope, {
+      sort,
+      minBytes: Number.isFinite(minBytesRaw) ? minBytesRaw : null,
+      minRows:  Number.isFinite(minRowsRaw)  ? minRowsRaw  : null,
+    });
+    res.json({ rows: out.rows, total: out.total });
   }
 );
 
