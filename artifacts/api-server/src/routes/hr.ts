@@ -1,7 +1,9 @@
-// SCOPE: org-wide — HR config (employees, leave types, holiday calendar, payroll)
-// is org-level. Underlying tables have no branch_id; access is RBAC-gated.
+// SCOPE: branch-scoped — every HR table carries a `branch_id`. Reads filter
+// by the caller's allowed branch scope; writes stamp the caller's branch via
+// `requireUserBranchId`. Org/super admins bypass the filter (scope === null).
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { resolveRequestBranchScope, branchScopeWhere, requireUserBranchId } from "../lib/branch-scope";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -30,13 +32,19 @@ const optStr = z.string().optional().transform(v => emptyToNull(v));
 const stripNulls = (obj: Record<string, any>) => Object.fromEntries(Object.entries(obj).filter(([_, v]) => v !== null && v !== undefined));
 
 // ─── HR Dashboard Stats ───
-router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const [empCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
-    const [leaveCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrLeavesTable).where(eq(hrLeavesTable.status, "pending"));
-    const [openJobs] = await db.select({ count: sql<number>`count(*)::int` }).from(hrRecruitmentTable).where(eq(hrRecruitmentTable.status, "open"));
-    const [compPending] = await db.select({ count: sql<number>`count(*)::int` }).from(hrComplianceRecordsTable).where(eq(hrComplianceRecordsTable.status, "pending"));
-    const [todayAttendance] = await db.select({ count: sql<number>`count(*)::int` }).from(hrAttendanceTable).where(eq(hrAttendanceTable.date, sql`CURRENT_DATE`));
+    const scope = resolveRequestBranchScope(req);
+    const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
+    const sLv = branchScopeWhere(hrLeavesTable.branchId, scope);
+    const sRec = branchScopeWhere(hrRecruitmentTable.branchId, scope);
+    const sCmp = branchScopeWhere(hrComplianceRecordsTable.branchId, scope);
+    const sAtt = branchScopeWhere(hrAttendanceTable.branchId, scope);
+    const [empCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(and(eq(hrEmployeesTable.status, "active"), sEmp));
+    const [leaveCount] = await db.select({ count: sql<number>`count(*)::int` }).from(hrLeavesTable).where(and(eq(hrLeavesTable.status, "pending"), sLv));
+    const [openJobs] = await db.select({ count: sql<number>`count(*)::int` }).from(hrRecruitmentTable).where(and(eq(hrRecruitmentTable.status, "open"), sRec));
+    const [compPending] = await db.select({ count: sql<number>`count(*)::int` }).from(hrComplianceRecordsTable).where(and(eq(hrComplianceRecordsTable.status, "pending"), sCmp));
+    const [todayAttendance] = await db.select({ count: sql<number>`count(*)::int` }).from(hrAttendanceTable).where(and(eq(hrAttendanceTable.date, sql`CURRENT_DATE`), sAtt));
     res.json({
       totalEmployees: empCount.count,
       pendingLeaves: leaveCount.count,
@@ -48,38 +56,47 @@ router.get("/hr/stats", requireAuth, requireRbac("hr",null,null,"view"), async (
 });
 
 // ─── HR Analytics ───
-router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const [totalActive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
-    const [totalInactive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "inactive"));
+    const scope = resolveRequestBranchScope(req);
+    const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
+    const sLv = branchScopeWhere(hrLeavesTable.branchId, scope);
+    const sPay = branchScopeWhere(hrPayrollTable.branchId, scope);
+    const sCmp = branchScopeWhere(hrComplianceRecordsTable.branchId, scope);
+    const sSep = branchScopeWhere(hrSeparationsTable.branchId, scope);
+    const sTr = branchScopeWhere(hrTrainingProgramsTable.branchId, scope);
+    const sRec = branchScopeWhere(hrRecruitmentTable.branchId, scope);
+    const sApp = branchScopeWhere(hrApplicantsTable.branchId, scope);
+    const [totalActive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(and(eq(hrEmployeesTable.status, "active"), sEmp));
+    const [totalInactive] = await db.select({ count: sql<number>`count(*)::int` }).from(hrEmployeesTable).where(and(eq(hrEmployeesTable.status, "inactive"), sEmp));
 
     const deptBreakdown = await db.select({
       department: sql<string>`COALESCE(${departmentsTable.name}, 'Unassigned')`,
       count: sql<number>`count(*)::int`,
     }).from(hrEmployeesTable)
       .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
-      .where(eq(hrEmployeesTable.status, "active"))
+      .where(and(eq(hrEmployeesTable.status, "active"), sEmp))
       .groupBy(departmentsTable.name);
 
     const typeBreakdown = await db.select({
       type: hrEmployeesTable.employmentType,
       count: sql<number>`count(*)::int`,
     }).from(hrEmployeesTable)
-      .where(eq(hrEmployeesTable.status, "active"))
+      .where(and(eq(hrEmployeesTable.status, "active"), sEmp))
       .groupBy(hrEmployeesTable.employmentType);
 
     const genderBreakdown = await db.select({
       gender: sql<string>`COALESCE(gender, 'Not Specified')`,
       count: sql<number>`count(*)::int`,
     }).from(hrEmployeesTable)
-      .where(eq(hrEmployeesTable.status, "active"))
+      .where(and(eq(hrEmployeesTable.status, "active"), sEmp))
       .groupBy(sql`gender`);
 
     const monthlyJoining = await db.select({
       month: sql<string>`TO_CHAR(date_of_joining, 'YYYY-MM')`,
       count: sql<number>`count(*)::int`,
     }).from(hrEmployeesTable)
-      .where(gte(hrEmployeesTable.dateOfJoining, sql`CURRENT_DATE - INTERVAL '12 months'`))
+      .where(and(gte(hrEmployeesTable.dateOfJoining, sql`CURRENT_DATE - INTERVAL '12 months'`), sEmp))
       .groupBy(sql`TO_CHAR(date_of_joining, 'YYYY-MM')`)
       .orderBy(sql`TO_CHAR(date_of_joining, 'YYYY-MM')`);
 
@@ -90,6 +107,7 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
       .where(and(
         eq(hrEmployeesTable.status, "inactive"),
         gte(hrEmployeesTable.dateOfLeaving, sql`CURRENT_DATE - INTERVAL '12 months'`),
+        sEmp,
       ))
       .groupBy(sql`TO_CHAR(date_of_leaving, 'YYYY-MM')`)
       .orderBy(sql`TO_CHAR(date_of_leaving, 'YYYY-MM')`);
@@ -100,7 +118,7 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
 
     const avgTenure = await db.select({
       avg: sql<number>`ROUND(AVG(EXTRACT(YEAR FROM AGE(COALESCE(date_of_leaving, CURRENT_DATE), date_of_joining)))::numeric, 1)`,
-    }).from(hrEmployeesTable);
+    }).from(hrEmployeesTable).where(sEmp);
 
     const payrollSummary = await db.select({
       month: sql<string>`TO_CHAR(MAKE_DATE(year, month, 1), 'YYYY-MM')`,
@@ -110,18 +128,19 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
       employees: hrPayrollTable.totalEmployees,
       status: hrPayrollTable.status,
     }).from(hrPayrollTable)
+      .where(sPay)
       .orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month))
       .limit(12);
 
     const totalPayrollCost = await db.select({
       total: sql<string>`COALESCE(SUM(total_gross::numeric), 0)::text`,
     }).from(hrPayrollTable)
-      .where(eq(hrPayrollTable.status, "processed"));
+      .where(and(eq(hrPayrollTable.status, "processed"), sPay));
 
     const leaveStats = await db.select({
       status: hrLeavesTable.status,
       count: sql<number>`count(*)::int`,
-    }).from(hrLeavesTable).groupBy(hrLeavesTable.status);
+    }).from(hrLeavesTable).where(sLv).groupBy(hrLeavesTable.status);
 
     const leaveByType = await db.select({
       type: hrLeaveTypesTable.name,
@@ -129,12 +148,13 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
       totalDays: sql<string>`COALESCE(SUM(hr_leaves.days), 0)::text`,
     }).from(hrLeavesTable)
       .leftJoin(hrLeaveTypesTable, eq(hrLeavesTable.leaveTypeId, hrLeaveTypesTable.id))
+      .where(sLv)
       .groupBy(hrLeaveTypesTable.name);
 
     const complianceByStatus = await db.select({
       status: hrComplianceRecordsTable.status,
       count: sql<number>`count(*)::int`,
-    }).from(hrComplianceRecordsTable).groupBy(hrComplianceRecordsTable.status);
+    }).from(hrComplianceRecordsTable).where(sCmp).groupBy(hrComplianceRecordsTable.status);
 
     const complianceByType = await db.select({
       type: hrComplianceRecordsTable.type,
@@ -142,33 +162,33 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
       pending: sql<number>`count(*) FILTER (WHERE status = 'pending')::int`,
       completed: sql<number>`count(*) FILTER (WHERE status = 'completed')::int`,
       overdue: sql<number>`count(*) FILTER (WHERE status = 'overdue')::int`,
-    }).from(hrComplianceRecordsTable).groupBy(hrComplianceRecordsTable.type);
+    }).from(hrComplianceRecordsTable).where(sCmp).groupBy(hrComplianceRecordsTable.type);
 
     const separationStats = await db.select({
       status: hrSeparationsTable.status,
       count: sql<number>`count(*)::int`,
-    }).from(hrSeparationsTable).groupBy(hrSeparationsTable.status);
+    }).from(hrSeparationsTable).where(sSep).groupBy(hrSeparationsTable.status);
 
     const separationByType = await db.select({
       type: hrSeparationsTable.type,
       count: sql<number>`count(*)::int`,
-    }).from(hrSeparationsTable).groupBy(hrSeparationsTable.type);
+    }).from(hrSeparationsTable).where(sSep).groupBy(hrSeparationsTable.type);
 
     const trainingStats = await db.select({
       total: sql<number>`count(*)::int`,
       upcoming: sql<number>`count(*) FILTER (WHERE status = 'upcoming')::int`,
       ongoing: sql<number>`count(*) FILTER (WHERE status = 'ongoing')::int`,
       completed: sql<number>`count(*) FILTER (WHERE status = 'completed')::int`,
-    }).from(hrTrainingProgramsTable);
+    }).from(hrTrainingProgramsTable).where(sTr);
 
     const openPositions = await db.select({
       count: sql<number>`count(*)::int`,
       totalPositions: sql<number>`COALESCE(SUM(positions), 0)::int`,
-    }).from(hrRecruitmentTable).where(eq(hrRecruitmentTable.status, "open"));
+    }).from(hrRecruitmentTable).where(and(eq(hrRecruitmentTable.status, "open"), sRec));
 
     const totalApplicants = await db.select({
       count: sql<number>`count(*)::int`,
-    }).from(hrApplicantsTable);
+    }).from(hrApplicantsTable).where(sApp);
 
     res.json({
       headcount: {
@@ -210,9 +230,12 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
 });
 
 // ─── Designations ───
-router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const rows = await db.select().from(hrDesignationsTable).orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
+    const scope = resolveRequestBranchScope(req);
+    const rows = await db.select().from(hrDesignationsTable)
+      .where(branchScopeWhere(hrDesignationsTable.branchId, scope))
+      .orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
     res.json(rows);
   } catch (err) { dbError(res, err); }
 });
@@ -221,7 +244,9 @@ router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"
   try {
     const body = z.object({ title: z.string().min(1), category: z.string().optional(), level: z.number().optional() }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const [row] = await db.insert(hrDesignationsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrDesignationsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -246,7 +271,10 @@ router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), asy
       .orderBy(desc(hrEmployeesTable.createdAt))
       .$dynamic();
 
-    const conditions = [];
+    const conditions: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrEmployeesTable.branchId, scope);
+    if (sCond) conditions.push(sCond);
     if (status) conditions.push(eq(hrEmployeesTable.status, status));
     if (deptId) conditions.push(eq(hrEmployeesTable.departmentId, deptId));
     if (empType) conditions.push(eq(hrEmployeesTable.employmentType, empType));
@@ -266,6 +294,7 @@ router.get("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"view"),
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const [row] = await db
       .select({
         employee: hrEmployeesTable,
@@ -275,7 +304,7 @@ router.get("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"view"),
       .from(hrEmployeesTable)
       .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
       .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
-      .where(eq(hrEmployeesTable.id, id));
+      .where(and(eq(hrEmployeesTable.id, id), branchScopeWhere(hrEmployeesTable.branchId, scope)));
     if (!row) { res.status(404).json({ error: "Employee not found" }); return; }
     res.json({ ...row.employee, departmentName: row.department, designationTitle: row.designation });
   } catch (err) { dbError(res, err); }
@@ -314,10 +343,12 @@ router.post("/hr/employees", requireAuth, requireRbac("hr",null,null,"create"), 
   const body = EmployeeBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
     const [maxCode] = await db.select({ max: sql<string>`MAX(employee_code)` }).from(hrEmployeesTable);
     const nextNum = maxCode?.max ? parseInt(maxCode.max.replace("EMP-", "")) + 1 : 1;
     const employeeCode = `EMP-${String(nextNum).padStart(5, "0")}`;
-    const [row] = await db.insert(hrEmployeesTable).values({ ...stripNulls(body.data), employeeCode } as any).returning();
+    const [row] = await db.insert(hrEmployeesTable).values({ ...stripNulls(body.data), employeeCode, branchId } as any).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -326,9 +357,11 @@ router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const allowedFields = ["firstName","lastName","email","phone","gender","dateOfBirth","dateOfJoining","dateOfLeaving","departmentId","designationId","specialization","employmentType","reportingTo","aadhaarNumber","panNumber","bankAccountNumber","bankName","ifscCode","pfNumber","esiNumber","uanNumber","baseSalary","address","emergencyContact","emergencyPhone","bloodGroup","status","photo"];
     const updates = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowedFields.includes(k)));
-    const [row] = await db.update(hrEmployeesTable).set(updates).where(eq(hrEmployeesTable.id, id)).returning();
+    const [row] = await db.update(hrEmployeesTable).set(updates)
+      .where(and(eq(hrEmployeesTable.id, id), branchScopeWhere(hrEmployeesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Employee not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -338,8 +371,13 @@ router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"
 router.get("/hr/roles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const conds: any[] = [];
+    const s = branchScopeWhere(hrRolesTable.branchId, scope);
+    if (s) conds.push(s);
+    if (empId) conds.push(eq(hrRolesTable.employeeId, empId));
     let q = db.select().from(hrRolesTable).$dynamic();
-    if (empId) q = q.where(eq(hrRolesTable.employeeId, empId));
+    if (conds.length) q = q.where(and(...conds));
     res.json(await q);
   } catch (err) { dbError(res, err); }
 });
@@ -348,21 +386,30 @@ router.post("/hr/roles", requireAuth, requireRbac("hr",null,null,"create"), asyn
   const body = z.object({ employeeId: z.number(), role: z.string(), permissions: z.array(z.string()).optional() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrRolesTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrRolesTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Shifts ───
-router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
-  try { res.json(await db.select().from(hrShiftsTable).orderBy(hrShiftsTable.startTime)); } catch (err) { dbError(res, err); }
+router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    const scope = resolveRequestBranchScope(req);
+    res.json(await db.select().from(hrShiftsTable)
+      .where(branchScopeWhere(hrShiftsTable.branchId, scope))
+      .orderBy(hrShiftsTable.startTime));
+  } catch (err) { dbError(res, err); }
 });
 
 router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ name: z.string().min(1), startTime: z.string(), endTime: z.string(), breakMinutes: z.number().optional(), isNightShift: z.boolean().optional() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrShiftsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrShiftsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -379,7 +426,10 @@ router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), as
       .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
       .orderBy(desc(hrAttendanceTable.date))
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrAttendanceTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (dateStr) conds.push(eq(hrAttendanceTable.date, dateStr));
     if (empId) conds.push(eq(hrAttendanceTable.employeeId, empId));
     if (conds.length) q = q.where(and(...conds));
@@ -396,7 +446,9 @@ router.post("/hr/attendance", requireAuth, requireRbac("hr",null,null,"create"),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrAttendanceTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrAttendanceTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -405,15 +457,21 @@ router.patch("/hr/attendance/:id", requireAuth, requireRbac("hr",null,null,"edit
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const [row] = await db.update(hrAttendanceTable).set(req.body).where(eq(hrAttendanceTable.id, id)).returning();
+    const scope = resolveRequestBranchScope(req);
+    const { branchId: _ignoredBranchId, ...patch } = req.body ?? {};
+    const [row] = await db.update(hrAttendanceTable).set(patch)
+      .where(and(eq(hrAttendanceTable.id, id), branchScopeWhere(hrAttendanceTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Leave Types ───
-router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
-  try { res.json(await db.select().from(hrLeaveTypesTable)); } catch (err) { dbError(res, err); }
+router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    const scope = resolveRequestBranchScope(req);
+    res.json(await db.select().from(hrLeaveTypesTable).where(branchScopeWhere(hrLeaveTypesTable.branchId, scope)));
+  } catch (err) { dbError(res, err); }
 });
 
 // ─── Leaves ───
@@ -433,7 +491,10 @@ router.get("/hr/leaves", requireAuth, requireRbac("hr",null,null,"view"), async 
       .leftJoin(hrLeaveTypesTable, eq(hrLeavesTable.leaveTypeId, hrLeaveTypesTable.id))
       .orderBy(desc(hrLeavesTable.appliedAt))
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrLeavesTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (empId) conds.push(eq(hrLeavesTable.employeeId, empId));
     if (status) conds.push(eq(hrLeavesTable.status, status));
     if (conds.length) q = q.where(and(...conds));
@@ -449,7 +510,9 @@ router.post("/hr/leaves", requireAuth, requireRbac("hr",null,null,"create"), asy
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrLeavesTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrLeavesTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -460,8 +523,9 @@ router.patch("/hr/leaves/:id/approve", requireAuth, requireRbac("hr",null,null,"
   const body = z.object({ approvedBy: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const [row] = await db.update(hrLeavesTable).set({ status: "approved", approvedBy: body.data.approvedBy, approvedAt: new Date() })
-      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"))).returning();
+      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"), branchScopeWhere(hrLeavesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Leave not found or not pending" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -473,8 +537,9 @@ router.patch("/hr/leaves/:id/reject", requireAuth, requireRbac("hr",null,null,"e
   const body = z.object({ rejectionReason: z.string().optional() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const [row] = await db.update(hrLeavesTable).set({ status: "rejected", rejectionReason: body.data.rejectionReason })
-      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"))).returning();
+      .where(and(eq(hrLeavesTable.id, id), eq(hrLeavesTable.status, "pending"), branchScopeWhere(hrLeavesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Leave not found or not pending" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -501,7 +566,10 @@ router.get("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"view"), a
       .leftJoin(departmentsTable, eq(hrDutyRosterTable.departmentId, departmentsTable.id))
       .orderBy(hrDutyRosterTable.date)
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrDutyRosterTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (dateFrom) conds.push(gte(hrDutyRosterTable.date, dateFrom));
     if (dateTo) conds.push(lte(hrDutyRosterTable.date, dateTo));
     if (deptId) conds.push(eq(hrDutyRosterTable.departmentId, deptId));
@@ -521,21 +589,30 @@ router.post("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"create")
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrDutyRosterTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrDutyRosterTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Payroll ───
-router.get("/hr/payroll", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
-  try { res.json(await db.select().from(hrPayrollTable).orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month))); } catch (err) { dbError(res, err); }
+router.get("/hr/payroll", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    const scope = resolveRequestBranchScope(req);
+    res.json(await db.select().from(hrPayrollTable)
+      .where(branchScopeWhere(hrPayrollTable.branchId, scope))
+      .orderBy(desc(hrPayrollTable.year), desc(hrPayrollTable.month)));
+  } catch (err) { dbError(res, err); }
 });
 
 router.post("/hr/payroll", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   const body = z.object({ month: z.number(), year: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrPayrollTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrPayrollTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -544,14 +621,20 @@ router.patch("/hr/payroll/:id/process", requireAuth, requireRbac("hr",null,null,
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const [payroll] = await db.select().from(hrPayrollTable).where(eq(hrPayrollTable.id, id));
+    const scope = resolveRequestBranchScope(req);
+    const [payroll] = await db.select().from(hrPayrollTable)
+      .where(and(eq(hrPayrollTable.id, id), branchScopeWhere(hrPayrollTable.branchId, scope)));
     if (!payroll) { res.status(404).json({ error: "Payroll not found" }); return; }
     if (payroll.status !== "draft") { res.status(400).json({ error: "Only draft payrolls can be processed" }); return; }
 
     const existingSlips = await db.select({ id: hrPayslipsTable.id }).from(hrPayslipsTable).where(eq(hrPayslipsTable.payrollId, id));
     if (existingSlips.length > 0) { res.status(400).json({ error: "Payslips already exist for this payroll" }); return; }
 
-    const employees = await db.select().from(hrEmployeesTable).where(eq(hrEmployeesTable.status, "active"));
+    // Only run payroll for employees within the payroll's branch (or all employees for org-wide payrolls).
+    const employees = await db.select().from(hrEmployeesTable).where(and(
+      eq(hrEmployeesTable.status, "active"),
+      payroll.branchId != null ? eq(hrEmployeesTable.branchId, payroll.branchId) : undefined,
+    ));
     let totalGross = 0, totalDed = 0, totalNet = 0;
     for (const emp of employees) {
       const basic = parseFloat(emp.baseSalary || "0");
@@ -567,7 +650,7 @@ router.patch("/hr/payroll/:id/process", requireAuth, requireRbac("hr",null,null,
       const net = gross - totalDeductions;
 
       await db.insert(hrPayslipsTable).values({
-        payrollId: id, employeeId: emp.id, month: payroll.month, year: payroll.year,
+        payrollId: id, employeeId: emp.id, branchId: emp.branchId ?? payroll.branchId, month: payroll.month, year: payroll.year,
         basicPay: basic.toFixed(2), hra: hra.toFixed(2), conveyance: conveyance.toFixed(2),
         medicalAllowance: medical.toFixed(2), grossPay: gross.toFixed(2),
         pfDeduction: pf.toFixed(2), esiDeduction: esi.toFixed(2),
@@ -602,7 +685,10 @@ router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), asyn
       .leftJoin(hrEmployeesTable, eq(hrPayslipsTable.employeeId, hrEmployeesTable.id))
       .orderBy(desc(hrPayslipsTable.createdAt))
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrPayslipsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (empId) conds.push(eq(hrPayslipsTable.employeeId, empId));
     if (payrollId) conds.push(eq(hrPayslipsTable.payrollId, payrollId));
     if (conds.length) q = q.where(and(...conds));
@@ -612,13 +698,15 @@ router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), asyn
 });
 
 // ─── Recruitment ───
-router.get("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
     const rows = await db
       .select({ job: hrRecruitmentTable, departmentName: departmentsTable.name, designationTitle: hrDesignationsTable.title })
       .from(hrRecruitmentTable)
       .leftJoin(departmentsTable, eq(hrRecruitmentTable.departmentId, departmentsTable.id))
       .leftJoin(hrDesignationsTable, eq(hrRecruitmentTable.designationId, hrDesignationsTable.id))
+      .where(branchScopeWhere(hrRecruitmentTable.branchId, scope))
       .orderBy(desc(hrRecruitmentTable.createdAt));
     res.json(rows.map((r) => ({ ...r.job, departmentName: r.departmentName, designationTitle: r.designationTitle })));
   } catch (err) { dbError(res, err); }
@@ -633,7 +721,9 @@ router.post("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"create")
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrRecruitmentTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrRecruitmentTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -642,7 +732,10 @@ router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edi
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const [row] = await db.update(hrRecruitmentTable).set(req.body).where(eq(hrRecruitmentTable.id, id)).returning();
+    const scope = resolveRequestBranchScope(req);
+    const { branchId: _ignoredBranchId, ...patch } = req.body ?? {};
+    const [row] = await db.update(hrRecruitmentTable).set(patch)
+      .where(and(eq(hrRecruitmentTable.id, id), branchScopeWhere(hrRecruitmentTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -652,8 +745,13 @@ router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edi
 router.get("/hr/applicants", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const jobId = req.query.recruitmentId ? parseInt(req.query.recruitmentId as string) : undefined;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const conds: any[] = [];
+    const sCond = branchScopeWhere(hrApplicantsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
+    if (jobId) conds.push(eq(hrApplicantsTable.recruitmentId, jobId));
     let q = db.select().from(hrApplicantsTable).orderBy(desc(hrApplicantsTable.createdAt)).$dynamic();
-    if (jobId) q = q.where(eq(hrApplicantsTable.recruitmentId, jobId));
+    if (conds.length) q = q.where(and(...conds));
     res.json(await q);
   } catch (err) { dbError(res, err); }
 });
@@ -665,7 +763,9 @@ router.post("/hr/applicants", requireAuth, requireRbac("hr",null,null,"create"),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrApplicantsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrApplicantsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -674,19 +774,24 @@ router.patch("/hr/applicants/:id", requireAuth, requireRbac("hr",null,null,"edit
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const [row] = await db.update(hrApplicantsTable).set(req.body).where(eq(hrApplicantsTable.id, id)).returning();
+    const scope = resolveRequestBranchScope(req);
+    const { branchId: _ignoredBranchId, ...patch } = req.body ?? {};
+    const [row] = await db.update(hrApplicantsTable).set(patch)
+      .where(and(eq(hrApplicantsTable.id, id), branchScopeWhere(hrApplicantsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Training Programs ───
-router.get("/hr/training", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/training", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
     const rows = await db
       .select({ program: hrTrainingProgramsTable, departmentName: departmentsTable.name })
       .from(hrTrainingProgramsTable)
       .leftJoin(departmentsTable, eq(hrTrainingProgramsTable.departmentId, departmentsTable.id))
+      .where(branchScopeWhere(hrTrainingProgramsTable.branchId, scope))
       .orderBy(desc(hrTrainingProgramsTable.createdAt));
     res.json(rows.map((r) => ({ ...r.program, departmentName: r.departmentName })));
   } catch (err) { dbError(res, err); }
@@ -700,7 +805,9 @@ router.post("/hr/training", requireAuth, requireRbac("hr",null,null,"create"), a
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrTrainingProgramsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrTrainingProgramsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -720,7 +827,10 @@ router.get("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"
       .leftJoin(hrEmployeesTable, eq(hrTrainingAssignmentsTable.employeeId, hrEmployeesTable.id))
       .leftJoin(hrTrainingProgramsTable, eq(hrTrainingAssignmentsTable.programId, hrTrainingProgramsTable.id))
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrTrainingAssignmentsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (progId) conds.push(eq(hrTrainingAssignmentsTable.programId, progId));
     if (empId) conds.push(eq(hrTrainingAssignmentsTable.employeeId, empId));
     if (conds.length) q = q.where(and(...conds));
@@ -733,7 +843,9 @@ router.post("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,
   const body = z.object({ programId: z.number(), employeeId: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrTrainingAssignmentsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrTrainingAssignmentsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -742,6 +854,11 @@ router.post("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,
 router.get("/hr/certifications", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const empId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
   try {
+    const scope = resolveRequestBranchScope(req);
+    const conds: any[] = [];
+    const sCond = branchScopeWhere(hrCertificationsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
+    if (empId) conds.push(eq(hrCertificationsTable.employeeId, empId));
     let q = db
       .select({
         cert: hrCertificationsTable,
@@ -751,7 +868,7 @@ router.get("/hr/certifications", requireAuth, requireRbac("hr",null,null,"view")
       .leftJoin(hrEmployeesTable, eq(hrCertificationsTable.employeeId, hrEmployeesTable.id))
       .orderBy(desc(hrCertificationsTable.createdAt))
       .$dynamic();
-    if (empId) q = q.where(eq(hrCertificationsTable.employeeId, empId));
+    if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map((r) => ({ ...r.cert, employeeName: r.employeeName })));
   } catch (err) { dbError(res, err); }
@@ -764,7 +881,9 @@ router.post("/hr/certifications", requireAuth, requireRbac("hr",null,null,"creat
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrCertificationsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrCertificationsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -775,7 +894,10 @@ router.get("/hr/compliance", requireAuth, requireRbac("hr",null,null,"view"), as
   const type = req.query.type as string | undefined;
   try {
     let q = db.select().from(hrComplianceRecordsTable).orderBy(desc(hrComplianceRecordsTable.createdAt)).$dynamic();
-    const conds = [];
+    const scope = resolveRequestBranchScope(req);
+    const conds: any[] = [];
+    const sCond = branchScopeWhere(hrComplianceRecordsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (status) conds.push(eq(hrComplianceRecordsTable.status, status));
     if (type) conds.push(eq(hrComplianceRecordsTable.type, type));
     if (conds.length) q = q.where(and(...conds));
@@ -790,7 +912,9 @@ router.post("/hr/compliance", requireAuth, requireRbac("hr",null,null,"create"),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrComplianceRecordsTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrComplianceRecordsTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -799,7 +923,10 @@ router.patch("/hr/compliance/:id", requireAuth, requireRbac("hr",null,null,"edit
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const [row] = await db.update(hrComplianceRecordsTable).set(req.body).where(eq(hrComplianceRecordsTable.id, id)).returning();
+    const scope = resolveRequestBranchScope(req);
+    const { branchId: _ignoredBranchId, ...patch } = req.body ?? {};
+    const [row] = await db.update(hrComplianceRecordsTable).set(patch)
+      .where(and(eq(hrComplianceRecordsTable.id, id), branchScopeWhere(hrComplianceRecordsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -825,6 +952,7 @@ const DEFAULT_CLEARANCE_ITEMS = [
 router.get("/hr/separations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const statusFilter = req.query.status as string | undefined;
+    const scope = resolveRequestBranchScope(req);
     let q = db.select({
       separation: hrSeparationsTable,
       employeeFirstName: hrEmployeesTable.firstName,
@@ -833,7 +961,11 @@ router.get("/hr/separations", requireAuth, requireRbac("hr",null,null,"view"), a
     }).from(hrSeparationsTable)
       .leftJoin(hrEmployeesTable, eq(hrSeparationsTable.employeeId, hrEmployeesTable.id))
       .orderBy(desc(hrSeparationsTable.createdAt)).$dynamic();
-    if (statusFilter && statusFilter !== "all") q = q.where(eq(hrSeparationsTable.status, statusFilter));
+    const conds: any[] = [];
+    const sCond = branchScopeWhere(hrSeparationsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
+    if (statusFilter && statusFilter !== "all") conds.push(eq(hrSeparationsTable.status, statusFilter));
+    if (conds.length) q = q.where(and(...conds));
     const rows = await q;
     res.json(rows.map(r => ({
       ...r.separation,
@@ -847,6 +979,7 @@ router.get("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"view"
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const [sep] = await db.select({
       separation: hrSeparationsTable,
       employeeFirstName: hrEmployeesTable.firstName,
@@ -860,7 +993,7 @@ router.get("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"view"
       .leftJoin(hrEmployeesTable, eq(hrSeparationsTable.employeeId, hrEmployeesTable.id))
       .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
       .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
-      .where(eq(hrSeparationsTable.id, id));
+      .where(and(eq(hrSeparationsTable.id, id), branchScopeWhere(hrSeparationsTable.branchId, scope)));
     if (!sep) { res.status(404).json({ error: "Not found" }); return; }
 
     const clearanceItems = await db.select().from(hrClearanceItemsTable)
@@ -896,10 +1029,18 @@ router.post("/hr/separations", requireAuth, requireRbac("hr",null,null,"create")
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [sep] = await db.insert(hrSeparationsTable).values(stripNulls(body.data) as any).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const scope = resolveRequestBranchScope(req);
+    const [emp] = await db.select({ id: hrEmployeesTable.id })
+      .from(hrEmployeesTable)
+      .where(and(eq(hrEmployeesTable.id, body.data.employeeId), branchScopeWhere(hrEmployeesTable.branchId, scope)));
+    if (!emp) { res.status(404).json({ error: "Employee not found" }); return; }
+    const [sep] = await db.insert(hrSeparationsTable).values({ ...stripNulls(body.data), branchId } as any).returning();
 
     const clearanceValues = DEFAULT_CLEARANCE_ITEMS.map(ci => ({
       separationId: sep.id,
+      branchId,
       department: ci.department,
       item: ci.item,
     }));
@@ -907,6 +1048,7 @@ router.post("/hr/separations", requireAuth, requireRbac("hr",null,null,"create")
 
     await db.insert(hrFnfSettlementsTable).values({
       separationId: sep.id,
+      branchId,
       employeeId: body.data.employeeId,
     });
 
@@ -918,18 +1060,23 @@ router.patch("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"edi
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const allowed = ["type","reason","resignationDate","lastWorkingDate","noticePeriodDays","noticePeriodWaived","exitInterviewDone","exitInterviewNotes","status","approvedBy"];
     const updates: any = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowed.includes(k)));
     if (updates.status === "approved") { updates.approvedAt = new Date(); }
     updates.updatedAt = new Date();
-    const [row] = await db.update(hrSeparationsTable).set(updates).where(eq(hrSeparationsTable.id, id)).returning();
+    const [row] = await db.update(hrSeparationsTable).set(updates)
+      .where(and(eq(hrSeparationsTable.id, id), branchScopeWhere(hrSeparationsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
 
     if (updates.status === "completed") {
       await db.update(hrEmployeesTable).set({
         status: "inactive",
         dateOfLeaving: row.lastWorkingDate || new Date().toISOString().split("T")[0],
-      }).where(eq(hrEmployeesTable.id, row.employeeId));
+      }).where(and(
+        eq(hrEmployeesTable.id, row.employeeId),
+        eq(hrEmployeesTable.branchId, row.branchId),
+      ));
     }
 
     res.json(row);
@@ -940,12 +1087,14 @@ router.patch("/hr/clearance/:id", requireAuth, requireRbac("hr",null,null,"edit"
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const updates: any = {};
     if (req.body.status) updates.status = req.body.status;
     if (req.body.clearedBy) updates.clearedBy = req.body.clearedBy;
     if (req.body.remarks) updates.remarks = req.body.remarks;
     if (req.body.status === "cleared") updates.clearedAt = new Date();
-    const [row] = await db.update(hrClearanceItemsTable).set(updates).where(eq(hrClearanceItemsTable.id, id)).returning();
+    const [row] = await db.update(hrClearanceItemsTable).set(updates)
+      .where(and(eq(hrClearanceItemsTable.id, id), branchScopeWhere(hrClearanceItemsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -955,6 +1104,7 @@ router.patch("/hr/fnf/:id", requireAuth, requireRbac("hr",null,null,"edit"), asy
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const allowed = ["lastSalary","leaveEncashment","bonus","gratuity","otherEarnings","pfDeduction","taxDeduction","noticePeriodRecovery","otherDeductions","remarks","status","processedBy"];
     const updates: any = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowed.includes(k)));
 
@@ -974,16 +1124,20 @@ router.patch("/hr/fnf/:id", requireAuth, requireRbac("hr",null,null,"edit"), asy
 
     if (updates.status === "processed") updates.processedAt = new Date();
 
-    const [row] = await db.update(hrFnfSettlementsTable).set(updates).where(eq(hrFnfSettlementsTable.id, id)).returning();
+    const [row] = await db.update(hrFnfSettlementsTable).set(updates)
+      .where(and(eq(hrFnfSettlementsTable.id, id), branchScopeWhere(hrFnfSettlementsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Appraisal Cycles ───
-router.get("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const rows = await db.select().from(hrAppraisalCyclesTable).orderBy(desc(hrAppraisalCyclesTable.createdAt));
+    const scope = resolveRequestBranchScope(req);
+    const rows = await db.select().from(hrAppraisalCyclesTable)
+      .where(branchScopeWhere(hrAppraisalCyclesTable.branchId, scope))
+      .orderBy(desc(hrAppraisalCyclesTable.createdAt));
     res.json(rows);
   } catch (err) { dbError(res, err); }
 });
@@ -998,7 +1152,9 @@ router.post("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"cre
       status: z.string().optional(),
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const [row] = await db.insert(hrAppraisalCyclesTable).values(stripNulls(body.data)).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrAppraisalCyclesTable).values({ ...stripNulls(body.data), branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1007,10 +1163,12 @@ router.patch("/hr/appraisal-cycles/:id", requireAuth, requireRbac("hr",null,null
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const scope = resolveRequestBranchScope(req);
     const allowed = ["title", "type", "startDate", "endDate", "status"];
     const updates: any = {};
     for (const k of allowed) { if (req.body[k] !== undefined) updates[k] = req.body[k]; }
-    const [row] = await db.update(hrAppraisalCyclesTable).set(updates).where(eq(hrAppraisalCyclesTable.id, id)).returning();
+    const [row] = await db.update(hrAppraisalCyclesTable).set(updates)
+      .where(and(eq(hrAppraisalCyclesTable.id, id), branchScopeWhere(hrAppraisalCyclesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -1034,7 +1192,10 @@ router.get("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"view"), as
       .orderBy(desc(hrAppraisalsTable.createdAt))
       .$dynamic();
 
-    const conditions = [];
+    const conditions: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrAppraisalsTable.branchId, scope);
+    if (sCond) conditions.push(sCond);
     if (cycleId) conditions.push(eq(hrAppraisalsTable.cycleId, cycleId));
     if (status) conditions.push(eq(hrAppraisalsTable.status, status));
     if (conditions.length) query = query.where(and(...conditions));
@@ -1052,7 +1213,9 @@ router.post("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"create"),
       peerReviewerId: z.number().optional(),
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const [row] = await db.insert(hrAppraisalsTable).values(stripNulls(body.data)).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrAppraisalsTable).values({ ...stripNulls(body.data), branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1064,7 +1227,9 @@ router.post("/hr/appraisals/bulk-create", requireAuth, requireRbac("hr",null,nul
       employeeIds: z.array(z.number()).min(1),
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const values = body.data.employeeIds.map(eid => ({ employeeId: eid, cycleId: body.data.cycleId }));
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const values = body.data.employeeIds.map(eid => ({ employeeId: eid, cycleId: body.data.cycleId, branchId }));
     const rows = await db.insert(hrAppraisalsTable).values(values).onConflictDoNothing().returning();
     res.status(201).json({ created: rows.length });
   } catch (err) { dbError(res, err); }
@@ -1074,6 +1239,7 @@ router.get("/hr/appraisals/:id", requireAuth, requireRbac("hr",null,null,"view")
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const scope = resolveRequestBranchScope(req);
     const rows = await db.select({
       appraisal: hrAppraisalsTable,
       employeeFirst: hrEmployeesTable.firstName,
@@ -1085,7 +1251,7 @@ router.get("/hr/appraisals/:id", requireAuth, requireRbac("hr",null,null,"view")
       .leftJoin(hrEmployeesTable, eq(hrAppraisalsTable.employeeId, hrEmployeesTable.id))
       .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
       .leftJoin(hrDesignationsTable, eq(hrEmployeesTable.designationId, hrDesignationsTable.id))
-      .where(eq(hrAppraisalsTable.id, id));
+      .where(and(eq(hrAppraisalsTable.id, id), branchScopeWhere(hrAppraisalsTable.branchId, scope)));
     if (!rows.length) { res.status(404).json({ error: "Not found" }); return; }
     const r = rows[0];
     const kras = await db.select().from(hrKrasTable).where(and(eq(hrKrasTable.employeeId, r.appraisal.employeeId), eq(hrKrasTable.cycleId, r.appraisal.cycleId))).orderBy(hrKrasTable.id);
@@ -1118,7 +1284,9 @@ router.patch("/hr/appraisals/:id/self-assess", requireAuth, requireRbac("hr",nul
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
-    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    const scope = resolveRequestBranchScope(req);
+    const [existing] = await db.select().from(hrAppraisalsTable)
+      .where(and(eq(hrAppraisalsTable.id, id), branchScopeWhere(hrAppraisalsTable.branchId, scope)));
     if (!existing) { res.status(404).json({ error: "Not found" }); return; }
     if (existing.status !== "pending") { res.status(400).json({ error: "Self-assessment only allowed in pending status" }); return; }
 
@@ -1143,7 +1311,9 @@ router.patch("/hr/appraisals/:id/peer-review", requireAuth, requireRbac("hr",nul
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
-    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    const scope = resolveRequestBranchScope(req);
+    const [existing] = await db.select().from(hrAppraisalsTable)
+      .where(and(eq(hrAppraisalsTable.id, id), branchScopeWhere(hrAppraisalsTable.branchId, scope)));
     if (!existing) { res.status(404).json({ error: "Not found" }); return; }
     if (existing.status !== "self-assessed") { res.status(400).json({ error: "Peer review only after self-assessment" }); return; }
 
@@ -1172,7 +1342,9 @@ router.patch("/hr/appraisals/:id/hod-signoff", requireAuth, requireRbac("hr",nul
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
-    const [existing] = await db.select().from(hrAppraisalsTable).where(eq(hrAppraisalsTable.id, id));
+    const scope = resolveRequestBranchScope(req);
+    const [existing] = await db.select().from(hrAppraisalsTable)
+      .where(and(eq(hrAppraisalsTable.id, id), branchScopeWhere(hrAppraisalsTable.branchId, scope)));
     if (!existing) { res.status(404).json({ error: "Not found" }); return; }
     if (existing.status !== "peer-reviewed") { res.status(400).json({ error: "HOD sign-off only after peer review" }); return; }
 
@@ -1193,8 +1365,11 @@ router.get("/hr/kras", requireAuth, requireRbac("hr",null,null,"view"), async (r
   try {
     const employeeId = req.query.employeeId ? parseInt(req.query.employeeId as string) : undefined;
     const cycleId = req.query.cycleId ? parseInt(req.query.cycleId as string) : undefined;
+    const scope = resolveRequestBranchScope(req);
     let query = db.select().from(hrKrasTable).orderBy(hrKrasTable.id).$dynamic();
-    const conditions = [];
+    const conditions: any[] = [];
+    const sCond = branchScopeWhere(hrKrasTable.branchId, scope);
+    if (sCond) conditions.push(sCond);
     if (employeeId) conditions.push(eq(hrKrasTable.employeeId, employeeId));
     if (cycleId) conditions.push(eq(hrKrasTable.cycleId, cycleId));
     if (conditions.length) query = query.where(and(...conditions));
@@ -1214,7 +1389,9 @@ router.post("/hr/kras", requireAuth, requireRbac("hr",null,null,"create"), async
       target: optStr,
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const [row] = await db.insert(hrKrasTable).values(stripNulls(body.data)).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrKrasTable).values({ ...stripNulls(body.data), branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1223,10 +1400,12 @@ router.patch("/hr/kras/:id", requireAuth, requireRbac("hr",null,null,"edit"), as
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const scope = resolveRequestBranchScope(req);
     const allowed = ["title", "description", "weightage", "target", "achievement", "selfScore", "reviewerScore"];
     const updates: any = {};
     for (const k of allowed) { if (req.body[k] !== undefined) updates[k] = req.body[k]; }
-    const [row] = await db.update(hrKrasTable).set(updates).where(eq(hrKrasTable.id, id)).returning();
+    const [row] = await db.update(hrKrasTable).set(updates)
+      .where(and(eq(hrKrasTable.id, id), branchScopeWhere(hrKrasTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -1236,14 +1415,18 @@ router.delete("/hr/kras/:id", requireAuth, requireRbac("hr",null,null,"void"), a
   try {
     const id = validId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-    await db.delete(hrKrasTable).where(eq(hrKrasTable.id, id));
+    const scope = resolveRequestBranchScope(req);
+    const r = await db.delete(hrKrasTable)
+      .where(and(eq(hrKrasTable.id, id), branchScopeWhere(hrKrasTable.branchId, scope))).returning({ id: hrKrasTable.id });
+    if (r.length === 0) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ success: true });
   } catch (err) { dbError(res, err); }
 });
 
 // ─── Biometric Devices ───
-router.get("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"view"), async (_req, res) => {
+router.get("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
+    const scope = resolveRequestBranchScope(req);
     const rows = await db
       .select({
         device: hrBiometricDevicesTable,
@@ -1251,6 +1434,7 @@ router.get("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"vie
       })
       .from(hrBiometricDevicesTable)
       .leftJoin(departmentsTable, eq(hrBiometricDevicesTable.departmentId, departmentsTable.id))
+      .where(branchScopeWhere(hrBiometricDevicesTable.branchId, scope))
       .orderBy(hrBiometricDevicesTable.name);
     res.json(rows.map((r) => ({ ...r.device, departmentName: r.departmentName })));
   } catch (err) { dbError(res, err); }
@@ -1264,7 +1448,9 @@ router.post("/hr/biometric-devices", requireAuth, requireRbac("hr",null,null,"cr
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.insert(hrBiometricDevicesTable).values(body.data).returning();
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
+    const [row] = await db.insert(hrBiometricDevicesTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1278,7 +1464,9 @@ router.patch("/hr/biometric-devices/:id", requireAuth, requireRbac("hr",null,nul
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [row] = await db.update(hrBiometricDevicesTable).set(body.data).where(eq(hrBiometricDevicesTable.id, id)).returning();
+    const scope = resolveRequestBranchScope(req);
+    const [row] = await db.update(hrBiometricDevicesTable).set(body.data)
+      .where(and(eq(hrBiometricDevicesTable.id, id), branchScopeWhere(hrBiometricDevicesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Device not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -1288,9 +1476,10 @@ router.post("/hr/biometric-devices/:id/sync", requireAuth, requireRbac("hr",null
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const scope = resolveRequestBranchScope(req);
     const [row] = await db.update(hrBiometricDevicesTable)
       .set({ lastSync: new Date(), status: "active" })
-      .where(eq(hrBiometricDevicesTable.id, id)).returning();
+      .where(and(eq(hrBiometricDevicesTable.id, id), branchScopeWhere(hrBiometricDevicesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Device not found" }); return; }
     res.json(row);
   } catch (err) { dbError(res, err); }
@@ -1315,7 +1504,10 @@ router.get("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"view")
       .leftJoin(hrBiometricDevicesTable, eq(hrBiometricLogsTable.deviceId, hrBiometricDevicesTable.id))
       .orderBy(desc(hrBiometricLogsTable.punchTime))
       .$dynamic();
-    const conds = [];
+    const conds: any[] = [];
+    const scope = resolveRequestBranchScope(req);
+    const sCond = branchScopeWhere(hrBiometricLogsTable.branchId, scope);
+    if (sCond) conds.push(sCond);
     if (dateStr) {
       conds.push(gte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T00:00:00")));
       conds.push(lte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T23:59:59")));
@@ -1341,8 +1533,11 @@ router.post("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"creat
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const branchId = requireUserBranchId(req, res, req.body.branchId);
+    if (branchId === null) return;
     const [row] = await db.insert(hrBiometricLogsTable).values({
       ...body.data,
+      branchId,
       punchTime: new Date(body.data.punchTime),
     }).returning();
     res.status(201).json(row);
@@ -1353,9 +1548,14 @@ router.post("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"creat
 router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
   try {
+    const scope = resolveRequestBranchScope(req);
+    const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
+    const sAtt = branchScopeWhere(hrAttendanceTable.branchId, scope);
+    const sLog = branchScopeWhere(hrBiometricLogsTable.branchId, scope);
+    const sDev = branchScopeWhere(hrBiometricDevicesTable.branchId, scope);
     const totalActive = await db.select({ count: sql<number>`count(*)::int` })
       .from(hrEmployeesTable)
-      .where(eq(hrEmployeesTable.status, "active"));
+      .where(and(eq(hrEmployeesTable.status, "active"), sEmp));
 
     const attendanceRows = await db
       .select({
@@ -1368,7 +1568,7 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
       .from(hrAttendanceTable)
       .leftJoin(hrEmployeesTable, eq(hrAttendanceTable.employeeId, hrEmployeesTable.id))
       .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
-      .where(eq(hrAttendanceTable.date, dateStr));
+      .where(and(eq(hrAttendanceTable.date, dateStr), sAtt));
 
     const present = attendanceRows.filter(r => r.attendance.status === "present").length;
     const absent = attendanceRows.filter(r => r.attendance.status === "absent").length;
@@ -1411,19 +1611,20 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
       .where(and(
         gte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T00:00:00")),
         lte(hrBiometricLogsTable.punchTime, new Date(dateStr + "T23:59:59")),
+        sLog,
       ));
 
     const devices = await db.select({
       total: sql<number>`count(*)::int`,
       active: sql<number>`count(*) filter (where status = 'active')::int`,
       offline: sql<number>`count(*) filter (where status = 'offline')::int`,
-    }).from(hrBiometricDevicesTable);
+    }).from(hrBiometricDevicesTable).where(sDev);
 
     const sourceBreakdown = await db.select({
       source: hrAttendanceTable.source,
       count: sql<number>`count(*)::int`,
     }).from(hrAttendanceTable)
-      .where(eq(hrAttendanceTable.date, dateStr))
+      .where(and(eq(hrAttendanceTable.date, dateStr), sAtt))
       .groupBy(hrAttendanceTable.source);
 
     const weeklyTrend = await db.select({
@@ -1432,7 +1633,7 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
       absent: sql<number>`count(*) filter (where ${hrAttendanceTable.status} = 'absent')::int`,
       late: sql<number>`count(*) filter (where ${hrAttendanceTable.status} = 'late')::int`,
     }).from(hrAttendanceTable)
-      .where(gte(hrAttendanceTable.date, sql`(${dateStr}::date - interval '6 days')::date`))
+      .where(and(gte(hrAttendanceTable.date, sql`(${dateStr}::date - interval '6 days')::date`), sAtt))
       .groupBy(hrAttendanceTable.date)
       .orderBy(hrAttendanceTable.date);
 
@@ -1455,6 +1656,7 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
 router.get("/hr/attendance-by-shift", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = (req.query.date as string) || new Date().toISOString().split("T")[0];
   try {
+    const scope = resolveRequestBranchScope(req);
     const rows = await db
       .select({
         shiftId: hrAttendanceTable.shiftId,
@@ -1476,7 +1678,7 @@ router.get("/hr/attendance-by-shift", requireAuth, requireRbac("hr",null,null,"v
       .leftJoin(hrEmployeesTable, eq(hrAttendanceTable.employeeId, hrEmployeesTable.id))
       .leftJoin(hrShiftsTable, eq(hrAttendanceTable.shiftId, hrShiftsTable.id))
       .leftJoin(departmentsTable, eq(hrEmployeesTable.departmentId, departmentsTable.id))
-      .where(eq(hrAttendanceTable.date, dateStr))
+      .where(and(eq(hrAttendanceTable.date, dateStr), branchScopeWhere(hrAttendanceTable.branchId, scope)))
       .orderBy(hrShiftsTable.startTime, hrAttendanceTable.employeeId);
     res.json(rows);
   } catch (err) { dbError(res, err); }

@@ -3,9 +3,11 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { departmentsTable } from "./departments";
 import { doctorsTable } from "./doctors";
+import { authBranchesTable } from "./auth";
 
 export const hrDesignationsTable = pgTable("hr_designations", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   title: varchar("title", { length: 150 }).notNull().unique(),
   category: varchar("category", { length: 50 }).notNull().default("general"),
   level: integer("level").notNull().default(1),
@@ -15,6 +17,7 @@ export const hrDesignationsTable = pgTable("hr_designations", {
 
 export const hrEmployeesTable = pgTable("hr_employees", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeCode: varchar("employee_code", { length: 20 }).notNull().unique(),
   firstName: varchar("first_name", { length: 100 }).notNull(),
   lastName: varchar("last_name", { length: 100 }).notNull(),
@@ -51,6 +54,7 @@ export const hrEmployeesTable = pgTable("hr_employees", {
 
 export const hrRolesTable = pgTable("hr_roles", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   role: varchar("role", { length: 50 }).notNull(),
   permissions: jsonb("permissions").$type<string[]>().default([]),
@@ -60,6 +64,7 @@ export const hrRolesTable = pgTable("hr_roles", {
 
 export const hrShiftsTable = pgTable("hr_shifts", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   name: varchar("name", { length: 100 }).notNull(),
   startTime: varchar("start_time", { length: 5 }).notNull(),
   endTime: varchar("end_time", { length: 5 }).notNull(),
@@ -71,6 +76,7 @@ export const hrShiftsTable = pgTable("hr_shifts", {
 
 export const hrAttendanceTable = pgTable("hr_attendance", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   date: date("date").notNull(),
   shiftId: integer("shift_id").references(() => hrShiftsTable.id),
@@ -85,6 +91,7 @@ export const hrAttendanceTable = pgTable("hr_attendance", {
 
 export const hrBiometricDevicesTable = pgTable("hr_biometric_devices", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   deviceCode: varchar("device_code", { length: 50 }).notNull().unique(),
   name: varchar("name", { length: 150 }).notNull(),
   type: varchar("type", { length: 30 }).notNull().default("fingerprint"),
@@ -99,6 +106,7 @@ export const hrBiometricDevicesTable = pgTable("hr_biometric_devices", {
 
 export const hrBiometricLogsTable = pgTable("hr_biometric_logs", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   deviceId: integer("device_id").notNull().references(() => hrBiometricDevicesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   punchType: varchar("punch_type", { length: 10 }).notNull(),
@@ -113,6 +121,7 @@ export const hrBiometricLogsTable = pgTable("hr_biometric_logs", {
 
 export const hrLeaveTypesTable = pgTable("hr_leave_types", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   name: varchar("name", { length: 100 }).notNull().unique(),
   code: varchar("code", { length: 10 }).notNull().unique(),
   annualQuota: integer("annual_quota").notNull().default(12),
@@ -124,6 +133,7 @@ export const hrLeaveTypesTable = pgTable("hr_leave_types", {
 
 export const hrLeavesTable = pgTable("hr_leaves", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   leaveTypeId: integer("leave_type_id").notNull().references(() => hrLeaveTypesTable.id),
   fromDate: date("from_date").notNull(),
@@ -140,6 +150,7 @@ export const hrLeavesTable = pgTable("hr_leaves", {
 
 export const hrDutyRosterTable = pgTable("hr_duty_roster", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   shiftId: integer("shift_id").notNull().references(() => hrShiftsTable.id),
   date: date("date").notNull(),
@@ -151,6 +162,7 @@ export const hrDutyRosterTable = pgTable("hr_duty_roster", {
 
 export const hrPayrollTable = pgTable("hr_payroll", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   month: integer("month").notNull(),
   year: integer("year").notNull(),
   status: varchar("status", { length: 20 }).notNull().default("draft"),
@@ -165,6 +177,7 @@ export const hrPayrollTable = pgTable("hr_payroll", {
 
 export const hrPayslipsTable = pgTable("hr_payslips", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   payrollId: integer("payroll_id").notNull().references(() => hrPayrollTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   month: integer("month").notNull(),
@@ -188,6 +201,7 @@ export const hrPayslipsTable = pgTable("hr_payslips", {
 
 export const hrRecruitmentTable = pgTable("hr_recruitment", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   title: varchar("title", { length: 200 }).notNull(),
   departmentId: integer("department_id").references(() => departmentsTable.id),
   designationId: integer("designation_id").references(() => hrDesignationsTable.id),
@@ -204,6 +218,7 @@ export const hrRecruitmentTable = pgTable("hr_recruitment", {
 
 export const hrApplicantsTable = pgTable("hr_applicants", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   recruitmentId: integer("recruitment_id").notNull().references(() => hrRecruitmentTable.id),
   name: varchar("name", { length: 200 }).notNull(),
   email: varchar("email", { length: 200 }),
@@ -219,6 +234,7 @@ export const hrApplicantsTable = pgTable("hr_applicants", {
 
 export const hrTrainingProgramsTable = pgTable("hr_training_programs", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   title: varchar("title", { length: 200 }).notNull(),
   description: text("description"),
   trainer: varchar("trainer", { length: 200 }),
@@ -232,6 +248,7 @@ export const hrTrainingProgramsTable = pgTable("hr_training_programs", {
 
 export const hrCertificationsTable = pgTable("hr_certifications", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   name: varchar("name", { length: 200 }).notNull(),
   issuingAuthority: varchar("issuing_authority", { length: 200 }),
@@ -245,6 +262,7 @@ export const hrCertificationsTable = pgTable("hr_certifications", {
 
 export const hrTrainingAssignmentsTable = pgTable("hr_training_assignments", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   programId: integer("program_id").notNull().references(() => hrTrainingProgramsTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   status: varchar("status", { length: 20 }).notNull().default("assigned"),
@@ -256,6 +274,7 @@ export const hrTrainingAssignmentsTable = pgTable("hr_training_assignments", {
 
 export const hrComplianceRecordsTable = pgTable("hr_compliance_records", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   type: varchar("type", { length: 50 }).notNull(),
   title: varchar("title", { length: 200 }).notNull(),
   description: text("description"),
@@ -290,6 +309,7 @@ export const insertHrComplianceRecordSchema = createInsertSchema(hrComplianceRec
 // ─── Separation / Exit Management ───
 export const hrSeparationsTable = pgTable("hr_separations", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   type: varchar("type", { length: 30 }).notNull().default("resignation"),
   reason: text("reason"),
@@ -309,6 +329,7 @@ export const hrSeparationsTable = pgTable("hr_separations", {
 
 export const hrClearanceItemsTable = pgTable("hr_clearance_items", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   separationId: integer("separation_id").notNull().references(() => hrSeparationsTable.id),
   department: varchar("department", { length: 100 }).notNull(),
   item: varchar("item", { length: 255 }).notNull(),
@@ -321,6 +342,7 @@ export const hrClearanceItemsTable = pgTable("hr_clearance_items", {
 
 export const hrFnfSettlementsTable = pgTable("hr_fnf_settlements", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   separationId: integer("separation_id").notNull().references(() => hrSeparationsTable.id).unique(),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   lastSalary: numeric("last_salary", { precision: 12, scale: 2 }).notNull().default("0"),
@@ -345,6 +367,7 @@ export const hrFnfSettlementsTable = pgTable("hr_fnf_settlements", {
 // ─── Performance Appraisal ───
 export const hrAppraisalCyclesTable = pgTable("hr_appraisal_cycles", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   title: varchar("title", { length: 200 }).notNull(),
   type: varchar("type", { length: 30 }).notNull().default("annual"),
   startDate: date("start_date").notNull(),
@@ -355,6 +378,7 @@ export const hrAppraisalCyclesTable = pgTable("hr_appraisal_cycles", {
 
 export const hrKrasTable = pgTable("hr_kras", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   cycleId: integer("cycle_id").notNull().references(() => hrAppraisalCyclesTable.id),
   title: varchar("title", { length: 300 }).notNull(),
@@ -369,6 +393,7 @@ export const hrKrasTable = pgTable("hr_kras", {
 
 export const hrAppraisalsTable = pgTable("hr_appraisals", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   employeeId: integer("employee_id").notNull().references(() => hrEmployeesTable.id),
   cycleId: integer("cycle_id").notNull().references(() => hrAppraisalCyclesTable.id),
   status: varchar("status", { length: 30 }).notNull().default("pending"),

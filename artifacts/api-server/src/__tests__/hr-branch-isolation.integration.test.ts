@@ -1,0 +1,329 @@
+import "./setup";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import jwt from "jsonwebtoken";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+const TAG = `__hriso__${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+const SHORT = `H${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 6)}`;
+
+let app: any;
+let request: any;
+let supertest: any;
+
+let branchAId = 0;
+let branchBId = 0;
+let userAId = 0, sessionAId = 0, tokenA = "";
+let userBId = 0, sessionBId = 0, tokenB = "";
+let adminUserId = 0, adminSessionId = 0, tokenAdmin = "";
+
+let empAId = 0, empBId = 0;
+let leaveTypeId = 0;
+let leaveAId = 0, leaveBId = 0;
+let payrollAId = 0, payrollBId = 0;
+let recruitmentAId = 0, recruitmentBId = 0;
+let complianceAId = 0, complianceBId = 0;
+let separationAId = 0, separationBId = 0;
+let attendanceAId = 0, attendanceBId = 0;
+
+async function exec(q: ReturnType<typeof sql>) { return db.execute(q); }
+
+function tokenFor(uid: number, username: string, role: string, bId: number | null, sid: number, orgId = 1) {
+  return jwt.sign({ userId: uid, username, role, branchId: bId, sessionId: sid, orgId }, JWT_SECRET, { expiresIn: "1h" });
+}
+
+beforeAll(async () => {
+  const mod = await import("../app");
+  app = mod.default;
+  supertest = (await import("supertest")).default;
+  request = () => supertest(app);
+
+  const { backfillHrBranches } = await import("../services/hr-branch-backfill");
+  await backfillHrBranches();
+
+  const a = await exec(sql`
+    INSERT INTO auth_branches (code, name, branch_type, is_active)
+    VALUES (${"H" + Math.random().toString(36).slice(2, 8).toUpperCase()}, ${TAG + "-A"}, 'branch', true) RETURNING id
+  `);
+  branchAId = Number((a.rows[0] as any).id);
+  const b = await exec(sql`
+    INSERT INTO auth_branches (code, name, branch_type, is_active)
+    VALUES (${"H" + Math.random().toString(36).slice(2, 8).toUpperCase()}, ${TAG + "-B"}, 'branch', true) RETURNING id
+  `);
+  branchBId = Number((b.rows[0] as any).id);
+
+  const uA = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${TAG + "-userA"}, 'x', ${TAG + "-userA"}, 'hr_manager', ${branchAId}, true) RETURNING id
+  `);
+  userAId = Number((uA.rows[0] as any).id);
+  const sA = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${userAId}, ${branchAId}, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  sessionAId = Number((sA.rows[0] as any).id);
+  tokenA = tokenFor(userAId, TAG + "-userA", "hr_manager", branchAId, sessionAId);
+
+  const uB = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${TAG + "-userB"}, 'x', ${TAG + "-userB"}, 'hr_manager', ${branchBId}, true) RETURNING id
+  `);
+  userBId = Number((uB.rows[0] as any).id);
+  const sB = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${userBId}, ${branchBId}, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  sessionBId = Number((sB.rows[0] as any).id);
+  tokenB = tokenFor(userBId, TAG + "-userB", "hr_manager", branchBId, sessionBId);
+
+  const uAdmin = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${TAG + "-admin"}, 'x', ${TAG + "-admin"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  adminUserId = Number((uAdmin.rows[0] as any).id);
+  const sAdmin = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${adminUserId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  adminSessionId = Number((sAdmin.rows[0] as any).id);
+  tokenAdmin = tokenFor(adminUserId, TAG + "-admin", "org_admin", null, adminSessionId);
+
+  // Employees, one per branch.
+  const eA = await exec(sql`
+    INSERT INTO hr_employees (branch_id, employee_code, first_name, last_name, date_of_joining)
+    VALUES (${branchAId}, ${SHORT + "-eA"}, 'AliceA', 'TestA', CURRENT_DATE) RETURNING id
+  `);
+  empAId = Number((eA.rows[0] as any).id);
+  const eB = await exec(sql`
+    INSERT INTO hr_employees (branch_id, employee_code, first_name, last_name, date_of_joining)
+    VALUES (${branchBId}, ${SHORT + "-eB"}, 'BobB', 'TestB', CURRENT_DATE) RETURNING id
+  `);
+  empBId = Number((eB.rows[0] as any).id);
+
+  // Leave type (shared, but stamped to branch A — leaves still scope on hr_leaves.branch_id).
+  const lt = await exec(sql`
+    INSERT INTO hr_leave_types (branch_id, name, code, annual_quota)
+    VALUES (${branchAId}, ${TAG + "-CL"}, ${SHORT.slice(0,8) + "L"}, 12) RETURNING id
+  `);
+  leaveTypeId = Number((lt.rows[0] as any).id);
+
+  const lA = await exec(sql`
+    INSERT INTO hr_leaves (branch_id, employee_id, leave_type_id, from_date, to_date, days, status)
+    VALUES (${branchAId}, ${empAId}, ${leaveTypeId}, CURRENT_DATE, CURRENT_DATE, 1, 'pending') RETURNING id
+  `);
+  leaveAId = Number((lA.rows[0] as any).id);
+  const lB = await exec(sql`
+    INSERT INTO hr_leaves (branch_id, employee_id, leave_type_id, from_date, to_date, days, status)
+    VALUES (${branchBId}, ${empBId}, ${leaveTypeId}, CURRENT_DATE, CURRENT_DATE, 1, 'pending') RETURNING id
+  `);
+  leaveBId = Number((lB.rows[0] as any).id);
+
+  const pA = await exec(sql`
+    INSERT INTO hr_payroll (branch_id, month, year, status)
+    VALUES (${branchAId}, 1, 2099, 'draft') RETURNING id
+  `);
+  payrollAId = Number((pA.rows[0] as any).id);
+  const pB = await exec(sql`
+    INSERT INTO hr_payroll (branch_id, month, year, status)
+    VALUES (${branchBId}, 1, 2099, 'draft') RETURNING id
+  `);
+  payrollBId = Number((pB.rows[0] as any).id);
+
+  const rA = await exec(sql`
+    INSERT INTO hr_recruitment (branch_id, title, positions, status)
+    VALUES (${branchAId}, ${TAG + "-recA"}, 1, 'open') RETURNING id
+  `);
+  recruitmentAId = Number((rA.rows[0] as any).id);
+  const rB = await exec(sql`
+    INSERT INTO hr_recruitment (branch_id, title, positions, status)
+    VALUES (${branchBId}, ${TAG + "-recB"}, 1, 'open') RETURNING id
+  `);
+  recruitmentBId = Number((rB.rows[0] as any).id);
+
+  const cA = await exec(sql`
+    INSERT INTO hr_compliance_records (branch_id, type, title, status)
+    VALUES (${branchAId}, 'general', ${TAG + "-cmpA"}, 'pending') RETURNING id
+  `);
+  complianceAId = Number((cA.rows[0] as any).id);
+  const cB = await exec(sql`
+    INSERT INTO hr_compliance_records (branch_id, type, title, status)
+    VALUES (${branchBId}, 'general', ${TAG + "-cmpB"}, 'pending') RETURNING id
+  `);
+  complianceBId = Number((cB.rows[0] as any).id);
+
+  const sepA = await exec(sql`
+    INSERT INTO hr_separations (branch_id, employee_id, type, status)
+    VALUES (${branchAId}, ${empAId}, 'resignation', 'initiated') RETURNING id
+  `);
+  separationAId = Number((sepA.rows[0] as any).id);
+  const sepB = await exec(sql`
+    INSERT INTO hr_separations (branch_id, employee_id, type, status)
+    VALUES (${branchBId}, ${empBId}, 'resignation', 'initiated') RETURNING id
+  `);
+  separationBId = Number((sepB.rows[0] as any).id);
+
+  const atA = await exec(sql`
+    INSERT INTO hr_attendance (branch_id, employee_id, date, status)
+    VALUES (${branchAId}, ${empAId}, CURRENT_DATE, 'present') RETURNING id
+  `);
+  attendanceAId = Number((atA.rows[0] as any).id);
+  const atB = await exec(sql`
+    INSERT INTO hr_attendance (branch_id, employee_id, date, status)
+    VALUES (${branchBId}, ${empBId}, CURRENT_DATE, 'present') RETURNING id
+  `);
+  attendanceBId = Number((atB.rows[0] as any).id);
+});
+
+afterAll(async () => {
+  for (const id of [attendanceAId, attendanceBId]) if (id) await exec(sql`DELETE FROM hr_attendance WHERE id = ${id}`);
+  for (const id of [separationAId, separationBId]) if (id) {
+    await exec(sql`DELETE FROM hr_fnf_settlements WHERE separation_id = ${id}`);
+    await exec(sql`DELETE FROM hr_clearance_items WHERE separation_id = ${id}`);
+    await exec(sql`DELETE FROM hr_separations WHERE id = ${id}`);
+  }
+  for (const id of [complianceAId, complianceBId]) if (id) await exec(sql`DELETE FROM hr_compliance_records WHERE id = ${id}`);
+  for (const id of [recruitmentAId, recruitmentBId]) if (id) await exec(sql`DELETE FROM hr_recruitment WHERE id = ${id}`);
+  for (const id of [payrollAId, payrollBId]) if (id) await exec(sql`DELETE FROM hr_payroll WHERE id = ${id}`);
+  for (const id of [leaveAId, leaveBId]) if (id) await exec(sql`DELETE FROM hr_leaves WHERE id = ${id}`);
+  if (leaveTypeId) await exec(sql`DELETE FROM hr_leave_types WHERE id = ${leaveTypeId}`);
+  for (const id of [empAId, empBId]) if (id) {
+    await exec(sql`DELETE FROM hr_fnf_settlements WHERE separation_id IN (SELECT id FROM hr_separations WHERE employee_id = ${id})`);
+    await exec(sql`DELETE FROM hr_clearance_items WHERE separation_id IN (SELECT id FROM hr_separations WHERE employee_id = ${id})`);
+    await exec(sql`DELETE FROM hr_separations WHERE employee_id = ${id}`);
+    await exec(sql`DELETE FROM hr_employees WHERE id = ${id}`);
+  }
+  for (const sid of [sessionAId, sessionBId, adminSessionId]) {
+    if (sid) await exec(sql`DELETE FROM auth_sessions WHERE id = ${sid}`);
+  }
+  for (const uid of [userAId, userBId, adminUserId]) {
+    if (uid) await exec(sql`DELETE FROM auth_users WHERE id = ${uid}`);
+  }
+  for (const bid of [branchAId, branchBId]) {
+    if (bid) await exec(sql`DELETE FROM auth_branches WHERE id = ${bid}`);
+  }
+});
+
+describe("HR list endpoints — branch isolation", () => {
+  // Endpoint -> { idA, idB } where each list returns rows with `id` field.
+  const cases: Array<{ name: string; path: string; idA: () => number; idB: () => number }> = [
+    { name: "employees",    path: "/api/hr/employees",    idA: () => empAId,         idB: () => empBId },
+    { name: "leaves",       path: "/api/hr/leaves",       idA: () => leaveAId,       idB: () => leaveBId },
+    { name: "payroll",      path: "/api/hr/payroll",      idA: () => payrollAId,     idB: () => payrollBId },
+    { name: "recruitment",  path: "/api/hr/recruitment",  idA: () => recruitmentAId, idB: () => recruitmentBId },
+    { name: "compliance",   path: "/api/hr/compliance",   idA: () => complianceAId,  idB: () => complianceBId },
+    { name: "separations",  path: "/api/hr/separations",  idA: () => separationAId,  idB: () => separationBId },
+    { name: "attendance",   path: "/api/hr/attendance",   idA: () => attendanceAId,  idB: () => attendanceBId },
+  ];
+
+  for (const c of cases) {
+    describe(`GET ${c.path}`, () => {
+      it("requires authentication", async () => {
+        await request().get(c.path).expect(401);
+      });
+      it("branch A user only sees branch A's record", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenA}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.idA());
+        expect(ids).not.toContain(c.idB());
+      });
+      it("branch B user only sees branch B's record", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenB}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.idB());
+        expect(ids).not.toContain(c.idA());
+      });
+      it("org_admin sees both branches' records", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenAdmin}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.idA());
+        expect(ids).toContain(c.idB());
+      });
+    });
+  }
+});
+
+describe("HR cross-branch read/mutate denial", () => {
+  it("GET /api/hr/employees/:id — branch A user cannot read branch B employee (404)", async () => {
+    await request().get(`/api/hr/employees/${empBId}`).set("Authorization", `Bearer ${tokenA}`).expect(404);
+  });
+  it("GET /api/hr/employees/:id — branch A user can read own employee (200)", async () => {
+    await request().get(`/api/hr/employees/${empAId}`).set("Authorization", `Bearer ${tokenA}`).expect(200);
+  });
+  it("GET /api/hr/employees/:id — org_admin can read any employee (200)", async () => {
+    await request().get(`/api/hr/employees/${empBId}`).set("Authorization", `Bearer ${tokenAdmin}`).expect(200);
+  });
+
+  it("PATCH /api/hr/employees/:id — branch A user cannot mutate branch B employee (404)", async () => {
+    await request().patch(`/api/hr/employees/${empBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).send({ phone: "999" }).expect(404);
+  });
+  it("PATCH /api/hr/attendance/:id — branch A user cannot mutate branch B attendance (404)", async () => {
+    await request().patch(`/api/hr/attendance/${attendanceBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).send({ status: "absent" }).expect(404);
+  });
+  it("PATCH /api/hr/recruitment/:id — branch A user cannot mutate branch B recruitment (404)", async () => {
+    await request().patch(`/api/hr/recruitment/${recruitmentBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).send({ status: "closed" }).expect(404);
+  });
+  it("PATCH /api/hr/compliance/:id — branch A user cannot mutate branch B compliance (404)", async () => {
+    await request().patch(`/api/hr/compliance/${complianceBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).send({ status: "renewed" }).expect(404);
+  });
+
+  it("PATCH /api/hr/attendance/:id — branchId in body cannot reassign record to another branch", async () => {
+    await request().patch(`/api/hr/attendance/${attendanceAId}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ branchId: branchBId, status: "present" }).expect(200);
+    const r = await exec(sql`SELECT branch_id FROM hr_attendance WHERE id = ${attendanceAId}`);
+    expect(Number((r.rows[0] as any).branch_id)).toBe(branchAId);
+  });
+  it("PATCH /api/hr/recruitment/:id — branchId in body cannot reassign record to another branch", async () => {
+    await request().patch(`/api/hr/recruitment/${recruitmentAId}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ branchId: branchBId, status: "open" }).expect(200);
+    const r = await exec(sql`SELECT branch_id FROM hr_recruitment WHERE id = ${recruitmentAId}`);
+    expect(Number((r.rows[0] as any).branch_id)).toBe(branchAId);
+  });
+  it("PATCH /api/hr/compliance/:id — branchId in body cannot reassign record to another branch", async () => {
+    await request().patch(`/api/hr/compliance/${complianceAId}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ branchId: branchBId, status: "active" }).expect(200);
+    const r = await exec(sql`SELECT branch_id FROM hr_compliance_records WHERE id = ${complianceAId}`);
+    expect(Number((r.rows[0] as any).branch_id)).toBe(branchAId);
+  });
+  it("PATCH /api/hr/employees/:id — branchId in body cannot reassign record to another branch", async () => {
+    await request().patch(`/api/hr/employees/${empAId}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ branchId: branchBId, phone: "111" }).expect(200);
+    const r = await exec(sql`SELECT branch_id FROM hr_employees WHERE id = ${empAId}`);
+    expect(Number((r.rows[0] as any).branch_id)).toBe(branchAId);
+  });
+
+  it("POST /api/hr/separations — branch A user cannot create separation for branch B employee (404)", async () => {
+    await request().post(`/api/hr/separations`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ employeeId: empBId, type: "resignation", reason: "test" })
+      .expect(404);
+  });
+
+  it("PATCH /api/hr/separations/:id — completing a separation cannot deactivate an employee from another branch", async () => {
+    const before = await exec(sql`SELECT status FROM hr_employees WHERE id = ${empBId}`);
+    const beforeStatus = (before.rows[0] as any).status;
+
+    const sepRow = await exec(sql`
+      INSERT INTO hr_separations (branch_id, employee_id, type, reason, status)
+      VALUES (${branchAId}, ${empBId}, 'resignation', 'crafted-cross-branch', 'pending')
+      RETURNING id
+    `);
+    const crafted = Number((sepRow.rows[0] as any).id);
+
+    await request().patch(`/api/hr/separations/${crafted}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ status: "completed" })
+      .expect(200);
+
+    const after = await exec(sql`SELECT status FROM hr_employees WHERE id = ${empBId}`);
+    expect((after.rows[0] as any).status).toBe(beforeStatus);
+  });
+});

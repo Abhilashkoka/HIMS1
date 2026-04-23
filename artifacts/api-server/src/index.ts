@@ -29,6 +29,7 @@ import { seedCanteenInventory } from "./seed/canteen-seed";
 import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
+import { backfillHrBranches } from "./services/hr-branch-backfill";
 import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
 import { bootstrapGovFraudBranchColumns } from "./services/gov-fraud-branch-bootstrap";
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
@@ -55,6 +56,7 @@ backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill]
 bootstrapTpaBranchColumns()
   .then(() => bootstrapGovFraudBranchColumns())
   .catch(e => console.error("[GovFraud Branch Bootstrap] Failed:", e));
+backfillHrBranches().catch(e => console.error("[HR Branch Backfill] Failed:", e));
 bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
