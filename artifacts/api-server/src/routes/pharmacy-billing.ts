@@ -6,18 +6,12 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeSql } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/billing", requireAuth, requirePharmacyAccess("pos_billing"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
-
-function branchScopeSql(req: any, alias = "", column = "branch_id") {
-  const scope = resolveRequestBranchScope(req);
-  const col = alias ? `${alias}.${column}` : column;
-  return sql.raw(branchScopeRawClause(scope, col));
-}
 
 // ===================== TPA / INSURANCE MASTER =====================
 
@@ -148,7 +142,8 @@ router.get("/pharmacy/billing/bills", requireAuth, requireRbac("pharmacy",null,n
   const status = req.query.payment_status as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
   try {
-    let cond = branchScopeSql(req, "pb");
+    const scope = resolveRequestBranchScope(req);
+    let cond = branchScopeSql(scope, "pb.branch_id") ?? sql`TRUE`;
     if (billType) cond = sql`${cond} AND pb.bill_type = ${billType}`;
     if (status) cond = sql`${cond} AND pb.payment_status = ${status}`;
     const rows = await db.execute(sql`
@@ -176,7 +171,7 @@ router.get("/pharmacy/billing/bills/:id", requireAuth, requireRbac("pharmacy",nu
       LEFT JOIN pharm_patients pp ON pb.patient_id = pp.id
       LEFT JOIN tpa_insurance_master t ON pb.tpa_id = t.id
       LEFT JOIN credit_accounts ca ON pb.credit_account_id = ca.id
-      WHERE pb.id = ${id} AND ${branchScopeSql(req,"pb")}
+      WHERE pb.id = ${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "pb.branch_id") ?? sql`TRUE`}
     `);
     if (!row.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row.rows[0]);
@@ -272,7 +267,7 @@ router.patch("/pharmacy/billing/bills/:id/payment", requireAuth, requireRbac("ph
     const result = await db.execute(sql`
       UPDATE pharmacy_bills SET payment_status=${d.payment_status},
         payment_mode=${d.payment_mode || null}, payment_reference=${d.payment_reference || null}, updated_at=now()
-      WHERE id=${id} AND ${branchScopeSql(req,"pharmacy_bills")} RETURNING *
+      WHERE id=${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "pharmacy_bills.branch_id") ?? sql`TRUE`} RETURNING *
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(result.rows[0]);

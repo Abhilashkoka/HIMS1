@@ -7,16 +7,11 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { verifyToken } from "../middleware/auth";
-import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeSql } from "../lib/branch-scope";
 import { assertBranchAllowed } from "../middleware/require-permission";
 
 const router = Router();
 
-function branchScopeSql(req: any, alias = "", column = "branch_id") {
-  const scope = resolveRequestBranchScope(req);
-  const col = alias ? `${alias}.${column}` : column;
-  return sql.raw(branchScopeRawClause(scope, col));
-}
 function userPrimaryBranch(req: any): number | null {
   const u = req.user;
   if (!u) return null;
@@ -1177,7 +1172,7 @@ router.patch("/pharmacy/counters/:id", requireAuth, requireRbac("pharmacy",null,
 // Dispensing queue dashboard stats
 router.get("/pharmacy/dispensing/stats", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const bs = branchScopeSql(req);
+    const bs = branchScopeSql(resolveRequestBranchScope(req), "branch_id") ?? sql`TRUE`;
     const stats = await db.execute(sql`
       SELECT
         (SELECT count(*) FROM dispense_orders WHERE status = 'queued' AND ${bs}) as queued,
@@ -1195,7 +1190,7 @@ router.get("/pharmacy/dispensing/orders", requireAuth, requireRbac("pharmacy",nu
   const status = (req.query.status as string) || null;
   const counter_id = req.query.counter_id ? validId(req.query.counter_id as string) : null;
   try {
-    let conds = [branchScopeSql(req, "d")];
+    let conds = [branchScopeSql(resolveRequestBranchScope(req), "d.branch_id") ?? sql`TRUE`];
     if (status) conds.push(sql`d.status = ${status}`);
     if (counter_id) conds.push(sql`d.counter_id = ${counter_id}`);
     const rows = await db.execute(sql`
@@ -1231,7 +1226,7 @@ router.get("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharmacy
       JOIN pharm_patients pp ON d.patient_id = pp.id
       LEFT JOIN pharm_prescriptions rx ON d.prescription_id = rx.id
       LEFT JOIN counters c ON d.counter_id = c.id
-      WHERE d.id = ${id} AND ${branchScopeSql(req, "d")}
+      WHERE d.id = ${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "d.branch_id") ?? sql`TRUE`}
     `);
     if (!order.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     const items = await db.execute(sql`
@@ -1607,7 +1602,8 @@ router.post("/pharmacy/dispensing/emergency", requireAuth, requireRbac("pharmacy
 router.get("/pharmacy/pos/sessions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const status = req.query.status as string || null;
   try {
-    let cond = branchScopeSql(req, "s");
+    const scope = resolveRequestBranchScope(req);
+    let cond = branchScopeSql(scope, "s.branch_id") ?? sql`TRUE`;
     if (status) cond = sql`${cond} AND s.status = ${status}`;
     const rows = await db.execute(sql`
       SELECT s.*, c.counter_name, c.counter_type
@@ -1626,7 +1622,7 @@ router.get("/pharmacy/pos/sessions/active", requireAuth, requireRbac("pharmacy",
       SELECT s.*, c.counter_name, c.counter_type
       FROM pos_sessions s
       LEFT JOIN counters c ON s.counter_id = c.id
-      WHERE s.status = 'open' AND ${branchScopeSql(req, "s")}
+      WHERE s.status = 'open' AND ${branchScopeSql(resolveRequestBranchScope(req), "s.branch_id") ?? sql`TRUE`}
       ORDER BY s.session_open_at DESC LIMIT 1
     `);
     res.json(rows.rows[0] || null);
@@ -1832,7 +1828,7 @@ router.post("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",nu
 router.get("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const sessionId = req.query.session_id ? validId(req.query.session_id as string) : null;
   try {
-    const conds: any[] = [branchScopeSql(req, "t")];
+    const conds: any[] = [branchScopeSql(resolveRequestBranchScope(req), "t.branch_id") ?? sql`TRUE`];
     if (sessionId) conds.push(sql`t.session_id = ${sessionId}`);
     const cond = conds.reduce((a, b) => sql`${a} AND ${b}`);
     const rows = await db.execute(sql`

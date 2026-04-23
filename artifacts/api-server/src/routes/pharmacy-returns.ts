@@ -6,25 +6,20 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeSql } from "../lib/branch-scope";
 
 const router = Router();
 router.use("/pharmacy/returns", requireAuth, requirePharmacyAccess("returns"));
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
-function branchScopeSql(req: any, alias = "", column = "branch_id") {
-  const scope = resolveRequestBranchScope(req);
-  const col = alias ? `${alias}.${column}` : column;
-  return sql.raw(branchScopeRawClause(scope, col));
-}
-
 router.get("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   const returnType = req.query.return_type as string || null;
   const status = req.query.status as string || null;
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
   try {
-    let cond = branchScopeSql(req, "pr");
+    const scope = resolveRequestBranchScope(req);
+    let cond = branchScopeSql(scope, "pr.branch_id") ?? sql`TRUE`;
     if (returnType) cond = sql`${cond} AND pr.return_type = ${returnType}`;
     if (status) cond = sql`${cond} AND pr.status = ${status}`;
     const rows = await db.execute(sql`
@@ -46,7 +41,7 @@ router.get("/pharmacy/returns/:id", requireAuth, requireRbac("pharmacy",null,nul
       SELECT pr.*, pp.name as patient_name, pp.phone as patient_phone
       FROM pharmacy_returns pr
       LEFT JOIN pharm_patients pp ON pr.patient_id = pp.id
-      WHERE pr.id = ${id} AND ${branchScopeSql(req, "pr")}
+      WHERE pr.id = ${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "pr.branch_id") ?? sql`TRUE`}
     `);
     if (!row.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row.rows[0]);
@@ -61,14 +56,14 @@ router.get("/pharmacy/returns/lookup-bill/:billNumber", requireAuth, requireRbac
       SELECT pb.*, pp.name as patient_name, pp.phone as patient_phone
       FROM pharmacy_bills pb
       LEFT JOIN pharm_patients pp ON pb.patient_id = pp.id
-      WHERE pb.bill_number = ${billNumber} AND pb.payment_status != 'refunded' AND ${branchScopeSql(req,"pb")}
+      WHERE pb.bill_number = ${billNumber} AND pb.payment_status != 'refunded' AND ${branchScopeSql(resolveRequestBranchScope(req), "pb.branch_id") ?? sql`TRUE`}
       LIMIT 1
     `);
     if (!bill.rows.length) {
       const posTxn = await db.execute(sql`
         SELECT t.*, t.transaction_number as bill_number
         FROM pos_transactions t
-        WHERE t.transaction_number = ${billNumber} AND t.status = 'completed' AND ${branchScopeSql(req,"t")}
+        WHERE t.transaction_number = ${billNumber} AND t.status = 'completed' AND ${branchScopeSql(resolveRequestBranchScope(req), "t.branch_id") ?? sql`TRUE`}
         LIMIT 1
       `);
       if (!posTxn.rows.length) { res.status(404).json({ error: "Bill not found or already refunded" }); return; }
@@ -86,7 +81,7 @@ router.get("/pharmacy/returns/ipd-items/:admissionId", requireAuth, requireRbac(
     const bills = await db.execute(sql`
       SELECT pb.id, pb.bill_number, pb.items, pb.created_at
       FROM pharmacy_bills pb
-      WHERE pb.admission_id = ${admissionId} AND pb.bill_type = 'IPD' AND ${branchScopeSql(req,"pb")}
+      WHERE pb.admission_id = ${admissionId} AND pb.bill_type = 'IPD' AND ${branchScopeSql(resolveRequestBranchScope(req), "pb.branch_id") ?? sql`TRUE`}
       ORDER BY pb.created_at
     `);
     const allItems: any[] = [];
@@ -190,7 +185,7 @@ router.patch("/pharmacy/returns/:id/status", requireAuth, requireRbac("pharmacy"
       UPDATE pharmacy_returns SET status=${d.status},
         approved_by=COALESCE(${d.approved_by || null}, approved_by),
         notes=COALESCE(${d.notes || null}, notes), updated_at=now()
-      WHERE id=${id} AND ${branchScopeSql(req)} RETURNING *
+      WHERE id=${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "branch_id") ?? sql`TRUE`} RETURNING *
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
     res.json(result.rows[0]);
@@ -199,7 +194,7 @@ router.patch("/pharmacy/returns/:id/status", requireAuth, requireRbac("pharmacy"
 
 router.get("/pharmacy/returns/stats/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const bs = branchScopeSql(req);
+    const bs = branchScopeSql(resolveRequestBranchScope(req), "branch_id") ?? sql`TRUE`;
     const stats = await db.execute(sql`
       SELECT
         (SELECT count(*) FROM pharmacy_returns WHERE created_at > now() - interval '24 hours' AND ${bs}) as today_returns,
@@ -228,7 +223,7 @@ router.get("/pharmacy/returns/reports/by-type", requireAuth, requireRbac("pharma
         COUNT(*) FILTER (WHERE stock_action='quarantine') as quarantined,
         COUNT(*) FILTER (WHERE stock_action='dispose') as disposed
       FROM pharmacy_returns
-      WHERE created_at > now() - (${days} || ' days')::interval AND ${branchScopeSql(req)}
+      WHERE created_at > now() - (${days} || ' days')::interval AND ${branchScopeSql(resolveRequestBranchScope(req), "branch_id") ?? sql`TRUE`}
       GROUP BY return_type ORDER BY count DESC
     `);
     res.json(rows.rows);
