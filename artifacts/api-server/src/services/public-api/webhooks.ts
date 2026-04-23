@@ -2,6 +2,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
+import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
 
 let bootstrapped = false;
 
@@ -1240,6 +1241,78 @@ function readPurgeBatch(): number {
   return Math.min(Math.floor(n), 50_000);
 }
 
+// Soft warning threshold (in bytes) for the un-purged response body +
+// header storage held by the webhook_deliveries table. When the actual
+// bytesHeld figure crosses this value the admin retention card lights
+// up with a warning badge + suggested next step (lower
+// WEBHOOK_DELIVERY_BODY_RETENTION_DAYS), and a global admin alert is
+// raised so it shows up in the alert digest. 0 / unset disables the
+// feature entirely. Hard ceiling at ~1 PB so a misconfigured env can't
+// silently overflow Number arithmetic later.
+function readBytesHeldWarnThreshold(): number {
+  const raw = process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.floor(n), Number.MAX_SAFE_INTEGER);
+}
+
+const BYTES_HELD_ALERT_CODE = "webhooks.delivery_body_bytes_over_threshold";
+
+/**
+ * Compare the global, server-wide bytesHeld figure (un-purged response
+ * bodies + headers across every org) against the configured warning
+ * threshold and raise/resolve a global admin alert accordingly.
+ *
+ * Called from the purger at the end of each tick so the alert state
+ * follows reality without an admin having to load the page. Errors are
+ * swallowed: alerting is best-effort and must never break the purge.
+ */
+async function reconcileBytesHeldAlert(): Promise<void> {
+  const threshold = readBytesHeldWarnThreshold();
+  if (threshold <= 0) {
+    // Threshold was disabled (env unset or 0). Make sure any previously
+    // raised alert is resolved so the digest doesn't keep showing a
+    // stale row after an operator turns the warning off.
+    try {
+      await resolveAdminAlert(BYTES_HELD_ALERT_CODE);
+    } catch (e) {
+      console.error("[Webhooks] failed to resolve disabled bytes-held alert:", e);
+    }
+    return;
+  }
+  try {
+    const r = await db.execute(sql`
+      SELECT
+        COALESCE(SUM(octet_length(response_body)), 0)::bigint AS bytes_body_held,
+        COALESCE(SUM(octet_length(response_headers::text)), 0)::bigint AS bytes_headers_held
+      FROM webhook_deliveries
+    `);
+    const row = (r as unknown as { rows: {
+      bytes_body_held: string | number;
+      bytes_headers_held: string | number;
+    }[] }).rows[0];
+    const bytesHeld =
+      Number(row?.bytes_body_held ?? 0) + Number(row?.bytes_headers_held ?? 0);
+    const retentionDays = readRetentionDays();
+    if (bytesHeld > threshold) {
+      await upsertAdminAlert({
+        code: BYTES_HELD_ALERT_CODE,
+        title: `Webhook delivery bodies are holding ~${bytesHeld.toLocaleString()} bytes (threshold ${threshold.toLocaleString()}). Consider lowering WEBHOOK_DELIVERY_BODY_RETENTION_DAYS (currently ${retentionDays}d) to reclaim storage.`,
+        severity: "warning",
+        payload: {
+          bytesHeld,
+          threshold,
+          retentionDays,
+        },
+      });
+    } else {
+      await resolveAdminAlert(BYTES_HELD_ALERT_CODE);
+    }
+  } catch (e) {
+    console.error("[Webhooks] failed to reconcile bytes-held alert:", e);
+  }
+}
+
 // The most recent purge tick (timestamp, rows cleared, and bytes
 // reclaimed — both for the tick and a running cumulative total) is
 // persisted in the singleton `webhook_purge_state` table so the admin
@@ -1356,6 +1429,10 @@ export async function purgeOldDeliveryBodies(opts: {
   } catch (e) {
     console.error("[Webhooks] failed to record purge tick history:", e);
   }
+  // Reconcile the bytes-held warning alert against the freshly-updated
+  // table state. Best-effort; runs even on failed ticks so a stalling
+  // purger that lets storage drift up still gets flagged.
+  await reconcileBytesHeldAlert();
   if (!success) {
     throw new Error(errorMsg ?? "purge failed");
   }
@@ -1454,6 +1531,11 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   purgedCount: number;
   totalDeliveries: number;
   bytesHeld: number;
+  // Configured soft-warning threshold (in bytes) for un-purged body
+  // storage. 0 means the operator hasn't set
+  // WEBHOOK_DELIVERY_BODY_BYTES_WARN — the UI hides the warning UI in
+  // that case.
+  bytesHeldWarnThreshold: number;
   stalls24h: number;
   recentTicks: Array<{
     ranAt: string;
@@ -1575,6 +1657,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
     bytesHeld,
+    bytesHeldWarnThreshold: readBytesHeldWarnThreshold(),
     stalls24h,
     recentTicks,
   };

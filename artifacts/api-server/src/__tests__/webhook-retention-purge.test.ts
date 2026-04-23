@@ -30,6 +30,7 @@ type PurgeRun = {
 };
 const purgeRuns: PurgeRun[] = [];
 let nextRunId = 1;
+const adminAlertCalls: Array<{ kind: "upsert" | "resolve"; code: string }> = [];
 // Toggle that simulates the main UPDATE failing on the next purge
 // tick. The mock catches it and records a failed history row, which
 // is exactly the path the production code now takes.
@@ -66,6 +67,44 @@ vi.mock("@workspace/db", () => ({
         text.includes("create table") || text.includes("alter table") ||
         text.includes("create index") || text.includes("create unique index")
       ) return { rows: [] };
+
+      // reconcileBytesHeldAlert: bare global SUM over webhook_deliveries
+      // (no joins, no COUNT). Mirror the same body+headers byte aggregation
+      // we already do for the org-scoped stats query so the alert path can
+      // see the seeded data.
+      if (
+        text.includes("from webhook_deliveries") &&
+        text.includes("sum(octet_length(response_body))") &&
+        !text.includes("count(*)")
+      ) {
+        let bytes_body_held = 0;
+        let bytes_headers_held = 0;
+        for (const d of deliveries) {
+          if (d.response_body != null) {
+            bytes_body_held += Buffer.byteLength(d.response_body, "utf8");
+          }
+          if (d.response_headers != null) {
+            bytes_headers_held += Buffer.byteLength(JSON.stringify(d.response_headers), "utf8");
+          }
+        }
+        return { rows: [{ bytes_body_held, bytes_headers_held }] };
+      }
+
+      // upsertAdminAlert / resolveAdminAlert tables. The purger's
+      // best-effort alert path runs every tick once
+      // WEBHOOK_DELIVERY_BODY_BYTES_WARN is set; capture those calls
+      // so the threshold test can assert on them.
+      if (text.includes("admin_alerts")) {
+        if (text.includes("insert into admin_alerts")) {
+          adminAlertCalls.push({ kind: "upsert", code: String(params[0] ?? "") });
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes("update admin_alerts")) {
+          adminAlertCalls.push({ kind: "resolve", code: String(params[0] ?? "") });
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
 
       // getDeliveryBodyRetentionStats: counts purged vs total for an org
       // and aggregates octet_length() of un-purged bodies + headers.
@@ -238,6 +277,7 @@ beforeEach(() => {
   };
   purgeRuns.length = 0;
   nextRunId = 1;
+  adminAlertCalls.length = 0;
   failNextPurge = false;
 });
 
@@ -303,6 +343,51 @@ describe("purgeOldDeliveryBodies", () => {
       delete process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
     }
   });
+
+  it("raises an admin alert when un-purged bytesHeld exceeds the configured threshold", async () => {
+    // Two recent (un-purgeable) rows whose bodies+headers easily exceed
+    // a 1-byte threshold. After the purge tick the alert path should
+    // upsert the bytes-over-threshold alert.
+    seed(1);
+    seed(1);
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "1";
+    try {
+      await purgeOldDeliveryBodies({ retentionDays: 30 });
+    } finally {
+      delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+    }
+    const upserts = adminAlertCalls.filter(c =>
+      c.kind === "upsert" && c.code === "webhooks.delivery_body_bytes_over_threshold",
+    );
+    expect(upserts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("resolves the bytes-held alert when storage is back under the threshold", async () => {
+    // No un-purged rows → bytesHeld is 0, so the reconcile path should
+    // resolve (not upsert) the alert.
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "1024";
+    try {
+      await purgeOldDeliveryBodies({ retentionDays: 30 });
+    } finally {
+      delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+    }
+    const resolves = adminAlertCalls.filter(c =>
+      c.kind === "resolve" && c.code === "webhooks.delivery_body_bytes_over_threshold",
+    );
+    expect(resolves.length).toBeGreaterThanOrEqual(1);
+    const upserts = adminAlertCalls.filter(c => c.kind === "upsert");
+    expect(upserts.length).toBe(0);
+  });
+
+  it("only resolves (never upserts) the bytes-held alert when the threshold env is unset", async () => {
+    // With the threshold disabled the reconcile path defensively
+    // resolves any previously-active alert so the digest doesn't keep
+    // showing a stale row, but it must never raise a new one.
+    seed(1);
+    delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(adminAlertCalls.filter(c => c.kind === "upsert").length).toBe(0);
+  });
 });
 
 describe("getDeliveryBodyRetentionStats", () => {
@@ -363,6 +448,19 @@ describe("getDeliveryBodyRetentionStats", () => {
       Buffer.byteLength(b.response_body!, "utf8") +
       Buffer.byteLength(JSON.stringify(b.response_headers!), "utf8");
     expect(stats.bytesHeld).toBe(expected);
+  });
+
+  it("exposes the configured bytesHeld warning threshold (0 when unset)", async () => {
+    delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+    const def = await getDeliveryBodyRetentionStats(1);
+    expect(def.bytesHeldWarnThreshold).toBe(0);
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "1024";
+    try {
+      const stats = await getDeliveryBodyRetentionStats(1);
+      expect(stats.bytesHeldWarnThreshold).toBe(1024);
+    } finally {
+      delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+    }
   });
 
   it("records bytes reclaimed by the most recent purge tick", async () => {

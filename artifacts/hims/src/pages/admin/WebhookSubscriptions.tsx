@@ -441,6 +441,7 @@ export default function WebhookSubscriptions() {
       success: boolean;
     }>;
     bytesHeld: number;
+    bytesHeldWarnThreshold: number;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -636,13 +637,34 @@ export default function WebhookSubscriptions() {
                     Storage held by un-purged bodies
                   </div>
                   <div
-                    className="text-2xl font-semibold tabular-nums"
+                    className={
+                      "text-2xl font-semibold tabular-nums " +
+                      (retentionQuery.data.bytesHeldWarnThreshold > 0 &&
+                       retentionQuery.data.bytesHeld > retentionQuery.data.bytesHeldWarnThreshold
+                        ? "text-amber-700 dark:text-amber-300"
+                        : "")
+                    }
                     data-testid="text-retention-bytes-held"
                   >
                     ~{formatBytes(retentionQuery.data.bytesHeld)}
+                    {retentionQuery.data.bytesHeldWarnThreshold > 0 &&
+                     retentionQuery.data.bytesHeld > retentionQuery.data.bytesHeldWarnThreshold ? (
+                      <span
+                        className="ml-2 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                        data-testid="badge-retention-bytes-over-threshold"
+                      >
+                        <AlertTriangle className="h-3 w-3" /> over threshold
+                      </span>
+                    ) : null}
                   </div>
                   <div className="text-xs text-muted-foreground">
                     response_body + response_headers, this org
+                    {retentionQuery.data.bytesHeldWarnThreshold > 0 ? (
+                      <>
+                        {" "}· warn at ~
+                        {formatBytes(retentionQuery.data.bytesHeldWarnThreshold)}
+                      </>
+                    ) : null}
                   </div>
                 </div>
                 <div>
@@ -660,6 +682,27 @@ export default function WebhookSubscriptions() {
                   </div>
                 </div>
               </div>
+            </div>
+          ) : null}
+          {retentionQuery.data &&
+           retentionQuery.data.bytesHeldWarnThreshold > 0 &&
+           retentionQuery.data.bytesHeld > retentionQuery.data.bytesHeldWarnThreshold ? (
+            <div
+              className="mt-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              data-testid="text-retention-bytes-warning"
+              role="status"
+            >
+              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>
+                Un-purged delivery bodies are holding{" "}
+                <strong>~{formatBytes(retentionQuery.data.bytesHeld)}</strong>,
+                which is over the configured warning threshold of{" "}
+                <strong>~{formatBytes(retentionQuery.data.bytesHeldWarnThreshold)}</strong>.
+                Consider lowering{" "}
+                <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code>{" "}
+                (currently <strong>{retentionQuery.data.retentionDays}d</strong>)
+                so the next purge tick reclaims more storage.
+              </span>
             </div>
           ) : null}
           {purgeStaleness ? (
