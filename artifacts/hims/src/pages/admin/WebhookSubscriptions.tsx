@@ -88,6 +88,23 @@ function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
 }
 
+// Compact human-friendly byte formatter (1.2 MB, 340 KB, etc.). Uses
+// 1024-based units to match how operators usually reason about disk
+// usage; "0 B" for empty so the card never reads "—".
+function formatBytes(n: number | null | undefined): string {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let x = v;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  const decimals = i === 0 || x >= 100 ? 0 : x >= 10 ? 1 : 2;
+  return `${x.toFixed(decimals)} ${units[i]}`;
+}
+
 function BranchCell({ branchId, branches }: { branchId: number | null; branches: Branch[] }) {
   if (branchId == null) {
     return (
@@ -412,6 +429,8 @@ export default function WebhookSubscriptions() {
     lastPurgeAt: string | null;
     lastPurgeCleared: number;
     purgeIntervalMs: number;
+    lastPurgeBytesCleared: number;
+    cumulativeBytesReclaimed: number;
     purgedCount: number;
     totalDeliveries: number;
     stalls24h: number;
@@ -421,6 +440,7 @@ export default function WebhookSubscriptions() {
       durationMs: number;
       success: boolean;
     }>;
+    bytesHeld: number;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -555,51 +575,89 @@ export default function WebhookSubscriptions() {
               Failed to load retention stats.
             </p>
           ) : retentionQuery.data ? (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wide">Retention window</div>
-                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-days">
-                  {retentionQuery.data.retentionDays}d
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wide">Bodies purged</div>
-                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-purged">
-                  {retentionQuery.data.purgedCount.toLocaleString()}
-                  <span className="text-sm font-normal text-muted-foreground">
-                    {" / "}{retentionQuery.data.totalDeliveries.toLocaleString()}
-                  </span>
-                </div>
-                <div className="text-xs text-muted-foreground">rows with bodies cleared</div>
-              </div>
-              <div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wide">Last purge</div>
-                {retentionQuery.data.lastPurgeAt ? (
-                  <>
-                    <div
-                      className="text-sm font-medium"
-                      data-testid="text-retention-last-purge-relative"
-                      title={new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
-                    >
-                      {lastPurgeRelative ?? "just now"}
-                    </div>
-                    <div
-                      className="text-xs text-muted-foreground"
-                      data-testid="text-retention-last-purge"
-                    >
-                      {new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-sm font-medium" data-testid="text-retention-last-purge">
-                    Not yet run since startup
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">Retention window</div>
+                  <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-days">
+                    {retentionQuery.data.retentionDays}d
                   </div>
-                )}
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">Bodies purged</div>
+                  <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-purged">
+                    {retentionQuery.data.purgedCount.toLocaleString()}
+                    <span className="text-sm font-normal text-muted-foreground">
+                      {" / "}{retentionQuery.data.totalDeliveries.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">rows with bodies cleared</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">Last purge</div>
+                  {retentionQuery.data.lastPurgeAt ? (
+                    <>
+                      <div
+                        className="text-sm font-medium"
+                        data-testid="text-retention-last-purge-relative"
+                        title={new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
+                      >
+                        {lastPurgeRelative ?? "just now"}
+                      </div>
+                      <div
+                        className="text-xs text-muted-foreground"
+                        data-testid="text-retention-last-purge"
+                      >
+                        {new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-sm font-medium" data-testid="text-retention-last-purge">
+                      Not yet run since startup
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">Cleared on last tick</div>
+                  <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-last-cleared">
+                    {retentionQuery.data.lastPurgeCleared.toLocaleString()}
+                  </div>
+                  <div
+                    className="text-xs text-muted-foreground tabular-nums"
+                    data-testid="text-retention-last-bytes"
+                  >
+                    ~{formatBytes(retentionQuery.data.lastPurgeBytesCleared)} freed (server-wide)
+                  </div>
+                </div>
               </div>
-              <div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wide">Cleared on last tick</div>
-                <div className="text-2xl font-semibold tabular-nums" data-testid="text-retention-last-cleared">
-                  {retentionQuery.data.lastPurgeCleared.toLocaleString()}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 border-t pt-4">
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Storage held by un-purged bodies
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-retention-bytes-held"
+                  >
+                    ~{formatBytes(retentionQuery.data.bytesHeld)}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    response_body + response_headers, this org
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Storage reclaimed since restart (server-wide)
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-retention-bytes-reclaimed"
+                  >
+                    ~{formatBytes(retentionQuery.data.cumulativeBytesReclaimed)}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    cumulative across this server's purge ticks; not org-scoped
+                  </div>
                 </div>
               </div>
             </div>

@@ -9,9 +9,16 @@ type Delivery = {
 
 const deliveries: Delivery[] = [];
 let nextId = 1;
-let purgeState: { last_purge_at: Date | null; last_purge_cleared: number } = {
+let purgeState: {
+  last_purge_at: Date | null;
+  last_purge_cleared: number;
+  last_purge_bytes_cleared: number;
+  cumulative_bytes_reclaimed: number;
+} = {
   last_purge_at: null,
   last_purge_cleared: 0,
+  last_purge_bytes_cleared: 0,
+  cumulative_bytes_reclaimed: 0,
 };
 type PurgeRun = {
   id: number;
@@ -60,7 +67,8 @@ vi.mock("@workspace/db", () => ({
         text.includes("create index") || text.includes("create unique index")
       ) return { rows: [] };
 
-      // getDeliveryBodyRetentionStats: counts purged vs total for an org.
+      // getDeliveryBodyRetentionStats: counts purged vs total for an org
+      // and aggregates octet_length() of un-purged bodies + headers.
       // We ignore the org join (the in-memory table has no joins) and
       // just compute over the seeded deliveries.
       if (text.includes("count(*) filter") && text.includes("from webhook_deliveries d")) {
@@ -71,10 +79,21 @@ vi.mock("@workspace/db", () => ({
           new Date(d.created_at).getTime() < cutoff &&
           d.response_body === null && d.response_headers === null,
         ).length;
-        return { rows: [{ total, purged }] };
+        let bytes_body_held = 0;
+        let bytes_headers_held = 0;
+        for (const d of deliveries) {
+          if (d.response_body != null) {
+            bytes_body_held += Buffer.byteLength(d.response_body, "utf8");
+          }
+          if (d.response_headers != null) {
+            bytes_headers_held += Buffer.byteLength(JSON.stringify(d.response_headers), "utf8");
+          }
+        }
+        return { rows: [{ total, purged, bytes_body_held, bytes_headers_held }] };
       }
 
-      // purgeOldDeliveryBodies CTE+UPDATE
+      // purgeOldDeliveryBodies CTE+UPDATE — also returns the
+      // pre-update body/headers byte sizes for the bytesCleared total.
       if (text.includes("with victims") && text.includes("update webhook_deliveries")) {
         if (failNextPurge) {
           failNextPurge = false;
@@ -91,18 +110,34 @@ vi.mock("@workspace/db", () => ({
           )
           .sort((a, b) => a.id - b.id)
           .slice(0, batch);
+        const out = victims.map(v => ({
+          id: v.id,
+          body_bytes: v.response_body != null ? Buffer.byteLength(v.response_body, "utf8") : 0,
+          headers_bytes: v.response_headers != null
+            ? Buffer.byteLength(JSON.stringify(v.response_headers), "utf8")
+            : 0,
+        }));
         for (const v of victims) {
           v.response_body = null;
           v.response_headers = null;
         }
-        return { rows: victims.map(v => ({ id: v.id })) };
+        return { rows: out };
       }
 
       // Upsert into the singleton webhook_purge_state row.
+      // Params order from purgeOldDeliveryBodies' upsert:
+      //   [cleared, bytesCleared, bytesCleared]
+      // (the 2nd and 3rd are the same value — bytesCleared is reused
+      // for the EXCLUDED.last_purge_bytes_cleared and the seeded
+      // cumulative on first insert; the ON CONFLICT branch increments).
       if (text.includes("insert into webhook_purge_state")) {
+        const cleared = Number(params[0] ?? 0);
+        const bytesCleared = Number(params[1] ?? 0);
         purgeState = {
           last_purge_at: new Date(),
-          last_purge_cleared: Number(params[0] ?? 0),
+          last_purge_cleared: cleared,
+          last_purge_bytes_cleared: bytesCleared,
+          cumulative_bytes_reclaimed: purgeState.cumulative_bytes_reclaimed + bytesCleared,
         };
         return { rows: [] };
       }
@@ -113,6 +148,8 @@ vi.mock("@workspace/db", () => ({
           rows: [{
             last_purge_at: purgeState.last_purge_at,
             last_purge_cleared: purgeState.last_purge_cleared,
+            last_purge_bytes_cleared: purgeState.last_purge_bytes_cleared,
+            cumulative_bytes_reclaimed: purgeState.cumulative_bytes_reclaimed,
           }],
         };
       }
@@ -193,7 +230,12 @@ function seed(daysAgo: number, hasBody = true): Delivery {
 beforeEach(() => {
   deliveries.length = 0;
   nextId = 1;
-  purgeState = { last_purge_at: null, last_purge_cleared: 0 };
+  purgeState = {
+    last_purge_at: null,
+    last_purge_cleared: 0,
+    last_purge_bytes_cleared: 0,
+    cumulative_bytes_reclaimed: 0,
+  };
   purgeRuns.length = 0;
   nextRunId = 1;
   failNextPurge = false;
@@ -306,6 +348,40 @@ describe("getDeliveryBodyRetentionStats", () => {
     expect(after.lastPurgeCleared).toBe(3);
     expect(after.lastPurgeAt).not.toBeNull();
     expect(new Date(after.lastPurgeAt!).getTime()).toBeGreaterThanOrEqual(t0);
+  });
+
+  it("reports bytes currently held by un-purged delivery bodies + headers", async () => {
+    // recent rows still have bodies and contribute to bytesHeld.
+    const a = seed(2);
+    const b = seed(5);
+    // already-purged old row contributes nothing.
+    seed(60, /* hasBody */ false);
+    const stats = await getDeliveryBodyRetentionStats(1);
+    const expected =
+      Buffer.byteLength(a.response_body!, "utf8") +
+      Buffer.byteLength(JSON.stringify(a.response_headers!), "utf8") +
+      Buffer.byteLength(b.response_body!, "utf8") +
+      Buffer.byteLength(JSON.stringify(b.response_headers!), "utf8");
+    expect(stats.bytesHeld).toBe(expected);
+  });
+
+  it("records bytes reclaimed by the most recent purge tick", async () => {
+    const old1 = seed(60);
+    const old2 = seed(60);
+    seed(5); // recent — should NOT be touched
+    const expected =
+      Buffer.byteLength(old1.response_body!, "utf8") +
+      Buffer.byteLength(JSON.stringify(old1.response_headers!), "utf8") +
+      Buffer.byteLength(old2.response_body!, "utf8") +
+      Buffer.byteLength(JSON.stringify(old2.response_headers!), "utf8");
+    const res = await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(res.bytesCleared).toBe(expected);
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.lastPurgeBytesCleared).toBe(expected);
+    // cumulativeBytesReclaimed is now persisted in webhook_purge_state
+    // (reset per-test via beforeEach). After a single tick it should
+    // equal exactly this tick's freed bytes.
+    expect(stats.cumulativeBytesReclaimed).toBe(expected);
   });
 });
 

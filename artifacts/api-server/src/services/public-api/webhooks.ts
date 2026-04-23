@@ -168,7 +168,6 @@ export async function bootstrapWebhooks(): Promise<void> {
       updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT webhook_purge_state_singleton CHECK (id = 1)
     );
-
     CREATE TABLE IF NOT EXISTS webhook_purge_runs (
       id           BIGSERIAL PRIMARY KEY,
       ran_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -183,6 +182,15 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_purge_runs ADD COLUMN IF NOT EXISTS error   TEXT;
     CREATE INDEX IF NOT EXISTS webhook_purge_runs_ran_at_idx
       ON webhook_purge_runs (ran_at DESC);
+
+    -- Bytes-reclaimed columns added in task-216. Persisted alongside
+    -- the row counts so admins keep seeing real numbers across restarts
+    -- and across multi-replica deployments. cumulative_bytes_reclaimed
+    -- is monotonically increased by each tick's freed bytes.
+    ALTER TABLE webhook_purge_state
+      ADD COLUMN IF NOT EXISTS last_purge_bytes_cleared   BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE webhook_purge_state
+      ADD COLUMN IF NOT EXISTS cumulative_bytes_reclaimed BIGINT NOT NULL DEFAULT 0;
   `);
   bootstrapped = true;
   console.log("[Webhooks] subscriptions + deliveries tables ready");
@@ -1232,12 +1240,18 @@ function readPurgeBatch(): number {
   return Math.min(Math.floor(n), 50_000);
 }
 
-// The most recent purge tick (timestamp + rows cleared) is persisted in
-// the singleton `webhook_purge_state` table so the admin UI keeps
-// showing real values across API restarts and reports the same
-// most-recent tick across multi-replica deployments. Previously these
-// lived in module-level memory and reset to "Not yet run since startup"
-// on every boot.
+// The most recent purge tick (timestamp, rows cleared, and bytes
+// reclaimed — both for the tick and a running cumulative total) is
+// persisted in the singleton `webhook_purge_state` table so the admin
+// UI keeps showing real values across API restarts and reports the
+// same most-recent tick across multi-replica deployments. Previously
+// these lived in module-level memory and reset to "Not yet run since
+// startup" on every boot.
+
+// How many recent purge ticks to keep in `webhook_purge_runs`.
+// 200 ticks × default 6h interval ≈ 50 days of trend history; plenty
+// for admins to eyeball patterns without bloating the table.
+const PURGE_RUNS_HISTORY_CAP = 200;
 
 /**
  * Null out `response_body` and `response_headers` for
@@ -1250,12 +1264,13 @@ function readPurgeBatch(): number {
 export async function purgeOldDeliveryBodies(opts: {
   retentionDays?: number;
   batch?: number;
-} = {}): Promise<{ cleared: number; retentionDays: number }> {
+} = {}): Promise<{ cleared: number; retentionDays: number; bytesCleared: number }> {
   await bootstrapWebhooks();
   const retentionDays = opts.retentionDays ?? readRetentionDays();
   const batch = opts.batch ?? readPurgeBatch();
   const startedAt = Date.now();
   let cleared = 0;
+  let bytesCleared = 0;
   let success = true;
   let errorMsg: string | null = null;
   try {
@@ -1263,9 +1278,18 @@ export async function purgeOldDeliveryBodies(opts: {
     // statement — without this Postgres does not allow LIMIT on a bare
     // UPDATE. The "still has a body" predicate avoids re-clearing
     // already-purged rows on every tick.
+    //
+    // We also capture the pre-update octet_length() of the body and
+    // headers in the CTE so the RETURNING clause can hand back the
+    // bytes we're about to free — RETURNING after the UPDATE would only
+    // see the new (NULL) values and report zero. Surfaced to admins so
+    // they can see how much storage the purger is reclaiming.
     const r = await db.execute(sql`
       WITH victims AS (
-        SELECT id FROM webhook_deliveries
+        SELECT id,
+               COALESCE(octet_length(response_body), 0) AS body_bytes,
+               COALESCE(octet_length(response_headers::text), 0) AS headers_bytes
+        FROM webhook_deliveries
         WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
           AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
         ORDER BY id ASC
@@ -1276,19 +1300,33 @@ export async function purgeOldDeliveryBodies(opts: {
           response_headers = NULL
       FROM victims
       WHERE d.id = victims.id
-      RETURNING d.id
+      RETURNING d.id, victims.body_bytes, victims.headers_bytes
     `);
-    cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+    const rows = (r as unknown as {
+      rows: { id: number; body_bytes: string | number; headers_bytes: string | number }[];
+    }).rows;
+    cleared = rows.length || 0;
+    for (const row of rows) {
+      bytesCleared += Number(row.body_bytes) || 0;
+      bytesCleared += Number(row.headers_bytes) || 0;
+    }
     // Persist the tick so the admin UI (and any other replica) sees the
-    // same "last ran" timestamp + rows-cleared figure even after a
-    // restart. Singleton row keyed on id=1.
+    // same "last ran" timestamp + rows-cleared + bytes-reclaimed figures
+    // even after a restart. Singleton row keyed on id=1. The cumulative
+    // byte counter is incremented atomically by adding this tick's
+    // bytes onto whatever's already in the row.
     await db.execute(sql`
-      INSERT INTO webhook_purge_state (id, last_purge_at, last_purge_cleared, updated_at)
-      VALUES (1, NOW(), ${cleared}, NOW())
+      INSERT INTO webhook_purge_state
+        (id, last_purge_at, last_purge_cleared,
+         last_purge_bytes_cleared, cumulative_bytes_reclaimed, updated_at)
+      VALUES (1, NOW(), ${cleared}, ${bytesCleared}, ${bytesCleared}, NOW())
       ON CONFLICT (id) DO UPDATE
-        SET last_purge_at = EXCLUDED.last_purge_at,
-            last_purge_cleared = EXCLUDED.last_purge_cleared,
-            updated_at = EXCLUDED.updated_at
+        SET last_purge_at              = EXCLUDED.last_purge_at,
+            last_purge_cleared         = EXCLUDED.last_purge_cleared,
+            last_purge_bytes_cleared   = EXCLUDED.last_purge_bytes_cleared,
+            cumulative_bytes_reclaimed =
+              webhook_purge_state.cumulative_bytes_reclaimed + EXCLUDED.last_purge_bytes_cleared,
+            updated_at                 = EXCLUDED.updated_at
     `);
   } catch (e) {
     success = false;
@@ -1321,13 +1359,8 @@ export async function purgeOldDeliveryBodies(opts: {
   if (!success) {
     throw new Error(errorMsg ?? "purge failed");
   }
-  return { cleared, retentionDays };
+  return { cleared, retentionDays, bytesCleared };
 }
-
-// How many recent purge ticks to keep in `webhook_purge_runs`.
-// 200 ticks × default 6h interval ≈ 50 days of trend history; plenty
-// for admins to eyeball patterns without bloating the table.
-const PURGE_RUNS_HISTORY_CAP = 200;
 
 /**
  * Recent purge ticks for the admin Webhooks UI. Ordered newest first.
@@ -1415,9 +1448,12 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   retentionDays: number;
   lastPurgeAt: string | null;
   lastPurgeCleared: number;
+  lastPurgeBytesCleared: number;
+  cumulativeBytesReclaimed: number;
   purgeIntervalMs: number;
   purgedCount: number;
   totalDeliveries: number;
+  bytesHeld: number;
   stalls24h: number;
   recentTicks: Array<{
     ranAt: string;
@@ -1429,6 +1465,11 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
   const purgeIntervalMs = readPurgeIntervalMs();
+  // bytesHeld is computed on demand: SUM(octet_length(response_body))
+  // + SUM(octet_length(response_headers::text)) across the org's
+  // un-purged delivery rows. Gives admins a concrete read on how
+  // much storage the un-purged tail is currently sitting on so they
+  // can decide whether to tighten the retention window.
   const r = await db.execute(sql`
     SELECT
       COUNT(*)::bigint AS total,
@@ -1436,22 +1477,38 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
         WHERE d.created_at < NOW() - (${retentionDays} || ' days')::interval
           AND d.response_body IS NULL
           AND d.response_headers IS NULL
-      )::bigint AS purged
+      )::bigint AS purged,
+      COALESCE(SUM(octet_length(d.response_body)), 0)::bigint AS bytes_body_held,
+      COALESCE(SUM(octet_length(d.response_headers::text)), 0)::bigint AS bytes_headers_held
     FROM webhook_deliveries d
     JOIN webhook_subscriptions s ON s.id = d.subscription_id
     WHERE s.org_id = ${orgId}
   `);
-  const row = (r as unknown as { rows: { total: string | number; purged: string | number }[] }).rows[0];
+  const row = (r as unknown as { rows: {
+    total: string | number;
+    purged: string | number;
+    bytes_body_held: string | number;
+    bytes_headers_held: string | number;
+  }[] }).rows[0];
+  const bytesHeld =
+    Number(row?.bytes_body_held ?? 0) + Number(row?.bytes_headers_held ?? 0);
   // Read the most recent purge tick from the singleton state table
-  // rather than process memory so the figure survives restarts and
-  // is consistent across replicas.
+  // rather than process memory so the figure survives restarts and is
+  // consistent across replicas. last_purge_bytes_cleared and
+  // cumulative_bytes_reclaimed are persisted alongside the row counts.
   const stateRes = await db.execute(sql`
-    SELECT last_purge_at, last_purge_cleared
+    SELECT last_purge_at, last_purge_cleared,
+           last_purge_bytes_cleared, cumulative_bytes_reclaimed
     FROM webhook_purge_state
     WHERE id = 1
   `);
   const stateRow = (stateRes as unknown as {
-    rows: { last_purge_at: string | Date | null; last_purge_cleared: number | string | null }[];
+    rows: {
+      last_purge_at: string | Date | null;
+      last_purge_cleared: number | string | null;
+      last_purge_bytes_cleared: number | string | null;
+      cumulative_bytes_reclaimed: number | string | null;
+    }[];
   }).rows[0];
   let lastPurgeAt: string | null = null;
   if (stateRow?.last_purge_at) {
@@ -1460,6 +1517,9 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
       : new Date(stateRow.last_purge_at).toISOString();
   }
   const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
+  const lastPurgeBytesCleared = Number(stateRow?.last_purge_bytes_cleared ?? 0);
+  const cumulativeBytesReclaimed = Number(stateRow?.cumulative_bytes_reclaimed ?? 0);
+
   // Pull the recent tick history (last 50) so the retention card can
   // render a compact sparkline + "N stalls in last 24h" badge without
   // a second round-trip. A "stall" is either an errored tick or a gap
@@ -1504,13 +1564,17 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
       if (gap > stallGapThreshold) stalls24h++;
     }
   }
+
   return {
     retentionDays,
     lastPurgeAt,
     lastPurgeCleared,
+    lastPurgeBytesCleared,
+    cumulativeBytesReclaimed,
     purgeIntervalMs,
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
+    bytesHeld,
     stalls24h,
     recentTicks,
   };
@@ -1529,7 +1593,7 @@ export function startWebhookDeliveryBodyPurger(intervalMs?: number): void {
       .then((res) => {
         if (res.cleared > 0) {
           console.log(
-            `[Webhooks] retention purge cleared ${res.cleared} delivery bodies older than ${res.retentionDays}d`,
+            `[Webhooks] retention purge cleared ${res.cleared} delivery bodies (~${res.bytesCleared} bytes) older than ${res.retentionDays}d`,
           );
         }
       })
