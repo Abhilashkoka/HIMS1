@@ -16,7 +16,7 @@ import {
   CartesianGrid, ReferenceLine, Cell, Legend,
 } from "recharts";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Link, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -356,26 +356,86 @@ export default function WebhookSubscriptions() {
 
   // Pagination for the Active subscriptions table. Pushed to the
   // server via limit/offset so orgs with hundreds of subscriptions
-  // never download the full set in one shot. Page size is persisted
-  // in localStorage; page index is intentionally not (a remembered
-  // page can land out-of-bounds after a delete and look broken).
+  // never download the full set in one shot.
+  //
+  // Page index and page size live in the URL query string (`page` is
+  // 1-based for human-friendliness, `pageSize` is the literal row
+  // count) so an admin who routinely jumps deep into the list while
+  // triaging — e.g. always page 5 of failing partners — can bookmark
+  // or share that exact view and have a reload land them right back.
+  // The URL is the single source of truth; localStorage is kept only
+  // as a back-compat fallback for `pageSize` so admins who already
+  // had a stored preference before this change still see it on first
+  // visit when the URL has no params. Out-of-range pages clamp
+  // gracefully (see the effect below the totals computation).
   const SUB_PAGE_SIZE_KEY = "hims.webhookSubs.pageSize";
   const SUB_PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
-  const [subPageSize, setSubPageSize] = useState<number>(() => {
-    const raw = readLS(SUB_PAGE_SIZE_KEY);
+  const DEFAULT_SUB_PAGE_SIZE = 25;
+  // `search` is declared above by the sort/filter URL-sync block; reuse it.
+  const [location, navigate] = useLocation();
+  const subPageSize = useMemo(() => {
+    const params = new URLSearchParams(search);
+    const fromUrl = Number(params.get("pageSize"));
+    if ((SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(fromUrl)) return fromUrl;
+    const ls = Number(readLS(SUB_PAGE_SIZE_KEY));
+    return (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(ls) ? ls : DEFAULT_SUB_PAGE_SIZE;
+  }, [search]);
+  const subPage = useMemo(() => {
+    const params = new URLSearchParams(search);
+    const raw = params.get("page");
     const n = Number(raw);
-    return (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(n) ? n : 25;
-  });
-  const [subPage, setSubPage] = useState(0);
+    // 1-based in the URL, 0-based internally. Anything non-positive or
+    // non-numeric falls back to the first page.
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) - 1 : 0;
+  }, [search]);
+  // Mutate the URL via wouter's navigate(replace:true). Centralised so
+  // every page/pageSize setter — header buttons, page-size dropdown,
+  // out-of-range clamp, filter-change reset — funnels through the
+  // same code path and the URL stays the single source of truth.
+  function updatePagerUrl(next: { page?: number | null; pageSize?: number | null }) {
+    const params = new URLSearchParams(window.location.search);
+    if (next.pageSize !== undefined) {
+      if (next.pageSize == null || next.pageSize === DEFAULT_SUB_PAGE_SIZE) {
+        params.delete("pageSize");
+      } else {
+        params.set("pageSize", String(next.pageSize));
+      }
+    }
+    if (next.page !== undefined) {
+      if (next.page == null || next.page <= 0) {
+        params.delete("page");
+      } else {
+        params.set("page", String(next.page + 1));
+      }
+    }
+    const qs = params.toString();
+    navigate(qs ? `${location}?${qs}` : location, { replace: true });
+  }
+  const setSubPage = (updater: number | ((prev: number) => number)) => {
+    const nextPage = typeof updater === "function" ? updater(subPage) : updater;
+    updatePagerUrl({ page: nextPage });
+  };
+  const setSubPageSize = (n: number) => {
+    // Changing rows-per-page invalidates the current offset, so reset
+    // to page 1 at the same time to avoid a momentary out-of-range
+    // request before the clamp effect catches up.
+    updatePagerUrl({ pageSize: n, page: 0 });
+    // Mirror to localStorage so the admin's preferred size still
+    // shows up on a fresh visit with no query params.
+    writeLS(SUB_PAGE_SIZE_KEY, n === DEFAULT_SUB_PAGE_SIZE ? null : String(n));
+  };
 
   useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
-  useEffect(() => { writeLS(SUB_PAGE_SIZE_KEY, String(subPageSize)); }, [subPageSize]);
-  // Reset to the first page whenever the sort/filter/page-size change
-  // — otherwise an admin who was on page 7 and then narrows the filter
-  // to two matching rows would see an empty table.
-  useEffect(() => { setSubPage(0); }, [subSort, minMb, minRows, subPageSize]);
+  // Reset to the first page whenever the sort/filter change — otherwise
+  // an admin who was on page 7 and then narrows the filter to two
+  // matching rows would see an empty table. Page-size resets are
+  // handled inside setSubPageSize itself.
+  useEffect(() => {
+    if (subPage !== 0) updatePagerUrl({ page: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subSort, minMb, minRows]);
 
   // Re-sync state from the URL whenever it changes post-mount (back/forward,
   // or a sibling component navigating). URL wins when any of our params are
