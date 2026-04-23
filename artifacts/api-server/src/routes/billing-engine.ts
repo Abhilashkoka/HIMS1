@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { eq, desc, and, sql, or } from "drizzle-orm";
 import { requireAuth, requirePermission, requireRole } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
@@ -1989,7 +1989,8 @@ router.get("/billing/radiology/overdue", requireAuth, async (_req: Request, res:
 
 router.get("/billing/gate/check/radiology_order/:orderId", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const orderId = parseInt(req.params.orderId);
+    const orderId = paramId(req.params.orderId);
+    if (orderId === null) { res.status(400).json({ error: "Invalid orderId" }); return; }
     const result = await db.execute(sql`
       SELECT rob.id, rob.bill_id, rob.is_emergency, rob.slot_blocked, rob.slot_datetime,
         rob.investigations, rob.payment_deadline,
@@ -2026,7 +2027,8 @@ router.get("/billing/gate/check/radiology_order/:orderId", requireAuth, async (r
 
 router.get("/billing/gate/check/radiology_bill/:billId", requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const billId = parseInt(req.params.billId);
+    const billId = paramId(req.params.billId);
+    if (billId === null) { res.status(400).json({ error: "Invalid billId" }); return; }
     const result = await db.execute(sql`
       SELECT rob.id, rob.bill_id, rob.is_emergency, rob.slot_blocked, rob.slot_datetime,
         rob.investigations, rob.payment_deadline,
