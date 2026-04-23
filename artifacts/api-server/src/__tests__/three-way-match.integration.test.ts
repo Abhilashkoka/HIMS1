@@ -1,0 +1,402 @@
+import "./setup";
+import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { db, pool } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import jwt from "jsonwebtoken";
+import * as rbacEngine from "../services/rbac/engine";
+
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+
+/**
+ * Three-way match integration tests for AP approvals.
+ *
+ * Exercises artifacts/api-server/src/routes/finance.ts:
+ *   GET  /api/finance/purchase-invoices/:id/match
+ *   POST /api/finance/purchase-invoices/:id/approve
+ *
+ * Covers boundary tolerance (just-inside / just-outside), header-only breach,
+ * multi-GRN aggregation, missing-PO, zero-quantity edge, branch-level
+ * tolerance override, override permission gate (privileged vs non-privileged).
+ */
+
+let app: any;
+let request: any;
+let supertest: any;
+
+const TAG = `__twmtest__${process.pid}`;
+let branchId = 0;
+let otherBranchId = 0;
+let vendorId = 0;
+let itemId = 0;
+let supplierId = 0;
+let periodId = 0;
+let adminUserId = 0, adminSessionId = 0, adminToken = "";
+let userUserId = 0, userSessionId = 0, userToken = "";
+
+async function exec(q: ReturnType<typeof sql>) {
+  return db.execute(q);
+}
+
+async function createPo(opts: {
+  branch?: number;
+  qty?: number;
+  unitRate?: string;
+  grandTotal?: string;
+}) {
+  const branch = opts.branch ?? branchId;
+  const r = await pool.query(
+    `INSERT INTO inv_purchase_orders (po_number, branch_id, vendor_id, order_date, status, total_amount, gst_amount, grand_total)
+     VALUES ($1,$2,$3, CURRENT_DATE, 'approved', $4, 0, $5) RETURNING id`,
+    [`${TAG}-PO-${Math.random().toString(36).slice(2, 8)}`, branch, vendorId, opts.grandTotal ?? "500", opts.grandTotal ?? "500"],
+  );
+  const poId = Number(r.rows[0].id);
+  const it = await pool.query(
+    `INSERT INTO inv_po_items (po_id, item_id, quantity, unit_rate, gst_rate, gst_amount, total_amount, received_qty, pending_qty)
+     VALUES ($1,$2,$3,$4,0,0,$5,0,0) RETURNING id`,
+    [poId, itemId, opts.qty ?? 10, opts.unitRate ?? "50", opts.grandTotal ?? "500"],
+  );
+  return { poId, poItemId: Number(it.rows[0].id) };
+}
+
+async function createGrn(poId: number, branch: number, qtyAccepted: number) {
+  const r = await pool.query(
+    `INSERT INTO inv_grn (grn_number, po_id, branch_id, vendor_id, received_by, receive_date, status)
+     VALUES ($1,$2,$3,$4,'tester', CURRENT_DATE, 'approved') RETURNING id`,
+    [`${TAG}-GRN-${Math.random().toString(36).slice(2, 8)}`, poId, branch, vendorId],
+  );
+  const grnId = Number(r.rows[0].id);
+  await pool.query(
+    `INSERT INTO inv_grn_items (grn_id, item_id, quantity_received, quantity_rejected, quantity_accepted, unit_rate, condition_ok)
+     VALUES ($1,$2,$3,0,$3,'50', true)`,
+    [grnId, itemId, qtyAccepted],
+  );
+  return grnId;
+}
+
+async function createInvoice(opts: {
+  branch?: number;
+  poId: number | null;
+  threeWay?: boolean;
+  total: string;
+  lines?: Array<{ poItemId: number | null; itemId: number | null; qty: number; price: string }>;
+}) {
+  const branch = opts.branch ?? branchId;
+  const sysRef = `${TAG}-PI-${Math.random().toString(36).slice(2, 8)}`;
+  const r = await pool.query(
+    `INSERT INTO fin_purchase_invoices
+       (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id,
+        gross_amount, taxable_amount, total_amount, net_payable, amount_outstanding, status,
+        three_way_match, po_id)
+     VALUES (1,$1,$2,$2,$3, CURRENT_DATE, CURRENT_DATE, $4, $5, $5, $5, $5, $5, 'draft', $6, $7) RETURNING id`,
+    [branch, sysRef, supplierId, periodId, opts.total, opts.threeWay ?? true, opts.poId],
+  );
+  const invId = Number(r.rows[0].id);
+  let lineNo = 1;
+  for (const l of opts.lines ?? []) {
+    await pool.query(
+      `INSERT INTO fin_purchase_invoice_items (invoice_id, line_number, item_id, po_item_id, description, quantity, unit_price, line_total)
+       VALUES ($1,$2,$3,$4,'tst',$5,$6,$7)`,
+      [invId, lineNo++, l.itemId, l.poItemId, l.qty, l.price, (l.qty * Number(l.price)).toFixed(2)],
+    );
+  }
+  return invId;
+}
+
+beforeAll(async () => {
+  const mod = await import("../app");
+  app = mod.default;
+  app.use((err: any, _req: any, res: any, _next: any) => {
+    if (res.headersSent) return;
+    console.error("ROUTE ERROR:", err?.message, err?.stack?.split("\n").slice(0, 3).join(" | "));
+    res.status(500).json({ error: err?.message ?? "Internal error" });
+  });
+  supertest = (await import("supertest")).default;
+  request = () => supertest(app);
+
+  const b = await exec(sql`
+    INSERT INTO auth_branches (code, name, branch_type, is_active)
+    VALUES (${`${TAG}-br`}, ${`${TAG} branch`}, 'branch', true) RETURNING id
+  `);
+  branchId = Number((b.rows[0] as any).id);
+
+  const b2 = await exec(sql`
+    INSERT INTO auth_branches (code, name, branch_type, is_active)
+    VALUES (${`${TAG}-br2`}, ${`${TAG} branch 2`}, 'branch', true) RETURNING id
+  `);
+  otherBranchId = Number((b2.rows[0] as any).id);
+
+  const v = await exec(sql`
+    INSERT INTO inv_vendors (name, is_active)
+    VALUES (${`${TAG}-vendor`}, true) RETURNING id
+  `);
+  vendorId = Number((v.rows[0] as any).id);
+
+  const it = await exec(sql`
+    INSERT INTO inv_items (item_code, name, unit_of_measure, reorder_level, max_level, min_level, unit_cost)
+    VALUES (${`${TAG}-it`}, '3wm test item', 'Nos', 10, 100, 5, 50) RETURNING id
+  `);
+  itemId = Number((it.rows[0] as any).id);
+
+  const sup = await pool.query(
+    `INSERT INTO fin_suppliers (org_id, supplier_name, supplier_code) VALUES (1,$1,$1) RETURNING id`,
+    [`${TAG}-sup`],
+  );
+  supplierId = Number(sup.rows[0].id);
+
+  const today = new Date();
+  const fy = today.getMonth() >= 3
+    ? `${today.getFullYear()}-${String(today.getFullYear() + 1).slice(2)}`
+    : `${today.getFullYear() - 1}-${String(today.getFullYear()).slice(2)}`;
+  const periodCode = `${TAG}-P`.slice(0, 40);
+  const per = await pool.query(
+    `INSERT INTO fin_financial_periods (org_id, financial_year, period_number, period_name, start_date, end_date, status)
+     VALUES (1, $1, 1, $2, CURRENT_DATE, CURRENT_DATE, 'open')
+     ON CONFLICT (org_id, financial_year, period_number) DO UPDATE SET period_name = EXCLUDED.period_name
+     RETURNING id`,
+    [fy, periodCode],
+  );
+  periodId = Number(per.rows[0].id);
+
+  // Admin user (org_admin) - bypasses RBAC, has override permission
+  const u = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-adm`}, 'x', ${`${TAG}-adm`}, 'org_admin', NULL, true) RETURNING id
+  `);
+  adminUserId = Number((u.rows[0] as any).id);
+  const s = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${adminUserId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  adminSessionId = Number((s.rows[0] as any).id);
+  adminToken = jwt.sign(
+    { userId: adminUserId, username: `${TAG}-adm`, role: "org_admin", branchId: null, sessionId: adminSessionId, orgId: 1 },
+    JWT_SECRET,
+    { expiresIn: "1h" },
+  );
+
+  // Non-admin user (no override permission)
+  const u2 = await exec(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-usr`}, 'x', ${`${TAG}-usr`}, 'finance_user', NULL, true) RETURNING id
+  `);
+  userUserId = Number((u2.rows[0] as any).id);
+  const s2 = await exec(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${userUserId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  userSessionId = Number((s2.rows[0] as any).id);
+  userToken = jwt.sign(
+    { userId: userUserId, username: `${TAG}-usr`, role: "finance_user", branchId: null, sessionId: userSessionId, orgId: 1 },
+    JWT_SECRET,
+    { expiresIn: "1h" },
+  );
+});
+
+afterEach(() => {
+  // Reset hasPermission default behavior between tests so per-test tweaks
+  // (e.g., denying override_match) do not leak.
+  (rbacEngine.hasPermission as any).mockImplementation(async () => ({ allowed: true }));
+});
+
+describe("Three-way match: tolerance boundaries", () => {
+  it("passes when invoice qty/price/total are exactly equal to PO and GRN", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.passed).toBe(true);
+    expect(r.body.applicable).toBe(true);
+    expect(r.body.lines.length).toBe(1);
+    expect(r.body.lines[0].passed).toBe(true);
+  });
+
+  it("passes when price breach is just inside the 2% default tolerance", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    // 2% of 50 = 1.00; 50.99 is inside line tolerance. Header total kept
+    // within the 1% total tolerance (505 vs 500 = 1%).
+    const invId = await createInvoice({
+      poId, total: "505",
+      lines: [{ poItemId, itemId, qty: 10, price: "50.99" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.passed).toBe(true);
+  });
+
+  it("fails (422 on approve) when price breach is just outside the 2% tolerance", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    // 51.50 vs 50 = 3% breach > 2% default.
+    const invId = await createInvoice({
+      poId, total: "515",
+      lines: [{ poItemId, itemId, qty: 10, price: "51.50" }],
+    });
+
+    const approve = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(approve.status).toBe(422);
+    expect(approve.body.match.passed).toBe(false);
+    const priceCheck = approve.body.match.lines[0].checks.find((c: any) => c.name === "unit_price_vs_po");
+    expect(priceCheck.passed).toBe(false);
+  });
+
+  it("fails on header-only breach: lines pass but invoice total exceeds PO total beyond tolerance", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    // Lines match exactly (50 each, qty 10) so line check passes,
+    // but we falsify the header total to 600 (20% > 1% default total tol).
+    const invId = await createInvoice({
+      poId, total: "600",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.passed).toBe(false);
+    expect(r.body.lines.every((l: any) => l.passed)).toBe(true);
+    expect(r.body.header.passed).toBe(false);
+    expect(r.body.header.name).toBe("invoice_total_vs_po_total");
+  });
+});
+
+describe("Three-way match: aggregation and edge cases", () => {
+  it("aggregates received qty across multiple GRNs for the same PO line", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 4);
+    await createGrn(poId, branchId, 6); // total accepted = 10
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.grn_count).toBe(2);
+    expect(r.body.passed).toBe(true);
+    const qtyCheck = r.body.lines[0].checks.find((c: any) => c.name === "qty_vs_grn");
+    expect(qtyCheck.expected).toBe(10);
+  });
+
+  it("returns no_po_linked when invoice is flagged for three-way match but has no PO", async () => {
+    const invId = await createInvoice({
+      poId: null, threeWay: true, total: "100",
+      lines: [{ poItemId: null, itemId, qty: 1, price: "100" }],
+    });
+
+    const approve = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(approve.status).toBe(422);
+    expect(approve.body.match.errors).toContain("no_po_linked");
+  });
+
+  it("zero-qty invoice line still pass-checks against zero or any GRN qty", async () => {
+    const { poId, poItemId } = await createPo({ qty: 0, unitRate: "50", grandTotal: "0" });
+    // No GRN at all (grn_count = 0; received qty defaults to 0).
+    const invId = await createInvoice({
+      poId, total: "0",
+      lines: [{ poItemId, itemId, qty: 0, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.passed).toBe(true);
+    expect(r.body.lines[0].passed).toBe(true);
+  });
+
+  it("branch-level tolerance override allows an invoice that would fail under default tolerance", async () => {
+    // Create branch-level tolerance: allow up to 10% on price.
+    await pool.query(
+      `INSERT INTO fin_match_tolerances (org_id, branch_id, qty_tolerance_pct, price_tolerance_pct, total_tolerance_pct)
+       VALUES (1, $1, 10, 10, 10)
+       ON CONFLICT (org_id, branch_id) DO UPDATE
+         SET qty_tolerance_pct = 10, price_tolerance_pct = 10, total_tolerance_pct = 10`,
+      [otherBranchId],
+    );
+
+    const { poId, poItemId } = await createPo({ branch: otherBranchId, qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, otherBranchId, 10);
+    // 5% price breach: would fail at default 2%, passes at branch 10%.
+    const invId = await createInvoice({
+      branch: otherBranchId, poId, total: "525",
+      lines: [{ poItemId, itemId, qty: 10, price: "52.50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.tolerance.branch_id).toBe(otherBranchId);
+    expect(Number(r.body.tolerance.price_tolerance_pct)).toBe(10);
+    expect(r.body.passed).toBe(true);
+  });
+});
+
+describe("Three-way match: override permission gate", () => {
+  it("privileged user (org_admin) can override a failed match with a reason and approve", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "600",
+      lines: [{ poItemId, itemId, qty: 10, price: "60" }], // 20% breach
+    });
+
+    // Without override → 422.
+    const fail = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(fail.status).toBe(422);
+
+    // Override reason too short → 400.
+    const short = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ override: true, override_reason: "no" });
+    expect(short.status).toBe(400);
+
+    // With reason → 200 approved + overridden.
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ override: true, override_reason: "Vendor invoice authorised by CFO" });
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("approved");
+    expect(ok.body.match_overridden).toBe(true);
+    expect(ok.body.override_reason).toBe("Vendor invoice authorised by CFO");
+  });
+
+  it("non-privileged user gets 403 when attempting to override", async () => {
+    // Deny the override_match permission for this test only; allow everything else.
+    (rbacEngine.hasPermission as any).mockImplementation(async (
+      _u: number, _o: number, _m: string, _s: any, _t: any, action: string,
+    ) => ({ allowed: action !== "override_match" }));
+
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "600",
+      lines: [{ poItemId, itemId, qty: 10, price: "60" }],
+    });
+
+    const denied = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${userToken}`)
+      .send({ override: true, override_reason: "I would like to push this through anyway" });
+    expect(denied.status).toBe(403);
+    expect(String(denied.body.error || "").toLowerCase()).toContain("permission");
+
+    // Invoice must remain not-approved.
+    const row = await pool.query(`SELECT status, match_overridden FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    expect(row.rows[0].status).not.toBe("approved");
+    expect(row.rows[0].match_overridden).toBe(false);
+  });
+});
