@@ -1181,13 +1181,13 @@ function OverrideHistoryTab() {
   if (filters.override_by) qs.set("override_by", filters.override_by);
   const { data, loading, error } = useFetch<any>(`/api/finance/reports/override-history?${qs.toString()}`, [qs.toString()]);
 
-  const exportCsv = async () => {
+  const exportFile = async (format: "csv" | "xlsx") => {
     setExporting(true);
     setExportError(null);
     try {
-      const csvQs = new URLSearchParams(qs);
-      csvQs.set("format", "csv");
-      const resp = await authFetch(`${API}/api/finance/reports/override-history?${csvQs.toString()}`, {
+      const expQs = new URLSearchParams(qs);
+      expQs.set("format", format);
+      const resp = await authFetch(`${API}/api/finance/reports/override-history?${expQs.toString()}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       if (!resp.ok) {
@@ -1199,7 +1199,7 @@ function OverrideHistoryTab() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `override-history-${today}.csv`;
+      a.download = `override-history-${today}.${format}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1249,10 +1249,16 @@ function OverrideHistoryTab() {
           Reset
         </button>
         <button
-          onClick={exportCsv}
+          onClick={() => exportFile("csv")}
           disabled={exporting || loading}
           className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50">
           {exporting ? "Exporting…" : "Export CSV"}
+        </button>
+        <button
+          onClick={() => exportFile("xlsx")}
+          disabled={exporting || loading}
+          className="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded disabled:opacity-50">
+          {exporting ? "Exporting…" : "Export Excel"}
         </button>
       </div>
 

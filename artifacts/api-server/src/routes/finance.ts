@@ -2662,6 +2662,60 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       return res.send(csv);
     }
 
+    if (format === "xlsx") {
+      const ExcelJS = (await import("exceljs")).default;
+      const wb = new ExcelJS.Workbook();
+      wb.creator = "HIMS Finance";
+      wb.created = new Date();
+      const ws = wb.addWorksheet("Override History", {
+        views: [{ state: "frozen", ySplit: 1 }],
+      });
+      ws.columns = [
+        { header: "Invoice Reference", key: "system_reference", width: 22 },
+        { header: "Invoice Number", key: "invoice_number", width: 20 },
+        { header: "Supplier Code", key: "supplier_code", width: 16 },
+        { header: "Supplier", key: "supplier_name", width: 28 },
+        { header: "Branch", key: "branch_name", width: 18 },
+        { header: "Invoice Date", key: "invoice_date", width: 14, style: { numFmt: "yyyy-mm-dd" } },
+        { header: "Invoice Total", key: "total_amount", width: 16, style: { numFmt: '"₹"#,##0.00' } },
+        { header: "Breach Value", key: "breach_value", width: 16, style: { numFmt: '"₹"#,##0.00' } },
+        { header: "Match Status", key: "match_status", width: 14 },
+        { header: "Approver", key: "approver", width: 22 },
+        { header: "Overridden At", key: "override_at", width: 20, style: { numFmt: "yyyy-mm-dd hh:mm:ss" } },
+        { header: "Override Reason", key: "override_reason", width: 40 },
+      ];
+      const headerRow = ws.getRow(1);
+      headerRow.font = { bold: true };
+      headerRow.alignment = { vertical: "middle" };
+      const sanitize = (v: any) => {
+        if (v == null) return null;
+        const s = String(v);
+        if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) return "'" + s;
+        return s;
+      };
+      for (const row of rows) {
+        ws.addRow({
+          system_reference: sanitize(row.system_reference),
+          invoice_number: sanitize(row.invoice_number),
+          supplier_code: sanitize(row.supplier_code),
+          supplier_name: sanitize(row.supplier_name),
+          branch_name: sanitize(row.branch_name || (row.branch_id ? `#${row.branch_id}` : "")),
+          invoice_date: row.invoice_date ? new Date(row.invoice_date) : null,
+          total_amount: row.total_amount != null ? Number(row.total_amount) : null,
+          breach_value: row.breach_value != null ? Number(row.breach_value) : null,
+          match_status: sanitize(row.match_status || ""),
+          approver: sanitize(row.override_by_name || (row.override_by ? `User #${row.override_by}` : "")),
+          override_at: row.override_at ? new Date(row.override_at) : null,
+          override_reason: sanitize(row.override_reason || ""),
+        });
+      }
+      const filename = `override-history-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      const buf = await wb.xlsx.writeBuffer();
+      return res.send(Buffer.from(buf));
+    }
+
     res.json({
       rows,
       totals,
