@@ -13,9 +13,20 @@ let purgeState: { last_purge_at: Date | null; last_purge_cleared: number } = {
   last_purge_at: null,
   last_purge_cleared: 0,
 };
-type PurgeRun = { id: number; ran_at: Date; cleared: number; duration_ms: number };
+type PurgeRun = {
+  id: number;
+  ran_at: Date;
+  cleared: number;
+  duration_ms: number;
+  success: boolean;
+  error: string | null;
+};
 const purgeRuns: PurgeRun[] = [];
 let nextRunId = 1;
+// Toggle that simulates the main UPDATE failing on the next purge
+// tick. The mock catches it and records a failed history row, which
+// is exactly the path the production code now takes.
+let failNextPurge = false;
 
 function flatten(q: any, text: string[], params: any[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
@@ -65,6 +76,10 @@ vi.mock("@workspace/db", () => ({
 
       // purgeOldDeliveryBodies CTE+UPDATE
       if (text.includes("with victims") && text.includes("update webhook_deliveries")) {
+        if (failNextPurge) {
+          failNextPurge = false;
+          throw new Error("simulated purge failure");
+        }
         // First param: retentionDays, second: batch limit
         const retentionDays = Number(params[0]);
         const batch = Number(params[1]);
@@ -102,13 +117,18 @@ vi.mock("@workspace/db", () => ({
         };
       }
 
-      // Append a row to the rolling purge-runs history.
+
+      // Append a row to the rolling purge-runs history. Fourth and
+      // fifth params are the new success/error fields recorded since
+      // task-246 (so admins can see stalls in the retention card).
       if (text.includes("insert into webhook_purge_runs")) {
         purgeRuns.push({
           id: nextRunId++,
           ran_at: new Date(),
           cleared: Number(params[0] ?? 0),
           duration_ms: Number(params[1] ?? 0),
+          success: params[2] !== false,
+          error: (params[3] ?? null) as string | null,
         });
         return { rows: [] };
       }
@@ -126,7 +146,11 @@ vi.mock("@workspace/db", () => ({
 
       // Read recent purge-runs history (newest first).
       if (text.includes("from webhook_purge_runs")) {
-        const limit = Number(params[0] ?? purgeRuns.length);
+        // Inline LIMIT 50 (no param) when called from
+        // getDeliveryBodyRetentionStats; otherwise the first param is
+        // the explicit caller-supplied limit.
+        const inlineLimit = /limit\s+50/.test(text) ? 50 : null;
+        const limit = inlineLimit ?? Number(params[0] ?? purgeRuns.length);
         const rows = [...purgeRuns]
           .sort((a, b) => b.id - a.id)
           .slice(0, limit)
@@ -134,6 +158,8 @@ vi.mock("@workspace/db", () => ({
             ran_at: r.ran_at,
             cleared: r.cleared,
             duration_ms: r.duration_ms,
+            success: r.success,
+            error: r.error,
           }));
         return { rows };
       }
@@ -170,6 +196,7 @@ beforeEach(() => {
   purgeState = { last_purge_at: null, last_purge_cleared: 0 };
   purgeRuns.length = 0;
   nextRunId = 1;
+  failNextPurge = false;
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -323,5 +350,84 @@ describe("getDeliveryBodyPurgeHistory", () => {
     }
     const h = await getDeliveryBodyPurgeHistory({ limit: 200 });
     expect(h.runs.length).toBe(200);
+  });
+
+  it("records failed ticks with success=false and an error message", async () => {
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow(
+      /simulated purge failure/,
+    );
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    const h = await getDeliveryBodyPurgeHistory();
+    expect(h.runs.length).toBe(3);
+    // newest first
+    expect(h.runs[0]!.success).toBe(true);
+    expect(h.runs[0]!.error).toBeNull();
+    expect(h.runs[1]!.success).toBe(false);
+    expect(h.runs[1]!.error).toMatch(/simulated/);
+    expect(h.runs[2]!.success).toBe(true);
+  });
+});
+
+describe("getDeliveryBodyRetentionStats stalls24h + recentTicks", () => {
+  it("returns recentTicks newest-first with success flags", async () => {
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.recentTicks.length).toBe(3);
+    expect(stats.recentTicks.map(t => t.success)).toEqual([true, false, true]);
+  });
+
+  it("counts errored ticks within the last 24h as stalls", async () => {
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.stalls24h).toBe(2);
+  });
+
+  it("counts inter-tick gaps longer than 2× the configured interval", async () => {
+    // Three ticks with manually-spaced ranAt timestamps: a 10-minute
+    // gap and a 5-hour gap. With a 60-minute interval the threshold
+    // is 2h, so only the 5h gap counts as a stall.
+    const prev = process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+    process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = String(60 * 60 * 1000);
+    try {
+      const now = Date.now();
+      purgeRuns.push(
+        { id: nextRunId++, ran_at: new Date(now - 6 * 60 * 60 * 1000), cleared: 0, duration_ms: 0, success: true, error: null },
+        { id: nextRunId++, ran_at: new Date(now - 1 * 60 * 60 * 1000 - 10 * 60 * 1000), cleared: 0, duration_ms: 0, success: true, error: null },
+        { id: nextRunId++, ran_at: new Date(now - 1 * 60 * 60 * 1000), cleared: 0, duration_ms: 0, success: true, error: null },
+      );
+      const stats = await getDeliveryBodyRetentionStats(1);
+      expect(stats.stalls24h).toBe(1);
+    } finally {
+      if (prev === undefined) delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+      else process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = prev;
+    }
+  });
+
+  it("ignores errored ticks that fall outside the 24h window", async () => {
+    const prev = process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+    process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = String(60 * 60 * 1000);
+    try {
+      const now = Date.now();
+      purgeRuns.push(
+        // 3 days ago, errored — outside the window
+        { id: nextRunId++, ran_at: new Date(now - 3 * 24 * 60 * 60 * 1000), cleared: 0, duration_ms: 0, success: false, error: "old failure" },
+        // 3 days ago + 30min, success — outside the window, gap 30min so no gap stall either
+        { id: nextRunId++, ran_at: new Date(now - 3 * 24 * 60 * 60 * 1000 + 30 * 60 * 1000), cleared: 0, duration_ms: 0, success: true, error: null },
+      );
+      const stats = await getDeliveryBodyRetentionStats(1);
+      expect(stats.stalls24h).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+      else process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = prev;
+    }
   });
 });

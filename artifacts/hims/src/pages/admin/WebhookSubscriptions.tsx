@@ -100,6 +100,77 @@ function BranchCell({ branchId, branches }: { branchId: number | null; branches:
   );
 }
 
+/**
+ * Compact sparkline + "N stalls in last 24h" badge for the retention
+ * card. Each bar in the sparkline is one purge tick; height encodes
+ * rows cleared (with a min height so empty/zero ticks are still
+ * visible) and red fill marks failed ticks. Hovering a bar reveals
+ * the exact tick details. Lets admins spot whether stalls are a one-
+ * off or a recurring pattern at a glance.
+ */
+function PurgeTickHistory({
+  ticks,
+  stalls24h,
+}: {
+  ticks: Array<{ ranAt: string; cleared: number; durationMs: number; success: boolean }>;
+  stalls24h: number;
+}) {
+  // ticks come newest-first from the API; render oldest-left so the
+  // sparkline reads chronologically.
+  const ordered = [...ticks].reverse();
+  const maxCleared = Math.max(1, ...ordered.map((t) => t.cleared));
+  const stallTone =
+    stalls24h === 0
+      ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
+      : stalls24h < 3
+      ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+      : "border-red-300 bg-red-50 text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200";
+  return (
+    <div className="mt-4 space-y-2" data-testid="block-retention-tick-history">
+      <div className="flex items-center justify-between gap-3">
+        <div className="text-xs text-muted-foreground uppercase tracking-wide">
+          Recent purge ticks ({ordered.length})
+        </div>
+        <span
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${stallTone}`}
+          data-testid="badge-retention-stalls-24h"
+          title="A stall is an errored tick or a gap longer than 2× the configured interval."
+        >
+          {stalls24h === 0
+            ? "No stalls in last 24h"
+            : `${stalls24h} stall${stalls24h === 1 ? "" : "s"} in last 24h`}
+        </span>
+      </div>
+      <div
+        className="flex items-end gap-0.5 h-12 w-full bg-muted/30 rounded-sm p-1"
+        role="img"
+        aria-label={`Sparkline of last ${ordered.length} purge ticks; ${stalls24h} stalls in the last 24 hours.`}
+      >
+        {ordered.map((t, i) => {
+          const heightPct = Math.max(8, Math.round((t.cleared / maxCleared) * 100));
+          const fill = !t.success
+            ? "bg-red-500 dark:bg-red-400"
+            : t.cleared === 0
+            ? "bg-muted-foreground/30"
+            : "bg-primary/70";
+          return (
+            <div
+              key={`${t.ranAt}-${i}`}
+              className={`flex-1 min-w-[2px] rounded-sm ${fill}`}
+              style={{ height: `${heightPct}%` }}
+              title={`${new Date(t.ranAt).toLocaleString()} — ${
+                t.success ? `cleared ${t.cleared} in ${t.durationMs}ms` : "failed"
+              }`}
+              data-testid={`bar-purge-tick-${i}`}
+              data-success={t.success ? "1" : "0"}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function WebhookSubscriptions() {
   const { user, hasRole } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
@@ -339,6 +410,13 @@ export default function WebhookSubscriptions() {
     purgeIntervalMs: number;
     purgedCount: number;
     totalDeliveries: number;
+    stalls24h: number;
+    recentTicks: Array<{
+      ranAt: string;
+      cleared: number;
+      durationMs: number;
+      success: boolean;
+    }>;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -488,6 +566,12 @@ export default function WebhookSubscriptions() {
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
               <span>{purgeStaleness}</span>
             </div>
+          ) : null}
+          {retentionQuery.data && retentionQuery.data.recentTicks.length > 0 ? (
+            <PurgeTickHistory
+              ticks={retentionQuery.data.recentTicks}
+              stalls24h={retentionQuery.data.stalls24h}
+            />
           ) : null}
         </CardContent>
       </Card>

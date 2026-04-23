@@ -175,6 +175,12 @@ export async function bootstrapWebhooks(): Promise<void> {
       cleared      INTEGER NOT NULL DEFAULT 0,
       duration_ms  INTEGER NOT NULL DEFAULT 0
     );
+    -- Outcome of the tick. success=false means the SQL/state write
+    -- threw and the tick is effectively a stall; the error message is
+    -- captured so admins can see it in the retention history without
+    -- diving into server logs.
+    ALTER TABLE webhook_purge_runs ADD COLUMN IF NOT EXISTS success BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE webhook_purge_runs ADD COLUMN IF NOT EXISTS error   TEXT;
     CREATE INDEX IF NOT EXISTS webhook_purge_runs_ran_at_idx
       ON webhook_purge_runs (ran_at DESC);
   `);
@@ -1249,55 +1255,72 @@ export async function purgeOldDeliveryBodies(opts: {
   const retentionDays = opts.retentionDays ?? readRetentionDays();
   const batch = opts.batch ?? readPurgeBatch();
   const startedAt = Date.now();
-  // Use a CTE + bigint cast so the LIMIT is enforceable in a single
-  // statement — without this Postgres does not allow LIMIT on a bare
-  // UPDATE. The "still has a body" predicate avoids re-clearing
-  // already-purged rows on every tick.
-  const r = await db.execute(sql`
-    WITH victims AS (
-      SELECT id FROM webhook_deliveries
-      WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
-        AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
-      ORDER BY id ASC
-      LIMIT ${batch}
-    )
-    UPDATE webhook_deliveries d
-    SET response_body = NULL,
-        response_headers = NULL
-    FROM victims
-    WHERE d.id = victims.id
-    RETURNING d.id
-  `);
-  const cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+  let cleared = 0;
+  let success = true;
+  let errorMsg: string | null = null;
+  try {
+    // Use a CTE + bigint cast so the LIMIT is enforceable in a single
+    // statement — without this Postgres does not allow LIMIT on a bare
+    // UPDATE. The "still has a body" predicate avoids re-clearing
+    // already-purged rows on every tick.
+    const r = await db.execute(sql`
+      WITH victims AS (
+        SELECT id FROM webhook_deliveries
+        WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+          AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
+        ORDER BY id ASC
+        LIMIT ${batch}
+      )
+      UPDATE webhook_deliveries d
+      SET response_body = NULL,
+          response_headers = NULL
+      FROM victims
+      WHERE d.id = victims.id
+      RETURNING d.id
+    `);
+    cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+    // Persist the tick so the admin UI (and any other replica) sees the
+    // same "last ran" timestamp + rows-cleared figure even after a
+    // restart. Singleton row keyed on id=1.
+    await db.execute(sql`
+      INSERT INTO webhook_purge_state (id, last_purge_at, last_purge_cleared, updated_at)
+      VALUES (1, NOW(), ${cleared}, NOW())
+      ON CONFLICT (id) DO UPDATE
+        SET last_purge_at = EXCLUDED.last_purge_at,
+            last_purge_cleared = EXCLUDED.last_purge_cleared,
+            updated_at = EXCLUDED.updated_at
+    `);
+  } catch (e) {
+    success = false;
+    errorMsg = e instanceof Error ? e.message : String(e);
+    if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
+  }
   const durationMs = Date.now() - startedAt;
-  // Persist the tick so the admin UI (and any other replica) sees the
-  // same "last ran" timestamp + rows-cleared figure even after a
-  // restart. Singleton row keyed on id=1.
-  await db.execute(sql`
-    INSERT INTO webhook_purge_state (id, last_purge_at, last_purge_cleared, updated_at)
-    VALUES (1, NOW(), ${cleared}, NOW())
-    ON CONFLICT (id) DO UPDATE
-      SET last_purge_at = EXCLUDED.last_purge_at,
-          last_purge_cleared = EXCLUDED.last_purge_cleared,
-          updated_at = EXCLUDED.updated_at
-  `);
-  // Also append to the rolling history table so admins can chart
-  // trends — e.g. spot a sudden spike in rows cleared, or runs
-  // consistently hitting the batch cap (which would mean the cap
-  // is too low). Capped to the most recent PURGE_RUNS_HISTORY_CAP
-  // rows so the table can't grow unbounded.
-  await db.execute(sql`
-    INSERT INTO webhook_purge_runs (ran_at, cleared, duration_ms)
-    VALUES (NOW(), ${cleared}, ${durationMs})
-  `);
-  await db.execute(sql`
-    DELETE FROM webhook_purge_runs
-    WHERE id IN (
-      SELECT id FROM webhook_purge_runs
-      ORDER BY id DESC
-      OFFSET ${PURGE_RUNS_HISTORY_CAP}
-    )
-  `);
+  // Append to the rolling history table — including failed ticks —
+  // so admins can chart trends (spike in rows cleared, runs hitting
+  // the batch cap) and spot recurring stalls. We deliberately try
+  // this even when the main purge failed so the stall shows up on
+  // the retention card. Wrapped in its own try so a history insert
+  // failure can't shadow a real purge error.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_purge_runs (ran_at, cleared, duration_ms, success, error)
+      VALUES (NOW(), ${cleared}, ${durationMs}, ${success}, ${errorMsg})
+    `);
+    await db.execute(sql`
+      DELETE FROM webhook_purge_runs
+      WHERE id IN (
+        SELECT id FROM webhook_purge_runs
+        ORDER BY id DESC
+        OFFSET ${PURGE_RUNS_HISTORY_CAP}
+      )
+    `);
+  } catch (e) {
+    console.error("[Webhooks] failed to record purge tick history:", e);
+  }
+  if (!success) {
+    throw new Error(errorMsg ?? "purge failed");
+  }
   return { cleared, retentionDays };
 }
 
@@ -1315,7 +1338,13 @@ const PURGE_RUNS_HISTORY_CAP = 200;
 export async function getDeliveryBodyPurgeHistory(
   opts: { limit?: number } = {},
 ): Promise<{
-  runs: Array<{ ranAt: string; cleared: number; durationMs: number }>;
+  runs: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    success: boolean;
+    error: string | null;
+  }>;
   cap: number;
 }> {
   await bootstrapWebhooks();
@@ -1324,7 +1353,7 @@ export async function getDeliveryBodyPurgeHistory(
     PURGE_RUNS_HISTORY_CAP,
   );
   const r = await db.execute(sql`
-    SELECT ran_at, cleared, duration_ms
+    SELECT ran_at, cleared, duration_ms, success, error
     FROM webhook_purge_runs
     ORDER BY id DESC
     LIMIT ${lim}
@@ -1334,6 +1363,8 @@ export async function getDeliveryBodyPurgeHistory(
       ran_at: string | Date;
       cleared: number | string;
       duration_ms: number | string;
+      success: boolean | null;
+      error: string | null;
     }>;
   }).rows;
   return {
@@ -1344,6 +1375,8 @@ export async function getDeliveryBodyPurgeHistory(
         : new Date(row.ran_at).toISOString(),
       cleared: Number(row.cleared ?? 0),
       durationMs: Number(row.duration_ms ?? 0),
+      success: row.success !== false,
+      error: row.error ?? null,
     })),
   };
 }
@@ -1383,6 +1416,13 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   purgeIntervalMs: number;
   purgedCount: number;
   totalDeliveries: number;
+  stalls24h: number;
+  recentTicks: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    success: boolean;
+  }>;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
@@ -1418,6 +1458,50 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
       : new Date(stateRow.last_purge_at).toISOString();
   }
   const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
+  // Pull the recent tick history (last 50) so the retention card can
+  // render a compact sparkline + "N stalls in last 24h" badge without
+  // a second round-trip. A "stall" is either an errored tick or a gap
+  // between successive ticks longer than 2× the configured interval —
+  // both indicate the purger isn't keeping up.
+  const histRes = await db.execute(sql`
+    SELECT ran_at, cleared, duration_ms, success
+    FROM webhook_purge_runs
+    ORDER BY id DESC
+    LIMIT 50
+  `);
+  const histRows = (histRes as unknown as {
+    rows: Array<{
+      ran_at: string | Date;
+      cleared: number | string;
+      duration_ms: number | string;
+      success: boolean | null;
+    }>;
+  }).rows;
+  const recentTicks = histRows.map((rr) => ({
+    ranAt: rr.ran_at instanceof Date ? rr.ran_at.toISOString() : new Date(rr.ran_at).toISOString(),
+    cleared: Number(rr.cleared ?? 0),
+    durationMs: Number(rr.duration_ms ?? 0),
+    success: rr.success !== false,
+  }));
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const stallGapThreshold = Math.max(purgeIntervalMs, 0) * 2;
+  let stalls24h = 0;
+  // Walk the (newest-first) tick list. Count any errored tick whose
+  // ranAt falls inside the 24h window, plus any gap > 2× interval
+  // between successive ticks where the newer tick is inside the
+  // window. Gap detection means a stall shows up even when the
+  // timer simply skipped firing.
+  for (let i = 0; i < recentTicks.length; i++) {
+    const t = recentTicks[i]!;
+    const tMs = new Date(t.ranAt).getTime();
+    if (tMs < cutoff) break;
+    if (!t.success) stalls24h++;
+    const next = recentTicks[i + 1];
+    if (next && stallGapThreshold > 0) {
+      const gap = tMs - new Date(next.ranAt).getTime();
+      if (gap > stallGapThreshold) stalls24h++;
+    }
+  }
   return {
     retentionDays,
     lastPurgeAt,
@@ -1425,6 +1509,8 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     purgeIntervalMs,
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
+    stalls24h,
+    recentTicks,
   };
 }
 
