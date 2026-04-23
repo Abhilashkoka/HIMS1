@@ -20,6 +20,9 @@ let adminUserId = 0, adminSessionId = 0, tokenAdmin = "";
 
 let empAId = 0, empBId = 0;
 let leaveTypeId = 0;
+let leaveTypeBranchAId = 0;
+let designationOrgWideId = 0, designationBranchAId = 0;
+let shiftOrgWideId = 0, shiftBranchAId = 0;
 let leaveAId = 0, leaveBId = 0;
 let payrollAId = 0, payrollBId = 0;
 let recruitmentAId = 0, recruitmentBId = 0;
@@ -101,12 +104,44 @@ beforeAll(async () => {
   `);
   empBId = Number((eB.rows[0] as any).id);
 
-  // Leave type (shared, but stamped to branch A — leaves still scope on hr_leaves.branch_id).
+  // Leave types: one org-wide (NULL branch_id) and one stamped to branch A.
+  // Per task #115 product decision, hr_leave_types is treated as an org-wide
+  // shared catalog: NULL branch_id → visible to every branch; concrete
+  // branch_id → visible to that branch + admins only.
   const lt = await exec(sql`
     INSERT INTO hr_leave_types (branch_id, name, code, annual_quota)
-    VALUES (${branchAId}, ${TAG + "-CL"}, ${SHORT.slice(0,8) + "L"}, 12) RETURNING id
+    VALUES (NULL, ${TAG + "-CL"}, ${SHORT.slice(0,8) + "L"}, 12) RETURNING id
   `);
   leaveTypeId = Number((lt.rows[0] as any).id);
+  const ltA = await exec(sql`
+    INSERT INTO hr_leave_types (branch_id, name, code, annual_quota)
+    VALUES (${branchAId}, ${TAG + "-CLA"}, ${SHORT.slice(0,7) + "A"}, 5) RETURNING id
+  `);
+  leaveTypeBranchAId = Number((ltA.rows[0] as any).id);
+
+  // Designations (org-wide shared master): one NULL, one branch-A-owned.
+  const dOrg = await exec(sql`
+    INSERT INTO hr_designations (branch_id, title, category, level)
+    VALUES (NULL, ${TAG + "-desigOrg"}, 'general', 1) RETURNING id
+  `);
+  designationOrgWideId = Number((dOrg.rows[0] as any).id);
+  const dA = await exec(sql`
+    INSERT INTO hr_designations (branch_id, title, category, level)
+    VALUES (${branchAId}, ${TAG + "-desigA"}, 'general', 2) RETURNING id
+  `);
+  designationBranchAId = Number((dA.rows[0] as any).id);
+
+  // Shifts (org-wide shared master): one NULL, one branch-A-owned.
+  const shOrg = await exec(sql`
+    INSERT INTO hr_shifts (branch_id, name, start_time, end_time)
+    VALUES (NULL, ${TAG + "-shiftOrg"}, '09:00', '17:00') RETURNING id
+  `);
+  shiftOrgWideId = Number((shOrg.rows[0] as any).id);
+  const shA = await exec(sql`
+    INSERT INTO hr_shifts (branch_id, name, start_time, end_time)
+    VALUES (${branchAId}, ${TAG + "-shiftA"}, '10:00', '18:00') RETURNING id
+  `);
+  shiftBranchAId = Number((shA.rows[0] as any).id);
 
   const lA = await exec(sql`
     INSERT INTO hr_leaves (branch_id, employee_id, leave_type_id, from_date, to_date, days, status)
@@ -186,7 +221,9 @@ afterAll(async () => {
   for (const id of [recruitmentAId, recruitmentBId]) if (id) await exec(sql`DELETE FROM hr_recruitment WHERE id = ${id}`);
   for (const id of [payrollAId, payrollBId]) if (id) await exec(sql`DELETE FROM hr_payroll WHERE id = ${id}`);
   for (const id of [leaveAId, leaveBId]) if (id) await exec(sql`DELETE FROM hr_leaves WHERE id = ${id}`);
-  if (leaveTypeId) await exec(sql`DELETE FROM hr_leave_types WHERE id = ${leaveTypeId}`);
+  for (const id of [leaveTypeId, leaveTypeBranchAId]) if (id) await exec(sql`DELETE FROM hr_leave_types WHERE id = ${id}`);
+  for (const id of [designationOrgWideId, designationBranchAId]) if (id) await exec(sql`DELETE FROM hr_designations WHERE id = ${id}`);
+  for (const id of [shiftOrgWideId, shiftBranchAId]) if (id) await exec(sql`DELETE FROM hr_shifts WHERE id = ${id}`);
   for (const id of [empAId, empBId]) if (id) {
     await exec(sql`DELETE FROM hr_fnf_settlements WHERE separation_id IN (SELECT id FROM hr_separations WHERE employee_id = ${id})`);
     await exec(sql`DELETE FROM hr_clearance_items WHERE separation_id IN (SELECT id FROM hr_separations WHERE employee_id = ${id})`);
@@ -238,6 +275,42 @@ describe("HR list endpoints — branch isolation", () => {
         const ids = (r.body as any[]).map(x => Number(x.id));
         expect(ids).toContain(c.idA());
         expect(ids).toContain(c.idB());
+      });
+    });
+  }
+});
+
+describe("HR org-wide config masters (task #115)", () => {
+  // hr_designations / hr_leave_types / hr_shifts are org-wide shared catalogs.
+  // Rows with NULL branch_id are visible to every branch; rows stamped to a
+  // specific branch are visible only to that branch (and to org admins).
+  const cases: Array<{
+    name: string; path: string;
+    orgId: () => number; branchAOwnedId: () => number;
+  }> = [
+    { name: "designations", path: "/api/hr/designations", orgId: () => designationOrgWideId, branchAOwnedId: () => designationBranchAId },
+    { name: "shifts",       path: "/api/hr/shifts",       orgId: () => shiftOrgWideId,       branchAOwnedId: () => shiftBranchAId },
+    { name: "leave-types",  path: "/api/hr/leave-types",  orgId: () => leaveTypeId,          branchAOwnedId: () => leaveTypeBranchAId },
+  ];
+  for (const c of cases) {
+    describe(`GET ${c.path}`, () => {
+      it("branch A user sees both org-wide (NULL) and own-branch rows", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenA}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.orgId());
+        expect(ids).toContain(c.branchAOwnedId());
+      });
+      it("branch B user sees the org-wide row but NOT branch-A-owned row", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenB}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.orgId());
+        expect(ids).not.toContain(c.branchAOwnedId());
+      });
+      it("org_admin sees both org-wide and branch-owned rows", async () => {
+        const r = await request().get(c.path).set("Authorization", `Bearer ${tokenAdmin}`).expect(200);
+        const ids = (r.body as any[]).map(x => Number(x.id));
+        expect(ids).toContain(c.orgId());
+        expect(ids).toContain(c.branchAOwnedId());
       });
     });
   }

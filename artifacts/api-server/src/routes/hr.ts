@@ -1,9 +1,24 @@
-// SCOPE: branch-scoped — every HR table carries a `branch_id`. Reads filter
+// SCOPE: branch-scoped — most HR tables carry a `branch_id` and reads filter
 // by the caller's allowed branch scope; writes stamp the caller's branch via
 // `requireUserBranchId`. Org/super admins bypass the filter (scope === null).
+//
+// EXCEPTION (product decision, task #115): The HR *configuration masters*
+// `hr_designations`, `hr_leave_types` and `hr_shifts` are treated as
+// **org-wide shared catalogs**. These are typically defined once at the org
+// level (e.g. "Annual Leave", "Night Shift", "Senior Consultant") and reused
+// across every branch — forcing each branch to redefine them would be
+// duplicative and error-prone. Their `branch_id` column is nullable: a NULL
+// value means "shared across all branches", and a concrete value means the
+// row was created by a single-branch user and is owned by that branch (only
+// visible to that branch and to org/super admins — not to other branches).
+// Reads use `branchScopeWhereNullable` so callers see both shared (NULL)
+// rows and rows owned by branches in their scope. Writes still pin to the
+// caller's branch via `requireUserBranchId`; only org_admins can publish a
+// truly org-wide (NULL) row by writing it directly to the DB or via a
+// future admin path.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeWhere, requireUserBranchId } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId } from "../lib/branch-scope";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -229,12 +244,12 @@ router.get("/hr/analytics", requireAuth, requireRbac("hr",null,null,"view"), asy
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Designations ───
+// ─── Designations ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const scope = resolveRequestBranchScope(req);
     const rows = await db.select().from(hrDesignationsTable)
-      .where(branchScopeWhere(hrDesignationsTable.branchId, scope))
+      .where(branchScopeWhereNullable(hrDesignationsTable.branchId, scope))
       .orderBy(hrDesignationsTable.category, hrDesignationsTable.level);
     res.json(rows);
   } catch (err) { dbError(res, err); }
@@ -393,12 +408,12 @@ router.post("/hr/roles", requireAuth, requireRbac("hr",null,null,"create"), asyn
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Shifts ───
+// ─── Shifts ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const scope = resolveRequestBranchScope(req);
     res.json(await db.select().from(hrShiftsTable)
-      .where(branchScopeWhere(hrShiftsTable.branchId, scope))
+      .where(branchScopeWhereNullable(hrShiftsTable.branchId, scope))
       .orderBy(hrShiftsTable.startTime));
   } catch (err) { dbError(res, err); }
 });
@@ -466,11 +481,11 @@ router.patch("/hr/attendance/:id", requireAuth, requireRbac("hr",null,null,"edit
   } catch (err) { dbError(res, err); }
 });
 
-// ─── Leave Types ───
+// ─── Leave Types ─── (org-wide shared master, see file header for rationale)
 router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
     const scope = resolveRequestBranchScope(req);
-    res.json(await db.select().from(hrLeaveTypesTable).where(branchScopeWhere(hrLeaveTypesTable.branchId, scope)));
+    res.json(await db.select().from(hrLeaveTypesTable).where(branchScopeWhereNullable(hrLeaveTypesTable.branchId, scope)));
   } catch (err) { dbError(res, err); }
 });
 
