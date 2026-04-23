@@ -2117,6 +2117,126 @@ router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
 
 
 // ═══════════════════════════════════════════════════════
+// OVERRIDE HISTORY REPORT
+// ═══════════════════════════════════════════════════════
+
+router.get("/finance/reports/override-history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const scope = resolveRequestBranchScope(req);
+
+    const fromDate = req.query.from_date ? String(req.query.from_date) : null;
+    const toDate = req.query.to_date ? String(req.query.to_date) : null;
+    const supplierId = req.query.supplier_id ? parseInt(String(req.query.supplier_id)) : null;
+    const branchIdRaw = req.query.branch_id != null && String(req.query.branch_id) !== "" ? parseInt(String(req.query.branch_id)) : null;
+    const overrideBy = req.query.override_by ? parseInt(String(req.query.override_by)) : null;
+
+    if (branchIdRaw != null) {
+      if (!Number.isFinite(branchIdRaw)) return res.status(400).json({ error: "Invalid branch_id" });
+      if (!isBranchAllowed(scope, branchIdRaw)) return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    if (supplierId != null && !Number.isFinite(supplierId)) return res.status(400).json({ error: "Invalid supplier_id" });
+    if (overrideBy != null && !Number.isFinite(overrideBy)) return res.status(400).json({ error: "Invalid override_by" });
+
+    const params: any[] = [orgId];
+    let q = `SELECT pi.id, pi.system_reference, pi.invoice_number, pi.invoice_date,
+                    pi.total_amount, pi.match_result, pi.override_reason,
+                    pi.override_at, pi.override_by, pi.branch_id, pi.match_status,
+                    s.id AS supplier_id, s.supplier_name, s.supplier_code,
+                    u.full_name AS override_by_name,
+                    b.name AS branch_name
+             FROM fin_purchase_invoices pi
+             JOIN fin_suppliers s ON s.id = pi.supplier_id
+             LEFT JOIN auth_users u ON u.id = pi.override_by
+             LEFT JOIN auth_branches b ON b.id = pi.branch_id
+             WHERE pi.org_id = $1 AND pi.match_overridden = true AND pi.deleted_at IS NULL`;
+    const idxRef = { i: 2 };
+    q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
+    if (fromDate) { params.push(fromDate); q += ` AND pi.override_at >= $${idxRef.i++}::date`; }
+    if (toDate)   { params.push(toDate);   q += ` AND pi.override_at <  ($${idxRef.i++}::date + INTERVAL '1 day')`; }
+    if (supplierId != null) { params.push(supplierId); q += ` AND pi.supplier_id = $${idxRef.i++}`; }
+    if (branchIdRaw != null) { params.push(branchIdRaw); q += ` AND pi.branch_id = $${idxRef.i++}`; }
+    if (overrideBy != null) { params.push(overrideBy); q += ` AND pi.override_by = $${idxRef.i++}`; }
+    q += ` ORDER BY pi.override_at DESC NULLS LAST`;
+
+    const r = await pool.query(q, params);
+
+    const rows = r.rows.map((row: any) => {
+      const mr = row.match_result || {};
+      const headerBreach = Math.abs(Number(mr?.header?.breach || 0));
+      let lineBreachTotal = 0;
+      if (Array.isArray(mr?.lines)) {
+        for (const ln of mr.lines) {
+          if (Array.isArray(ln.checks)) {
+            for (const c of ln.checks) {
+              if (c && !c.passed && c.breach != null) {
+                lineBreachTotal += Math.abs(Number(c.breach) || 0);
+              }
+            }
+          }
+        }
+      }
+      const breach_value = headerBreach > 0 ? headerBreach : lineBreachTotal;
+      return {
+        id: row.id,
+        system_reference: row.system_reference,
+        invoice_number: row.invoice_number,
+        invoice_date: row.invoice_date,
+        total_amount: row.total_amount,
+        match_status: row.match_status,
+        supplier_id: row.supplier_id,
+        supplier_name: row.supplier_name,
+        supplier_code: row.supplier_code,
+        branch_id: row.branch_id,
+        branch_name: row.branch_name,
+        override_by: row.override_by,
+        override_by_name: row.override_by_name,
+        override_at: row.override_at,
+        override_reason: row.override_reason,
+        breach_value,
+        header_breach: headerBreach,
+        line_breach_total: lineBreachTotal,
+      };
+    });
+
+    const totals = {
+      count: rows.length,
+      total_breach: rows.reduce((s, r) => s + (r.breach_value || 0), 0),
+      total_invoice_amount: rows.reduce((s, r) => s + Number(r.total_amount || 0), 0),
+    };
+
+    const bySupplier = new Map<number, { supplier_id: number; supplier_name: string; count: number; total_breach: number }>();
+    for (const r of rows) {
+      const k = r.supplier_id;
+      const e = bySupplier.get(k) || { supplier_id: k, supplier_name: r.supplier_name, count: 0, total_breach: 0 };
+      e.count += 1;
+      e.total_breach += r.breach_value || 0;
+      bySupplier.set(k, e);
+    }
+    const byApprover = new Map<number, { override_by: number; override_by_name: string; count: number; total_breach: number }>();
+    for (const r of rows) {
+      if (r.override_by == null) continue;
+      const k = r.override_by;
+      const e = byApprover.get(k) || { override_by: k, override_by_name: r.override_by_name || `User #${k}`, count: 0, total_breach: 0 };
+      e.count += 1;
+      e.total_breach += r.breach_value || 0;
+      byApprover.set(k, e);
+    }
+
+    res.json({
+      rows,
+      totals,
+      by_supplier: Array.from(bySupplier.values()).sort((a, b) => b.total_breach - a.total_breach),
+      by_approver: Array.from(byApprover.values()).sort((a, b) => b.total_breach - a.total_breach),
+      filters: { from_date: fromDate, to_date: toDate, supplier_id: supplierId, branch_id: branchIdRaw, override_by: overrideBy },
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// ═══════════════════════════════════════════════════════
 // VENDOR PAYMENTS
 // ═══════════════════════════════════════════════════════
 

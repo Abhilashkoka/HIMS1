@@ -78,7 +78,7 @@ function downloadCsv(filename: string, headers: string[], rows: any[][]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -90,6 +90,7 @@ export default function Finance() {
     { id: "reports", label: "Reports" },
     { id: "suppliers", label: "Suppliers" },
     { id: "purchase-inv", label: "Purchase Invoices" },
+    { id: "override-history", label: "Override History" },
     { id: "vendor-pay", label: "Vendor Payments" },
     { id: "payroll", label: "Payroll" },
     { id: "gst", label: "GST" },
@@ -119,6 +120,7 @@ export default function Finance() {
       {tab === "reports" && <ReportsTab />}
       {tab === "suppliers" && <SuppliersTab />}
       {tab === "purchase-inv" && <PurchaseInvoicesTab />}
+      {tab === "override-history" && <OverrideHistoryTab />}
       {tab === "vendor-pay" && <VendorPaymentsTab />}
       {tab === "payroll" && <PayrollTab />}
       {tab === "gst" && <GstTab />}
@@ -1146,6 +1148,129 @@ function PurchaseInvoicesTab() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+function OverrideHistoryTab() {
+  const today = new Date().toISOString().slice(0, 10);
+  const ninetyAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const [filters, setFilters] = useState({ from_date: ninetyAgo, to_date: today, supplier_id: "", branch_id: "", override_by: "" });
+  const { data: suppliers } = useFetch<any[]>("/api/finance/suppliers");
+  const qs = new URLSearchParams();
+  if (filters.from_date) qs.set("from_date", filters.from_date);
+  if (filters.to_date) qs.set("to_date", filters.to_date);
+  if (filters.supplier_id) qs.set("supplier_id", filters.supplier_id);
+  if (filters.branch_id) qs.set("branch_id", filters.branch_id);
+  if (filters.override_by) qs.set("override_by", filters.override_by);
+  const { data, loading, error } = useFetch<any>(`/api/finance/reports/override-history?${qs.toString()}`, [qs.toString()]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 items-end">
+        <div>
+          <label className="block text-xs text-gray-500">From</label>
+          <input type="date" value={filters.from_date} onChange={e => setFilters({ ...filters, from_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+        </div>
+        <div>
+          <label className="block text-xs text-gray-500">To</label>
+          <input type="date" value={filters.to_date} onChange={e => setFilters({ ...filters, to_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+        </div>
+        <div>
+          <label className="block text-xs text-gray-500">Supplier</label>
+          <select value={filters.supplier_id} onChange={e => setFilters({ ...filters, supplier_id: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
+            <option value="">All suppliers</option>
+            {suppliers?.map((s: any) => <option key={s.id} value={s.id}>{s.supplier_name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs text-gray-500">Branch ID</label>
+          <input type="number" value={filters.branch_id} onChange={e => setFilters({ ...filters, branch_id: e.target.value })} placeholder="All" className="border rounded px-2 py-1 text-sm w-24" />
+        </div>
+        <div>
+          <label className="block text-xs text-gray-500">Approver ID</label>
+          <input type="number" value={filters.override_by} onChange={e => setFilters({ ...filters, override_by: e.target.value })} placeholder="All" className="border rounded px-2 py-1 text-sm w-24" />
+        </div>
+        <button
+          onClick={() => setFilters({ from_date: ninetyAgo, to_date: today, supplier_id: "", branch_id: "", override_by: "" })}
+          className="px-3 py-1.5 text-sm bg-gray-100 rounded">
+          Reset
+        </button>
+      </div>
+
+      {loading && <p className="text-sm text-gray-400">Loading...</p>}
+      {error && <p className="text-sm text-red-600">{error}</p>}
+
+      {data && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            <KPICard title="Overrides" value={String(data.totals?.count ?? 0)} sub="Invoices in window" />
+            <KPICard title="Total Breach Value" value={formatINR(data.totals?.total_breach || 0)} sub="Sum of header / line breaches" />
+            <KPICard title="Invoice Value" value={formatINR(data.totals?.total_invoice_amount || 0)} sub="Total invoice amount overridden" />
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-white border rounded-lg p-4">
+              <h3 className="font-semibold text-sm mb-2">By Supplier</h3>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Supplier</th><th className="py-1 text-right">Overrides</th><th className="py-1 text-right">Breach</th></tr></thead>
+                <tbody>
+                  {data.by_supplier?.map((r: any) => (
+                    <tr key={r.supplier_id} className="border-b"><td className="py-1">{r.supplier_name}</td><td className="py-1 text-right">{r.count}</td><td className="py-1 text-right font-medium">{formatINR(r.total_breach)}</td></tr>
+                  ))}
+                  {(!data.by_supplier || data.by_supplier.length === 0) && <tr><td colSpan={3} className="py-4 text-center text-gray-400">No overrides</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="bg-white border rounded-lg p-4">
+              <h3 className="font-semibold text-sm mb-2">By Approver</h3>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Approver</th><th className="py-1 text-right">Overrides</th><th className="py-1 text-right">Breach</th></tr></thead>
+                <tbody>
+                  {data.by_approver?.map((r: any) => (
+                    <tr key={r.override_by} className="border-b"><td className="py-1">{r.override_by_name}</td><td className="py-1 text-right">{r.count}</td><td className="py-1 text-right font-medium">{formatINR(r.total_breach)}</td></tr>
+                  ))}
+                  {(!data.by_approver || data.by_approver.length === 0) && <tr><td colSpan={3} className="py-4 text-center text-gray-400">No overrides</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border rounded-lg overflow-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-gray-50">
+                <tr className="text-xs text-gray-500 uppercase">
+                  <th className="px-3 py-2">Invoice</th>
+                  <th className="px-3 py-2">Supplier</th>
+                  <th className="px-3 py-2">Branch</th>
+                  <th className="px-3 py-2">Inv Date</th>
+                  <th className="px-3 py-2 text-right">Inv Total</th>
+                  <th className="px-3 py-2 text-right">Breach</th>
+                  <th className="px-3 py-2">Approver</th>
+                  <th className="px-3 py-2">Overridden At</th>
+                  <th className="px-3 py-2">Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows?.map((r: any) => (
+                  <tr key={r.id} className="border-b align-top">
+                    <td className="px-3 py-2 font-mono text-xs">{r.system_reference}<div className="text-[11px] text-gray-500">{r.invoice_number}</div></td>
+                    <td className="px-3 py-2">{r.supplier_name}<div className="text-[11px] text-gray-500">{r.supplier_code}</div></td>
+                    <td className="px-3 py-2">{r.branch_name || (r.branch_id ? `#${r.branch_id}` : "—")}</td>
+                    <td className="px-3 py-2">{formatDate(r.invoice_date)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.total_amount)}</td>
+                    <td className="px-3 py-2 text-right font-medium text-amber-700">{formatINR(r.breach_value)}</td>
+                    <td className="px-3 py-2">{r.override_by_name || (r.override_by ? `User #${r.override_by}` : "—")}</td>
+                    <td className="px-3 py-2">{r.override_at ? new Date(r.override_at).toLocaleString("en-IN") : "—"}</td>
+                    <td className="px-3 py-2 max-w-xs whitespace-pre-wrap text-xs text-gray-700">{r.override_reason}</td>
+                  </tr>
+                ))}
+                {(!data.rows || data.rows.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No overridden invoices in this window</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );
