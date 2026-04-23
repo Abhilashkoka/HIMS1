@@ -1168,6 +1168,9 @@ function OverrideHistoryTab() {
   const ninetyAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const [filters, setFilters] = useState({ from_date: ninetyAgo, to_date: today, supplier_id: "", branch_id: "", override_by: "" });
   const { data: suppliers } = useFetch<any[]>("/api/finance/suppliers");
+  const { accessToken } = useAuth();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const qs = new URLSearchParams();
   if (filters.from_date) qs.set("from_date", filters.from_date);
   if (filters.to_date) qs.set("to_date", filters.to_date);
@@ -1175,6 +1178,36 @@ function OverrideHistoryTab() {
   if (filters.branch_id) qs.set("branch_id", filters.branch_id);
   if (filters.override_by) qs.set("override_by", filters.override_by);
   const { data, loading, error } = useFetch<any>(`/api/finance/reports/override-history?${qs.toString()}`, [qs.toString()]);
+
+  const exportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const csvQs = new URLSearchParams(qs);
+      csvQs.set("format", "csv");
+      const resp = await authFetch(`${API}/api/finance/reports/override-history?${csvQs.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!resp.ok) {
+        let msg = `Export failed (${resp.status})`;
+        try { const j = await resp.json(); if (j?.error) msg = j.error; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `override-history-${today}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setExportError(e?.message || "Export failed");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -1207,8 +1240,15 @@ function OverrideHistoryTab() {
           className="px-3 py-1.5 text-sm bg-gray-100 rounded">
           Reset
         </button>
+        <button
+          onClick={exportCsv}
+          disabled={exporting || loading}
+          className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50">
+          {exporting ? "Exporting…" : "Export CSV"}
+        </button>
       </div>
 
+      {exportError && <p className="text-sm text-red-600">{exportError}</p>}
       {loading && <p className="text-sm text-gray-400">Loading...</p>}
       {error && <p className="text-sm text-red-600">{error}</p>}
 

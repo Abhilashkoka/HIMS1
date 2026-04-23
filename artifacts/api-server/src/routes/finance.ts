@@ -2513,6 +2513,54 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       byApprover.set(k, e);
     }
 
+    const format = req.query.format ? String(req.query.format).toLowerCase() : "json";
+    if (format === "csv") {
+      const headers = [
+        "Invoice Reference",
+        "Invoice Number",
+        "Supplier Code",
+        "Supplier",
+        "Branch",
+        "Invoice Date",
+        "Invoice Total",
+        "Breach Value",
+        "Match Status",
+        "Approver",
+        "Overridden At",
+        "Override Reason",
+      ];
+      const escape = (v: any) => {
+        if (v == null) return "";
+        let s = String(v);
+        // Neutralize CSV formula injection: prefix risky leading chars with a single quote
+        if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+        return s;
+      };
+      const lines = [headers.join(",")];
+      for (const row of rows) {
+        lines.push([
+          row.system_reference,
+          row.invoice_number,
+          row.supplier_code,
+          row.supplier_name,
+          row.branch_name || (row.branch_id ? `#${row.branch_id}` : ""),
+          row.invoice_date ? new Date(row.invoice_date).toISOString().slice(0, 10) : "",
+          row.total_amount != null ? Number(row.total_amount).toFixed(2) : "",
+          row.breach_value != null ? Number(row.breach_value).toFixed(2) : "",
+          row.match_status || "",
+          row.override_by_name || (row.override_by ? `User #${row.override_by}` : ""),
+          row.override_at ? new Date(row.override_at).toISOString() : "",
+          row.override_reason || "",
+        ].map(escape).join(","));
+      }
+      const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
+      const filename = `override-history-${new Date().toISOString().slice(0, 10)}.csv`;
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      return res.send(csv);
+    }
+
     res.json({
       rows,
       totals,
