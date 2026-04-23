@@ -747,7 +747,7 @@ router.get(
 );
 
 /**
- * GET /api/v1/bills?limit=&cursor=&cancelled=&category=
+ * GET /api/v1/bills?limit=&cursor=&cancelled=&category=&from=&to=
  *
  * Lists `patient_bills` for the API key's tenant. When `cancelled=true`
  * is supplied, only cancelled rows are returned and the response always
@@ -766,6 +766,13 @@ router.get(
  * defined categories from `cancellation_category_mappings`). Supplying
  * `category` implicitly restricts the query to cancelled rows since
  * non-cancelled bills have NULL `cancellation_category`.
+ *
+ * The optional `from=` / `to=` ISO 8601 date (or datetime) params bound
+ * the result set on the row's effective date — `cancelled_at` when the
+ * bill was cancelled, otherwise `bill_date`. Both bounds are inclusive.
+ * Invalid dates, or `from > to`, return 400 with a clear error. This
+ * lets partner reports like "all duplicate cancellations last month"
+ * be a single bounded call instead of paginating from the dawn of time.
  */
 router.get(
   "/v1/bills",
@@ -809,6 +816,66 @@ router.get(
     const cancelledFilter = cancelledOnly || categoryRaw !== ""
       ? sql`AND b.is_cancelled = true`
       : sql``;
+
+    // Optional `from=` / `to=` ISO date bounds. We filter on the row's
+    // effective date — `cancelled_at` when set, otherwise `bill_date` —
+    // so that "all duplicate cancellations last month" buckets by when
+    // the cancellation actually happened rather than when the original
+    // bill was raised. Both bounds are inclusive.
+    const parseISODate = (raw: string): Date | null => {
+      // Require an ISO-shaped string up front; `new Date()` will happily
+      // parse "1" or "garbage" on some runtimes which we don't want here.
+      const m = /^(\d{4})-(\d{2})-(\d{2})([T\s][\d:.+\-Z]+)?$/.exec(raw);
+      if (!m) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      // Strict calendar check — reject e.g. 2026-02-31 instead of letting
+      // `new Date` silently roll over to March.
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const probe = new Date(Date.UTC(y, mo - 1, d));
+      if (
+        probe.getUTCFullYear() !== y ||
+        probe.getUTCMonth() !== mo - 1 ||
+        probe.getUTCDate() !== d
+      ) return null;
+      const parsed = new Date(raw);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    };
+    const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
+    const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
+    let fromDate: Date | null = null;
+    let toDate: Date | null = null;
+    if (fromRaw !== "") {
+      fromDate = parseISODate(fromRaw);
+      if (!fromDate) {
+        res.status(400).json({ error: "invalid 'from' date; expected ISO 8601 (e.g. 2026-04-01 or 2026-04-01T00:00:00Z)" });
+        return;
+      }
+    }
+    if (toRaw !== "") {
+      toDate = parseISODate(toRaw);
+      if (!toDate) {
+        res.status(400).json({ error: "invalid 'to' date; expected ISO 8601 (e.g. 2026-04-30 or 2026-04-30T23:59:59Z)" });
+        return;
+      }
+      // Date-only `to` should include the entire day (treat as end-of-day).
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
+        toDate = new Date(toDate.getTime() + 24 * 60 * 60 * 1000 - 1);
+      }
+    }
+    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
+      res.status(400).json({ error: "'from' must be on or before 'to'" });
+      return;
+    }
+    const effectiveDate = sql`COALESCE(b.cancelled_at, b.bill_date)`;
+    const fromFilter = fromDate
+      ? sql`AND ${effectiveDate} >= ${fromDate.toISOString()}`
+      : sql``;
+    const toFilter = toDate
+      ? sql`AND ${effectiveDate} <= ${toDate.toISOString()}`
+      : sql``;
+
     const rows = await db.execute(sql`
       SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
              b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
@@ -818,6 +885,8 @@ router.get(
       WHERE b.id > ${cursor}
         ${cancelledFilter}
         ${categoryFilter}
+        ${fromFilter}
+        ${toFilter}
         ${branchFilter}
       ORDER BY b.id ASC
       LIMIT ${limit}
