@@ -222,7 +222,17 @@ export default function WebhookSubscriptions() {
   // bytesHeld total. Pushed down to the server (see listSubscriptions)
   // so orgs with hundreds of subscriptions don't pay a download/render
   // cost for rows they immediately filter out.
-  type SubSort = null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
+  // The Storage header (bytes/rows) is sorted server-side via
+  // listSubscriptions. The URL and Branch sort modes (added in #272)
+  // are applied client-side to the rows the server returned, since
+  // the server does not understand those modes — see the `subsQuery`
+  // queryFn below where they are deliberately not forwarded.
+  type SubSort =
+    | null
+    | "bytes_desc" | "bytes_asc"
+    | "rows_desc" | "rows_asc"
+    | "url_asc" | "url_desc"
+    | "branch_asc" | "branch_desc";
   // Persist the admin's chosen sort + threshold filters in localStorage
   // so an admin who always wants "subs over 50 MB sorted by row count"
   // doesn't have to set it up again after every reload. Lazy initial
@@ -243,7 +253,14 @@ export default function WebhookSubscriptions() {
       else window.localStorage.setItem(key, value);
     } catch { /* quota / disabled storage — fall back to in-memory only */ }
   }
-  const VALID_SORTS: SubSort[] = ["bytes_desc", "bytes_asc", "rows_desc", "rows_asc"];
+  // Includes the URL and Branch sort modes added in #272 so a persisted
+  // url_asc / branch_desc choice is restored on reload too.
+  const VALID_SORTS: SubSort[] = [
+    "bytes_desc", "bytes_asc",
+    "rows_desc", "rows_asc",
+    "url_asc", "url_desc",
+    "branch_asc", "branch_desc",
+  ];
   const [subSort, setSubSort] = useState<SubSort>(() => {
     const raw = readLS(SUB_SORT_KEY);
     return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
@@ -251,14 +268,21 @@ export default function WebhookSubscriptions() {
   function toggleStorageSort() {
     setSubSort((prev) => {
       switch (prev) {
-        case null: return "bytes_desc";
         case "bytes_desc": return "bytes_asc";
         case "bytes_asc": return "rows_desc";
         case "rows_desc": return "rows_asc";
         case "rows_asc": return null;
+        default: return "bytes_desc";
       }
     });
   }
+  // URL and Branch each cycle asc -> desc -> default. Only one column
+  // can be the active sort at a time.
+  function cycleSort(first: SubSort, second: SubSort) {
+    setSubSort((prev) => (prev === first ? second : prev === second ? null : first));
+  }
+  const toggleUrlSort = () => cycleSort("url_asc", "url_desc");
+  const toggleBranchSort = () => cycleSort("branch_asc", "branch_desc");
   // Threshold filter for the Active subscriptions table. Empty string
   // = no filter. Pushed to the server alongside the sort. Keep raw
   // strings (rather than numbers) so we can faithfully restore partial
@@ -282,7 +306,14 @@ export default function WebhookSubscriptions() {
     queryKey: ["public-api-webhooks", subSort, minMb, minRows],
     queryFn: () => {
       const qs = new URLSearchParams();
-      if (subSort) qs.set("sort", subSort);
+      // Only the bytes/rows storage sorts are understood by the server;
+      // url/branch sorts are applied client-side below.
+      if (
+        subSort === "bytes_desc" || subSort === "bytes_asc" ||
+        subSort === "rows_desc" || subSort === "rows_asc"
+      ) {
+        qs.set("sort", subSort);
+      }
       const mb = Number(minMb);
       if (minMb.trim() !== "" && Number.isFinite(mb) && mb > 0) {
         qs.set("minBytes", String(Math.floor(mb * 1024 * 1024)));
@@ -514,14 +545,60 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to remove", description: e.message, variant: "destructive" }),
   });
 
-  // Server now applies the sort and threshold filters (see
-  // listSubscriptions). `subs` is the post-filter slice the partner
-  // returned; `subsTotal` is the pre-filter org-wide count used in the
-  // "X of Y match the filter" description. Sort + filter inputs are
-  // persisted in localStorage at the state declarations above so the
-  // admin's chosen view survives reloads.
-  const subs = subsQuery.data?.rows ?? [];
-  const subsTotal = Number(subsQuery.data?.total ?? subs.length);
+  // Server now applies the storage (bytes/rows) sort and threshold
+  // filters (see listSubscriptions). `rawSubs` is the post-filter
+  // slice the partner returned; `subsTotal` is the pre-filter org-wide
+  // count used in the "X of Y match the filter" description. Sort +
+  // filter inputs are persisted in localStorage at the state
+  // declarations above so the admin's chosen view survives reloads.
+  // The URL and Branch sorts (#272) are layered on client-side below
+  // since the server doesn't know about those modes.
+  const rawSubs = subsQuery.data?.rows ?? [];
+  const subsTotal = Number(subsQuery.data?.total ?? rawSubs.length);
+  // Pre-compute the branch-name lookup once so the branch sort doesn't
+  // do an O(n) `branches.find` per comparison.
+  const branchNameById = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const b of branches) m.set(b.id, b.name);
+    return m;
+  }, [branches]);
+  const subs = useMemo(() => {
+    if (subSort === "url_asc" || subSort === "url_desc") {
+      const dir = subSort === "url_asc" ? 1 : -1;
+      const sorted = [...rawSubs];
+      sorted.sort((a, b) => {
+        const av = (a.url ?? "").toLowerCase();
+        const bv = (b.url ?? "").toLowerCase();
+        if (av === bv) return 0;
+        return av < bv ? -1 * dir : 1 * dir;
+      });
+      return sorted;
+    }
+    if (subSort === "branch_asc" || subSort === "branch_desc") {
+      // Group org-wide (branch_id == null) rows together; for asc we
+      // float them to the top (they apply to "all branches" so they
+      // read naturally before any specific branch), for desc they
+      // sink to the bottom. Within each group, sort by branch name.
+      const dir = subSort === "branch_asc" ? 1 : -1;
+      const orgFirst = subSort === "branch_asc";
+      const sorted = [...rawSubs];
+      sorted.sort((a, b) => {
+        const aOrg = a.branch_id == null;
+        const bOrg = b.branch_id == null;
+        if (aOrg !== bOrg) return aOrg === orgFirst ? -1 : 1;
+        if (aOrg && bOrg) return 0;
+        const an = (branchNameById.get(a.branch_id as number) ?? `Branch #${a.branch_id}`).toLowerCase();
+        const bn = (branchNameById.get(b.branch_id as number) ?? `Branch #${b.branch_id}`).toLowerCase();
+        if (an === bn) return 0;
+        return an < bn ? -1 * dir : 1 * dir;
+      });
+      return sorted;
+    }
+    // bytes/rows sorts and the default ordering already come from the
+    // server in the right order — no client-side reshuffle needed.
+    return rawSubs;
+  }, [rawSubs, subSort, branchNameById]);
+
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
   // Delivery body retention stats — surfaces the auto-purge policy so
@@ -1076,8 +1153,74 @@ export default function WebhookSubscriptions() {
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="text-left font-medium px-4 py-2">URL</th>
-                    <th className="text-left font-medium px-4 py-2">Branch</th>
+                    <th
+                      className="text-left font-medium px-4 py-2"
+                      aria-sort={
+                        subSort === "url_asc"
+                          ? "ascending"
+                          : subSort === "url_desc"
+                          ? "descending"
+                          : "none"
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={toggleUrlSort}
+                        className="inline-flex items-center gap-1 uppercase text-xs font-medium text-muted-foreground hover:text-foreground"
+                        title={
+                          subSort === "url_asc"
+                            ? "Sorted by URL (A → Z). Click to sort Z → A."
+                            : subSort === "url_desc"
+                            ? "Sorted by URL (Z → A). Click to clear sort."
+                            : "Click to sort by URL alphabetically."
+                        }
+                        data-testid="button-sort-webhook-url"
+                        data-sort={subSort === "url_asc" || subSort === "url_desc" ? subSort : "none"}
+                      >
+                        URL
+                        {subSort === "url_asc" ? (
+                          <ArrowUp className="h-3 w-3" />
+                        ) : subSort === "url_desc" ? (
+                          <ArrowDown className="h-3 w-3" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
+                    <th
+                      className="text-left font-medium px-4 py-2"
+                      aria-sort={
+                        subSort === "branch_asc"
+                          ? "ascending"
+                          : subSort === "branch_desc"
+                          ? "descending"
+                          : "none"
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={toggleBranchSort}
+                        className="inline-flex items-center gap-1 uppercase text-xs font-medium text-muted-foreground hover:text-foreground"
+                        title={
+                          subSort === "branch_asc"
+                            ? "Grouped org-wide first, then branches A → Z. Click to flip to Z → A (org-wide last)."
+                            : subSort === "branch_desc"
+                            ? "Grouped org-wide last, branches Z → A. Click to clear sort."
+                            : "Click to group org-wide rows and sort branch rows by name."
+                        }
+                        data-testid="button-sort-webhook-branch"
+                        data-sort={subSort === "branch_asc" || subSort === "branch_desc" ? subSort : "none"}
+                      >
+                        Branch
+                        {subSort === "branch_asc" ? (
+                          <ArrowUp className="h-3 w-3" />
+                        ) : subSort === "branch_desc" ? (
+                          <ArrowDown className="h-3 w-3" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
                     <th className="text-left font-medium px-4 py-2">Events</th>
                     <th
                       className="text-right font-medium px-4 py-2"
@@ -1106,7 +1249,12 @@ export default function WebhookSubscriptions() {
                             : "Click to sort by storage (largest first)."
                         }
                         data-testid="button-sort-webhook-storage"
-                        data-sort={subSort ?? "none"}
+                        data-sort={
+                          subSort === "bytes_desc" || subSort === "bytes_asc" ||
+                          subSort === "rows_desc" || subSort === "rows_asc"
+                            ? subSort
+                            : "none"
+                        }
                       >
                         Storage
                         {subSort === "rows_desc" || subSort === "rows_asc" ? (
