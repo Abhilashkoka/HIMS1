@@ -1,10 +1,11 @@
-import express, { type Express } from "express";
+import express, { type Express, type ErrorRequestHandler } from "express";
 import cors, { type CorsOptions } from "cors";
 import helmet from "helmet";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { globalApiLimiter } from "./middleware/rate-limit";
+import { InvalidQueryParamError } from "./lib/query";
 
 const app: Express = express();
 const trustProxy = process.env.TRUST_PROXY ?? "1";
@@ -65,5 +66,14 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", globalApiLimiter, router);
+
+// Convert query-param coercion errors (qInt/qStr seeing array values) to 400.
+const queryParamErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+  if (err instanceof InvalidQueryParamError) {
+    return res.status(400).json({ error: err.message });
+  }
+  return next(err);
+};
+app.use(queryParamErrorHandler);
 
 export default app;

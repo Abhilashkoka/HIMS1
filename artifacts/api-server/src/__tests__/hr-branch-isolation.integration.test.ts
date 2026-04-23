@@ -333,6 +333,15 @@ describe("HR list endpoints — ?branchId query-param policy", () => {
         await request().get(`${c.path}?branchId=abc`)
           .set("Authorization", `Bearer ${tokenA}`).expect(400);
       });
+      it("400 when branchId is sent as a list (array)", async () => {
+        const r = await request().get(`${c.path}?branchId=${branchAId}&branchId=${branchBId}`)
+          .set("Authorization", `Bearer ${tokenA}`).expect(400);
+        expect(r.body.error).toMatch(/Invalid branchId/i);
+      });
+      it("400 when admin sends branchId as a list (array)", async () => {
+        await request().get(`${c.path}?branchId=${branchAId}&branchId=${branchBId}`)
+          .set("Authorization", `Bearer ${tokenAdmin}`).expect(400);
+      });
       it("403 when branch A user requests branch B's branchId", async () => {
         await request().get(`${c.path}?branchId=${branchBId}`)
           .set("Authorization", `Bearer ${tokenA}`).expect(403);

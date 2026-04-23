@@ -109,9 +109,15 @@ export function parseBranchIdQuery(
 ): { ok: true; branchId: number | undefined } | { ok: false } {
   const raw = req.query.branchId;
   if (raw === undefined || raw === null || raw === "") return { ok: true, branchId: undefined };
-  // Strict integer: reject arrays, partial-numeric strings ("1abc"), whitespace,
+  // Reject array inputs (e.g. `?branchId=1&branchId=2`) explicitly: silently
+  // dropping them would behave as "no filter" and bypass branch isolation.
+  if (Array.isArray(raw)) {
+    res.status(400).json({ error: "Invalid branchId" });
+    return { ok: false };
+  }
+  // Strict integer: reject partial-numeric strings ("1abc"), whitespace,
   // floats, and non-positive ids. Only ASCII digits accepted.
-  const s = typeof raw === "string" ? raw : Array.isArray(raw) ? "" : String(raw);
+  const s = typeof raw === "string" ? raw : String(raw);
   if (!/^[0-9]+$/.test(s)) {
     res.status(400).json({ error: "Invalid branchId" });
     return { ok: false };

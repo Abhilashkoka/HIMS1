@@ -356,6 +356,31 @@ describe("branchId query-param policy (uniform across list endpoints)", () => {
     });
   }
 
+  it("rejects branchId sent as a list (array) for branch-scoped user", async () => {
+    const r = await request()
+      .get(`/api/inventory/purchase-orders?branchId=${branchAId}&branchId=${branchBId}`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .expect(400);
+    expect(r.body.error).toMatch(/Invalid branchId/i);
+  });
+  it("rejects branchId sent as a list (array) for org_admin too", async () => {
+    await request()
+      .get(`/api/inventory/grn?branchId=${branchAId}&branchId=${branchBId}`)
+      .set("Authorization", `Bearer ${tokenAdmin}`)
+      .expect(400);
+  });
+  it("rejects branchId sent as a list across all listed endpoints", async () => {
+    for (const ep of [
+      "/api/inventory/purchase-orders",
+      "/api/inventory/grn",
+      "/api/inventory/shortage-analysis",
+    ]) {
+      await request()
+        .get(`${ep}?branchId=${branchAId}&branchId=${branchBId}`)
+        .set("Authorization", `Bearer ${tokenA}`)
+        .expect(400);
+    }
+  });
   it("rejects partial-numeric branchId like '1abc'", async () => {
     const r = await request().get("/api/inventory/purchase-orders?branchId=1abc").set("Authorization", `Bearer ${tokenA}`).expect(400);
     expect(r.body.error).toMatch(/Invalid branchId/i);
