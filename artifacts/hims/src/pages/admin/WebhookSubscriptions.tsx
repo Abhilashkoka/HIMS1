@@ -30,6 +30,14 @@ interface Subscription {
   isActive?: boolean;
   created_at?: string;
   createdAt?: string;
+  // Approximate bytes currently held by this subscription's un-purged
+  // delivery rows (response_body + response_headers). Surfaced so admins
+  // can see which subscription is the biggest contributor to the
+  // org-wide bytesHeld total on the retention card. Numeric on the
+  // wire (we cast bigint→number server-side) but coerced defensively
+  // here in case PG returns a string for very large values.
+  bytes_held?: number | string | null;
+  bytesHeld?: number | string | null;
 }
 
 interface Delivery {
@@ -922,6 +930,12 @@ export default function WebhookSubscriptions() {
                     <th className="text-left font-medium px-4 py-2">URL</th>
                     <th className="text-left font-medium px-4 py-2">Branch</th>
                     <th className="text-left font-medium px-4 py-2">Events</th>
+                    <th
+                      className="text-right font-medium px-4 py-2"
+                      title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers). Helps you spot which subscription is the biggest contributor to the retention card's total."
+                    >
+                      Storage
+                    </th>
                     <th className="text-right font-medium px-4 py-2"></th>
                   </tr>
                 </thead>
@@ -940,6 +954,13 @@ export default function WebhookSubscriptions() {
                               <Badge key={e} variant="outline" className="text-xs">{e}</Badge>
                             ))}
                           </div>
+                        </td>
+                        <td
+                          className="px-4 py-2 text-right whitespace-nowrap font-mono text-xs"
+                          data-testid={`cell-webhook-bytes-${s.id}`}
+                          title="Approximate bytes held by this subscription's un-purged delivery rows."
+                        >
+                          {formatBytes(Number(s.bytes_held ?? s.bytesHeld ?? 0))}
                         </td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">

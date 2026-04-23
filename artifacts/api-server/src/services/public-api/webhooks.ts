@@ -241,10 +241,29 @@ export async function createSubscription(opts: {
  */
 export async function listSubscriptions(orgId: number, branchScope?: number[] | null) {
   await bootstrapWebhooks();
+  // bytes_held: per-subscription approximation of disk used by un-purged
+  // delivery rows. Mirrors the org-wide bytesHeld figure surfaced by
+  // getDeliveryBodyRetentionStats — sums octet_length of response_body
+  // and response_headers across this subscription's deliveries — so
+  // admins can see which subscription is the biggest contributor to
+  // the retention card's total. NULL bodies (already purged) contribute
+  // 0 via COALESCE. Computed in SQL via a LEFT JOIN against a grouped
+  // aggregation so it scales to many subscriptions without N+1.
   if (branchScope === undefined || branchScope === null) {
     const rows = await db.execute(sql`
-      SELECT id, branch_id, url, event_types, active, created_at FROM webhook_subscriptions
-      WHERE org_id = ${orgId} ORDER BY id DESC
+      SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
+             COALESCE(b.bytes_held, 0)::bigint AS bytes_held
+      FROM webhook_subscriptions s
+      LEFT JOIN (
+        SELECT subscription_id,
+               SUM(COALESCE(octet_length(response_body), 0))
+                 + SUM(COALESCE(octet_length(response_headers::text), 0))
+                 AS bytes_held
+        FROM webhook_deliveries
+        GROUP BY subscription_id
+      ) b ON b.subscription_id = s.id
+      WHERE s.org_id = ${orgId}
+      ORDER BY s.id DESC
     `);
     return (rows as unknown as { rows: unknown[] }).rows;
   }
@@ -253,9 +272,19 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
   if (ids.length === 0) return [];
   const arrLit = `{${ids.join(",")}}`;
   const rows = await db.execute(sql`
-    SELECT id, branch_id, url, event_types, active, created_at FROM webhook_subscriptions
-    WHERE org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
-    ORDER BY id DESC
+    SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
+           COALESCE(b.bytes_held, 0)::bigint AS bytes_held
+    FROM webhook_subscriptions s
+    LEFT JOIN (
+      SELECT subscription_id,
+             SUM(COALESCE(octet_length(response_body), 0))
+               + SUM(COALESCE(octet_length(response_headers::text), 0))
+               AS bytes_held
+      FROM webhook_deliveries
+      GROUP BY subscription_id
+    ) b ON b.subscription_id = s.id
+    WHERE s.org_id = ${orgId} AND s.branch_id = ANY(${arrLit}::int[])
+    ORDER BY s.id DESC
   `);
   return (rows as unknown as { rows: unknown[] }).rows;
 }
