@@ -1698,6 +1698,8 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
 
     const abResult = await db.execute(sql`
       SELECT ab.*, pb.payment_status, pb.amount_paid, pb.net_amount, pb.id as pb_id,
+        pb.bill_number as pb_bill_number, pb.bill_type as pb_bill_type,
+        pb.branch_id as pb_branch_id, pb.org_id as pb_org_id,
         a.appointment_date, a.patient_id
       FROM appointment_bills ab
       JOIN patient_bills pb ON ab.bill_id = pb.id
@@ -1751,10 +1753,11 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
         ) RETURNING *
       `);
 
+      const newAmountPaid = Math.max(0, Math.round((paid - refundAmount) * 100) / 100);
       await db.execute(sql`
         UPDATE patient_bills SET
           payment_status = 'refunded',
-          amount_paid = ${String(Math.max(0, paid - refundAmount))},
+          amount_paid = ${String(newAmountPaid)},
           balance_due = '0',
           is_cancelled = true,
           cancellation_reason = ${reason || 'Appointment cancelled'}
@@ -1767,6 +1770,31 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
           refund_receipt_id = ${(refundResult.rows[0] as any).id}
         WHERE id = ${ab.id}
       `);
+
+      const refundReceipt = refundResult.rows[0] as any;
+      emitBillingRefunded({
+        orgId: Number(req.user?.orgId ?? ab.pb_org_id ?? 0),
+        bill: {
+          id: Number(ab.pb_id),
+          bill_number: ab.pb_bill_number,
+          patient_id: ab.patient_id,
+          bill_type: ab.pb_bill_type,
+          branch_id: ab.pb_branch_id,
+          net_amount: ab.net_amount,
+        },
+        originalReceipt: {
+          id: Number(refundReceipt.id),
+          receipt_number: refundReceipt.receipt_number,
+          payment_mode: refundReceipt.payment_mode,
+          amount: refundAmount,
+          card_last_4: null,
+        },
+        reversalReceiptNumber: refundReceipt.receipt_number,
+        reason: reason || 'Appointment cancelled',
+        amountPaidAfter: String(newAmountPaid),
+        balanceDueAfter: "0",
+        paymentStatusAfter: "refunded",
+      });
     }
 
     await db.execute(sql`
