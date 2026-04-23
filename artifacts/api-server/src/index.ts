@@ -35,6 +35,7 @@ import { bootstrapGovFraudBranchColumns } from "./services/gov-fraud-branch-boot
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
+import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -61,6 +62,7 @@ bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstra
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
 startAdminAlertDigestScheduler();
+startFinanceOverrideDigestScheduler();
 
 const rawPort = process.env["PORT"];
 

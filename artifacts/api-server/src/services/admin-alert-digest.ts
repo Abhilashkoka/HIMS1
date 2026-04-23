@@ -51,6 +51,14 @@ export interface DigestSettings {
   lastSentAt: string | null;
   lastPeriodId: string | null;
   updatedAt: string | null;
+  /**
+   * Operator-configured email addresses that should always receive the
+   * admin alert digest *and* the weekly finance override digest in
+   * addition to the role-derived recipients (org/super admins, finance
+   * leads). These are global / cross-org because the settings row is a
+   * singleton — intended for ops mailing lists like `ops@company.com`.
+   */
+  extraRecipients: string[];
 }
 
 let logTableReady: Promise<void> | null = null;
@@ -143,6 +151,13 @@ function ensureSettingsTable(): Promise<void> {
           CONSTRAINT admin_alert_digest_settings_singleton CHECK (id = 1)
         )
       `);
+      // Idempotently add `extra_recipients` for older deployments that
+      // were created before this column existed. Stored as TEXT[] so we
+      // can pass an array directly to the email service.
+      await db.execute(sql`
+        ALTER TABLE admin_alert_digest_settings
+          ADD COLUMN IF NOT EXISTS extra_recipients TEXT[] NOT NULL DEFAULT '{}'
+      `);
       const seedHour = defaultHourFromEnv();
       await db.execute(sql`
         INSERT INTO admin_alert_digest_settings
@@ -168,6 +183,23 @@ interface SettingsRow {
   last_sent_at: string | Date | null;
   last_period_id: string | null;
   updated_at: string | Date | null;
+  extra_recipients: string[] | null;
+}
+
+function normalizeRecipients(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const out = new Set<string>();
+  for (const v of input) {
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim().toLowerCase();
+    // Minimal validation: must look like an email (contains @ and a dot
+    // in the domain). The PATCH endpoint does stricter validation via
+    // zod; this is a defensive backstop.
+    if (trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      out.add(trimmed);
+    }
+  }
+  return [...out].sort();
 }
 
 function rowToSettings(row: SettingsRow): DigestSettings {
@@ -190,6 +222,7 @@ function rowToSettings(row: SettingsRow): DigestSettings {
     updatedAt: row.updated_at
       ? new Date(row.updated_at as string).toISOString()
       : null,
+    extraRecipients: normalizeRecipients(row.extra_recipients),
   };
 }
 
@@ -197,7 +230,8 @@ export async function getDigestSettings(): Promise<DigestSettings> {
   await ensureSettingsTable();
   const r = await db.execute(sql`
     SELECT enabled, frequency, hour_of_day, minute_of_hour, day_of_week,
-           timezone, last_sent_at, last_period_id, updated_at
+           timezone, last_sent_at, last_period_id, updated_at,
+           extra_recipients
       FROM admin_alert_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
@@ -212,9 +246,21 @@ export async function getDigestSettings(): Promise<DigestSettings> {
       lastSentAt: null,
       lastPeriodId: null,
       updatedAt: null,
+      extraRecipients: [],
     };
   }
   return rowToSettings(row);
+}
+
+/**
+ * Returns the operator-configured extra recipient list. Exported so that
+ * other digests (e.g. the weekly finance override digest) can union the
+ * same configurable recipients into their own send lists, satisfying the
+ * "reuse the existing alert-digest recipients setting" requirement.
+ */
+export async function getDigestExtraRecipients(): Promise<string[]> {
+  const s = await getDigestSettings();
+  return s.extraRecipients;
 }
 
 export interface DigestSettingsUpdate {
@@ -224,6 +270,7 @@ export interface DigestSettingsUpdate {
   minuteOfHour?: number;
   dayOfWeek?: number;
   timezone?: string;
+  extraRecipients?: string[];
 }
 
 export async function updateDigestSettings(
@@ -242,6 +289,9 @@ export async function updateDigestSettings(
       : {}),
     ...(patch.dayOfWeek !== undefined ? { dayOfWeek: patch.dayOfWeek } : {}),
     ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+    ...(patch.extraRecipients !== undefined
+      ? { extraRecipients: normalizeRecipients(patch.extraRecipients) }
+      : {}),
   };
 
   if (!["off", "hourly", "daily", "weekly"].includes(next.frequency)) {
@@ -272,17 +322,29 @@ export async function updateDigestSettings(
     throw new Error(`Unknown timezone: ${next.timezone}`);
   }
 
-  await db.execute(sql`
-    UPDATE admin_alert_digest_settings
-       SET enabled = ${next.enabled},
-           frequency = ${next.frequency},
-           hour_of_day = ${next.hourOfDay},
-           minute_of_hour = ${next.minuteOfHour},
-           day_of_week = ${next.dayOfWeek},
-           timezone = ${next.timezone},
+  // Use pool.query for the TEXT[] update so the array is bound natively.
+  const { pool } = await import("@workspace/db");
+  await pool.query(
+    `UPDATE admin_alert_digest_settings
+       SET enabled = $1,
+           frequency = $2,
+           hour_of_day = $3,
+           minute_of_hour = $4,
+           day_of_week = $5,
+           timezone = $6,
+           extra_recipients = $7::text[],
            updated_at = NOW()
-     WHERE id = 1
-  `);
+     WHERE id = 1`,
+    [
+      next.enabled,
+      next.frequency,
+      next.hourOfDay,
+      next.minuteOfHour,
+      next.dayOfWeek,
+      next.timezone,
+      next.extraRecipients,
+    ],
+  );
   return await getDigestSettings();
 }
 
@@ -477,6 +539,12 @@ export async function runAdminAlertDigest(opts?: {
     buckets.set(key, bucket);
   }
 
+  // Operator-configured extras from the shared alert-digest settings row.
+  // These are global (singleton row) — fanned into every per-org bucket so
+  // the configured ops recipients get the same notifications as role-derived
+  // admins. Read once outside the loop.
+  const extraEmails = await getDigestExtraRecipients();
+
   await ensureLogTable();
   const today = new Date().toISOString().slice(0, 10);
   let totalSent = 0;
@@ -487,7 +555,8 @@ export async function runAdminAlertDigest(opts?: {
   let anyHadRecipients = false;
 
   for (const [orgId, bucketAlerts] of buckets) {
-    const recipients = await getAdminEmails(orgId);
+    const roleEmails = await getAdminEmails(orgId);
+    const recipients = [...new Set([...roleEmails, ...extraEmails])].sort();
     if (recipients.length === 0) continue;
     anyHadRecipients = true;
     const fingerprint = `${orgId ?? "null"}::${fingerprintAlerts(bucketAlerts)}`;

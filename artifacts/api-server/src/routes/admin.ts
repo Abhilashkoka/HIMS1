@@ -695,6 +695,10 @@ const digestUpdateSchema = z.object({
   minuteOfHour: z.number().int().min(0).max(59).optional(),
   dayOfWeek: z.number().int().min(0).max(6).optional(),
   timezone: z.string().min(1).max(64).optional(),
+  // Operator-configured global recipient list shared with the weekly
+  // finance override digest. Kept small to discourage misuse as a
+  // distribution list.
+  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
 }).strict();
 
 router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
@@ -708,6 +712,7 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
       minuteOfHour?: number;
       dayOfWeek?: number;
       timezone?: string;
+      extraRecipients?: string[];
     });
     res.json(updated);
   } catch (err: unknown) {
