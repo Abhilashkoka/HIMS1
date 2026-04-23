@@ -1300,6 +1300,43 @@ export default function WebhookSubscriptions() {
                 Clear filter
               </Button>
             )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                const url = typeof window !== "undefined" ? window.location.href : "";
+                try {
+                  if (navigator?.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(url);
+                  } else {
+                    const ta = document.createElement("textarea");
+                    ta.value = url;
+                    ta.setAttribute("readonly", "");
+                    ta.style.position = "absolute";
+                    ta.style.left = "-9999px";
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand("copy");
+                    document.body.removeChild(ta);
+                  }
+                  toast({
+                    title: "Link copied",
+                    description: `Link to this filtered view copied: ${url}`,
+                  });
+                } catch {
+                  toast({
+                    title: "Could not copy link",
+                    description: "Copy the URL from your browser address bar instead.",
+                    variant: "destructive",
+                  });
+                }
+              }}
+              data-testid="button-copy-subs-link"
+            >
+              <Copy className="h-3.5 w-3.5 mr-1" />
+              Copy link
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="p-0">
