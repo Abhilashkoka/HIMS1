@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -434,7 +434,29 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to remove", description: e.message, variant: "destructive" }),
   });
 
-  const subs = subsQuery.data?.rows ?? [];
+  // Sort state for the Active subscriptions table. `null` keeps the
+  // server's default newest-first ordering; clicking the Storage header
+  // cycles bytes-desc → bytes-asc → back to default. Letting admins
+  // jump straight to the biggest contributor when triaging the
+  // retention card's bytesHeld total.
+  const [subSort, setSubSort] = useState<null | "bytes_desc" | "bytes_asc">(null);
+  function toggleStorageSort() {
+    setSubSort((prev) =>
+      prev === "bytes_desc" ? "bytes_asc" : prev === "bytes_asc" ? null : "bytes_desc",
+    );
+  }
+
+  const rawSubs = subsQuery.data?.rows ?? [];
+  const subs = useMemo(() => {
+    if (!subSort) return rawSubs;
+    const dir = subSort === "bytes_desc" ? -1 : 1;
+    return [...rawSubs].sort((a, b) => {
+      const av = Number(a.bytes_held ?? a.bytesHeld ?? 0) || 0;
+      const bv = Number(b.bytes_held ?? b.bytesHeld ?? 0) || 0;
+      if (av === bv) return 0;
+      return av < bv ? -1 * dir : 1 * dir;
+    });
+  }, [rawSubs, subSort]);
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
   // Delivery body retention stats — surfaces the auto-purge policy so
@@ -940,8 +962,37 @@ export default function WebhookSubscriptions() {
                     <th
                       className="text-right font-medium px-4 py-2"
                       title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers), and how many delivery rows make up that total. A large size with few rows usually means one giant payload from a misbehaving partner; a smaller size with many rows is a chatty partner that may need shorter retention."
+                      aria-sort={
+                        subSort === "bytes_desc"
+                          ? "descending"
+                          : subSort === "bytes_asc"
+                          ? "ascending"
+                          : "none"
+                      }
                     >
-                      Storage
+                      <button
+                        type="button"
+                        onClick={toggleStorageSort}
+                        className="inline-flex items-center gap-1 ml-auto uppercase text-xs font-medium text-muted-foreground hover:text-foreground"
+                        title={
+                          subSort === "bytes_desc"
+                            ? "Sorted by storage (largest first). Click to sort smallest first."
+                            : subSort === "bytes_asc"
+                            ? "Sorted by storage (smallest first). Click to clear sort."
+                            : "Click to sort by storage (largest first)."
+                        }
+                        data-testid="button-sort-webhook-storage"
+                        data-sort={subSort ?? "none"}
+                      >
+                        Storage
+                        {subSort === "bytes_desc" ? (
+                          <ArrowDown className="h-3 w-3" />
+                        ) : subSort === "bytes_asc" ? (
+                          <ArrowUp className="h-3 w-3" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-50" />
+                        )}
+                      </button>
                     </th>
                     <th className="text-right font-medium px-4 py-2"></th>
                   </tr>
