@@ -1,6 +1,7 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
+import { createDraftInvoiceFromGrns } from "./finance";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope, assertBranchAllowed } from "../middleware/require-permission";
@@ -1741,7 +1742,7 @@ router.post("/inventory/grn", async (req, res) => {
   }
 });
 
-router.patch("/inventory/grn/:id/approve", async (req, res) => {
+router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
   const id = validId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
@@ -1884,7 +1885,19 @@ router.patch("/inventory/grn/:id/approve", async (req, res) => {
       status: "complete", approvedBy: body.data.approvedBy, approvedAt: new Date(),
     }).where(eq(invGrnTable.id, id)).returning();
 
-    res.json(updated);
+    // Task #103: auto-draft a vendor bill from this GRN. Idempotent (UNIQUE(grn_id))
+    // and best-effort: a failure here must NOT roll back the approved GRN since
+    // stock & budget side-effects above are already persisted (matching existing
+    // best-effort budget pattern). Errors are logged for ops follow-up.
+    let autoDraftedBillId: number | null = null;
+    try {
+      const r = await createDraftInvoiceFromGrns([id], { orgId: 1, sourceType: 'auto_grn' });
+      autoDraftedBillId = r?.invoice?.id ?? null;
+    } catch (e: any) {
+      console.error(`[GRN ${id}] auto-draft bill failed:`, e?.message);
+    }
+
+    res.json({ ...updated, autoDraftedBillId });
   } catch (err) { dbError(res, err); }
 });
 

@@ -599,6 +599,21 @@ async function bootstrapFinanceTables() {
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_reason TEXT;
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_by INTEGER;
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_at TIMESTAMP;
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) DEFAULT 'manual';
+    `);
+
+    // Task #103: GRN ↔ Purchase invoice link table.
+    // UNIQUE(grn_id) is the idempotency guard preventing the same GRN from
+    // producing two auto-drafted bills (or being attached to two drafts).
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS fin_purchase_invoice_grns (
+        id SERIAL PRIMARY KEY,
+        invoice_id INTEGER NOT NULL REFERENCES fin_purchase_invoices(id) ON DELETE CASCADE,
+        grn_id INTEGER NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(grn_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fin_pi_grns_invoice ON fin_purchase_invoice_grns(invoice_id);
     `);
 
     console.log("[Finance] Tables bootstrapped successfully");
@@ -924,6 +939,189 @@ async function getNextEntryNumber(orgId: number, branchId: number): Promise<stri
   );
   const num = parseInt(count.rows[0].count) + 1;
   return `JV/${fy}/BR${branchId}/${String(num).padStart(6, '0')}`;
+}
+
+// ─── Task #103: GRN → draft purchase invoice helpers ────────────────────────
+
+async function findOrCreateSupplierForVendor(client: any, orgId: number, vendorId: number): Promise<number> {
+  const v = await client.query(`SELECT * FROM inv_vendors WHERE id = $1`, [vendorId]);
+  if (v.rows.length === 0) throw new Error(`vendor_not_found:${vendorId}`);
+  const vendor = v.rows[0];
+
+  if (vendor.gstin) {
+    const byGst = await client.query(
+      `SELECT id FROM fin_suppliers WHERE org_id=$1 AND gstin=$2 AND deleted_at IS NULL LIMIT 1`,
+      [orgId, vendor.gstin],
+    );
+    if (byGst.rows.length > 0) return byGst.rows[0].id;
+  }
+  const byName = await client.query(
+    `SELECT id FROM fin_suppliers WHERE org_id=$1 AND lower(supplier_name)=lower($2) AND deleted_at IS NULL LIMIT 1`,
+    [orgId, vendor.name],
+  );
+  if (byName.rows.length > 0) return byName.rows[0].id;
+
+  const ins = await client.query(
+    `INSERT INTO fin_suppliers (org_id, supplier_name, supplier_code, supplier_type, gstin, pan, address, contact_person, email, phone)
+     VALUES ($1,$2,$3,'other',$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [orgId, vendor.name, `V${vendorId}`, vendor.gstin, vendor.pan, vendor.address, vendor.contact_person, vendor.email, vendor.phone],
+  );
+  return ins.rows[0].id;
+}
+
+/**
+ * Create a draft purchase invoice prefilled from one or more approved GRNs of
+ * the same vendor / branch / PO. Returns the existing draft when one is
+ * already linked to any of the GRNs (idempotency for auto-draft on approval).
+ *
+ * If `client` is supplied, the caller owns the transaction; otherwise this
+ * helper opens its own connection + BEGIN/COMMIT.
+ */
+export async function createDraftInvoiceFromGrns(
+  grnIds: number[],
+  opts: { orgId: number; createdBy?: number | null; sourceType?: 'auto_grn' | 'manual_grn'; client?: any },
+): Promise<any> {
+  if (!grnIds.length) throw new Error("grn_ids_required");
+  const sourceType = opts.sourceType || 'manual_grn';
+  const externalClient = opts.client;
+  const client = externalClient || await pool.connect();
+  const ownTx = !externalClient;
+  try {
+    if (ownTx) await client.query("BEGIN");
+
+    // Idempotency: if ANY of the requested GRNs is already linked, return that invoice
+    const existingLink = await client.query(
+      `SELECT l.invoice_id, l.grn_id FROM fin_purchase_invoice_grns l WHERE l.grn_id = ANY($1::int[]) LIMIT 1`,
+      [grnIds],
+    );
+    if (existingLink.rows.length > 0) {
+      const inv = await client.query(`SELECT * FROM fin_purchase_invoices WHERE id=$1`, [existingLink.rows[0].invoice_id]);
+      if (ownTx) await client.query("COMMIT");
+      return { invoice: inv.rows[0], existing: true, linked_grn_id: existingLink.rows[0].grn_id };
+    }
+
+    const grns = await client.query(
+      `SELECT * FROM inv_grn WHERE id = ANY($1::int[])`,
+      [grnIds],
+    );
+    if (grns.rows.length !== grnIds.length) {
+      throw new Error("grns_not_found_or_partial");
+    }
+    const vendorIds = new Set(grns.rows.map((g: any) => g.vendor_id));
+    if (vendorIds.size > 1) throw new Error("grns_have_different_vendors");
+    const branchIds = new Set(grns.rows.map((g: any) => g.branch_id));
+    if (branchIds.size > 1) throw new Error("grns_have_different_branches");
+    const poIds = new Set(grns.rows.map((g: any) => g.po_id).filter((p: any) => p != null));
+    if (poIds.size > 1) throw new Error("grns_have_different_pos");
+
+    const vendorId = [...vendorIds][0];
+    const branchId = [...branchIds][0];
+    const poId = poIds.size === 1 ? [...poIds][0] : null;
+
+    const supplierId = await findOrCreateSupplierForVendor(client, opts.orgId, vendorId);
+
+    // Sum header tax/totals across all GRNs.
+    let taxable = 0, cgst = 0, sgst = 0, igst = 0, gross = 0;
+    for (const g of grns.rows) {
+      taxable += Number(g.taxable_amount || 0);
+      cgst    += Number(g.cgst_amount || 0);
+      sgst    += Number(g.sgst_amount || 0);
+      igst    += Number(g.igst_amount || 0);
+      gross   += Number(g.invoice_amount || 0);
+    }
+    const totalTax = cgst + sgst + igst;
+    // If GRN didn't carry taxable_amount (older rows), back-fill from invoice_amount - tax.
+    if (taxable === 0 && gross > 0) taxable = Math.max(0, gross - totalTax);
+    const total = taxable + totalTax;
+    const netPayable = total;
+
+    // System reference + invoice_number default to first GRN's invoice number when present.
+    const now = new Date();
+    const fy = now.getMonth() >= 3
+      ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}`
+      : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
+    const cnt = await client.query(`SELECT COUNT(*) FROM fin_purchase_invoices WHERE org_id = $1`, [opts.orgId]);
+    const sysRef = `PI/${fy}/${String(parseInt(cnt.rows[0].count) + 1).padStart(6, '0')}`;
+
+    const firstGrn = grns.rows[0];
+    const invoiceDate = firstGrn.invoice_date || firstGrn.receive_date;
+    const invoiceNumber = firstGrn.invoice_number || null;
+
+    const period = await getCurrentPeriod(opts.orgId);
+    const threeWay = poId != null;
+
+    const ins = await client.query(
+      `INSERT INTO fin_purchase_invoices (
+         org_id, branch_id, invoice_number, system_reference, supplier_id,
+         invoice_date, due_date, period_id,
+         gross_amount, discount_amount, taxable_amount,
+         cgst_amount, sgst_amount, igst_amount,
+         total_amount, tds_amount, net_payable, amount_outstanding,
+         status, three_way_match, po_id, source_type, created_by, notes
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,0,$15,$15,'draft',$16,$17,$18,$19,$20)
+       RETURNING *`,
+      [
+        opts.orgId, branchId ?? null, invoiceNumber, sysRef, supplierId,
+        invoiceDate, invoiceDate, period?.id ?? null,
+        gross || total, taxable, cgst, sgst, igst,
+        total, netPayable,
+        threeWay, poId, sourceType, opts.createdBy ?? null,
+        `Auto-drafted from GRN ${grns.rows.map((g: any) => g.grn_number).join(", ")}`,
+      ],
+    );
+    const invoice = ins.rows[0];
+
+    // Aggregate items across GRNs by (po_item_id || item_id+rate) to mirror the GRN line shape.
+    const grnItems = await client.query(
+      `SELECT gi.*, i.name AS item_name, i.item_code
+       FROM inv_grn_items gi
+       LEFT JOIN inv_items i ON i.id = gi.item_id
+       WHERE gi.grn_id = ANY($1::int[]) AND gi.quantity_accepted > 0
+       ORDER BY gi.grn_id, gi.id`,
+      [grnIds],
+    );
+
+    // Optionally fetch PO items to find a po_item_id match by item_id when poId is set.
+    let poItemByItemId: Record<number, number> = {};
+    if (poId != null) {
+      const poItems = await client.query(`SELECT id, item_id FROM inv_po_items WHERE po_id=$1`, [poId]);
+      for (const p of poItems.rows) poItemByItemId[Number(p.item_id)] = Number(p.id);
+    }
+
+    let lineNo = 1;
+    for (const g of grnItems.rows) {
+      const qty = Number(g.quantity_accepted);
+      const price = Number(g.unit_rate);
+      const lineTotal = Number(g.taxable_amount || (qty * price).toFixed(2));
+      await client.query(
+        `INSERT INTO fin_purchase_invoice_items (invoice_id, line_number, item_id, po_item_id, description, quantity, unit_price, line_total)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [
+          invoice.id, lineNo++, g.item_id,
+          poItemByItemId[Number(g.item_id)] ?? null,
+          `${g.item_code ?? ''} ${g.item_name ?? ''}`.trim() || null,
+          qty, price, lineTotal,
+        ],
+      );
+    }
+
+    // Link all GRNs (UNIQUE(grn_id) enforces no double-link).
+    for (const gid of grnIds) {
+      await client.query(
+        `INSERT INTO fin_purchase_invoice_grns (invoice_id, grn_id) VALUES ($1, $2)
+         ON CONFLICT (grn_id) DO NOTHING`,
+        [invoice.id, gid],
+      );
+    }
+
+    if (ownTx) await client.query("COMMIT");
+    return { invoice, existing: false };
+  } catch (e) {
+    if (ownTx) await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    if (ownTx) client.release();
+  }
 }
 
 async function getCurrentPeriod(orgId: number): Promise<any> {
@@ -1561,11 +1759,65 @@ router.get("/finance/reports/match-overrides", requireAuth, requireRbac("finance
   }
 });
 
+// Task #103: Look up the auto-drafted bill for a GRN (UI fallback / "Create bill from GRN").
+router.get("/finance/grns/:id/draft-bill", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    const grn = await pool.query(`SELECT branch_id FROM inv_grn WHERE id=$1`, [id]);
+    if (grn.rows.length === 0) return res.status(404).json({ error: "GRN not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), grn.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const r = await pool.query(
+      `SELECT pi.* FROM fin_purchase_invoice_grns l
+       JOIN fin_purchase_invoices pi ON pi.id = l.invoice_id
+       WHERE l.grn_id = $1 LIMIT 1`,
+      [id],
+    );
+    if (r.rows.length === 0) return res.json(null);
+    res.json(r.rows[0]);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/grns/:id/draft-bill", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    const grn = await pool.query(`SELECT id, branch_id, status FROM inv_grn WHERE id=$1`, [id]);
+    if (grn.rows.length === 0) return res.status(404).json({ error: "GRN not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), grn.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    if (grn.rows[0].status !== "complete") {
+      return res.status(400).json({ error: "Only approved GRNs can be billed" });
+    }
+    const result = await createDraftInvoiceFromGrns([id], { orgId, createdBy: userId, sourceType: 'manual_grn' });
+    res.status(result.existing ? 200 : 201).json(result);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
   const client = await pool.connect();
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
+
+    // Task #103: optional grn_ids → prefill from GRN(s) when provided.
+    const grnIds: number[] = Array.isArray(b.grn_ids)
+      ? b.grn_ids.map((x: any) => parseInt(x)).filter((n: number) => Number.isFinite(n))
+      : [];
+    if (grnIds.length > 0 && (!Array.isArray(b.items) || b.items.length === 0) && !b.supplier_id) {
+      // Prefill-only path: build the bill entirely from the GRNs.
+      const result = await createDraftInvoiceFromGrns(grnIds, { orgId, createdBy: userId, sourceType: 'manual_grn' });
+      client.release();
+      return res.status(result.existing ? 200 : 201).json(result.invoice);
+    }
     const now = new Date();
     const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
     const countRes = await client.query(`SELECT COUNT(*) FROM fin_purchase_invoices WHERE org_id = $1`, [orgId]);
@@ -1582,10 +1834,11 @@ router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",nul
     const threeWay = !!b.three_way_match || poId != null;
 
     await client.query("BEGIN");
+    const sourceType = grnIds.length > 0 ? 'manual_grn' : 'manual';
     const result = await client.query(
-      `INSERT INTO fin_purchase_invoices (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, tds_amount, net_payable, amount_outstanding, status, three_way_match, po_id, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'draft',$19,$20,$21) RETURNING *`,
-      [orgId, branchId, b.invoice_number, sysRef, b.supplier_id, b.invoice_date, b.due_date, period?.id, b.gross_amount, b.discount_amount || 0, taxable, b.cgst_amount || 0, b.sgst_amount || 0, b.igst_amount || 0, total, tds, netPayable, netPayable, threeWay, poId, userId]
+      `INSERT INTO fin_purchase_invoices (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, tds_amount, net_payable, amount_outstanding, status, three_way_match, po_id, source_type, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'draft',$19,$20,$21,$22) RETURNING *`,
+      [orgId, branchId, b.invoice_number, sysRef, b.supplier_id, b.invoice_date, b.due_date, period?.id, b.gross_amount, b.discount_amount || 0, taxable, b.cgst_amount || 0, b.sgst_amount || 0, b.igst_amount || 0, total, tds, netPayable, netPayable, threeWay, poId, sourceType, userId]
     );
     const invoice = result.rows[0];
 
@@ -1602,6 +1855,15 @@ router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",nul
         );
       }
     }
+
+    // Task #103: link any provided GRN ids (idempotent via UNIQUE(grn_id) — collision aborts the txn).
+    for (const gid of grnIds) {
+      await client.query(
+        `INSERT INTO fin_purchase_invoice_grns (invoice_id, grn_id) VALUES ($1, $2)`,
+        [invoice.id, gid],
+      );
+    }
+
     await client.query("COMMIT");
     res.json(invoice);
   } catch (e: any) {
@@ -1937,6 +2199,34 @@ router.get("/finance/purchase-invoices/:id/items", requireAuth, requireRbac("fin
        JOIN fin_purchase_invoices p ON p.id = i.invoice_id
        WHERE i.invoice_id=$1 AND p.org_id=$2 ORDER BY i.line_number`,
       [id, orgId],
+    );
+    res.json(r.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/finance/purchase-invoices/:id/grns", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    const owner = await pool.query(`SELECT branch_id FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2`, [id, orgId]);
+    if (owner.rows.length === 0) return res.status(404).json({ error: "Not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), owner.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const r = await pool.query(
+      `SELECT g.id, g.grn_number, g.receive_date, g.invoice_number, g.invoice_date,
+              g.invoice_amount, g.status, g.po_id, p.po_number,
+              v.name AS vendor_name, l.created_at AS linked_at
+       FROM fin_purchase_invoice_grns l
+       JOIN inv_grn g ON g.id = l.grn_id
+       LEFT JOIN inv_purchase_orders p ON p.id = g.po_id
+       LEFT JOIN inv_vendors v ON v.id = g.vendor_id
+       WHERE l.invoice_id = $1
+       ORDER BY g.receive_date, g.id`,
+      [id],
     );
     res.json(r.rows);
   } catch (e: any) {

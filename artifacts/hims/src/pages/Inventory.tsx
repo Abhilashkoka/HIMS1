@@ -2824,7 +2824,35 @@ function GrnTab() {
 
   const approveMutation = useMutation({
     mutationFn: (payload: { id: number; approvedBy: string }) => authFetch(`${API}/inventory/grn/${payload.id}/approve`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approvedBy: payload.approvedBy }) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-grn"] }); qc.invalidateQueries({ queryKey: ["inv-stock"] }); qc.invalidateQueries({ queryKey: ["inv-ledger"] }); setDetailGrn(null); setView("list"); },
+    onSuccess: (data: any) => {
+      qc.invalidateQueries({ queryKey: ["inv-grn"] });
+      qc.invalidateQueries({ queryKey: ["inv-stock"] });
+      qc.invalidateQueries({ queryKey: ["inv-ledger"] });
+      qc.invalidateQueries({ queryKey: ["grn-bill"] });
+      if (data?.autoDraftedBillId) {
+        alert(`GRN approved. Draft vendor bill #${data.autoDraftedBillId} created in Finance → Purchase Invoices.`);
+      }
+      setDetailGrn(null); setView("list");
+    },
+  });
+
+  const { data: linkedBill } = useQuery<any>({
+    queryKey: ["grn-bill", detailGrn?.id],
+    enabled: !!detailGrn?.id,
+    queryFn: () => authFetch(`${API}/finance/grns/${detailGrn.id}/draft-bill`).then(r => r.ok ? r.json() : null),
+  });
+  const createBillMutation = useMutation({
+    mutationFn: (grnId: number) => authFetch(`${API}/finance/grns/${grnId}/draft-bill`, { method: "POST", headers: { "Content-Type": "application/json" } }).then(async r => {
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body?.error || "Failed");
+      return body;
+    }),
+    onSuccess: (data: any) => {
+      qc.invalidateQueries({ queryKey: ["grn-bill"] });
+      const inv = data?.invoice || data;
+      alert(`Draft bill ${inv?.system_reference || `#${inv?.id}`} ${data?.existing ? "already exists" : "created"} in Finance → Purchase Invoices.`);
+    },
+    onError: (e: any) => alert(e?.message || "Failed to create draft bill"),
   });
 
   const resetForm = () => {
@@ -3138,8 +3166,22 @@ function GrnTab() {
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold">GRN Detail: {detailGrn.grnNumber}</h3>
+          <h3 className="text-base font-semibold flex items-center gap-2">
+            GRN Detail: {detailGrn.grnNumber}
+            {linkedBill && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700" title={`Linked draft bill ${linkedBill.system_reference}`}>
+                Bill: {linkedBill.system_reference}
+              </span>
+            )}
+          </h3>
           <div className="flex items-center gap-2">
+            {detailGrn.status === "complete" && !linkedBill && (
+              <Button variant="outline" size="sm" className="h-8 text-xs"
+                onClick={() => createBillMutation.mutate(detailGrn.id)}
+                disabled={createBillMutation.isPending}>
+                {createBillMutation.isPending ? "Creating..." : "Create bill from GRN"}
+              </Button>
+            )}
             {detailGrn.returnNoteNumber && (
               <a href={`${API}/inventory/grn/${detailGrn.id}/return-note`} target="_blank" rel="noopener noreferrer">
                 <Button variant="outline" size="sm" className="h-8 text-xs text-red-600 border-red-200"><Download className="h-3.5 w-3.5 mr-1" />Return Note</Button>

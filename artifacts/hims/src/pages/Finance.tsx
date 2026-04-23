@@ -992,7 +992,17 @@ function PurchaseInvoicesTab() {
           <tbody>
             {invoices?.map((i: any) => (
               <tr key={i.id} className="border-b">
-                <td className="px-3 py-2 font-mono text-xs">{i.system_reference}</td>
+                <td className="px-3 py-2 font-mono text-xs">
+                  {i.system_reference}
+                  {(i.source_type === "auto_grn" || i.source_type === "manual_grn") && (
+                    <span
+                      title={i.source_type === "auto_grn" ? "Auto-drafted from approved GRN" : "Created from GRN"}
+                      className="ml-1 inline-block text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 align-middle"
+                    >
+                      From GRN
+                    </span>
+                  )}
+                </td>
                 <td className="px-3 py-2">{i.supplier_name}</td>
                 <td className="px-3 py-2">{i.invoice_number}</td>
                 <td className="px-3 py-2">{formatDate(i.invoice_date)}</td>
