@@ -43,8 +43,10 @@ interface Delivery {
   branch_id: number | null;
 }
 
-interface DeliveryDetail extends Delivery {
-  payload: unknown;
+interface DeliveryDetail {
+  row: Delivery & { payload: unknown };
+  requestHeaders: Record<string, string>;
+  requestBody: string;
 }
 
 interface Branch { id: number; name: string }
@@ -619,65 +621,78 @@ export default function WebhookSubscriptions() {
                   <Label className="text-xs text-muted-foreground">Status</Label>
                   <div data-testid="text-detail-status">
                     <Badge
-                      variant={detailQuery.data.status === "delivered" ? "default" : detailQuery.data.status === "failed" ? "destructive" : "secondary"}
+                      variant={detailQuery.data.row.status === "delivered" ? "default" : detailQuery.data.row.status === "failed" ? "destructive" : "secondary"}
                       className="text-xs"
                     >
-                      {detailQuery.data.status}
+                      {detailQuery.data.row.status}
                     </Badge>
                   </div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">HTTP response</Label>
                   <div className="font-mono" data-testid="text-detail-response-code">
-                    {detailQuery.data.response_code ?? "—"}
+                    {detailQuery.data.row.response_code ?? "—"}
                   </div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Event type</Label>
-                  <div className="font-mono text-xs">{detailQuery.data.event_type}</div>
+                  <div className="font-mono text-xs">{detailQuery.data.row.event_type}</div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Event ID</Label>
-                  <div className="font-mono text-xs break-all">{detailQuery.data.event_id}</div>
+                  <div className="font-mono text-xs break-all" data-testid="text-detail-event-id">{detailQuery.data.row.event_id}</div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Attempts</Label>
-                  <div>{detailQuery.data.attempts}</div>
+                  <div>{detailQuery.data.row.attempts}</div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Branch</Label>
-                  <div><BranchCell branchId={detailQuery.data.branch_id} branches={branches} /></div>
+                  <div><BranchCell branchId={detailQuery.data.row.branch_id} branches={branches} /></div>
                 </div>
                 <div className="col-span-2">
                   <Label className="text-xs text-muted-foreground">Destination URL</Label>
-                  <div className="font-mono text-xs break-all" data-testid="text-detail-url">{detailQuery.data.url}</div>
+                  <div className="font-mono text-xs break-all" data-testid="text-detail-url">{detailQuery.data.row.url}</div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Created at</Label>
-                  <div className="text-xs">{new Date(detailQuery.data.created_at).toLocaleString()}</div>
+                  <div className="text-xs">{new Date(detailQuery.data.row.created_at).toLocaleString()}</div>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">Delivered at</Label>
                   <div className="text-xs">
-                    {detailQuery.data.delivered_at ? new Date(detailQuery.data.delivered_at).toLocaleString() : "—"}
+                    {detailQuery.data.row.delivered_at ? new Date(detailQuery.data.row.delivered_at).toLocaleString() : "—"}
                   </div>
                 </div>
                 <div className="col-span-2">
                   <Label className="text-xs text-muted-foreground">Next attempt at</Label>
                   <div className="text-xs" data-testid="text-detail-next-attempt">
-                    {detailQuery.data.next_attempt_at ? new Date(detailQuery.data.next_attempt_at).toLocaleString() : "—"}
+                    {detailQuery.data.row.next_attempt_at ? new Date(detailQuery.data.row.next_attempt_at).toLocaleString() : "—"}
                   </div>
                 </div>
               </div>
 
               <div>
+                <Label className="text-xs text-muted-foreground">Request headers</Label>
+                <pre
+                  className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                  data-testid="text-detail-headers"
+                >
+{Object.entries(detailQuery.data.requestHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}
+                </pre>
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  Signature is timestamp-bound and is regenerated on every delivery attempt — the value above is a fresh sample.
+                </p>
+              </div>
+
+              <div>
                 <Label className="text-xs text-muted-foreground">Last error</Label>
-                {detailQuery.data.last_error ? (
+                {detailQuery.data.row.last_error ? (
                   <pre
                     className="mt-1 rounded-md border bg-destructive/10 text-destructive p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
                     data-testid="text-detail-last-error"
                   >
-                    {detailQuery.data.last_error}
+                    {detailQuery.data.row.last_error}
                   </pre>
                 ) : (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-last-error">No error recorded.</p>
@@ -690,7 +705,7 @@ export default function WebhookSubscriptions() {
                   className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
                   data-testid="text-detail-payload"
                 >
-                  {JSON.stringify(detailQuery.data.payload, null, 2)}
+                  {JSON.stringify(detailQuery.data.row.payload, null, 2)}
                 </pre>
               </div>
             </div>
@@ -778,6 +793,7 @@ export default function WebhookSubscriptions() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
     </div>
   );
 }

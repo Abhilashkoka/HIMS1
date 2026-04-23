@@ -486,6 +486,79 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
 }
 
 /**
+ * Fetch a single delivery row including the full payload JSONB and a
+ * synthesised set of request headers as they would be sent to the
+ * partner endpoint right now. Honours the same RBAC as the list
+ * endpoint: the delivery's subscription must belong to `orgId`, and
+ * when `branchScope` is provided (branch-scoped admin) the
+ * subscription's branch_id must be in the caller's branch list —
+ * org-wide (NULL) subscriptions are intentionally NOT visible to
+ * branch admins, mirroring listSubscriptions/retryDelivery.
+ *
+ * Note on headers: the `x-hims-signature` and the body's `created`
+ * field are timestamp-bound, so the signature varies per attempt. We
+ * compute a sample using NOW() for display only — admins debugging
+ * an integration can verify shape, not replay a past attempt.
+ */
+export async function getDelivery(
+  orgId: number, deliveryId: number, branchScope?: number[] | null,
+): Promise<
+  | { ok: true; row: Record<string, unknown>; requestHeaders: Record<string, string>; requestBody: string }
+  | { ok: false; reason: "not_found" }
+> {
+  await bootstrapWebhooks();
+  const branchClause = branchScope === undefined || branchScope === null
+    ? sql``
+    : branchScope.length === 0
+      ? sql`AND FALSE`
+      : sql`AND s.branch_id = ANY(${`{${branchScope
+          .map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
+  const found = await db.execute(sql`
+    SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
+           d.attempts, d.response_code, d.last_error,
+           d.next_attempt_at, d.delivered_at, d.created_at,
+           d.payload,
+           s.url, s.branch_id, s.secret
+    FROM webhook_deliveries d
+    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+    WHERE d.id = ${deliveryId} AND s.org_id = ${orgId}
+    ${branchClause}
+  `);
+  const rows = (found as unknown as { rows: Array<{
+    id: number; subscription_id: number; event_id: string; event_type: string;
+    status: string; attempts: number; response_code: number | null;
+    last_error: string | null; next_attempt_at: string | null;
+    delivered_at: string | null; created_at: string;
+    payload: Record<string, unknown>;
+    url: string; branch_id: number | null; secret: string;
+  }> }).rows;
+  if (rows.length === 0) return { ok: false, reason: "not_found" };
+  const r = rows[0]!;
+  // Build the same body shape the flusher would send, then derive
+  // signature + checksum so admins can see exactly what hits their
+  // endpoint. `created` uses NOW() — see the JSDoc note above.
+  const body = JSON.stringify({
+    id: r.event_id, type: r.event_type, created: new Date().toISOString(),
+    data: r.payload,
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = signPayload(r.secret, body, ts);
+  const checksum = createHash("sha256").update(body).digest("hex");
+  const requestHeaders: Record<string, string> = {
+    "content-type": "application/json",
+    "x-hims-signature": sig,
+    "x-hims-event-type": r.event_type,
+    "x-hims-event-id": r.event_id,
+    "x-hims-checksum-sha256": checksum,
+    "user-agent": "HIMS-Webhooks/1.0",
+  };
+  // Strip the secret before returning — admins should never see the
+  // signing secret in this surface (it has its own reveal flow).
+  const { secret: _omit, ...safeRow } = r;
+  return { ok: true, row: safeRow, requestHeaders, requestBody: body };
+}
+
+/**
  * Re-queue a terminal-failed (or operator-cancelled) delivery for a
  * fresh attempt cycle. Honours RBAC: the delivery's subscription must
  * belong to `orgId`, and when `branchScope` is provided (branch-scoped
