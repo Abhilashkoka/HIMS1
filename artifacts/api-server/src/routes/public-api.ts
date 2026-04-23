@@ -408,6 +408,60 @@ router.get(
   }
 );
 
+// CSV export of the delivery's full replay/retry audit history. Reuses
+// the same listDeliveryAudit query (and therefore the same RBAC) so a
+// branch admin sees only the audit rows for deliveries within their
+// branch scope. Useful for attaching a debugging timeline to a partner
+// support ticket — the drawer's "Export history" button hits this.
+router.get(
+  "/public-api/webhooks/deliveries/:id/audit.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const rows = await listDeliveryAudit(orgIdOf(req), id, scope);
+    if (rows === null) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    const csvEscape = (val: unknown) => {
+      const s = String(val ?? "");
+      if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    };
+    const headers = [
+      "id", "action", "actor", "timestamp",
+      "previous_status", "previous_attempts",
+      "response_code", "error",
+    ];
+    const lines = [headers.join(",")];
+    for (const a of rows) {
+      const actor = a.actor_name
+        ?? (a.actor_user_id != null ? `User #${a.actor_user_id}` : "system");
+      lines.push([
+        a.id, a.action, actor, a.created_at,
+        a.previous_status ?? "",
+        a.previous_attempts ?? "",
+        a.response_code ?? "",
+        a.error ?? "",
+      ].map(csvEscape).join(","));
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="delivery-${id}-audit.csv"`,
+    );
+    res.send(lines.join("\n"));
+  }
+);
+
 // Replay a past delivery byte-for-byte against its original URL using
 // the exact bytes captured on the last attempt and the deterministic
 // signature derived from the stored signing timestamp. Does NOT mutate

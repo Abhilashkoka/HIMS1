@@ -1326,7 +1326,46 @@ export default function WebhookSubscriptions() {
               </div>
 
               <div>
-                <Label className="text-xs text-muted-foreground">Replay & retry history</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-xs text-muted-foreground">Replay & retry history</Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    disabled={!detailId || (auditQuery.data?.rows.length ?? 0) === 0}
+                    data-testid="button-export-audit-csv"
+                    onClick={async () => {
+                      if (!detailId) return;
+                      try {
+                        const res = await authFetch(
+                          `${API}/public-api/webhooks/deliveries/${detailId}/audit.csv`,
+                        );
+                        if (!res.ok) {
+                          const body = await res.json().catch(() => ({}));
+                          throw new Error(body.error || `Export failed (${res.status})`);
+                        }
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `delivery-${detailId}-audit.csv`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                      } catch (e) {
+                        toast({
+                          title: "Export failed",
+                          description: (e as Error).message,
+                          variant: "destructive",
+                        });
+                      }
+                    }}
+                  >
+                    Export history
+                  </Button>
+                </div>
                 {auditQuery.isLoading ? (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-audit-loading">
                     Loading history...
