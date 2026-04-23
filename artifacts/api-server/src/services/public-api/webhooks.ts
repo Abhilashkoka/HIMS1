@@ -11,6 +11,7 @@ export async function bootstrapWebhooks(): Promise<void> {
     CREATE TABLE IF NOT EXISTS webhook_subscriptions (
       id           BIGSERIAL PRIMARY KEY,
       org_id       INTEGER NOT NULL,
+      branch_id    INTEGER,
       url          TEXT NOT NULL,
       secret       TEXT NOT NULL,
       event_types  TEXT[] NOT NULL DEFAULT '{}',
@@ -18,7 +19,9 @@ export async function bootstrapWebhooks(): Promise<void> {
       created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       created_by   INTEGER
     );
+    ALTER TABLE webhook_subscriptions ADD COLUMN IF NOT EXISTS branch_id INTEGER;
     CREATE INDEX IF NOT EXISTS webhook_subs_org_idx    ON webhook_subscriptions (org_id) WHERE active;
+    CREATE INDEX IF NOT EXISTS webhook_subs_branch_idx ON webhook_subscriptions (org_id, branch_id) WHERE active;
     CREATE INDEX IF NOT EXISTS webhook_subs_events_idx ON webhook_subscriptions USING GIN (event_types) WHERE active;
 
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -46,10 +49,11 @@ export async function bootstrapWebhooks(): Promise<void> {
 
 export async function createSubscription(opts: {
   orgId: number;
+  branchId?: number | null;
   url: string;
   eventTypes: string[];
   createdBy?: number | null;
-}): Promise<{ id: number; secret: string }> {
+}): Promise<{ id: number; secret: string; branchId: number | null }> {
   await bootstrapWebhooks();
   // Same SSRF egress validator we use for ABDM HIU push: blocks
   // private/loopback/link-local/metadata IPs and requires https
@@ -66,26 +70,72 @@ export async function createSubscription(opts: {
     }
   }
   const eventsLit = `{${opts.eventTypes.join(",")}}`;
+  const branchId = opts.branchId == null ? null : Number(opts.branchId);
+  if (branchId !== null && (!Number.isInteger(branchId) || branchId <= 0)) {
+    throw new Error(`invalid branchId`);
+  }
   const ins = await db.execute(sql`
-    INSERT INTO webhook_subscriptions (org_id, url, secret, event_types, created_by)
-    VALUES (${opts.orgId}, ${opts.url}, ${secret}, ${eventsLit}::text[], ${opts.createdBy ?? null})
+    INSERT INTO webhook_subscriptions (org_id, branch_id, url, secret, event_types, created_by)
+    VALUES (${opts.orgId}, ${branchId}, ${opts.url}, ${secret}, ${eventsLit}::text[], ${opts.createdBy ?? null})
     RETURNING id
   `);
   const id = (ins as unknown as { rows: { id: number }[] }).rows[0]!.id;
-  return { id, secret };
+  return { id, secret, branchId };
 }
 
-export async function listSubscriptions(orgId: number) {
+/**
+ * List subscriptions for an org. When `branchScope` is provided (i.e. the
+ * caller is branch-scoped) only subscriptions pinned to one of those
+ * branches are returned — org-wide (NULL) subscriptions are intentionally
+ * hidden from branch admins so they cannot tamper with org-level config.
+ */
+export async function listSubscriptions(orgId: number, branchScope?: number[] | null) {
   await bootstrapWebhooks();
+  if (branchScope === undefined || branchScope === null) {
+    const rows = await db.execute(sql`
+      SELECT id, branch_id, url, event_types, active, created_at FROM webhook_subscriptions
+      WHERE org_id = ${orgId} ORDER BY id DESC
+    `);
+    return (rows as unknown as { rows: unknown[] }).rows;
+  }
+  if (branchScope.length === 0) return [];
+  const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+  if (ids.length === 0) return [];
+  const arrLit = `{${ids.join(",")}}`;
   const rows = await db.execute(sql`
-    SELECT id, url, event_types, active, created_at FROM webhook_subscriptions
-    WHERE org_id = ${orgId} ORDER BY id DESC
+    SELECT id, branch_id, url, event_types, active, created_at FROM webhook_subscriptions
+    WHERE org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+    ORDER BY id DESC
   `);
   return (rows as unknown as { rows: unknown[] }).rows;
 }
 
-export async function deactivateSubscription(orgId: number, id: number): Promise<void> {
-  await db.execute(sql`UPDATE webhook_subscriptions SET active = false WHERE id = ${id} AND org_id = ${orgId}`);
+/**
+ * Deactivate a subscription. When `branchScope` is provided the row must
+ * additionally belong to one of the caller's branches; org-wide (NULL)
+ * subscriptions can only be deactivated by org/super admins.
+ */
+export async function deactivateSubscription(
+  orgId: number, id: number, branchScope?: number[] | null,
+): Promise<boolean> {
+  if (branchScope === undefined || branchScope === null) {
+    const r = await db.execute(sql`
+      UPDATE webhook_subscriptions SET active = false
+      WHERE id = ${id} AND org_id = ${orgId}
+      RETURNING id
+    `);
+    return ((r as unknown as { rows: unknown[] }).rows.length) > 0;
+  }
+  if (branchScope.length === 0) return false;
+  const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+  if (ids.length === 0) return false;
+  const arrLit = `{${ids.join(",")}}`;
+  const r = await db.execute(sql`
+    UPDATE webhook_subscriptions SET active = false
+    WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+    RETURNING id
+  `);
+  return ((r as unknown as { rows: unknown[] }).rows.length) > 0;
 }
 
 /**
@@ -103,12 +153,25 @@ export async function emitEvent(opts: {
   eventType: string;
   eventId?: string;
   payload: Record<string, unknown>;
+  /**
+   * Branch the event originated from. When provided, the event is
+   * fanned out to subscribers whose `branch_id` matches OR is NULL
+   * (org-wide). When omitted/null the event is treated as branch-less
+   * (e.g. org-level events) and only delivered to org-wide (NULL)
+   * subscribers — branch-pinned subscribers will never receive it.
+   */
+  sourceBranchId?: number | null;
 }): Promise<{ subscriptions: number; eventId: string }> {
   await bootstrapWebhooks();
   const eventId = opts.eventId ?? `evt_${randomBytes(12).toString("base64url")}`;
+  const srcBranch = opts.sourceBranchId == null ? null : Number(opts.sourceBranchId);
+  const branchClause = srcBranch !== null && Number.isInteger(srcBranch) && srcBranch > 0
+    ? sql`AND (branch_id IS NULL OR branch_id = ${srcBranch})`
+    : sql`AND branch_id IS NULL`;
   const subs = await db.execute(sql`
     SELECT id FROM webhook_subscriptions
     WHERE org_id = ${opts.orgId} AND active = true
+      ${branchClause}
       AND (${opts.eventType} = ANY(event_types) OR '*' = ANY(event_types))
   `);
   const subRows = (subs as unknown as { rows: { id: number }[] }).rows;

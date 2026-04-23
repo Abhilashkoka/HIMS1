@@ -23,6 +23,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireApiKey, requireScope } from "../middleware/api-key";
+import { requireUserBranchId, resolveRequestBranchScope } from "../lib/branch-scope";
 import {
   createApiKey, revokeApiKey, listApiKeys, bootstrapApiKeys,
 } from "../services/public-api/api-keys";
@@ -97,7 +98,7 @@ router.delete(
 router.post(
   "/public-api/webhooks",
   requireAuth,
-  requireRole("org_admin", "super_admin"),
+  requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     const url = String(req.body?.url ?? "");
     const events = Array.isArray(req.body?.eventTypes) ? req.body.eventTypes.map(String) : [];
@@ -105,9 +106,32 @@ router.post(
       res.status(400).json({ error: "url and eventTypes[] required" });
       return;
     }
+    // Resolve the branch the subscription will be pinned to.
+    //   - branch-scoped admins: always pinned to their JWT branch
+    //     (any body.branchId is silently ignored — branch-injection guard).
+    //   - org/super admins: may pass branchId=null/undefined for an org-wide
+    //     subscription, or a specific branchId to scope it to one branch.
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null = null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      if (raw !== undefined && raw !== null && raw !== "") {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0) {
+          res.status(400).json({ error: "Invalid branchId" });
+          return;
+        }
+        branchId = n;
+      }
+    } else {
+      const b = requireUserBranchId(req, res);
+      if (b === null) return;
+      branchId = b;
+    }
     try {
       const sub = await createSubscription({
-        orgId: orgIdOf(req), url, eventTypes: events, createdBy: userIdOf(req),
+        orgId: orgIdOf(req), branchId, url, eventTypes: events, createdBy: userIdOf(req),
       });
       res.status(201).json(sub);
     } catch (e) {
@@ -119,18 +143,21 @@ router.post(
 router.get(
   "/public-api/webhooks",
   requireAuth,
-  requireRole("org_admin", "super_admin"),
+  requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
-    res.json({ rows: await listSubscriptions(orgIdOf(req)) });
+    const scope = resolveRequestBranchScope(req);
+    res.json({ rows: await listSubscriptions(orgIdOf(req), scope) });
   }
 );
 
 router.delete(
   "/public-api/webhooks/:id",
   requireAuth,
-  requireRole("org_admin", "super_admin"),
+  requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
-    await deactivateSubscription(orgIdOf(req), Number(req.params.id));
+    const scope = resolveRequestBranchScope(req);
+    const ok = await deactivateSubscription(orgIdOf(req), Number(req.params.id), scope);
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
   }
 );
@@ -138,18 +165,25 @@ router.delete(
 router.get(
   "/public-api/webhooks/deliveries",
   requireAuth,
-  requireRole("org_admin", "super_admin"),
+  requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     const limit = Math.min(Number(req.query.limit) || 50, 500);
     const orgId = orgIdOf(req);
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = scope === null
+      ? sql``
+      : scope.length === 0
+        ? sql`AND FALSE`
+        : sql`AND s.branch_id = ANY(${`{${scope.map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
     const rows = await db.execute(sql`
       SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
              d.attempts, d.response_code, d.last_error,
              d.next_attempt_at, d.delivered_at, d.created_at,
-             s.url
+             s.url, s.branch_id
       FROM webhook_deliveries d
       JOIN webhook_subscriptions s ON s.id = d.subscription_id
       WHERE s.org_id = ${orgId}
+      ${branchClause}
       ORDER BY d.id DESC
       LIMIT ${limit}
     `);
@@ -171,11 +205,34 @@ router.post(
 router.post(
   "/public-api/webhooks/test",
   requireAuth,
-  requireRole("org_admin", "super_admin"),
+  requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     const eventType = String(req.body?.eventType ?? "ping.test");
     const payload = (req.body?.payload as Record<string, unknown>) ?? { hello: "world" };
-    const out = await emitEvent({ orgId: orgIdOf(req), eventType, payload });
+    // Branch-scoped admins always test against their own branch. Org/super
+    // admins may target a specific branch via body.branchId, otherwise the
+    // test event is emitted as org-wide (only NULL subscribers receive it).
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let sourceBranchId: number | null = null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      if (raw !== undefined && raw !== null && raw !== "") {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0) {
+          res.status(400).json({ error: "Invalid branchId" });
+          return;
+        }
+        sourceBranchId = n;
+      }
+    } else {
+      const b = requireUserBranchId(req, res);
+      if (b === null) return;
+      sourceBranchId = b;
+    }
+    const out = await emitEvent({
+      orgId: orgIdOf(req), eventType, payload, sourceBranchId,
+    });
     res.json(out);
   }
 );
