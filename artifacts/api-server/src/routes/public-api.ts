@@ -31,6 +31,7 @@ import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks,
 } from "../services/public-api/webhooks";
+import { WebhookEvents } from "../services/public-api/webhook-events";
 
 const router: IRouter = Router();
 
@@ -207,7 +208,7 @@ router.post(
   requireAuth,
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
-    const eventType = String(req.body?.eventType ?? "ping.test");
+    const eventType = String(req.body?.eventType ?? WebhookEvents.PING_TEST);
     const payload = (req.body?.payload as Record<string, unknown>) ?? { hello: "world" };
     // Branch-scoped admins always test against their own branch. Org/super
     // admins may target a specific branch via body.branchId, otherwise the

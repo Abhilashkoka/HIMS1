@@ -1,0 +1,33 @@
+# HIMS Public API — Partner Docs
+
+This directory is the partner-facing reference for integrating with
+HIMS. Everything here is part of the public contract.
+
+## Index
+
+- [Webhook event catalogue](./webhook-events.md) — every event we
+  emit, when it fires, the payload shape, and branch semantics.
+
+## Authentication
+
+- **Partner API (`/api/v1/*`)** — pass `X-Api-Key: <key>` on every
+  request. Keys are scoped (e.g. `patients:read`, `visits:read`)
+  and may be branch-pinned.
+- **Webhook deliveries** — verify the `x-hims-signature` header
+  using your subscription's HMAC secret. The signing scheme and
+  retry policy are described in the webhook catalogue.
+
+## Surfaces
+
+| Surface                          | Auth          | Purpose                              |
+| -------------------------------- | ------------- | ------------------------------------ |
+| `GET  /api/v1/me`                | API key       | Introspect the calling key           |
+| `GET  /api/v1/patients`          | API key       | List patients (paginated, cursor)    |
+| `GET  /api/v1/patients/:id`      | API key       | Read a single patient                |
+| `GET  /api/v1/visits`            | API key       | List visits by patient or doctor     |
+| `POST /api/public-api/webhooks`  | Staff JWT     | Create a subscription                |
+| `GET  /api/public-api/webhooks`  | Staff JWT     | List subscriptions                   |
+| `POST /api/public-api/webhooks/test` | Staff JWT | Emit a `ping.test` event             |
+
+The partner v1 surface is intentionally read-only. Mutations stay on
+the staff surface where workflow + audit trail are richer.
