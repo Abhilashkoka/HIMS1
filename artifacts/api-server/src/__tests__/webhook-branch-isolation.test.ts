@@ -205,7 +205,7 @@ describe("webhook branch-scoped delivery", () => {
     expect(delivered).toContain(branchSub.id);
   });
 
-  it("an org-level event (no sourceBranchId) is delivered only to NULL subscribers", async () => {
+  it("an org-level event (sourceBranchId: null) is delivered only to NULL subscribers", async () => {
     const orgWide = await createSubscription({
       orgId: 12, branchId: null, url: "https://org.example.com/hook",
       eventTypes: ["billing.report"], createdBy: 1,
@@ -217,7 +217,7 @@ describe("webhook branch-scoped delivery", () => {
 
     const out = await emitEvent({
       orgId: 12, eventType: "billing.report",
-      payload: {},
+      payload: {}, sourceBranchId: null,
     });
     expect(out.subscriptions).toBe(1);
     const delivered = deliveries.map((d) => d.subscription_id);

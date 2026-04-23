@@ -154,13 +154,19 @@ export async function emitEvent(opts: {
   eventId?: string;
   payload: Record<string, unknown>;
   /**
-   * Branch the event originated from. When provided, the event is
-   * fanned out to subscribers whose `branch_id` matches OR is NULL
-   * (org-wide). When omitted/null the event is treated as branch-less
-   * (e.g. org-level events) and only delivered to org-wide (NULL)
-   * subscribers — branch-pinned subscribers will never receive it.
+   * Branch the event originated from. REQUIRED — every caller must
+   * either supply the branch id of the record being acted on (so
+   * branch-pinned subscribers receive it) or explicitly pass `null`
+   * for genuine org-level events (only NULL subscribers receive it).
+   *
+   * Marking this required (rather than optional) is deliberate: it
+   * forces a code-review decision at every call site and prevents a
+   * future caller from silently fanning a branch event out to ONLY
+   * org-wide subscribers by simply forgetting the field. See
+   * task-112: "Pass originating branch when internal events trigger
+   * webhooks".
    */
-  sourceBranchId?: number | null;
+  sourceBranchId: number | null;
 }): Promise<{ subscriptions: number; eventId: string }> {
   await bootstrapWebhooks();
   const eventId = opts.eventId ?? `evt_${randomBytes(12).toString("base64url")}`;
