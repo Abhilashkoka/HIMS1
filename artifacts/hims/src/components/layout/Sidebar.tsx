@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Calendar,
   GitBranch,
+  Webhook,
   Landmark,
   ChevronsLeft,
   ChevronsRight,
@@ -100,6 +101,7 @@ const MODULE_MAP: Record<string, string> = {
   "/hr": "hr",
   "/admin": "settings",
   "/admin/rbac": "settings",
+  "/admin/webhooks": "settings",
   "/referral-management": "referral",
   "/dashboard-management": "settings",
   "/settings": "settings",
@@ -131,6 +133,7 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.dashboardManagement", name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
   { i18nKey: "nav.administration", name: "Administration", href: "/admin", icon: Shield },
   { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac", icon: Shield },
+  { i18nKey: "nav.webhooks", name: "Webhooks", href: "/admin/webhooks", icon: Webhook },
   { i18nKey: "nav.settings", name: "Settings", href: "/settings", icon: Settings },
 ];
 
