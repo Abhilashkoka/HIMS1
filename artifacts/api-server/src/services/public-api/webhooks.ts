@@ -52,15 +52,31 @@ const ALLOWED_RESPONSE_HEADERS = new Set([
   "x-trace-id",
   "x-amzn-requestid",
 ]);
-function pickAllowedHeaders(h: Headers): Record<string, string> | null {
+function pickAllowedHeaders(
+  h: Headers,
+): { kept: Record<string, string> | null; dropped: string[] | null } {
   const out: Record<string, string> = {};
+  // Use a Set so duplicate header names (e.g. multiple Set-Cookie) are
+  // recorded once. Names only — values are deliberately discarded so we
+  // don't accidentally end up persisting a cookie/auth value via this path.
+  const droppedSet = new Set<string>();
   h.forEach((value, key) => {
     const k = key.toLowerCase();
     if (ALLOWED_RESPONSE_HEADERS.has(k)) {
       out[k] = value.length > 512 ? value.slice(0, 512) + "…" : value;
+    } else {
+      droppedSet.add(k);
     }
   });
-  return Object.keys(out).length === 0 ? null : out;
+  const dropped = droppedSet.size === 0
+    ? null
+    // Cap at 32 names to bound the size of the persisted array on
+    // chatty endpoints. Sorted for stable display in the drawer.
+    : Array.from(droppedSet).sort().slice(0, 32);
+  return {
+    kept: Object.keys(out).length === 0 ? null : out,
+    dropped,
+  };
 }
 
 export async function bootstrapWebhooks(): Promise<void> {
@@ -99,6 +115,11 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body     TEXT;
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body    TEXT;
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_headers JSONB;
+    -- Names only of response headers the partner returned that were
+    -- not on the persistence allow-list. Surfaced in the admin drawer
+    -- so partners can see HIMS specifically saw and discarded headers
+    -- like x-debug-trace. Values are never recorded.
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS dropped_response_headers TEXT[];
     -- Unix epoch seconds used as the t= component when signing the
     -- last attempt. Together with request_body and the subscription
     -- secret it is enough to recompute the exact x-hims-signature
@@ -582,6 +603,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       // querying the DB. Stored on every attempt, success or failure.
       let respBody: string | null = null;
       let respHeaders: Record<string, string> | null = null;
+      let droppedHeaders: string[] | null = null;
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 10_000);
@@ -602,7 +624,9 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         ok = resp.status >= 200 && resp.status < 300;
         const text = await resp.text().catch(() => "");
         respBody = capResponseBody(text);
-        respHeaders = pickAllowedHeaders(resp.headers);
+        const picked = pickAllowedHeaders(resp.headers);
+        respHeaders = picked.kept;
+        droppedHeaders = picked.dropped;
         if (!ok) errStr = `HTTP ${resp.status}: ${text.slice(0, 200)}`;
       } catch (e) {
         errStr = (e as Error).message.slice(0, 200);
@@ -625,6 +649,15 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       const reqBody = tooLarge ? null : body;
       const signedAtTs = tooLarge ? null : Number(ts);
       const respHeadersJson = respHeaders ? JSON.stringify(respHeaders) : null;
+      // Build a Postgres array literal for dropped header names. The
+      // names come straight from the partner Headers object, so we
+      // sanitise: lower-case ASCII token chars only (matching RFC 7230
+      // header-name grammar) and bounded length, to defend against
+      // anything that could break out of the array literal.
+      const droppedSafe = (droppedHeaders ?? [])
+        .map(s => String(s).toLowerCase().replace(/[^a-z0-9!#$%&'*+\-.^_`|~]/g, ""))
+        .filter(s => s.length > 0 && s.length <= 128);
+      const droppedLit = droppedSafe.length === 0 ? null : `{${droppedSafe.join(",")}}`;
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
@@ -633,7 +666,8 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
                  request_body_too_large=${tooLarge},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
-                 response_headers=${respHeadersJson}::jsonb
+                 response_headers=${respHeadersJson}::jsonb,
+                 dropped_response_headers=${droppedLit}::text[]
           WHERE id=${r.id}
         `);
         delivered++;
@@ -645,7 +679,8 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
                  request_body_too_large=${tooLarge},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
-                 response_headers=${respHeadersJson}::jsonb
+                 response_headers=${respHeadersJson}::jsonb,
+                 dropped_response_headers=${droppedLit}::text[]
           WHERE id=${r.id}
         `);
         failed++;
@@ -659,6 +694,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
+                 dropped_response_headers=${droppedLit}::text[],
                  next_attempt_at=NOW() + (${backoff} || ' seconds')::interval
           WHERE id=${r.id}
         `);
@@ -694,6 +730,7 @@ export async function getDelivery(
       row: Record<string, unknown> & {
         response_body: string | null;
         response_headers: Record<string, string> | null;
+        dropped_response_headers: string[] | null;
         request_body: string | null;
         request_body_too_large: boolean;
         signed_at_ts: number | null;
@@ -724,7 +761,7 @@ export async function getDelivery(
   const found = await db.execute(sql`
     SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
            d.attempts, d.response_code, d.last_error,
-           d.response_body, d.response_headers,
+           d.response_body, d.response_headers, d.dropped_response_headers,
            d.request_body, d.request_body_too_large, d.signed_at_ts,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
@@ -739,6 +776,7 @@ export async function getDelivery(
     status: string; attempts: number; response_code: number | null;
     last_error: string | null;
     response_body: string | null; response_headers: Record<string, string> | null;
+    dropped_response_headers: string[] | null;
     request_body: string | null; request_body_too_large: boolean | null;
     signed_at_ts: number | string | null;
     next_attempt_at: string | null;

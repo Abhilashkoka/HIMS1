@@ -49,6 +49,7 @@ interface DeliveryDetail {
     payload: unknown;
     response_body: string | null;
     response_headers: Record<string, string> | null;
+    dropped_response_headers: string[] | null;
     request_body: string | null;
     signed_at_ts: number | null;
   };
@@ -981,6 +982,28 @@ export default function WebhookSubscriptions() {
                     No response headers recorded.
                   </p>
                 )}
+                {detailQuery.data.row.dropped_response_headers && detailQuery.data.row.dropped_response_headers.length > 0 ? (
+                  <div className="mt-2 rounded-md border border-dashed bg-muted/30 px-3 py-2" data-testid="block-detail-dropped-headers">
+                    <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                      Also returned but not stored ({detailQuery.data.row.dropped_response_headers.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1" data-testid="text-detail-dropped-headers">
+                      {detailQuery.data.row.dropped_response_headers.map((h) => (
+                        <code
+                          key={h}
+                          className="text-[11px] font-mono bg-background border rounded px-1.5 py-0.5"
+                        >
+                          {h}
+                        </code>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-muted-foreground mt-1.5">
+                      Your endpoint sent these header names but they're not on the
+                      allow-list above, so HIMS dropped them before persisting.
+                      Names only — values were never recorded.
+                    </p>
+                  </div>
+                ) : null}
               </div>
 
               <div>

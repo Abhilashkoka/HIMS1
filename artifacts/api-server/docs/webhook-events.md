@@ -498,6 +498,15 @@ keeps the deliveries table small.
 Header names are matched case-insensitively. Individual values are
 truncated to 512 characters with a trailing `…`.
 
+**Dropped header names are visible in the drawer.** When your endpoint
+returns headers that fall outside the allow-list, HIMS records the
+*names* of the dropped headers (without their values) on the delivery
+row and surfaces them under the Response headers block as
+"Also returned but not stored: x-debug-trace, set-cookie, …". Use this
+to confirm HIMS specifically saw a header you sent for triage —
+without it ever leaving the allow-list. Up to 32 distinct dropped
+header names are recorded per delivery; values are never stored.
+
 If you need to send a custom triage header back to HIMS for debugging,
 **re-use one of the correlation headers above** (`x-request-id` is the
 safest default). A header with any other name — including
