@@ -31,7 +31,7 @@ import {
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
-  getSubscription, listDeliveriesForSubscription, redeliverDelivery,
+  getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
   getDeliveryBodyRetentionStats,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
@@ -345,7 +345,37 @@ router.get(
       row: result.row,
       requestHeaders: result.requestHeaders,
       requestBody: result.requestBody,
+      replayable: result.replayable,
+      signedAtTs: result.signedAtTs,
     });
+  }
+);
+
+// Replay a past delivery byte-for-byte against its original URL using
+// the exact bytes captured on the last attempt and the deterministic
+// signature derived from the stored signing timestamp. Does NOT mutate
+// the original delivery row (use the /retry endpoint for that). RBAC
+// mirrors the single-delivery GET / retry endpoints.
+router.post(
+  "/public-api/webhooks/deliveries/:id/replay",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const result = await replayDelivery(orgIdOf(req), id, scope, userIdOf(req));
+    if (!result.ok) {
+      const status = result.reason === "not_found" ? 404
+        : result.reason === "not_replayable" ? 409
+        : 502;
+      res.status(status).json({ error: result.reason, ...(result.error ? { detail: result.error } : {}) });
+      return;
+    }
+    res.json({ ok: true, status: result.status, responseBody: result.responseBody });
   }
 );
 

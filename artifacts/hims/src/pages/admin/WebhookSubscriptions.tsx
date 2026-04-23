@@ -48,9 +48,13 @@ interface DeliveryDetail {
     payload: unknown;
     response_body: string | null;
     response_headers: Record<string, string> | null;
+    request_body: string | null;
+    signed_at_ts: number | null;
   };
   requestHeaders: Record<string, string>;
   requestBody: string;
+  replayable: boolean;
+  signedAtTs: number | null;
 }
 
 interface Branch { id: number; name: string }
@@ -202,6 +206,24 @@ export default function WebhookSubscriptions() {
       sendTest.mutate({ sub, branchId: null });
     }
   }
+
+  const replay = useMutation({
+    mutationFn: (id: number) =>
+      jsonFetch<{ ok: true; status: number; responseBody: string | null }>(
+        `/public-api/webhooks/deliveries/${id}/replay`, { method: "POST" },
+      ),
+    onSuccess: (data) => {
+      const ok2xx = data.status >= 200 && data.status < 300;
+      toast({
+        title: ok2xx ? `Replay sent (HTTP ${data.status})` : `Replay sent (HTTP ${data.status})`,
+        description: ok2xx
+          ? "Partner accepted the replayed bytes."
+          : "Partner responded with a non-2xx status — see the response body in the drawer.",
+        variant: ok2xx ? "default" : "destructive",
+      });
+    },
+    onError: (e: Error) => toast({ title: "Replay failed", description: e.message, variant: "destructive" }),
+  });
 
   const retry = useMutation({
     mutationFn: (id: number) =>
@@ -756,16 +778,32 @@ export default function WebhookSubscriptions() {
               </div>
 
               <div>
-                <Label className="text-xs text-muted-foreground">Request headers</Label>
+                <Label className="text-xs text-muted-foreground">
+                  Request headers {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                </Label>
                 <pre
                   className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
                   data-testid="text-detail-headers"
                 >
 {Object.entries(detailQuery.data.requestHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}
                 </pre>
-                <p className="text-[10px] text-muted-foreground mt-1">
-                  Signature is timestamp-bound and is regenerated on every delivery attempt — the value above is a fresh sample.
+                <p className="text-[10px] text-muted-foreground mt-1" data-testid="text-detail-headers-note">
+                  {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
+                    ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
+                    : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
                 </p>
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">
+                  Request body {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                </Label>
+                <pre
+                  className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                  data-testid="text-detail-request-body"
+                >
+                  {detailQuery.data.requestBody}
+                </pre>
               </div>
 
               <div>
@@ -914,6 +952,19 @@ export default function WebhookSubscriptions() {
                 }}
               >
                 <Copy className="h-4 w-4 mr-2" /> Copy delivery as JSON
+              </Button>
+            ) : null}
+            {detailQuery.data?.replayable ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => { if (detailId !== null) replay.mutate(detailId); }}
+                disabled={replay.isPending && replay.variables === detailId}
+                data-testid="button-replay-delivery"
+                title="Re-send the exact bytes (same body, same signature) that hit the partner on the last attempt."
+              >
+                <Send className={`h-4 w-4 mr-2 ${replay.isPending && replay.variables === detailId ? "animate-spin" : ""}`} />
+                {replay.isPending && replay.variables === detailId ? "Sending..." : "Send a copy"}
               </Button>
             ) : null}
             {detailQuery.data && (detailQuery.data.row.status === "failed" || detailQuery.data.row.status === "cancelled") ? (

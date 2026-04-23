@@ -81,6 +81,12 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body     TEXT;
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body    TEXT;
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_headers JSONB;
+    -- Unix epoch seconds used as the t= component when signing the
+    -- last attempt. Together with request_body and the subscription
+    -- secret it is enough to recompute the exact x-hims-signature
+    -- that hit the partner endpoint, so admins can replay a past
+    -- delivery byte-for-byte (see getDelivery / replayDelivery).
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS signed_at_ts     BIGINT;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -562,15 +568,18 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       }
       const newAttempts = r.attempts + 1;
       // Snapshot of the exact JSON body sent over the wire (envelope
-      // included). Truncated to 4 KB so a partner shipping huge events
-      // can't blow up our row size.
-      const reqBody = body.slice(0, 4096);
+      // included). Stored in full so admins can replay a past attempt
+      // byte-for-byte — the recorded `signed_at_ts` lets us recompute
+      // the original x-hims-signature deterministically.
+      const reqBody = body;
+      const signedAtTs = Number(ts);
       const respHeadersJson = respHeaders ? JSON.stringify(respHeaders) : null;
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
                  response_code=${respCode}, delivered_at=NOW(), last_error=NULL,
                  request_body=${reqBody},
+                 signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb
           WHERE id=${r.id}
@@ -581,6 +590,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
           UPDATE webhook_deliveries SET status='failed', attempts=${newAttempts},
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
+                 signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb
           WHERE id=${r.id}
@@ -592,6 +602,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
           UPDATE webhook_deliveries SET status='retry', attempts=${newAttempts},
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
+                 signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
                  next_attempt_at=NOW() + (${backoff} || ' seconds')::interval
@@ -624,7 +635,23 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
 export async function getDelivery(
   orgId: number, deliveryId: number, branchScope?: number[] | null,
 ): Promise<
-  | { ok: true; row: Record<string, unknown> & { response_body: string | null; response_headers: Record<string, string> | null }; requestHeaders: Record<string, string>; requestBody: string }
+  | {
+      ok: true;
+      row: Record<string, unknown> & {
+        response_body: string | null;
+        response_headers: Record<string, string> | null;
+        request_body: string | null;
+        signed_at_ts: number | null;
+      };
+      requestHeaders: Record<string, string>;
+      requestBody: string;
+      /** True when the original signed bytes are on file and the
+       *  delivery can be replayed byte-for-byte (see replayDelivery). */
+      replayable: boolean;
+      /** The unix-epoch second used as `t=` in the original signature,
+       *  or null for legacy rows that pre-date this column. */
+      signedAtTs: number | null;
+    }
   | { ok: false; reason: "not_found" }
 > {
   await bootstrapWebhooks();
@@ -638,6 +665,7 @@ export async function getDelivery(
     SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
            d.attempts, d.response_code, d.last_error,
            d.response_body, d.response_headers,
+           d.request_body, d.signed_at_ts,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
            s.url, s.branch_id, s.secret
@@ -651,6 +679,7 @@ export async function getDelivery(
     status: string; attempts: number; response_code: number | null;
     last_error: string | null;
     response_body: string | null; response_headers: Record<string, string> | null;
+    request_body: string | null; signed_at_ts: number | string | null;
     next_attempt_at: string | null;
     delivered_at: string | null; created_at: string;
     payload: Record<string, unknown>;
@@ -658,14 +687,21 @@ export async function getDelivery(
   }> }).rows;
   if (rows.length === 0) return { ok: false, reason: "not_found" };
   const r = rows[0]!;
-  // Build the same body shape the flusher would send, then derive
-  // signature + checksum so admins can see exactly what hits their
-  // endpoint. `created` uses NOW() — see the JSDoc note above.
-  const body = JSON.stringify({
+  // Prefer the EXACT bytes captured when the flusher signed and sent
+  // the last attempt. Together with `signed_at_ts` they let us
+  // reconstruct the original x-hims-signature deterministically so
+  // the drawer shows what *was* sent (not a fresh sample).
+  // Legacy rows (pre signed_at_ts column) fall back to a freshly
+  // generated sample — clearly flagged via `replayable: false`.
+  const storedBody = typeof r.request_body === "string" && r.request_body.length > 0 ? r.request_body : null;
+  const storedTsRaw = r.signed_at_ts == null ? null : Number(r.signed_at_ts);
+  const storedTs = storedTsRaw != null && Number.isFinite(storedTsRaw) ? storedTsRaw : null;
+  const replayable = storedBody !== null && storedTs !== null;
+  const body = replayable ? storedBody! : JSON.stringify({
     id: r.event_id, type: r.event_type, created: new Date().toISOString(),
     data: r.payload,
   });
-  const ts = String(Math.floor(Date.now() / 1000));
+  const ts = replayable ? String(storedTs) : String(Math.floor(Date.now() / 1000));
   const sig = signPayload(r.secret, body, ts);
   const checksum = createHash("sha256").update(body).digest("hex");
   const requestHeaders: Record<string, string> = {
@@ -679,7 +715,90 @@ export async function getDelivery(
   // Strip the secret before returning — admins should never see the
   // signing secret in this surface (it has its own reveal flow).
   const { secret: _omit, ...safeRow } = r;
-  return { ok: true, row: safeRow, requestHeaders, requestBody: body };
+  return {
+    ok: true,
+    row: { ...safeRow, signed_at_ts: storedTs },
+    requestHeaders,
+    requestBody: body,
+    replayable,
+    signedAtTs: storedTs,
+  };
+}
+
+/**
+ * Replay a past delivery byte-for-byte against its original URL using
+ * the exact stored body and a freshly-recomputed (but deterministic)
+ * x-hims-signature derived from the stored `signed_at_ts`. Does NOT
+ * mutate the original delivery row — this is a one-shot manual send,
+ * not a re-queue. Use `retryDelivery` when you want the row to enter
+ * the normal retry pipeline instead.
+ *
+ * RBAC mirrors getDelivery / retryDelivery: the delivery's
+ * subscription must belong to `orgId`, and when `branchScope` is
+ * provided (branch-scoped admin) the subscription's branch_id must
+ * be in the caller's branch list.
+ *
+ * Records a `manual_replay` row in `webhook_delivery_audit` capturing
+ * who triggered it.
+ */
+export async function replayDelivery(
+  orgId: number, deliveryId: number,
+  branchScope?: number[] | null,
+  actorUserId?: number | null,
+): Promise<
+  | { ok: true; status: number; responseBody: string | null }
+  | { ok: false; reason: "not_found" | "not_replayable" | "send_failed"; error?: string }
+> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(deliveryId) || deliveryId <= 0) {
+    return { ok: false, reason: "not_found" };
+  }
+  const detail = await getDelivery(orgId, deliveryId, branchScope);
+  if (!detail.ok) return { ok: false, reason: "not_found" };
+  if (!detail.replayable) return { ok: false, reason: "not_replayable" };
+  const url = String(detail.row.url ?? "");
+  if (!url) return { ok: false, reason: "not_replayable" };
+  // Re-validate egress at replay time — the destination URL on the
+  // subscription might have been edited since the original attempt,
+  // and we don't want a replay to bypass the SSRF guard.
+  const egress = validateEgressUrl(url);
+  if (!egress.ok) {
+    return { ok: false, reason: "send_failed", error: `invalid url: ${egress.reason}` };
+  }
+  const subscriptionId = Number(detail.row.subscription_id);
+  const branchId = detail.row.branch_id == null ? null : Number(detail.row.branch_id);
+  let status = 0;
+  let responseBody: string | null = null;
+  let errorStr: string | null = null;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 10_000);
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: detail.requestHeaders,
+      body: detail.requestBody,
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    status = resp.status;
+    const text = await resp.text().catch(() => "");
+    responseBody = capResponseBody(text);
+  } catch (e) {
+    errorStr = (e as Error).message.slice(0, 200);
+  }
+  // Audit the replay regardless of outcome so admins have a record.
+  await db.execute(sql`
+    INSERT INTO webhook_delivery_audit
+      (org_id, branch_id, delivery_id, subscription_id, action,
+       previous_status, previous_attempts, actor_user_id)
+    VALUES (${orgId}, ${branchId}, ${deliveryId}, ${subscriptionId},
+            'manual_replay', ${String(detail.row.status ?? "")},
+            ${Number(detail.row.attempts ?? 0)}, ${actorUserId ?? null})
+  `);
+  if (errorStr !== null) {
+    return { ok: false, reason: "send_failed", error: errorStr };
+  }
+  return { ok: true, status, responseBody };
 }
 
 /**
