@@ -34,7 +34,9 @@ import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
-  getDeliveryBodyRetentionStats, listDeliveryAudit,
+  getDeliveryBodyRetentionStats,
+  getDeliveryBodyPurgeHistory,
+  listDeliveryAudit,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 import {
@@ -540,6 +542,24 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Recent purger ticks (timestamp + rows cleared + duration). Lets
+// admins eyeball trends — e.g. a sudden spike in rows cleared, or
+// runs consistently hitting the batch cap. Global, not org-scoped:
+// the purger is a process-wide background job, so the history
+// reflects platform behaviour, not tenant behaviour. Locked to
+// org/super admin (branch admins don't need it).
+router.get(
+  "/public-api/webhooks/purge-history",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const limit = Number(req.query["limit"]);
+    res.json(await getDeliveryBodyPurgeHistory(
+      Number.isFinite(limit) && limit > 0 ? { limit } : {},
+    ));
   }
 );
 

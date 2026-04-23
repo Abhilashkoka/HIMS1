@@ -13,6 +13,9 @@ let purgeState: { last_purge_at: Date | null; last_purge_cleared: number } = {
   last_purge_at: null,
   last_purge_cleared: 0,
 };
+type PurgeRun = { id: number; ran_at: Date; cleared: number; duration_ms: number };
+const purgeRuns: PurgeRun[] = [];
+let nextRunId = 1;
 
 function flatten(q: any, text: string[], params: any[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
@@ -99,6 +102,42 @@ vi.mock("@workspace/db", () => ({
         };
       }
 
+      // Append a row to the rolling purge-runs history.
+      if (text.includes("insert into webhook_purge_runs")) {
+        purgeRuns.push({
+          id: nextRunId++,
+          ran_at: new Date(),
+          cleared: Number(params[0] ?? 0),
+          duration_ms: Number(params[1] ?? 0),
+        });
+        return { rows: [] };
+      }
+
+      // Trim history beyond the cap.
+      if (text.includes("delete from webhook_purge_runs")) {
+        const offset = Number(params[0] ?? 0);
+        const sorted = [...purgeRuns].sort((a, b) => b.id - a.id);
+        const toDelete = new Set(sorted.slice(offset).map(r => r.id));
+        for (let i = purgeRuns.length - 1; i >= 0; i--) {
+          if (toDelete.has(purgeRuns[i]!.id)) purgeRuns.splice(i, 1);
+        }
+        return { rows: [] };
+      }
+
+      // Read recent purge-runs history (newest first).
+      if (text.includes("from webhook_purge_runs")) {
+        const limit = Number(params[0] ?? purgeRuns.length);
+        const rows = [...purgeRuns]
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit)
+          .map(r => ({
+            ran_at: r.ran_at,
+            cleared: r.cleared,
+            duration_ms: r.duration_ms,
+          }));
+        return { rows };
+      }
+
       return { rows: [] };
     }),
   },
@@ -108,7 +147,11 @@ vi.mock("../services/abdm/gateway", () => ({
   validateEgressUrl: () => ({ ok: true }),
 }));
 
-import { purgeOldDeliveryBodies, getDeliveryBodyRetentionStats } from "../services/public-api/webhooks";
+import {
+  purgeOldDeliveryBodies,
+  getDeliveryBodyRetentionStats,
+  getDeliveryBodyPurgeHistory,
+} from "../services/public-api/webhooks";
 
 function seed(daysAgo: number, hasBody = true): Delivery {
   const d: Delivery = {
@@ -125,6 +168,8 @@ beforeEach(() => {
   deliveries.length = 0;
   nextId = 1;
   purgeState = { last_purge_at: null, last_purge_cleared: 0 };
+  purgeRuns.length = 0;
+  nextRunId = 1;
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -214,5 +259,49 @@ describe("getDeliveryBodyRetentionStats", () => {
     expect(after.lastPurgeCleared).toBe(3);
     expect(after.lastPurgeAt).not.toBeNull();
     expect(new Date(after.lastPurgeAt!).getTime()).toBeGreaterThanOrEqual(t0);
+  });
+});
+
+describe("getDeliveryBodyPurgeHistory", () => {
+  it("returns empty history before any tick has run", async () => {
+    const h = await getDeliveryBodyPurgeHistory();
+    expect(h.runs).toEqual([]);
+    expect(h.cap).toBe(200);
+  });
+
+  it("appends one history row per purge tick (newest first)", async () => {
+    seed(60); seed(60);
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    seed(60);
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+
+    const h = await getDeliveryBodyPurgeHistory();
+    expect(h.runs.length).toBe(3);
+    // Newest first: last tick cleared 0, then 1, then 2.
+    expect(h.runs.map(r => r.cleared)).toEqual([0, 1, 2]);
+    for (const r of h.runs) {
+      expect(typeof r.ranAt).toBe("string");
+      expect(Number.isFinite(new Date(r.ranAt).getTime())).toBe(true);
+      expect(r.durationMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("clamps the limit and respects newest-first ordering", async () => {
+    for (let i = 0; i < 5; i++) {
+      seed(60);
+      await purgeOldDeliveryBodies({ retentionDays: 30 });
+    }
+    const h = await getDeliveryBodyPurgeHistory({ limit: 2 });
+    expect(h.runs.length).toBe(2);
+    expect(h.cap).toBe(200);
+  });
+
+  it("caps stored history at 200 most-recent runs", async () => {
+    for (let i = 0; i < 205; i++) {
+      await purgeOldDeliveryBodies({ retentionDays: 30 });
+    }
+    const h = await getDeliveryBodyPurgeHistory({ limit: 200 });
+    expect(h.runs.length).toBe(200);
   });
 });

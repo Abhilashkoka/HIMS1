@@ -168,6 +168,15 @@ export async function bootstrapWebhooks(): Promise<void> {
       updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT webhook_purge_state_singleton CHECK (id = 1)
     );
+
+    CREATE TABLE IF NOT EXISTS webhook_purge_runs (
+      id           BIGSERIAL PRIMARY KEY,
+      ran_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      cleared      INTEGER NOT NULL DEFAULT 0,
+      duration_ms  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS webhook_purge_runs_ran_at_idx
+      ON webhook_purge_runs (ran_at DESC);
   `);
   bootstrapped = true;
   console.log("[Webhooks] subscriptions + deliveries tables ready");
@@ -1239,6 +1248,7 @@ export async function purgeOldDeliveryBodies(opts: {
   await bootstrapWebhooks();
   const retentionDays = opts.retentionDays ?? readRetentionDays();
   const batch = opts.batch ?? readPurgeBatch();
+  const startedAt = Date.now();
   // Use a CTE + bigint cast so the LIMIT is enforceable in a single
   // statement — without this Postgres does not allow LIMIT on a bare
   // UPDATE. The "still has a body" predicate avoids re-clearing
@@ -1259,6 +1269,7 @@ export async function purgeOldDeliveryBodies(opts: {
     RETURNING d.id
   `);
   const cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
+  const durationMs = Date.now() - startedAt;
   // Persist the tick so the admin UI (and any other replica) sees the
   // same "last ran" timestamp + rows-cleared figure even after a
   // restart. Singleton row keyed on id=1.
@@ -1270,7 +1281,71 @@ export async function purgeOldDeliveryBodies(opts: {
           last_purge_cleared = EXCLUDED.last_purge_cleared,
           updated_at = EXCLUDED.updated_at
   `);
+  // Also append to the rolling history table so admins can chart
+  // trends — e.g. spot a sudden spike in rows cleared, or runs
+  // consistently hitting the batch cap (which would mean the cap
+  // is too low). Capped to the most recent PURGE_RUNS_HISTORY_CAP
+  // rows so the table can't grow unbounded.
+  await db.execute(sql`
+    INSERT INTO webhook_purge_runs (ran_at, cleared, duration_ms)
+    VALUES (NOW(), ${cleared}, ${durationMs})
+  `);
+  await db.execute(sql`
+    DELETE FROM webhook_purge_runs
+    WHERE id IN (
+      SELECT id FROM webhook_purge_runs
+      ORDER BY id DESC
+      OFFSET ${PURGE_RUNS_HISTORY_CAP}
+    )
+  `);
   return { cleared, retentionDays };
+}
+
+// How many recent purge ticks to keep in `webhook_purge_runs`.
+// 200 ticks × default 6h interval ≈ 50 days of trend history; plenty
+// for admins to eyeball patterns without bloating the table.
+const PURGE_RUNS_HISTORY_CAP = 200;
+
+/**
+ * Recent purge ticks for the admin Webhooks UI. Ordered newest first.
+ * Returns up to `limit` rows (clamped to [1, PURGE_RUNS_HISTORY_CAP]).
+ * Not org-scoped — the purger itself is global (one process tick
+ * affects every org's old delivery rows) so the history is global too.
+ */
+export async function getDeliveryBodyPurgeHistory(
+  opts: { limit?: number } = {},
+): Promise<{
+  runs: Array<{ ranAt: string; cleared: number; durationMs: number }>;
+  cap: number;
+}> {
+  await bootstrapWebhooks();
+  const lim = Math.min(
+    Math.max(Number(opts.limit) || PURGE_RUNS_HISTORY_CAP, 1),
+    PURGE_RUNS_HISTORY_CAP,
+  );
+  const r = await db.execute(sql`
+    SELECT ran_at, cleared, duration_ms
+    FROM webhook_purge_runs
+    ORDER BY id DESC
+    LIMIT ${lim}
+  `);
+  const rows = (r as unknown as {
+    rows: Array<{
+      ran_at: string | Date;
+      cleared: number | string;
+      duration_ms: number | string;
+    }>;
+  }).rows;
+  return {
+    cap: PURGE_RUNS_HISTORY_CAP,
+    runs: rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+    })),
+  };
 }
 
 /**
