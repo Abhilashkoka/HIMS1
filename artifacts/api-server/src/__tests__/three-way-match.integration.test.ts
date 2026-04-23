@@ -400,3 +400,142 @@ describe("Three-way match: override permission gate", () => {
     expect(row.rows[0].match_overridden).toBe(false);
   });
 });
+
+describe("Three-way match: tolerance source resolution", () => {
+  // Each test owns its own branch so the per-branch tolerance row is
+  // independent of every other test in this file. We also reset the
+  // org-default row before each case so the precedence rules are exercised
+  // from a clean slate.
+  let srcBranchId = 0;
+
+  async function setOrgDefault(present: boolean) {
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id IS NULL`);
+    if (present) {
+      await pool.query(
+        `INSERT INTO fin_match_tolerances
+           (org_id, branch_id, qty_tolerance_pct, price_tolerance_pct, total_tolerance_pct)
+         VALUES (1, NULL, 5, 5, 5)`,
+      );
+    }
+  }
+
+  beforeAll(async () => {
+    const b = await exec(sql`
+      INSERT INTO auth_branches (code, name, branch_type, is_active)
+      VALUES (${`${TAG}-s1`.slice(0, 20)}, ${`${TAG} src branch`}, 'branch', true) RETURNING id
+    `);
+    srcBranchId = Number((b.rows[0] as any).id);
+  });
+
+  it("resolves source=branch_override when a branch-level tolerance row exists", async () => {
+    await setOrgDefault(true); // org default present, branch override should still win
+    await pool.query(
+      `INSERT INTO fin_match_tolerances
+         (org_id, branch_id, qty_tolerance_pct, price_tolerance_pct, total_tolerance_pct)
+       VALUES (1, $1, 7, 7, 7)
+       ON CONFLICT (org_id, branch_id) DO UPDATE
+         SET qty_tolerance_pct = 7, price_tolerance_pct = 7, total_tolerance_pct = 7`,
+      [srcBranchId],
+    );
+
+    const { poId, poItemId } = await createPo({ branch: srcBranchId, qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, srcBranchId, 10);
+    const invId = await createInvoice({
+      branch: srcBranchId, poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.tolerance.source).toBe("branch_override");
+    expect(r.body.tolerance.branch_id).toBe(srcBranchId);
+
+    const approve = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(approve.status).toBe(200);
+
+    const row = await pool.query(`SELECT match_result FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    const persisted = typeof row.rows[0].match_result === "string"
+      ? JSON.parse(row.rows[0].match_result)
+      : row.rows[0].match_result;
+    expect(persisted.tolerance.source).toBe("branch_override");
+    expect(persisted.tolerance.branch_id).toBe(srcBranchId);
+  });
+
+  it("resolves source=org_default when only an org-level row exists (no branch override)", async () => {
+    // Use a fresh branch with no branch-level row; ensure org default exists.
+    const b = await exec(sql`
+      INSERT INTO auth_branches (code, name, branch_type, is_active)
+      VALUES (${`${TAG}-o${Math.random().toString(36).slice(2, 5)}`.slice(0, 20)}, ${`${TAG} org-only branch`}, 'branch', true) RETURNING id
+    `);
+    const localBranch = Number((b.rows[0] as any).id);
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [localBranch]);
+    await setOrgDefault(true);
+
+    const { poId, poItemId } = await createPo({ branch: localBranch, qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, localBranch, 10);
+    const invId = await createInvoice({
+      branch: localBranch, poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.tolerance.source).toBe("org_default");
+    expect(r.body.tolerance.branch_id).toBeNull();
+
+    const approve = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(approve.status).toBe(200);
+
+    const row = await pool.query(`SELECT match_result FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    const persisted = typeof row.rows[0].match_result === "string"
+      ? JSON.parse(row.rows[0].match_result)
+      : row.rows[0].match_result;
+    expect(persisted.tolerance.source).toBe("org_default");
+    expect(persisted.tolerance.branch_id).toBeNull();
+  });
+
+  it("resolves source=system_default when neither branch override nor org default exists", async () => {
+    const b = await exec(sql`
+      INSERT INTO auth_branches (code, name, branch_type, is_active)
+      VALUES (${`${TAG}-d${Math.random().toString(36).slice(2, 5)}`.slice(0, 20)}, ${`${TAG} sys-default branch`}, 'branch', true) RETURNING id
+    `);
+    const localBranch = Number((b.rows[0] as any).id);
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [localBranch]);
+    await setOrgDefault(false);
+
+    const { poId, poItemId } = await createPo({ branch: localBranch, qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, localBranch, 10);
+    const invId = await createInvoice({
+      branch: localBranch, poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const r = await request().get(`/api/finance/purchase-invoices/${invId}/match`).set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.tolerance.source).toBe("system_default");
+    expect(r.body.tolerance.branch_id).toBeNull();
+    // Built-in default values flow through as well.
+    expect(Number(r.body.tolerance.qty_tolerance_pct)).toBe(2);
+    expect(Number(r.body.tolerance.price_tolerance_pct)).toBe(2);
+    expect(Number(r.body.tolerance.total_tolerance_pct)).toBe(1);
+
+    const approve = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(approve.status).toBe(200);
+
+    const row = await pool.query(`SELECT match_result FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    const persisted = typeof row.rows[0].match_result === "string"
+      ? JSON.parse(row.rows[0].match_result)
+      : row.rows[0].match_result;
+    expect(persisted.tolerance.source).toBe("system_default");
+    expect(persisted.tolerance.branch_id).toBeNull();
+  });
+});
