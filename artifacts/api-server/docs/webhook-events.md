@@ -57,6 +57,19 @@ the JSON payload — instead it's encoded in *which* subscribers get
 the delivery. If you need branch context inside your handler,
 subscribe with a branch-pinned subscription.
 
+## Renames
+
+The following event names were renamed in this release. The old names
+are still accepted by `POST /api/public-api/webhooks/subscriptions`
+for one release and any existing subscription rows referencing them
+have been migrated to the canonical name. They will be rejected in
+the next release — switch your subscription event lists now.
+
+| Deprecated     | Canonical      |
+| -------------- | -------------- |
+| `billing.posted` | `bill.created` |
+| `billing.paid`   | `bill.paid`    |
+
 ## Event types
 
 ### `patient.created`  *(branch)*
@@ -112,65 +125,46 @@ payload shape as `visit.created` plus `updated_at`.
 
 ### `bill.created`  *(branch)*
 
-Fires when a bill is generated (OPD, IPD, pharmacy, lab — all
-billing flows route through the same emitter).
+Fires when a bill is finalised (OPD, IPD, pharmacy, lab — all
+billing flows route through the same emitter). Drafts do **not**
+fire this event; it fires once the bill leaves draft state.
 
 ```json
 {
   "id": 73210,
-  "bill_number": "INV-2026-0073210",
-  "patient_id": 4821,
-  "visit_id": 99012,
-  "bill_type": "OPD",
-  "gross_amount": 1850.00,
-  "discount_amount": 0.00,
-  "tax_amount": 92.50,
-  "net_amount": 1942.50,
-  "status": "unpaid",
-  "branch_id": 3,
-  "created_at": "2026-04-23T10:42:11.000Z"
+  "billNumber": "BILL/2026/B3/0073",
+  "patientId": 4821,
+  "billType": "OPD_consultation",
+  "branchId": 3,
+  "netAmount": "1942.50",
+  "amountPaid": "0",
+  "balanceDue": "1942.50",
+  "paymentStatus": "pending",
+  "postedAt": "2026-04-23T10:42:11.000Z"
 }
 ```
 
-Currency is INR. Amounts are decimal numbers, never strings.
+Currency is INR. Monetary fields are decimal strings to preserve
+precision.
 
 ### `bill.updated`  *(branch)*
 
-Fires on amendments (item added/removed, discount applied,
-re-pricing). Payload mirrors `bill.created` plus `updated_at`.
-Status-only transitions to `paid` are emitted as `bill.paid`
-instead.
+Reserved for future amendments (item added/removed, discount
+applied, re-pricing). Not currently emitted; will mirror
+`bill.created` plus `updated_at` when wired up. Status-only
+transitions to paid are emitted as `bill.paid` instead.
 
 ### `bill.paid`  *(branch)*
-
-Fires when a bill transitions to fully paid (across cash, card,
-UPI, cashless, mixed tender). Partial payments do **not** fire this
-event — wait for the final settlement.
-
-```json
-{
-  "id": 73210,
-  "bill_number": "INV-2026-0073210",
-  "patient_id": 4821,
-  "net_amount": 1942.50,
-  "amount_paid": 1942.50,
-  "payment_mode": "upi",
-  "paid_at": "2026-04-23T11:05:42.000Z",
-  "branch_id": 3
-}
-```
-
-### `billing.paid`  *(branch)*
 
 Fires when a bill transitions to fully paid via the billing engine
 payment flow (across cash, card, UPI, cashless, mixed tender).
 Partial payments do **not** fire this event — wait for the final
-settlement that drops `balance_due` to `0`.
+settlement that drops `balanceDue` to `0`.
 
 ```json
 {
   "id": 73210,
-  "billNumber": "INV-2026-0073210",
+  "billNumber": "BILL/2026/B3/0073",
   "patientId": 4821,
   "billType": "OPD_consultation",
   "branchId": 3,

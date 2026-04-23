@@ -91,7 +91,7 @@ describe("domain-event emits", () => {
     });
   });
 
-  it("emits billing.posted for finalised bills only (skips drafts)", async () => {
+  it("emits bill.created for finalised bills only (skips drafts)", async () => {
     emitBillingPosted({
       orgId: 7,
       bill: {
@@ -110,8 +110,8 @@ describe("domain-event emits", () => {
     await Promise.resolve();
     expect(emitMock).toHaveBeenCalledTimes(1);
     const arg = emitMock.mock.calls[0]![0]!;
-    expect(arg.eventType).toBe("billing.posted");
-    expect(arg.eventId).toBe("billing.posted:555");
+    expect(arg.eventType).toBe("bill.created");
+    expect(arg.eventId).toBe("bill.created:555");
     expect(arg.sourceBranchId).toBe(3);
     expect(arg.payload).toMatchObject({
       id: 555,
@@ -165,7 +165,7 @@ describe("domain-event emits", () => {
     expect(emitMock).not.toHaveBeenCalled();
   });
 
-  it("emits billing.paid with stable eventId, branch, payment mode, and no PII", async () => {
+  it("emits bill.paid with stable eventId, branch, payment mode, and no PII", async () => {
     emitBillingPaid({
       orgId: 7,
       bill: {
@@ -184,8 +184,8 @@ describe("domain-event emits", () => {
     await Promise.resolve();
     expect(emitMock).toHaveBeenCalledTimes(1);
     const arg = emitMock.mock.calls[0]![0]!;
-    expect(arg.eventType).toBe("billing.paid");
-    expect(arg.eventId).toBe("billing.paid:555");
+    expect(arg.eventType).toBe("bill.paid");
+    expect(arg.eventId).toBe("bill.paid:555");
     expect(arg.sourceBranchId).toBe(3);
     expect(arg.payload).toMatchObject({
       id: 555,

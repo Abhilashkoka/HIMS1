@@ -107,8 +107,8 @@ export function emitBillingPaid(opts: {
   const branch = b.branch_id == null ? null : Number(b.branch_id);
   fire({
     orgId: opts.orgId,
-    eventType: "billing.paid",
-    eventId: `billing.paid:${b.id}`,
+    eventType: "bill.paid",
+    eventId: `bill.paid:${b.id}`,
     sourceBranchId: branch,
     payload: {
       id: b.id,
@@ -324,8 +324,8 @@ export function emitBillingPosted(opts: {
   const branch = b.branch_id == null ? null : Number(b.branch_id);
   fire({
     orgId: opts.orgId,
-    eventType: "billing.posted",
-    eventId: `billing.posted:${b.id}`,
+    eventType: "bill.created",
+    eventId: `bill.created:${b.id}`,
     sourceBranchId: branch,
     payload: {
       id: b.id,
