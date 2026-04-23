@@ -2769,17 +2769,469 @@ router.post("/finance/vendor-payments", requireAuth, requireRbac("finance",null,
   }
 });
 
-router.post("/finance/vendor-payments/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+// ─── Task #104: vendor payment approval → cash/bank journal posting ──────────
+
+function parseAllocations(raw: any): { invoice_id: number; amount: number }[] {
+  let arr: any[] = [];
   try {
-    const { userId } = getUser(req);
-    const result = await pool.query(
-      `UPDATE fin_vendor_payments SET status='approved', approved_by=$1, approved_at=NOW(), updated_by=$1, updated_at=NOW() WHERE id=$2 AND status='draft' RETURNING *`,
-      [userId, req.params.id]
+    arr = Array.isArray(raw) ? raw : (typeof raw === "string" ? JSON.parse(raw) : []);
+  } catch { arr = []; }
+  return arr
+    .map((a: any) => ({ invoice_id: Number(a.invoice_id), amount: Number(a.amount || 0) }))
+    .filter((a) => Number.isFinite(a.invoice_id) && a.invoice_id > 0);
+}
+
+function aggregateAllocations(raw: any): { invoice_id: number; amount: number }[] {
+  const map = new Map<number, number>();
+  for (const a of parseAllocations(raw)) {
+    map.set(a.invoice_id, (map.get(a.invoice_id) || 0) + a.amount);
+  }
+  return Array.from(map.entries()).map(([invoice_id, amount]) => ({ invoice_id, amount }));
+}
+
+async function loadPaymentJournalDetail(paymentId: number, orgId: number) {
+  const pay = await pool.query(
+    `SELECT vp.*, s.supplier_name,
+            ba.account_code AS bank_account_code, ba.account_name AS bank_account_name
+       FROM fin_vendor_payments vp
+       JOIN fin_suppliers s ON s.id = vp.supplier_id
+       LEFT JOIN fin_account_master ba ON ba.id = vp.bank_account_id
+      WHERE vp.id = $1 AND vp.org_id = $2`,
+    [paymentId, orgId],
+  );
+  if (pay.rows.length === 0) return null;
+  const payment = pay.rows[0];
+
+  let journal: any = null;
+  if (payment.journal_entry_id) {
+    const je = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [payment.journal_entry_id]);
+    const jl = await pool.query(
+      `SELECT jl.*, a.account_code, a.account_name
+         FROM fin_journal_lines jl
+         JOIN fin_account_master a ON a.id = jl.account_id
+        WHERE jl.journal_entry_id = $1
+        ORDER BY jl.line_number`,
+      [payment.journal_entry_id],
     );
-    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
-    res.json(result.rows[0]);
+    journal = je.rows[0] ? { ...je.rows[0], lines: jl.rows } : null;
+  }
+
+  const allocations = aggregateAllocations(payment.invoice_allocations);
+  const invoiceIds = allocations.map((a) => a.invoice_id);
+  let enriched: any[] = [];
+  if (invoiceIds.length > 0) {
+    // Branch-isolated: only return invoices in same org AND same branch as payment
+    const inv = await pool.query(
+      `SELECT id, invoice_number, system_reference, total_amount, net_payable,
+              amount_paid, amount_outstanding, status, invoice_date, due_date, branch_id
+         FROM fin_purchase_invoices
+        WHERE id = ANY($1::int[]) AND org_id = $2
+          AND branch_id IS NOT DISTINCT FROM $3`,
+      [invoiceIds, orgId, payment.branch_id],
+    );
+    const byId = new Map(inv.rows.map((r: any) => [r.id, r]));
+    enriched = allocations.map((a) => ({
+      ...a,
+      invoice: byId.get(a.invoice_id) || null,
+    }));
+  }
+
+  return { ...payment, allocations: enriched, journal_entry: journal };
+}
+
+async function postVendorPaymentJournal(
+  client: any,
+  payment: any,
+  orgId: number,
+  branchId: number,
+  userId: number,
+): Promise<number> {
+  const errors: string[] = [];
+
+  // Bank/Cash account validation
+  if (!payment.bank_account_id) errors.push("Bank/Cash account is required on the payment");
+  let bankAcct: any = null;
+  if (payment.bank_account_id) {
+    const r = await client.query(
+      `SELECT * FROM fin_account_master WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+      [payment.bank_account_id, orgId],
+    );
+    bankAcct = r.rows[0];
+    if (!bankAcct) errors.push("Bank/Cash account not found");
+    else if (bankAcct.is_active === false) errors.push(`Bank/Cash account ${bankAcct.account_code} is inactive`);
+    else if (!["cash", "bank"].includes(String(bankAcct.account_subtype || "").toLowerCase())) {
+      errors.push(`Account ${bankAcct.account_code} is not a cash/bank account`);
+    }
+  }
+
+  // Vendor Payable account (AP) — code 2101
+  const apRes = await client.query(
+    `SELECT * FROM fin_account_master
+      WHERE org_id = $1 AND account_code = '2101' AND deleted_at IS NULL
+      LIMIT 1`,
+    [orgId],
+  );
+  const apAcct = apRes.rows[0];
+  if (!apAcct) errors.push("Accounts Payable account (code 2101) not configured");
+
+  const tdsAmount = Number(payment.tds_amount || 0);
+  let tdsAcct: any = null;
+  if (tdsAmount > 0) {
+    const t = await client.query(
+      `SELECT * FROM fin_account_master
+        WHERE org_id = $1 AND account_code = '2106' AND deleted_at IS NULL
+        LIMIT 1`,
+      [orgId],
+    );
+    tdsAcct = t.rows[0];
+    if (!tdsAcct) errors.push("TDS Payable account (code 2106) not configured");
+  }
+
+  // Allocations: aggregate by invoice_id so duplicate entries for the same
+  // invoice combine cumulatively before validation/posting.
+  const allocs = aggregateAllocations(payment.invoice_allocations);
+  if (allocs.length === 0) errors.push("At least one invoice allocation is required");
+
+  const netAmount = Number(payment.net_amount || 0);
+  const allocSum = allocs.reduce((s, a) => s + a.amount, 0);
+  if (Math.abs(allocSum - netAmount) > 0.01) {
+    errors.push(`Allocations total ${allocSum.toFixed(2)} does not equal payment net amount ${netAmount.toFixed(2)}`);
+  }
+
+  // Per-invoice validation (lock rows). Branch isolation: invoices MUST be
+  // in the same branch as the payment, otherwise the allocation crosses
+  // a branch boundary and is rejected.
+  const invoiceRows: { row: any; alloc: number }[] = [];
+  for (const a of allocs) {
+    const invId = a.invoice_id;
+    const amt = a.amount;
+    if (!(amt > 0)) { errors.push(`Allocation for invoice ${invId} must be positive`); continue; }
+    const inv = await client.query(
+      `SELECT id, invoice_number, system_reference, supplier_id, branch_id,
+              total_amount, net_payable, amount_paid, amount_outstanding, status
+         FROM fin_purchase_invoices
+        WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+          AND branch_id IS NOT DISTINCT FROM $3
+        FOR UPDATE`,
+      [invId, orgId, payment.branch_id],
+    );
+    if (inv.rows.length === 0) {
+      errors.push(`Invoice ${invId} not found in this branch`);
+      continue;
+    }
+    const row = inv.rows[0];
+    if (Number(row.supplier_id) !== Number(payment.supplier_id)) {
+      errors.push(`Invoice ${row.invoice_number || invId} belongs to a different supplier`);
+    }
+    const outstanding = Number(row.amount_outstanding || 0);
+    if (amt - outstanding > 0.01) {
+      errors.push(`Allocation ${amt.toFixed(2)} exceeds outstanding ${outstanding.toFixed(2)} on invoice ${row.invoice_number || invId}`);
+    }
+    invoiceRows.push({ row, alloc: amt });
+  }
+
+  if (errors.length > 0) {
+    const err: any = new Error("Vendor payment validation failed");
+    err.statusCode = 400;
+    err.details = errors;
+    throw err;
+  }
+
+  // Build journal lines: Dr AP (gross = net + tds), Cr Bank (net), Cr TDS Payable (tds)
+  const grossAmount = Number(payment.gross_amount || 0);
+  const lines: { account_id: number; debit: number; credit: number; narration: string }[] = [
+    { account_id: apAcct.id, debit: grossAmount, credit: 0, narration: `Settle vendor ${payment.supplier_id} via ${payment.payment_number}` },
+    { account_id: bankAcct.id, debit: 0, credit: netAmount, narration: `Payment ${payment.payment_number} to vendor` },
+  ];
+  if (tdsAmount > 0 && tdsAcct) {
+    lines.push({ account_id: tdsAcct.id, debit: 0, credit: tdsAmount, narration: `TDS withheld on ${payment.payment_number}` });
+  }
+
+  const totalDr = lines.reduce((s, l) => s + l.debit, 0);
+  const totalCr = lines.reduce((s, l) => s + l.credit, 0);
+  if (Math.abs(totalDr - totalCr) > 0.01) {
+    const err: any = new Error(`Journal not balanced: Dr ${totalDr.toFixed(2)} / Cr ${totalCr.toFixed(2)} (gross=${grossAmount}, net=${netAmount}, tds=${tdsAmount})`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const period = await getCurrentPeriod(orgId);
+  if (!period) {
+    const err: any = new Error("No open financial period to post payment journal");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const entryNumber = await getNextEntryNumber(orgId, branchId);
+  const narration = `Vendor payment ${payment.payment_number} to supplier #${payment.supplier_id}`;
+  const entryRes = await client.query(
+    `INSERT INTO fin_journal_entries
+       (org_id, branch_id, entry_number, entry_date, period_id, entry_type,
+        narration, total_debit, total_credit, status, source_module, source_id,
+        prepared_by, approved_by, posted_at, created_by)
+     VALUES ($1,$2,$3,$4,$5,'payment',$6,$7,$8,'posted','vendor_payment',$9,$10,$10,NOW(),$10)
+     RETURNING id`,
+    [orgId, branchId, entryNumber, payment.payment_date, period.id, narration, totalDr, totalCr, payment.id, userId],
+  );
+  const entryId = entryRes.rows[0].id;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    await client.query(
+      `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [entryId, i + 1, l.account_id, l.debit, l.credit, l.narration],
+    );
+  }
+
+  // Update account balances (same convention as /journals/:id/post)
+  for (const l of lines) {
+    const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+    if (acct.rows.length === 0) continue;
+    const t = acct.rows[0].account_type;
+    const balChange = ['asset', 'expense'].includes(t) ? (l.debit - l.credit) : (l.credit - l.debit);
+    await client.query(
+      `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+      [balChange, l.account_id],
+    );
+  }
+
+  // Update each invoice
+  for (const { row, alloc } of invoiceRows) {
+    const newPaid = Number(row.amount_paid || 0) + alloc;
+    const newOutstanding = Number(row.amount_outstanding || 0) - alloc;
+    const newStatus = newOutstanding <= 0.01 ? 'paid' : 'partially_paid';
+    await client.query(
+      `UPDATE fin_purchase_invoices
+          SET amount_paid = $1, amount_outstanding = $2, status = $3, updated_by = $4, updated_at = NOW()
+        WHERE id = $5`,
+      [newPaid, Math.max(0, newOutstanding), newStatus, userId, row.id],
+    );
+  }
+
+  // Update supplier outstanding (best-effort, non-fatal)
+  try {
+    await client.query(
+      `UPDATE fin_suppliers SET current_outstanding = GREATEST(0, COALESCE(current_outstanding,0) - $1), updated_at = NOW() WHERE id = $2`,
+      [netAmount, payment.supplier_id],
+    );
+  } catch {}
+
+  return entryId;
+}
+
+router.get("/finance/vendor-payments/:id", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) return;
+    const detail = await loadPaymentJournalDetail(id, orgId);
+    if (!detail) return res.status(404).json({ error: "Not found" });
+    res.json(detail);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/finance/vendor-payments/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) {
+      return;
+    }
+
+    await client.query("BEGIN");
+    const lockRes = await client.query(
+      `SELECT * FROM fin_vendor_payments WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+      [id, orgId],
+    );
+    if (lockRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Not found" });
+    }
+    const payment = lockRes.rows[0];
+    if (payment.status !== "draft") {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: `Cannot approve: payment is ${payment.status}` });
+    }
+    if (payment.journal_entry_id) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Payment already has a linked journal entry" });
+    }
+
+    const journalEntryId = await postVendorPaymentJournal(client, payment, orgId, payment.branch_id ?? branchId, userId);
+
+    const updated = await client.query(
+      `UPDATE fin_vendor_payments
+          SET status='approved', approved_by=$1, approved_at=NOW(),
+              journal_entry_id=$2, updated_by=$1, updated_at=NOW()
+        WHERE id=$3 AND status='draft'
+        RETURNING *`,
+      [userId, journalEntryId, id],
+    );
+    if (updated.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Payment status changed concurrently" });
+    }
+
+    await client.query("COMMIT");
+
+    await logAuditTrail(req, {
+      entityType: "vendor_payment",
+      entityId: id,
+      action: "approve",
+      changeReason: `Vendor payment ${payment.payment_number} approved; journal #${journalEntryId} posted`,
+      metadata: { journal_entry_id: journalEntryId, gross: payment.gross_amount, net: payment.net_amount, tds: payment.tds_amount },
+    }).catch(() => {});
+
+    const detail = await loadPaymentJournalDetail(id, orgId);
+    res.json(detail);
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    const status = e?.statusCode || 500;
+    res.status(status).json({ error: e.message, details: e.details });
+  } finally {
+    client.release();
+  }
+});
+
+router.post("/finance/vendor-payments/:id/void", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) {
+      return;
+    }
+    const reason = (req.body?.reason || "").toString().trim();
+    if (!reason || reason.length < 5) return res.status(400).json({ error: "Reason is required (min 5 characters)" });
+
+    await client.query("BEGIN");
+    const lockRes = await client.query(
+      `SELECT * FROM fin_vendor_payments WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+      [id, orgId],
+    );
+    if (lockRes.rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Not found" }); }
+    const payment = lockRes.rows[0];
+    if (payment.status !== "approved") { await client.query("ROLLBACK"); return res.status(400).json({ error: "Only approved payments can be voided" }); }
+    if (!payment.journal_entry_id) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Payment has no linked journal entry" }); }
+
+    const orig = await client.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [payment.journal_entry_id]);
+    if (orig.rows.length === 0 || orig.rows[0].status !== 'posted') {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Linked journal entry is not in a reversible state" });
+    }
+    const origLines = await client.query(`SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1 ORDER BY line_number`, [payment.journal_entry_id]);
+
+    const period = await getCurrentPeriod(orgId);
+    if (!period) { await client.query("ROLLBACK"); return res.status(400).json({ error: "No open financial period" }); }
+
+    // Reverse-balance accounts using original line direction (swap dr/cr)
+    for (const l of origLines.rows) {
+      const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+      if (acct.rows.length === 0) continue;
+      const t = acct.rows[0].account_type;
+      const debit = Number(l.debit_amount || 0);
+      const credit = Number(l.credit_amount || 0);
+      // reversal swaps debit/credit, so balance change is opposite of original
+      const origChange = ['asset', 'expense'].includes(t) ? (debit - credit) : (credit - debit);
+      await client.query(
+        `UPDATE fin_account_master SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [origChange, l.account_id],
+      );
+    }
+
+    const revNumber = await getNextEntryNumber(orgId, payment.branch_id ?? branchId);
+    const revRes = await client.query(
+      `INSERT INTO fin_journal_entries
+         (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
+          total_debit, total_credit, status, source_module, source_id, is_reversal,
+          prepared_by, approved_by, posted_at, created_by)
+       VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'posted','vendor_payment_void',$9,true,$10,$10,NOW(),$10)
+       RETURNING id`,
+      [
+        orgId, payment.branch_id ?? branchId, revNumber, period.id, orig.rows[0].entry_type,
+        `Reversal of ${orig.rows[0].entry_number}: voided payment ${payment.payment_number} (${reason})`,
+        orig.rows[0].total_debit, orig.rows[0].total_credit, payment.id, userId,
+      ],
+    );
+    const revId = revRes.rows[0].id;
+    for (const l of origLines.rows) {
+      await client.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [revId, l.line_number, l.account_id, l.credit_amount, l.debit_amount, `Reversal: ${l.narration || ''}`],
+      );
+    }
+    await client.query(`UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`, [revId, payment.journal_entry_id]);
+
+    // Restore invoice balances. Aggregate duplicate allocations and limit
+    // to invoices in the same branch as the payment (branch isolation).
+    const allocs = aggregateAllocations(payment.invoice_allocations);
+    for (const a of allocs) {
+      const invId = a.invoice_id;
+      const amt = a.amount;
+      if (!(amt > 0)) continue;
+      const inv = await client.query(
+        `SELECT amount_paid, amount_outstanding, total_amount, net_payable
+           FROM fin_purchase_invoices
+          WHERE id = $1 AND org_id = $2
+            AND branch_id IS NOT DISTINCT FROM $3
+          FOR UPDATE`,
+        [invId, orgId, payment.branch_id],
+      );
+      if (inv.rows.length === 0) continue;
+      const row = inv.rows[0];
+      const newPaid = Math.max(0, Number(row.amount_paid || 0) - amt);
+      const newOutstanding = Number(row.amount_outstanding || 0) + amt;
+      const newStatus = newPaid <= 0.01 ? 'approved' : 'partially_paid';
+      await client.query(
+        `UPDATE fin_purchase_invoices
+            SET amount_paid = $1, amount_outstanding = $2, status = $3, updated_by = $4, updated_at = NOW()
+          WHERE id = $5`,
+        [newPaid, newOutstanding, newStatus, userId, invId],
+      );
+    }
+
+    try {
+      await client.query(
+        `UPDATE fin_suppliers SET current_outstanding = COALESCE(current_outstanding,0) + $1, updated_at = NOW() WHERE id = $2`,
+        [Number(payment.net_amount || 0), payment.supplier_id],
+      );
+    } catch {}
+
+    const updated = await client.query(
+      `UPDATE fin_vendor_payments
+          SET status = 'voided', updated_by = $1, updated_at = NOW(),
+              notes = COALESCE(notes,'') || E'\nVoided: ' || $2
+        WHERE id = $3
+        RETURNING *`,
+      [userId, reason, id],
+    );
+
+    await client.query("COMMIT");
+
+    await logAuditTrail(req, {
+      entityType: "vendor_payment",
+      entityId: id,
+      action: "void",
+      changeReason: reason,
+      metadata: { reversed_journal_entry_id: payment.journal_entry_id, reversal_journal_entry_id: revId },
+    }).catch(() => {});
+
+    const detail = await loadPaymentJournalDetail(id, orgId);
+    res.json({ ...updated.rows[0], reversal_journal_entry_id: revId, detail });
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    const status = e?.statusCode || 500;
+    res.status(status).json({ error: e.message, details: e.details });
+  } finally {
+    client.release();
   }
 });
 

@@ -1341,18 +1341,132 @@ function OverrideHistoryTab() {
 }
 
 function VendorPaymentsTab() {
-  const { data: payments } = useFetch<any[]>("/api/finance/vendor-payments");
+  const { data: payments, reload } = useFetch<any[]>("/api/finance/vendor-payments");
+  const [viewId, setViewId] = useState<number | null>(null);
+  const { data: detail, reload: reloadDetail } = useFetch<any>(viewId ? `/api/finance/vendor-payments/${viewId}` : "", [viewId]);
+  const { accessToken } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const approve = async (id: number) => {
+    setBusy(true); setErrorMsg(null);
+    const r = await authFetch(`${API}/api/finance/vendor-payments/${id}/approve`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    setBusy(false);
+    if (!r.ok) {
+      try { const j = await r.json(); setErrorMsg(`${j.error || "Approval failed"}${j.details ? ": " + j.details.join("; ") : ""}`); }
+      catch { setErrorMsg("Approval failed"); }
+      return;
+    }
+    reload(); reloadDetail();
+  };
+
+  const voidPayment = async (id: number) => {
+    const reason = window.prompt("Reason for voiding this payment? (min 5 chars)");
+    if (!reason || reason.trim().length < 5) return;
+    setBusy(true); setErrorMsg(null);
+    const r = await authFetch(`${API}/api/finance/vendor-payments/${id}/void`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ reason }),
+    });
+    setBusy(false);
+    if (!r.ok) {
+      try { const j = await r.json(); setErrorMsg(j.error || "Void failed"); }
+      catch { setErrorMsg("Void failed"); }
+      return;
+    }
+    reload(); reloadDetail();
+  };
+
   return (
     <div className="space-y-4">
       <h2 className="font-semibold">Vendor Payments</h2>
+      {errorMsg && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded p-2">{errorMsg}</div>}
+      {viewId && detail && (
+        <div className="bg-white border rounded-lg p-4 space-y-3">
+          <div className="flex justify-between">
+            <div>
+              <p className="font-semibold font-mono">{detail.payment_number}</p>
+              <p className="text-sm text-gray-500">{detail.supplier_name} | {formatDate(detail.payment_date)} | {detail.payment_mode?.toUpperCase()} | <span className={`capitalize ${detail.status === 'approved' ? 'text-green-700' : detail.status === 'voided' ? 'text-red-700' : 'text-amber-600'}`}>{detail.status}</span></p>
+            </div>
+            <button onClick={() => setViewId(null)} className="text-sm text-gray-400 hover:text-gray-600">Close</button>
+          </div>
+          <div className="grid md:grid-cols-3 gap-3 text-sm">
+            <div><p className="text-xs text-gray-500">Gross</p><p className="font-medium">{formatINR(detail.gross_amount)}</p></div>
+            <div><p className="text-xs text-gray-500">TDS</p><p className="font-medium">{formatINR(detail.tds_amount)}</p></div>
+            <div><p className="text-xs text-gray-500">Net Paid</p><p className="font-medium">{formatINR(detail.net_amount)}</p></div>
+            <div><p className="text-xs text-gray-500">Bank/Cash</p><p className="font-medium">{detail.bank_account_code ? `${detail.bank_account_code} - ${detail.bank_account_name}` : "—"}</p></div>
+            <div><p className="text-xs text-gray-500">UTR</p><p className="font-medium">{detail.utr_number || "—"}</p></div>
+            <div><p className="text-xs text-gray-500">Approved</p><p className="font-medium">{detail.approved_at ? formatDateTime(detail.approved_at) : "—"}</p></div>
+          </div>
+
+          <div>
+            <h4 className="text-sm font-semibold mb-1">Invoice Allocations</h4>
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Invoice</th><th className="py-1 text-right">Allocated</th><th className="py-1 text-right">Outstanding</th><th className="py-1 text-right">Paid</th><th className="py-1 text-left">Status</th></tr></thead>
+              <tbody>
+                {(detail.allocations || []).map((a: any, i: number) => (
+                  <tr key={i} className="border-b">
+                    <td className="py-1 font-mono text-xs">{a.invoice?.invoice_number || a.invoice?.system_reference || `#${a.invoice_id}`}</td>
+                    <td className="py-1 text-right">{formatINR(a.amount)}</td>
+                    <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_outstanding) : "—"}</td>
+                    <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_paid) : "—"}</td>
+                    <td className="py-1 capitalize">{a.invoice?.status || "—"}</td>
+                  </tr>
+                ))}
+                {(!detail.allocations || detail.allocations.length === 0) && <tr><td colSpan={5} className="py-2 text-center text-gray-400 text-xs">No allocations</td></tr>}
+              </tbody>
+            </table>
+          </div>
+
+          {detail.journal_entry ? (
+            <div>
+              <h4 className="text-sm font-semibold mb-1">Linked Journal Entry — <span className="font-mono">{detail.journal_entry.entry_number}</span> <span className={`ml-2 px-2 py-0.5 text-xs rounded ${detail.journal_entry.status === 'posted' ? 'bg-green-100 text-green-700' : detail.journal_entry.status === 'reversed' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{detail.journal_entry.status}</span></h4>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Account</th><th className="py-1 text-right">Debit</th><th className="py-1 text-right">Credit</th></tr></thead>
+                <tbody>
+                  {detail.journal_entry.lines?.map((l: any) => (
+                    <tr key={l.id} className="border-b">
+                      <td className="py-1">{l.account_code} - {l.account_name}</td>
+                      <td className="py-1 text-right">{parseFloat(l.debit_amount) > 0 ? formatINR(l.debit_amount) : ""}</td>
+                      <td className="py-1 text-right">{parseFloat(l.credit_amount) > 0 ? formatINR(l.credit_amount) : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot><tr className="font-semibold"><td className="py-1">Total</td><td className="py-1 text-right">{formatINR(detail.journal_entry.total_debit)}</td><td className="py-1 text-right">{formatINR(detail.journal_entry.total_credit)}</td></tr></tfoot>
+              </table>
+            </div>
+          ) : (
+            <p className="text-sm text-gray-400 italic">No journal entry yet — approve to post the cash/bank journal.</p>
+          )}
+
+          <div className="flex gap-2">
+            {detail.status === 'draft' && <button disabled={busy} onClick={() => approve(detail.id)} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded disabled:opacity-40">Approve & Post Journal</button>}
+            {detail.status === 'approved' && <button disabled={busy} onClick={() => voidPayment(detail.id)} className="px-3 py-1.5 text-sm bg-red-600 text-white rounded disabled:opacity-40">Void Payment (reverse JE)</button>}
+          </div>
+        </div>
+      )}
       <div className="bg-white border rounded-lg overflow-auto">
         <table className="w-full text-sm text-left">
-          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Payment No.</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Mode</th><th className="px-3 py-2 text-right">Gross</th><th className="px-3 py-2 text-right">TDS</th><th className="px-3 py-2 text-right">Net</th><th className="px-3 py-2">Status</th></tr></thead>
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Payment No.</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Mode</th><th className="px-3 py-2 text-right">Gross</th><th className="px-3 py-2 text-right">TDS</th><th className="px-3 py-2 text-right">Net</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">JE</th></tr></thead>
           <tbody>
             {payments?.map((p: any) => (
-              <tr key={p.id} className="border-b"><td className="px-3 py-2 font-mono text-xs">{p.payment_number}</td><td className="px-3 py-2">{p.supplier_name}</td><td className="px-3 py-2">{formatDate(p.payment_date)}</td><td className="px-3 py-2 uppercase">{p.payment_mode}</td><td className="px-3 py-2 text-right">{formatINR(p.gross_amount)}</td><td className="px-3 py-2 text-right">{formatINR(p.tds_amount)}</td><td className="px-3 py-2 text-right">{formatINR(p.net_amount)}</td><td className="px-3 py-2 capitalize">{p.status}</td></tr>
+              <tr key={p.id} className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => setViewId(p.id)}>
+                <td className="px-3 py-2 font-mono text-xs">{p.payment_number}</td>
+                <td className="px-3 py-2">{p.supplier_name}</td>
+                <td className="px-3 py-2">{formatDate(p.payment_date)}</td>
+                <td className="px-3 py-2 uppercase">{p.payment_mode}</td>
+                <td className="px-3 py-2 text-right">{formatINR(p.gross_amount)}</td>
+                <td className="px-3 py-2 text-right">{formatINR(p.tds_amount)}</td>
+                <td className="px-3 py-2 text-right">{formatINR(p.net_amount)}</td>
+                <td className="px-3 py-2"><span className={`px-2 py-0.5 text-xs rounded capitalize ${p.status === 'approved' ? 'bg-green-100 text-green-700' : p.status === 'voided' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{p.status}</span></td>
+                <td className="px-3 py-2 text-xs text-gray-500">{p.journal_entry_id ? `#${p.journal_entry_id}` : "—"}</td>
+              </tr>
             ))}
-            {(!payments || payments.length === 0) && <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No vendor payments</td></tr>}
+            {(!payments || payments.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No vendor payments</td></tr>}
           </tbody>
         </table>
       </div>
