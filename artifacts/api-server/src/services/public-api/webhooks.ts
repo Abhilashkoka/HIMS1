@@ -1348,6 +1348,16 @@ export async function getDeliveryBodyPurgeHistory(
   };
 }
 
+// Resolve the configured purger interval the same way
+// `startWebhookDeliveryBodyPurger` does, so the stats endpoint can
+// expose it for the admin UI's "ran X ago" / staleness warning.
+function readPurgeIntervalMs(): number {
+  const envIv = Number(process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"]);
+  return Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS;
+}
+
 /**
  * Stats surface for the admin Webhooks UI: the configured retention
  * window, when the purger last ran (and how many rows it cleared
@@ -1360,16 +1370,23 @@ export async function getDeliveryBodyPurgeHistory(
  * "rows the purger has reclaimed". (Newer-than-retention rows with
  * legitimately empty bodies are excluded so the number reflects
  * the policy, not partner behaviour.)
+ *
+ * `purgeIntervalMs` is the resolved tick interval so the admin UI can
+ * render a relative "ran X ago" indicator and surface a warning when
+ * the last tick is older than ~2× the interval — a strong signal the
+ * purger has stalled or isn't armed on this replica.
  */
 export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   retentionDays: number;
   lastPurgeAt: string | null;
   lastPurgeCleared: number;
+  purgeIntervalMs: number;
   purgedCount: number;
   totalDeliveries: number;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
+  const purgeIntervalMs = readPurgeIntervalMs();
   const r = await db.execute(sql`
     SELECT
       COUNT(*)::bigint AS total,
@@ -1405,6 +1422,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     retentionDays,
     lastPurgeAt,
     lastPurgeCleared,
+    purgeIntervalMs,
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
   };

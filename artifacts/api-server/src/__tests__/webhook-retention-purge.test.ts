@@ -248,6 +248,26 @@ describe("getDeliveryBodyRetentionStats", () => {
     expect(stats.purgedCount).toBe(2);
   });
 
+  it("exposes the resolved purger interval so the UI can flag stalls", async () => {
+    const prev = process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+    try {
+      process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = "120000";
+      const stats = await getDeliveryBodyRetentionStats(1);
+      expect(stats.purgeIntervalMs).toBe(120_000);
+
+      delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+      const def = await getDeliveryBodyRetentionStats(1);
+      expect(def.purgeIntervalMs).toBe(60 * 60 * 1000);
+
+      process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = "not-a-number";
+      const fallback = await getDeliveryBodyRetentionStats(1);
+      expect(fallback.purgeIntervalMs).toBe(60 * 60 * 1000);
+    } finally {
+      if (prev === undefined) delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+      else process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = prev;
+    }
+  });
+
   it("records lastPurgeAt and lastPurgeCleared after a purge tick", async () => {
     seed(60); seed(60); seed(60);
     const before = await getDeliveryBodyRetentionStats(1);

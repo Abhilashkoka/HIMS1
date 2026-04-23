@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Link } from "wouter";
 
@@ -336,6 +336,7 @@ export default function WebhookSubscriptions() {
     retentionDays: number;
     lastPurgeAt: string | null;
     lastPurgeCleared: number;
+    purgeIntervalMs: number;
     purgedCount: number;
     totalDeliveries: number;
   }>({
@@ -343,6 +344,51 @@ export default function WebhookSubscriptions() {
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
     refetchInterval: 60_000,
   });
+
+  // "X minutes ago" style relative-time formatting for the last purge
+  // tick. We re-derive it on every render so the indicator stays fresh
+  // (the underlying query also refetches every 60s as a backstop).
+  const lastPurgeRelative = useMemo(() => {
+    const iso = retentionQuery.data?.lastPurgeAt;
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "just now";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }, [retentionQuery.data?.lastPurgeAt, retentionQuery.dataUpdatedAt]);
+
+  // Warn when the last tick is older than ~2× the configured interval
+  // (or the purger has never run since startup despite being armed).
+  // That's a strong signal it has stalled or isn't running on this
+  // replica, and it's exactly what an admin needs to know to act.
+  const purgeStaleness = useMemo(() => {
+    const data = retentionQuery.data;
+    if (!data) return null;
+    const interval = data.purgeIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const threshold = interval * 2;
+    if (!data.lastPurgeAt) {
+      // No tick on record. Only complain once we'd reasonably expect
+      // one — i.e. this process has been up longer than 2× the tick.
+      const uptimeMs = (typeof performance !== "undefined" ? performance.now() : 0);
+      if (uptimeMs > threshold) {
+        return "The purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
+      }
+      return null;
+    }
+    const age = Date.now() - new Date(data.lastPurgeAt).getTime();
+    if (age > threshold) {
+      const mins = Math.round(interval / 60_000);
+      return `Last purge was ${lastPurgeRelative}, which is more than 2× the configured interval (${mins} minute${mins === 1 ? "" : "s"}). The purger may have stalled.`;
+    }
+    return null;
+  }, [retentionQuery.data, retentionQuery.dataUpdatedAt, lastPurgeRelative]);
 
   return (
     <div className="p-8 max-w-6xl space-y-6">
@@ -403,11 +449,27 @@ export default function WebhookSubscriptions() {
               </div>
               <div>
                 <div className="text-xs text-muted-foreground uppercase tracking-wide">Last purge</div>
-                <div className="text-sm font-medium" data-testid="text-retention-last-purge">
-                  {retentionQuery.data.lastPurgeAt
-                    ? new Date(retentionQuery.data.lastPurgeAt).toLocaleString()
-                    : "Not yet run since startup"}
-                </div>
+                {retentionQuery.data.lastPurgeAt ? (
+                  <>
+                    <div
+                      className="text-sm font-medium"
+                      data-testid="text-retention-last-purge-relative"
+                      title={new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
+                    >
+                      {lastPurgeRelative ?? "just now"}
+                    </div>
+                    <div
+                      className="text-xs text-muted-foreground"
+                      data-testid="text-retention-last-purge"
+                    >
+                      {new Date(retentionQuery.data.lastPurgeAt).toLocaleString()}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-sm font-medium" data-testid="text-retention-last-purge">
+                    Not yet run since startup
+                  </div>
+                )}
               </div>
               <div>
                 <div className="text-xs text-muted-foreground uppercase tracking-wide">Cleared on last tick</div>
@@ -415,6 +477,16 @@ export default function WebhookSubscriptions() {
                   {retentionQuery.data.lastPurgeCleared.toLocaleString()}
                 </div>
               </div>
+            </div>
+          ) : null}
+          {purgeStaleness ? (
+            <div
+              className="mt-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              data-testid="text-retention-stale-warning"
+              role="status"
+            >
+              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>{purgeStaleness}</span>
             </div>
           ) : null}
         </CardContent>
