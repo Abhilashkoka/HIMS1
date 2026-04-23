@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight } from "lucide-react";
+import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -324,26 +325,36 @@ export default function WebhookSubscriptions() {
                           </div>
                         </td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="mr-2"
-                            onClick={() => onClickSendTest(s)}
-                            disabled={sendTest.isPending && sendTest.variables?.sub.id === s.id}
-                            data-testid={`button-test-webhook-${s.id}`}
-                          >
-                            <Send className="h-4 w-4 mr-1" />
-                            {sendTest.isPending && sendTest.variables?.sub.id === s.id ? "Sending..." : "Send test"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => remove.mutate(s.id)}
-                            disabled={remove.isPending}
-                            data-testid={`button-delete-webhook-${s.id}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            <Link href={`/admin/webhooks/${s.id}`}>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                data-testid={`button-view-webhook-${s.id}`}
+                              >
+                                View deliveries <ChevronRight className="h-4 w-4 ml-1" />
+                              </Button>
+                            </Link>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => onClickSendTest(s)}
+                              disabled={sendTest.isPending && sendTest.variables?.sub.id === s.id}
+                              data-testid={`button-test-webhook-${s.id}`}
+                            >
+                              <Send className="h-4 w-4 mr-1" />
+                              {sendTest.isPending && sendTest.variables?.sub.id === s.id ? "Sending..." : "Send test"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => remove.mutate(s.id)}
+                              disabled={remove.isPending}
+                              data-testid={`button-delete-webhook-${s.id}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );

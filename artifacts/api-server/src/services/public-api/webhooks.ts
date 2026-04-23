@@ -111,6 +111,119 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
 }
 
 /**
+ * Fetch a single subscription by id, scoped to org and (optionally) to a
+ * caller's branch list. Returns `null` if not found or out of scope —
+ * callers should treat that as a 404.
+ */
+export interface SubscriptionRow {
+  id: number;
+  branch_id: number | null;
+  url: string;
+  event_types: string[];
+  active: boolean;
+  created_at: string;
+}
+
+export async function getSubscription(
+  orgId: number, id: number, branchScope?: number[] | null,
+): Promise<SubscriptionRow | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(id) || id <= 0) return null;
+  let result: { rows: SubscriptionRow[] };
+  if (branchScope === undefined || branchScope === null) {
+    result = (await db.execute(sql`
+      SELECT id, branch_id, url, event_types, active, created_at
+      FROM webhook_subscriptions
+      WHERE id = ${id} AND org_id = ${orgId}
+      LIMIT 1
+    `)) as unknown as { rows: SubscriptionRow[] };
+  } else {
+    if (branchScope.length === 0) return null;
+    const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return null;
+    const arrLit = `{${ids.join(",")}}`;
+    result = (await db.execute(sql`
+      SELECT id, branch_id, url, event_types, active, created_at
+      FROM webhook_subscriptions
+      WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+      LIMIT 1
+    `)) as unknown as { rows: SubscriptionRow[] };
+  }
+  return result.rows[0] ?? null;
+}
+
+/**
+ * List the most recent deliveries for a single subscription. The caller
+ * MUST first verify the subscription is in scope via `getSubscription`
+ * (this function does not re-check branch scope).
+ */
+export async function listDeliveriesForSubscription(
+  orgId: number, subscriptionId: number, limit = 100,
+) {
+  await bootstrapWebhooks();
+  const lim = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  const rows = await db.execute(sql`
+    SELECT id, subscription_id, event_id, event_type, status,
+           attempts, response_code, last_error,
+           next_attempt_at, delivered_at, created_at
+    FROM webhook_deliveries
+    WHERE subscription_id = ${subscriptionId}
+      AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
+    ORDER BY id DESC
+    LIMIT ${lim}
+  `);
+  return (rows as unknown as { rows: unknown[] }).rows;
+}
+
+/**
+ * Re-queue a FAILED delivery for another attempt. Resets status to
+ * 'retry', next_attempt_at to NOW(), and clears the previous error so
+ * the flusher will pick it up on the next tick.
+ *
+ * Returns false (callers should treat as 404) when:
+ *   - the delivery doesn't exist or isn't in the caller's branch scope,
+ *   - the parent subscription has been deactivated (the flusher would
+ *     just cancel the row anyway),
+ *   - the delivery is not in a terminal-failed state. We deliberately
+ *     restrict this to status='failed' so an admin cannot re-fire an
+ *     already-delivered webhook (would cause the partner to receive
+ *     the same event twice) or pile on top of a row the flusher is
+ *     about to retry on its own ('pending' / 'retry' / 'sending' /
+ *     'cancelled' are all out of bounds).
+ */
+export async function redeliverDelivery(
+  orgId: number, deliveryId: number, branchScope?: number[] | null,
+): Promise<boolean> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(deliveryId) || deliveryId <= 0) return false;
+  let branchClause = sql``;
+  if (branchScope !== undefined && branchScope !== null) {
+    if (branchScope.length === 0) return false;
+    const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return false;
+    const arrLit = `{${ids.join(",")}}`;
+    branchClause = sql`AND s.branch_id = ANY(${arrLit}::int[])`;
+  }
+  const r = await db.execute(sql`
+    UPDATE webhook_deliveries d
+    SET status = 'retry', next_attempt_at = NOW(), last_error = NULL
+    FROM webhook_subscriptions s
+    WHERE d.id = ${deliveryId}
+      AND d.subscription_id = s.id
+      AND d.status = 'failed'
+      AND s.org_id = ${orgId}
+      AND s.active = true
+      ${branchClause}
+    RETURNING d.id
+  `);
+  const ok = ((r as unknown as { rows: unknown[] }).rows.length) > 0;
+  if (ok) {
+    void flushPending().catch((e) => console.error("[Webhooks] redeliver flush error:", e));
+  }
+  return ok;
+}
+
+/**
  * Deactivate a subscription. When `branchScope` is provided the row must
  * additionally belong to one of the caller's branches; org-wide (NULL)
  * subscriptions can only be deactivated by org/super admins.

@@ -30,6 +30,7 @@ import {
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery,
+  getSubscription, listDeliveriesForSubscription, redeliverDelivery,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 
@@ -158,6 +159,52 @@ router.delete(
   async (req, res) => {
     const scope = resolveRequestBranchScope(req);
     const ok = await deactivateSubscription(orgIdOf(req), Number(req.params.id), scope);
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ ok: true });
+  }
+);
+
+router.get(
+  "/public-api/webhooks/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    // Numeric guard — non-numeric :id values fall through to other
+    // routes (e.g. /webhooks/deliveries, /webhooks/flush, /webhooks/test).
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const sub = await getSubscription(orgIdOf(req), Number(req.params.id), scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+    res.json(sub);
+  }
+);
+
+router.get(
+  "/public-api/webhooks/:id/deliveries",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    // Verify scope first to avoid leaking deliveries belonging to a
+    // subscription the caller can't see.
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+    const rows = await listDeliveriesForSubscription(orgIdOf(req), subId, limit);
+    res.json({ subscription: sub, rows });
+  }
+);
+
+router.post(
+  "/public-api/webhooks/deliveries/:id/redeliver",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const ok = await redeliverDelivery(orgIdOf(req), Number(req.params.id), scope);
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
   }
