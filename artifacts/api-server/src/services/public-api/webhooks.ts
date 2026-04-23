@@ -341,6 +341,66 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
   return { delivered, failed, retried };
 }
 
+/**
+ * Re-queue a single delivery for an immediate retry. Honours RBAC:
+ * the delivery's subscription must belong to `orgId`, and when
+ * `branchScope` is provided (branch-scoped admin) the subscription's
+ * branch_id must be one of the caller's branches — org-wide (NULL)
+ * subscriptions are intentionally NOT retryable by branch admins.
+ *
+ * Only deliveries currently in 'failed', 'pending', 'retry', or
+ * 'cancelled' state can be retried — already-delivered rows are left
+ * alone (callers get `notRetryable`). Resets next_attempt_at to NOW()
+ * so the next flush picks it up; attempts counter is preserved (it's
+ * informational and the backoff logic uses it to schedule the next
+ * delay if this retry also fails). The MAX_ATTEMPTS cap is also
+ * relaxed by allowing a manual retry past it: we requeue regardless,
+ * since the admin is explicitly asking for one more try.
+ */
+export async function retryDelivery(
+  orgId: number, deliveryId: number, branchScope?: number[] | null,
+): Promise<{ ok: boolean; reason?: "not_found" | "not_retryable"; row?: unknown }> {
+  await bootstrapWebhooks();
+  const branchClause = branchScope === undefined || branchScope === null
+    ? sql``
+    : branchScope.length === 0
+      ? sql`AND FALSE`
+      : sql`AND s.branch_id = ANY(${`{${branchScope
+          .map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
+  const found = await db.execute(sql`
+    SELECT d.id, d.status
+    FROM webhook_deliveries d
+    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+    WHERE d.id = ${deliveryId} AND s.org_id = ${orgId}
+    ${branchClause}
+  `);
+  const rows = (found as unknown as { rows: { id: number; status: string }[] }).rows;
+  if (rows.length === 0) return { ok: false, reason: "not_found" };
+  const status = rows[0]!.status;
+  if (status === "delivered" || status === "sending") {
+    return { ok: false, reason: "not_retryable" };
+  }
+  await db.execute(sql`
+    UPDATE webhook_deliveries
+    SET status = 'pending', next_attempt_at = NOW(), last_error = NULL
+    WHERE id = ${deliveryId}
+  `);
+  // Synchronously flush so the row's new status/attempts/response_code
+  // are visible to the caller in the returned row.
+  try { await flushPending(); } catch (e) { console.error("[Webhooks] retry flush error:", e); }
+  const after = await db.execute(sql`
+    SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
+           d.attempts, d.response_code, d.last_error,
+           d.next_attempt_at, d.delivered_at, d.created_at,
+           s.url, s.branch_id
+    FROM webhook_deliveries d
+    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+    WHERE d.id = ${deliveryId}
+  `);
+  const row = (after as unknown as { rows: unknown[] }).rows[0];
+  return { ok: true, row };
+}
+
 let flushTimer: NodeJS.Timeout | null = null;
 export function startWebhookFlusher(intervalMs = 15_000): void {
   if (flushTimer) return;

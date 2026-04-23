@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -183,6 +183,21 @@ export default function WebhookSubscriptions() {
       sendTest.mutate({ sub, branchId: null });
     }
   }
+
+  const retry = useMutation({
+    mutationFn: (id: number) =>
+      jsonFetch<{ ok: true; row: Delivery }>(`/public-api/webhooks/deliveries/${id}/retry`, { method: "POST" }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      const status = data?.row?.status;
+      toast({
+        title: status === "delivered" ? "Delivery retried successfully" : "Delivery re-queued",
+        description: status ? `New status: ${status}` : undefined,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Failed to retry delivery", description: e.message, variant: "destructive" }),
+  });
+
 
   const remove = useMutation({
     mutationFn: (id: number) => jsonFetch<{ ok: true }>(`/public-api/webhooks/${id}`, { method: "DELETE" }),
@@ -431,10 +446,13 @@ export default function WebhookSubscriptions() {
                     <th className="text-left font-medium px-4 py-2">Status</th>
                     <th className="text-right font-medium px-4 py-2">Attempts</th>
                     <th className="text-right font-medium px-4 py-2">HTTP</th>
+                    <th className="text-right font-medium px-4 py-2"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {deliveries.map((d) => (
+                  {deliveries.map((d) => {
+                    const canRetry = d.status !== "delivered" && d.status !== "sending";
+                    return (
                     <tr key={d.id} className="border-t align-top" data-testid={`row-delivery-${d.id}`}>
                       <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
                         {new Date(d.created_at).toLocaleString()}
@@ -454,8 +472,23 @@ export default function WebhookSubscriptions() {
                       </td>
                       <td className="px-4 py-2 text-right">{d.attempts}</td>
                       <td className="px-4 py-2 text-right text-xs">{d.response_code ?? "—"}</td>
+                      <td className="px-4 py-2 text-right">
+                        {canRetry ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => retry.mutate(d.id)}
+                            disabled={retry.isPending && retry.variables === d.id}
+                            data-testid={`button-retry-delivery-${d.id}`}
+                          >
+                            <RotateCw className={`h-3 w-3 mr-1 ${retry.isPending && retry.variables === d.id ? "animate-spin" : ""}`} />
+                            Retry
+                          </Button>
+                        ) : null}
+                      </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

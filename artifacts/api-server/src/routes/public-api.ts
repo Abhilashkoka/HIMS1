@@ -29,7 +29,7 @@ import {
 } from "../services/public-api/api-keys";
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
-  emitEvent, flushPending, bootstrapWebhooks,
+  emitEvent, flushPending, bootstrapWebhooks, retryDelivery,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 
@@ -248,6 +248,31 @@ router.get(
       limit,
       offset,
     });
+  }
+);
+
+// Re-queue a single delivery for an immediate retry. RBAC mirrors the
+// list endpoint: branch admins can only retry deliveries whose
+// subscription is pinned to one of their branches; org/super admins
+// can retry any delivery in their org (org-wide subs included).
+router.post(
+  "/public-api/webhooks/deliveries/:id/retry",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const result = await retryDelivery(orgIdOf(req), id, scope);
+    if (!result.ok) {
+      const status = result.reason === "not_retryable" ? 409 : 404;
+      res.status(status).json({ error: result.reason ?? "not_found" });
+      return;
+    }
+    res.json({ ok: true, row: result.row });
   }
 );
 
