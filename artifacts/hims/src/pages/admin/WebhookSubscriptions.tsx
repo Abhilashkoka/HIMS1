@@ -38,6 +38,13 @@ interface Subscription {
   // here in case PG returns a string for very large values.
   bytes_held?: number | string | null;
   bytesHeld?: number | string | null;
+  // Number of webhook_deliveries rows this subscription is currently
+  // holding. Surfaced next to bytes_held so admins can distinguish
+  // "one giant payload from a misbehaving partner" (large bytes, few
+  // rows) from "thousands of small deliveries" (smaller bytes, many
+  // rows). bigint on the wire — coerced via Number() at render time.
+  delivery_rows?: number | string | null;
+  deliveryRows?: number | string | null;
 }
 
 interface Delivery {
@@ -932,7 +939,7 @@ export default function WebhookSubscriptions() {
                     <th className="text-left font-medium px-4 py-2">Events</th>
                     <th
                       className="text-right font-medium px-4 py-2"
-                      title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers). Helps you spot which subscription is the biggest contributor to the retention card's total."
+                      title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers), and how many delivery rows make up that total. A large size with few rows usually means one giant payload from a misbehaving partner; a smaller size with many rows is a chatty partner that may need shorter retention."
                     >
                       Storage
                     </th>
@@ -958,9 +965,14 @@ export default function WebhookSubscriptions() {
                         <td
                           className="px-4 py-2 text-right whitespace-nowrap font-mono text-xs"
                           data-testid={`cell-webhook-bytes-${s.id}`}
-                          title="Approximate bytes held by this subscription's un-purged delivery rows."
+                          title="Approximate bytes held by this subscription's un-purged delivery rows, and the number of delivery rows that make up that total."
                         >
                           {formatBytes(Number(s.bytes_held ?? s.bytesHeld ?? 0))}
+                          {" · "}
+                          <span data-testid={`cell-webhook-rows-${s.id}`}>
+                            {Number(s.delivery_rows ?? s.deliveryRows ?? 0).toLocaleString()} row
+                            {Number(s.delivery_rows ?? s.deliveryRows ?? 0) === 1 ? "" : "s"}
+                          </span>
                         </td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">

@@ -58,11 +58,13 @@ vi.mock("@workspace/db", () => ({
         // production SQL: sum octet_length of body + headers::text,
         // NULLs counted as 0.
         const bytesBySub = new Map<number, number>();
+        const rowsBySub = new Map<number, number>();
         for (const d of deliveries) {
           const body = d.response_body != null ? Buffer.byteLength(d.response_body, "utf8") : 0;
           const hdrs = d.response_headers != null
             ? Buffer.byteLength(JSON.stringify(d.response_headers), "utf8") : 0;
           bytesBySub.set(d.subscription_id, (bytesBySub.get(d.subscription_id) ?? 0) + body + hdrs);
+          rowsBySub.set(d.subscription_id, (rowsBySub.get(d.subscription_id) ?? 0) + 1);
         }
         // Branch-scoped variant additionally has "= any(" in the text.
         const branchScoped = text.includes("= any(");
@@ -82,6 +84,7 @@ vi.mock("@workspace/db", () => ({
             active: true,
             created_at: new Date().toISOString(),
             bytes_held: bytesBySub.get(s.id) ?? 0,
+            delivery_rows: rowsBySub.get(s.id) ?? 0,
           }));
         return { rows: filtered };
       }
@@ -124,20 +127,23 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       response_headers: null,
     });
 
-    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number }>;
-    const bySub = new Map(rows.map(r => [r.id, Number(r.bytes_held)]));
+    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
+    const bySub = new Map(rows.map(r => [r.id, { bytes: Number(r.bytes_held), rows: Number(r.delivery_rows) }]));
 
     const sub1Headers = Buffer.byteLength(JSON.stringify({ "content-type": "application/json" }), "utf8");
-    expect(bySub.get(1)).toBe(100 + sub1Headers + 50);
-    expect(bySub.get(2)).toBe(1000);
+    expect(bySub.get(1)?.bytes).toBe(100 + sub1Headers + 50);
+    expect(bySub.get(1)?.rows).toBe(2);
+    expect(bySub.get(2)?.bytes).toBe(1000);
+    expect(bySub.get(2)?.rows).toBe(1);
   });
 
   it("returns 0 for subscriptions with no deliveries", async () => {
     subs.push({ id: 9, org_id: 7, branch_id: null, url: "https://lonely.example/hook" });
 
-    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number }>;
+    const rows = await listSubscriptions(7) as Array<{ id: number; bytes_held: number; delivery_rows: number }>;
     expect(rows).toHaveLength(1);
     expect(Number(rows[0]!.bytes_held)).toBe(0);
+    expect(Number(rows[0]!.delivery_rows)).toBe(0);
   });
 
   it("ignores NULL (already-purged) bodies and headers", async () => {

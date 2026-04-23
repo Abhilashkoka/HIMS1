@@ -249,16 +249,26 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
   // the retention card's total. NULL bodies (already purged) contribute
   // 0 via COALESCE. Computed in SQL via a LEFT JOIN against a grouped
   // aggregation so it scales to many subscriptions without N+1.
+  //
+  // delivery_rows: COUNT(*) of webhook_deliveries rows the subscription
+  // is currently holding (regardless of whether their bodies are still
+  // present). Surfaced alongside bytes_held so admins can tell "one
+  // giant payload" from "thousands of small deliveries" at a glance —
+  // a 3 MB sub with 12,000 rows is a chatty partner, while a 3 MB sub
+  // with 2 rows is a misbehaving one. Computed in the same grouped
+  // aggregation so it stays single-query.
   if (branchScope === undefined || branchScope === null) {
     const rows = await db.execute(sql`
       SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
-             COALESCE(b.bytes_held, 0)::bigint AS bytes_held
+             COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
+             COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
       FROM webhook_subscriptions s
       LEFT JOIN (
         SELECT subscription_id,
                SUM(COALESCE(octet_length(response_body), 0))
                  + SUM(COALESCE(octet_length(response_headers::text), 0))
-                 AS bytes_held
+                 AS bytes_held,
+               COUNT(*) AS delivery_rows
         FROM webhook_deliveries
         GROUP BY subscription_id
       ) b ON b.subscription_id = s.id
@@ -273,13 +283,15 @@ export async function listSubscriptions(orgId: number, branchScope?: number[] | 
   const arrLit = `{${ids.join(",")}}`;
   const rows = await db.execute(sql`
     SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
-           COALESCE(b.bytes_held, 0)::bigint AS bytes_held
+           COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
+           COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
     FROM webhook_subscriptions s
     LEFT JOIN (
       SELECT subscription_id,
              SUM(COALESCE(octet_length(response_body), 0))
                + SUM(COALESCE(octet_length(response_headers::text), 0))
-               AS bytes_held
+               AS bytes_held,
+             COUNT(*) AS delivery_rows
       FROM webhook_deliveries
       GROUP BY subscription_id
     ) b ON b.subscription_id = s.id
