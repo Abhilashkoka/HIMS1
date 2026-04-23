@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy } from "lucide-react";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -710,12 +710,32 @@ export default function WebhookSubscriptions() {
                     <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                       Show response body ({detailQuery.data.row.response_body.length.toLocaleString()} chars)
                     </summary>
-                    <pre
-                      className="mt-2 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
-                      data-testid="text-detail-response-body"
-                    >
-                      {detailQuery.data.row.response_body}
-                    </pre>
+                    <div className="relative mt-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="absolute top-2 right-2 h-7 px-2 text-xs"
+                        data-testid="button-copy-response-body"
+                        onClick={async () => {
+                          const text = detailQuery.data?.row.response_body ?? "";
+                          try {
+                            await navigator.clipboard.writeText(text);
+                            toast({ title: "Copied", description: "Response body copied to clipboard." });
+                          } catch (e) {
+                            toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                          }
+                        }}
+                      >
+                        <Copy className="h-3 w-3 mr-1" /> Copy
+                      </Button>
+                      <pre
+                        className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
+                        data-testid="text-detail-response-body"
+                      >
+                        {detailQuery.data.row.response_body}
+                      </pre>
+                    </div>
                   </details>
                 ) : (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-body-empty">
@@ -731,14 +751,35 @@ export default function WebhookSubscriptions() {
                     <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                       Show {Object.keys(detailQuery.data.row.response_headers).length} header{Object.keys(detailQuery.data.row.response_headers).length === 1 ? "" : "s"}
                     </summary>
-                    <pre
-                      className="mt-2 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
-                      data-testid="text-detail-response-headers"
-                    >
-                      {Object.entries(detailQuery.data.row.response_headers)
-                        .map(([k, v]) => `${k}: ${v}`)
-                        .join("\n")}
-                    </pre>
+                    <div className="relative mt-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="absolute top-2 right-2 h-7 px-2 text-xs"
+                        data-testid="button-copy-response-headers"
+                        onClick={async () => {
+                          const headers = detailQuery.data?.row.response_headers ?? {};
+                          const text = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\n");
+                          try {
+                            await navigator.clipboard.writeText(text);
+                            toast({ title: "Copied", description: "Response headers copied to clipboard." });
+                          } catch (e) {
+                            toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                          }
+                        }}
+                      >
+                        <Copy className="h-3 w-3 mr-1" /> Copy
+                      </Button>
+                      <pre
+                        className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                        data-testid="text-detail-response-headers"
+                      >
+                        {Object.entries(detailQuery.data.row.response_headers)
+                          .map(([k, v]) => `${k}: ${v}`)
+                          .join("\n")}
+                      </pre>
+                    </div>
                   </details>
                 ) : (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-headers-empty">
