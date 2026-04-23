@@ -376,6 +376,7 @@ router.get(
       requestHeaders: result.requestHeaders,
       requestBody: result.requestBody,
       replayable: result.replayable,
+      requestBodyTooLarge: result.requestBodyTooLarge,
       signedAtTs: result.signedAtTs,
     });
   }

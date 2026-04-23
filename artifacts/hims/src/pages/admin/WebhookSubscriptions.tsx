@@ -55,6 +55,7 @@ interface DeliveryDetail {
   requestHeaders: Record<string, string>;
   requestBody: string;
   replayable: boolean;
+  requestBodyTooLarge?: boolean;
   signedAtTs: number | null;
 }
 
@@ -791,7 +792,9 @@ export default function WebhookSubscriptions() {
                 <p className="text-[10px] text-muted-foreground mt-1" data-testid="text-detail-headers-note">
                   {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
                     ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
-                    : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
+                    : detailQuery.data.requestBodyTooLarge
+                      ? "Outbound body exceeded the configured size cap and was not stored — too large to replay. The value above is a fresh sample using NOW() and will not match what was sent originally."
+                      : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
                 </p>
               </div>
 

@@ -18,6 +18,24 @@ function capResponseBody(text: string): string | null {
   return buf.toString("utf8") + "\n…[truncated]";
 }
 
+// Cap stored OUTBOUND request body. The flusher records the exact bytes
+// it sent so admins can replay a past delivery byte-for-byte (see
+// replayDelivery). For high-volume orgs that emit large payloads that
+// can grow webhook_deliveries aggressively, so we skip persisting the
+// body when it exceeds the configured cap and flag the row as
+// `request_body_too_large` — the drawer surfaces "too large to replay"
+// and the replay endpoint returns not_replayable. The retention purger
+// already nulls bodies after N days; this mirrors that behaviour at
+// write time for over-cap rows. Tunable via env.
+export const DEFAULT_WEBHOOK_REQUEST_BODY_MAX_BYTES = 64 * 1024;
+function readRequestBodyMaxBytes(): number {
+  const raw = process.env["WEBHOOK_DELIVERY_REQUEST_BODY_MAX_BYTES"];
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_WEBHOOK_REQUEST_BODY_MAX_BYTES;
+  // Hard ceiling at 4 MB so a misconfigured env can't blow out the row.
+  return Math.min(Math.floor(n), 4 * 1024 * 1024);
+}
+
 // Allow-list of response headers we persist. Deliberately narrow:
 // avoids storing cookies, auth tokens, or anything else the partner
 // might echo back that would be sensitive to keep on disk. These are
@@ -87,6 +105,11 @@ export async function bootstrapWebhooks(): Promise<void> {
     -- that hit the partner endpoint, so admins can replay a past
     -- delivery byte-for-byte (see getDelivery / replayDelivery).
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS signed_at_ts     BIGINT;
+    -- Set when the outbound JSON exceeded the configured cap and the
+    -- flusher deliberately skipped persisting request_body. Replay
+    -- is impossible for these rows; the drawer surfaces "too large to
+    -- replay" and replayDelivery returns not_replayable.
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body_too_large BOOLEAN NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -579,14 +602,25 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       // included). Stored in full so admins can replay a past attempt
       // byte-for-byte — the recorded `signed_at_ts` lets us recompute
       // the original x-hims-signature deterministically.
-      const reqBody = body;
-      const signedAtTs = Number(ts);
+      //
+      // BUT: skip persisting the body when it exceeds the configured
+      // cap (default 64 KB, env-tunable). Over-cap rows are flagged
+      // `request_body_too_large=true` so the drawer surfaces "too
+      // large to replay" and replayDelivery returns not_replayable —
+      // mirroring the retention purger's behaviour at write time so
+      // the deliveries table doesn't bloat for high-volume orgs.
+      const maxReqBytes = readRequestBodyMaxBytes();
+      const reqBytes = Buffer.byteLength(body, "utf8");
+      const tooLarge = reqBytes > maxReqBytes;
+      const reqBody = tooLarge ? null : body;
+      const signedAtTs = tooLarge ? null : Number(ts);
       const respHeadersJson = respHeaders ? JSON.stringify(respHeaders) : null;
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
                  response_code=${respCode}, delivered_at=NOW(), last_error=NULL,
                  request_body=${reqBody},
+                 request_body_too_large=${tooLarge},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb
@@ -598,6 +632,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
           UPDATE webhook_deliveries SET status='failed', attempts=${newAttempts},
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
+                 request_body_too_large=${tooLarge},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb
@@ -610,6 +645,7 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
           UPDATE webhook_deliveries SET status='retry', attempts=${newAttempts},
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
+                 request_body_too_large=${tooLarge},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
@@ -649,6 +685,7 @@ export async function getDelivery(
         response_body: string | null;
         response_headers: Record<string, string> | null;
         request_body: string | null;
+        request_body_too_large: boolean;
         signed_at_ts: number | null;
       };
       requestHeaders: Record<string, string>;
@@ -656,6 +693,11 @@ export async function getDelivery(
       /** True when the original signed bytes are on file and the
        *  delivery can be replayed byte-for-byte (see replayDelivery). */
       replayable: boolean;
+      /** True when the outbound body exceeded the configured cap and
+       *  was deliberately not persisted. Distinct from "legacy row"
+       *  (pre signed_at_ts column): we know the body existed, we
+       *  just chose not to keep it. */
+      requestBodyTooLarge: boolean;
       /** The unix-epoch second used as `t=` in the original signature,
        *  or null for legacy rows that pre-date this column. */
       signedAtTs: number | null;
@@ -673,7 +715,7 @@ export async function getDelivery(
     SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
            d.attempts, d.response_code, d.last_error,
            d.response_body, d.response_headers,
-           d.request_body, d.signed_at_ts,
+           d.request_body, d.request_body_too_large, d.signed_at_ts,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
            s.url, s.branch_id, s.secret
@@ -687,7 +729,8 @@ export async function getDelivery(
     status: string; attempts: number; response_code: number | null;
     last_error: string | null;
     response_body: string | null; response_headers: Record<string, string> | null;
-    request_body: string | null; signed_at_ts: number | string | null;
+    request_body: string | null; request_body_too_large: boolean | null;
+    signed_at_ts: number | string | null;
     next_attempt_at: string | null;
     delivered_at: string | null; created_at: string;
     payload: Record<string, unknown>;
@@ -723,12 +766,18 @@ export async function getDelivery(
   // Strip the secret before returning — admins should never see the
   // signing secret in this surface (it has its own reveal flow).
   const { secret: _omit, ...safeRow } = r;
+  const tooLarge = r.request_body_too_large === true;
   return {
     ok: true,
-    row: { ...safeRow, signed_at_ts: storedTs },
+    row: {
+      ...safeRow,
+      signed_at_ts: storedTs,
+      request_body_too_large: tooLarge,
+    },
     requestHeaders,
     requestBody: body,
     replayable,
+    requestBodyTooLarge: tooLarge,
     signedAtTs: storedTs,
   };
 }
